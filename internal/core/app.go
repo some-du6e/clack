@@ -40,6 +40,7 @@ type App struct {
 	topMem    topMembers // the channels' first members (membershipOrdered, code_card.go)
 	acs       acState    // the composer autocomplete's frecency, model and history (autocomplete.go)
 	ready     chan struct{}
+	life      bootLife      // Boot's and ServeOffline's one-time start (boot_once.go)
 	warm      warmState     // the warm boot: boot data, DataReady, the header cache (warmboot.go)
 	recent    recentSnap    // RecentSnapshot's (snapshot_recent.go)
 	sbPeople  sidebarPeople // the sidebar's DM people at the last snapshot (members.go)
@@ -57,6 +58,16 @@ type App struct {
 
 	// released: Release ran (perapp.go); the App is done
 	released atomic.Bool
+
+	// bgMode: true while this session is parked as a background workspace.
+	// Background sessions skip loading custom emoji, usergroup payloads,
+	// warm snapshots, and message prefetching, and release them when demoted
+	// so each background workspace stays lightweight while still delivering
+	// notifications, unread counts, and switcher metadata.
+	bgMode      atomic.Bool
+	bgHydrateMu sync.Mutex
+	bgBootDone  bool
+	bgHydrated  bool
 
 	docs docState // what message Docs read, as the last events left it (msg_refs.go)
 
@@ -549,6 +560,96 @@ func (a *App) StopTraffic() {
 // SignedOut reports whether the session ended (see Event "auth_failed").
 func (a *App) SignedOut() bool { return a.C.SignedOut() }
 
+// IsBackgroundMode reports whether this App is currently in lean background mode.
+func (a *App) IsBackgroundMode() bool { return a.bgMode.Load() }
+
+// SetBackgroundMode toggles lean background mode for parked workspaces.
+// When set before Boot, Boot skips loading custom emoji, full usergroup
+// records, warm-boot snapshots, and message prefetching while keeping all
+// conversation, count, pref, user, and realtime state needed for background
+// notifications and badges. When set after Boot, demoting trims foreground-only
+// caches immediately, and promoting hydrates them asynchronously from disk and
+// Slack.
+func (a *App) SetBackgroundMode(on bool) {
+	a.bgMode.Store(on)
+	a.bgHydrateMu.Lock()
+	if !a.bgBootDone {
+		a.bgHydrateMu.Unlock()
+		return
+	}
+	if on {
+		a.bgHydrated = false
+		a.bgHydrateMu.Unlock()
+		a.trimForBackground()
+		return
+	}
+	if a.bgHydrated {
+		a.bgHydrateMu.Unlock()
+		return
+	}
+	a.bgHydrated = true
+	a.bgHydrateMu.Unlock()
+	a.saves.Add(1)
+	go a.hydrateForegroundAsync()
+}
+
+func (a *App) trimForBackground() {
+	a.S.TrimForBackground()
+	a.files.clear()
+	a.mu.Lock()
+	a.watchCh = ""
+	a.watchTh = nil
+	a.mu.Unlock()
+}
+
+func (a *App) hydrateForegroundAsync() {
+	defer a.saves.Done()
+	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
+		return
+	}
+	a.S.LoadCacheRest()
+	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
+		if a.bgMode.Load() {
+			a.trimForBackground()
+		}
+		return
+	}
+	if a.S.CustomEmoji.Len() == 0 || a.S.EmojiPartial() {
+		_ = a.loadEmoji(a.bg)
+	} else if a.S.EmojiAge() > EmojiMaxAge {
+		a.later(10*time.Second, func() {
+			if !a.bgMode.Load() {
+				_ = a.loadEmoji(a.bg)
+			}
+		})
+	}
+	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
+		if a.bgMode.Load() {
+			a.trimForBackground()
+		}
+		return
+	}
+	a.emit(Event{Type: "names"})
+	go func() {
+		if !a.bgMode.Load() {
+			_ = a.loadUsergroups(a.bg)
+		}
+	}()
+	go func() {
+		if !a.bgMode.Load() {
+			_ = a.LoadClientExtras(a.bg)
+		}
+	}()
+	go a.prefetch(a.bg)
+	go a.MaybeLoadRecents(a.bg)
+	go func() {
+		if !a.bgMode.Load() {
+			_ = a.FetchFileCollections(a.bg)
+		}
+	}()
+	go a.LoadEmojiPermissions(a.bg)
+}
+
 // Ready is closed when Boot finished (successfully or not).
 func (a *App) Ready() <-chan struct{} { return a.ready }
 
@@ -670,10 +771,9 @@ func (a *App) once(key string, f func() error) error {
 
 // ---- boot ----
 
-// Boot loads everything the sidebar needs in parallel, then starts the
-// realtime connection and background prefetch. It logs timings only.
-func (a *App) Boot(ctx context.Context) error {
-	defer close(a.ready)
+// boot is Boot's work, which runs once per App (boot_once.go).
+func (a *App) boot(ctx context.Context) error {
+	defer a.closeReady()
 	defer a.markDataReady() // a cold start's data is in (or Boot failed: what core holds is all there is)
 	t0 := time.Now()
 	// meta.json (the user directory, 65k emoji, usergroups) decodes
@@ -684,12 +784,18 @@ func (a *App) Boot(ctx context.Context) error {
 	// the UI asked for that (DeferCacheRest), as Slack loads custom emoji
 	// after its first render. The steps that depend on it wait for the
 	// part they read.
+	bgBootLean := a.bgMode.Load()
 	cacheBase, cacheDone := make(chan struct{}), make(chan struct{})
 	var tCache time.Duration
 	go func() {
 		s := time.Now()
 		store.SetCacheLoadLog(func(line string) { applog.Debugf("%s", line) })
-		rest := a.S.LoadCacheBase()
+		var rest func()
+		if bgBootLean {
+			a.S.LoadCacheBaseOnly()
+		} else {
+			rest = a.S.LoadCacheBase()
+		}
 		a.notePrefsInstalled()           // the cached prefs (msg_refs.go)
 		a.installCachedExperiments()     // Slack's persisted experiments store (experiments.go)
 		a.installCachedEnterprisePrefs() // Slack's persisted enterprisePrefs store (enterprise_prefs.go)
@@ -757,7 +863,12 @@ func (a *App) Boot(ctx context.Context) error {
 			a.emit(Event{Type: ev})
 		}
 	}
-	countsIn := make(chan struct{}) // client.counts installed (or failed): sidebar.dms' reopen marks read it
+	countsIn := make(chan struct{})   // client.counts installed (or failed): sidebar.dms' reopen marks and grid hydration read it
+	sectionsIn := make(chan struct{}) // users.channelSections.list answered (or failed): grid hydration reads it
+	var (
+		countsResp *slack.Counts
+		sidebarDMs []slack.SidebarDM
+	)
 	step := func(name string, f func() error) {
 		wg.Add(1)
 		go func() {
@@ -783,8 +894,29 @@ func (a *App) Boot(ctx context.Context) error {
 			return errConvs
 		}
 		<-a.warm.done
-		a.installConvs(convs, since)
-		installed("sidebar_changed")
+		gridOrg := a.C.Creds.EnterpriseID != "" && a.C.Creds.EnterpriseToken != ""
+		if !gridOrg {
+			a.installConvs(convs, since)
+			installed("sidebar_changed")
+		} else {
+			if n := a.S.PutConvsSince(convs, since); n > 0 {
+				log.Printf("boot: %d conversations changed here while users.conversations was out keep that", n)
+			}
+			installed("sidebar_changed")
+			<-countsIn
+			<-sectionsIn
+			<-dmsAnswered
+			if extra := a.hydrateGridConvs(ctx, convs, countsResp, sections, sidebarDMs); len(extra) > 0 {
+				convs = append(convs, extra...)
+				if n := a.S.PutConvsSince(extra, since); n > 0 {
+					log.Printf("boot: %d grid conversations changed here while hydrating keep that", n)
+				}
+				installed("sidebar_changed")
+			}
+			if n := a.S.DropBootConvs(a.warmAdded(), convs, since); n > 0 {
+				log.Printf("boot: %d cached conversations no longer listed", n)
+			}
+		}
 		// the DM rows' people, straight away (not after every other step):
 		// the sidebar's DMs, not every DM users.conversations lists (closed
 		// ones aren't rows; their partners are read when something draws
@@ -809,6 +941,7 @@ func (a *App) Boot(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		countsResp = c
 		<-a.warm.done
 		if a.installCounts(c, since) {
 			raced.Lock()
@@ -819,6 +952,7 @@ func (a *App) Boot(ctx context.Context) error {
 		return nil
 	})
 	step("sections", func() error {
+		defer close(sectionsIn)
 		secs, err := a.C.SectionsAll(ctx)
 		if err != nil {
 			return err // a failed call keeps the boot data's sections
@@ -844,6 +978,7 @@ func (a *App) Boot(ctx context.Context) error {
 	step("sidebar.dms", func() error { // which DMs are open (users.conversations has no is_open)
 		dms, err := a.C.SidebarDMs(ctx)
 		if err == nil {
+			sidebarDMs = dms
 			dmsOpen = make(map[string]bool, len(dms))
 			for _, d := range dms {
 				if d.IsOpen {
@@ -902,7 +1037,10 @@ func (a *App) Boot(ctx context.Context) error {
 		err := a.C.Call(ctx, "team.info", nil, &r)
 		if err == nil {
 			a.S.Lock()
-			a.S.TeamID, a.S.TeamName, a.S.TeamDomain = r.Team.ID, r.Team.Name, r.Team.Domain
+			a.S.TeamID, a.S.TeamDomain = r.Team.ID, r.Team.Domain
+			if a.S.TeamName == "" {
+				a.S.TeamName = r.Team.Name
+			}
 			a.S.Unlock()
 			a.setTeamPlan(r.Team.Plan, r.Team.EnterpriseID) // files_sections.go
 			a.setTeamIcon(r.Team.ID, r.Team.Icon)
@@ -921,20 +1059,35 @@ func (a *App) Boot(ctx context.Context) error {
 	// Custom emoji (65k on Hack Club, ~7 MB of JSON): from meta.json when
 	// it has them (emoji_changed keeps a running session current, and a
 	// stale map refreshes after startup), else fetched in the batch:
-	// messages draw them as images from their first frame.
-	step("emoji", func() error {
-		<-cacheDone
-		if a.S.CustomEmoji.Len() == 0 || a.S.EmojiPartial() { // none, or the boot data's few only
-			return a.loadEmoji(ctx)
-		}
-		if a.S.EmojiAge() > EmojiMaxAge {
-			a.later(10*time.Second, func() { _ = a.loadEmoji(a.bg) })
-		}
-		return nil
-	})
-	a.later(5*time.Second, func() { _ = a.loadUsergroups(a.bg) }) // cosmetic; cached on disk after the first run
-	// client.extras: the message menu's Report to Slack (message_menu.go)
-	a.later(5*time.Second, func() { _ = a.LoadClientExtras(a.bg) })
+	// messages draw them as images from their first frame. Background
+	// workspaces skip these until promoted to the foreground.
+	if !bgBootLean {
+		step("emoji", func() error {
+			<-cacheDone
+			if a.S.CustomEmoji.Len() == 0 || a.S.EmojiPartial() { // none, or the boot data's few only
+				return a.loadEmoji(ctx)
+			}
+			if a.S.EmojiAge() > EmojiMaxAge {
+				a.later(10*time.Second, func() {
+					if !a.bgMode.Load() {
+						_ = a.loadEmoji(a.bg)
+					}
+				})
+			}
+			return nil
+		})
+		a.later(5*time.Second, func() {
+			if !a.bgMode.Load() {
+				_ = a.loadUsergroups(a.bg)
+			}
+		}) // cosmetic; cached on disk after the first run
+		// client.extras: the message menu's Report to Slack (message_menu.go)
+		a.later(5*time.Second, func() {
+			if !a.bgMode.Load() {
+				_ = a.LoadClientExtras(a.bg)
+			}
+		})
+	}
 	wg.Wait()
 	<-a.warm.done
 	defer a.warmDone() // Boot's answers (or a failed Boot's store) replaced the boot data's sidebar
@@ -972,7 +1125,6 @@ func (a *App) Boot(ctx context.Context) error {
 	go a.evictLoop(a.bg)             // Slack's message cache budget (evict.go)
 	go a.codeChannelCloserLoop(a.bg) // code_channels_auto_close (codechannel_close.go)
 	go a.pump()
-	go a.prefetch(a.bg)
 	go a.membersLoop(a.bg)  // the members cache's pass (members.go)
 	a.memberFreshBootDone() // unpauseRefetchAfterBoot (member_fresh.go)
 	if a.C.Creds.EnterpriseID != "" {
@@ -980,17 +1132,37 @@ func (a *App) Boot(ctx context.Context) error {
 	}
 	// everything boot fetched is in: plugins' state mirror re-reads it
 	a.emit(Event{Type: "booted"})
-	// recent searches and places (maybeLoadRecentsPrefs, search_recents.go)
-	go a.MaybeLoadRecents(a.bg)
-	// fetchedDeferredMessagingClientData's maybeFetchCollections (boot-
-	// render): the file collections, so the
-	// canvas and list headers' section buttons know them
-	go func() { _ = a.FetchFileCollections(a.bg) }()
-	// maybeFetchClientPermissions (AcSl, at boot): the custom emoji group,
-	// so the first emoji picker draws the pack call to action from its
-	// first frame instead of moving its list down under the pointer when
-	// the pack read learns it (emoji_packs.go)
-	go a.LoadEmojiPermissions(a.bg)
+	a.bgHydrateMu.Lock()
+	a.bgBootDone = true
+	wantTrim := a.bgMode.Load()
+	wantHydrate := false
+	if !wantTrim {
+		a.bgHydrated = true
+		wantHydrate = bgBootLean
+	}
+	a.bgHydrateMu.Unlock()
+	switch {
+	case wantTrim:
+		if !bgBootLean {
+			a.trimForBackground()
+		}
+	case wantHydrate:
+		a.saves.Add(1)
+		go a.hydrateForegroundAsync()
+	default:
+		go a.prefetch(a.bg)
+		// recent searches and places (maybeLoadRecentsPrefs, search_recents.go)
+		go a.MaybeLoadRecents(a.bg)
+		// fetchedDeferredMessagingClientData's maybeFetchCollections (boot-
+		// render): the file collections, so the
+		// canvas and list headers' section buttons know them
+		go func() { _ = a.FetchFileCollections(a.bg) }()
+		// maybeFetchClientPermissions (AcSl, at boot): the custom emoji group,
+		// so the first emoji picker draws the pack call to action from its
+		// first frame instead of moving its list down under the pointer when
+		// the pack read learns it (emoji_packs.go)
+		go a.LoadEmojiPermissions(a.bg)
+	}
 	// The warm boot's files from this session's fresh state, once
 	// startup's work is done, then with the metadata cache every 5
 	// minutes, and at Close.

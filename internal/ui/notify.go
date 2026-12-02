@@ -15,6 +15,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/huddleui"
 	"github.com/some-du6e/clack/internal/ui/uipref"
+	"github.com/some-du6e/clack/internal/workspaces"
 )
 
 // notifier posts desktop notifications (D-Bus on Linux, WinRT toasts on
@@ -42,6 +43,19 @@ func (nopNotifier) NotifyActions(string, string, []string, func(string)) error {
 // nsGrowl is the namespace of Slack's notification strings (gaJC's eA).
 var nsGrowl = i18n.NS("growl")
 
+// startNotifier initializes the platform notification center at app startup
+// (installing the response delegate and requesting authorization before the
+// first message arrives, instead of dropping the first alert while a prompt
+// is pending).
+func (a *App) startNotifier() {
+	if !a.noteGate() {
+		return
+	}
+	if st, ok := a.osNotifier().(interface{ Start() }); ok {
+		st.Start()
+	}
+}
+
 // Notify shows a desktop notification if enabled.
 func (a *App) Notify(title, body string) { a.notifyShow(title, body, nil) }
 
@@ -53,13 +67,13 @@ func (a *App) Notify(title, body string) { a.notifyShow(title, body, nil) }
 // (soundPlayback: Clack's toasts off, or Focus Assist on). n is the
 // payload for a notifier that shows it (messageNote, made on the UI
 // goroutine before the showNotification thunk ran).
-func (a *App) notifyMessage(title, body string, n *desktopNote) {
+func (a *App) notifyMessage(title, body string, n *desktopNote) bool {
 	if !a.notifyShow(title, body, n) {
-		return
+		return false
 	}
 	c := a.Core()
 	if c == nil || c.PrefBool("mute_sounds", false) {
-		return
+		return true
 	}
 	// getNewMsgSoundPath: a VIP's message plays priority_desktop_sound
 	// (Mvkl Tk); canPlaySound: one that came through Do Not Disturb plays
@@ -94,6 +108,7 @@ func (a *App) notifyMessage(title, body string, n *desktopNote) {
 			}
 		}
 	}()
+	return true
 }
 
 // inHuddle reports whether the viewer is in a huddle, when Slack's
@@ -177,17 +192,16 @@ func messageSound(v string) string {
 func (a *App) notifyShow(title, body string, n *desktopNote) bool {
 	// Notifications > Desktop notifications; a message's own conversation
 	// decided already (desktop_push_enabled: notePushOn)
-	if a.inert || !a.notifyOn() || (n == nil || !n.pushChecked) && uipref.Get().NoDesktopPush {
+	if !a.noteGate() || (n == nil || !n.pushChecked) && uipref.Get().NoDesktopPush {
 		return false
 	}
 	if uipref.Get().NoTextInNotifications && (n == nil || !n.textChecked) { // Notifications: no message preview
 		body = ""
 	}
-	if a.notify == nil {
-		a.notify = newNotifier()
-	}
+	nf := a.osNotifier()
 	sl := a.Slick()
-	if nn, ok := a.notify.(noteNotifier); ok {
+	acct := a.noteAccount() // the account this toast is for (filters see it too)
+	if nn, ok := nf.(noteNotifier); ok {
 		if n == nil {
 			n = a.plainNote()
 		}
@@ -198,9 +212,8 @@ func (a *App) notifyShow(title, body string, n *desktopNote) bool {
 			}
 		})
 	} else {
-		nf := a.notify
 		sendNote(func() {
-			if slickAllows(sl, &desktopNote{Title: title, Body: body}) {
+			if slickAllows(sl, &desktopNote{Title: title, Body: body, Account: acct}) {
 				_ = nf.Notify(title, body)
 			}
 		})
@@ -227,14 +240,12 @@ func (a *App) notifyActions(n huddleui.Notification) {
 	if uipref.Get().NoTextInNotifications && n.PlainBody != "" {
 		body = n.PlainBody
 	}
-	if a.notify == nil {
-		a.notify = newNotifier()
-	}
+	nf := a.osNotifier()
 	sl := a.Slick()
 	if n.Sound != "" { // a suggestion's desktop_sound, which the macOS app plays with it
 		go huddleui.PlaySlackSound(n.Sound)
 	}
-	if nn, ok := a.notify.(noteNotifier); ok && n.Channel != "" {
+	if nn, ok := nf.(noteNotifier); ok && n.Channel != "" {
 		dn := a.huddleNote(n)
 		dn.Body = body
 		go func() {
@@ -250,17 +261,24 @@ func (a *App) notifyActions(n huddleui.Notification) {
 		keys = append(keys, ac.Key, ac.Label)
 	}
 	acts := n.Actions
+	account := a.noteAccount() // the account the toast was made for
 	a.notificationShown()
 	go func() {
-		if !slickAllows(sl, &desktopNote{Title: n.Title, Body: body}) {
+		if !slickAllows(sl, &desktopNote{Title: n.Title, Body: body, Account: account}) {
 			return
 		}
-		_ = a.notify.NotifyActions(n.Title, body, keys, func(key string) {
-			for _, ac := range acts {
-				if ac.Key == key && ac.Do != nil {
-					ac.Do()
+		_ = nf.NotifyActions(n.Title, body, keys, func(key string) {
+			a.Post(func() { // the open workspace decides, on the UI goroutine
+				if !a.noteForOpenWorkspace(account) {
+					log.Printf("notify: dropped a notification's button: it is from a workspace that isn't open")
+					return
 				}
-			}
+				for _, ac := range acts {
+					if ac.Key == key && ac.Do != nil {
+						ac.Do()
+					}
+				}
+			})
 		})
 	}()
 }
@@ -292,6 +310,18 @@ func (a *App) noteTeam() (id, name string) {
 	return c.S.TeamID, c.S.TeamName
 }
 
+// noteAccount is the open account's identity: its enterprise, team and
+// user IDs as workspaces.Key joins them, never a token or cookie. "" with
+// no session, or without a team or user to name the account, so a toast
+// made then is never taken for any account.
+func (a *App) noteAccount() string {
+	c := a.Core()
+	if c == nil || c.C == nil || c.C.Creds.Team == "" || c.C.Creds.UserID == "" {
+		return ""
+	}
+	return workspaces.Key(c.C.Creds)
+}
+
 // noteActionsOn is desktop_notification_actions (awVE's Ky): Slack's
 // notification ids, groups and translated buttons.
 func (a *App) noteActionsOn() bool {
@@ -302,7 +332,7 @@ func (a *App) noteActionsOn() bool {
 // plainNote is a notification with nothing to open (App.Notify).
 func (a *App) plainNote() *desktopNote {
 	team, ws := a.noteTeam()
-	n := &desktopNote{Team: team, Workspace: ws}
+	n := &desktopNote{Team: team, Workspace: ws, Account: a.noteAccount()}
 	n.ID = shellNoteID(team, "")
 	n.Activated = func(act toastActivation) { a.Post(func() { a.toastActivated(n, act) }) }
 	return n
@@ -314,7 +344,7 @@ func (a *App) messageNote(ch, ts, thread string) *desktopNote {
 	team, ws := a.noteTeam()
 	// silent: the webapp plays the sound (notifyMessage); hasReply: the
 	// message wasn't one of yours that failed to send
-	n := &desktopNote{Team: team, Workspace: ws, Channel: ch, Msg: ts, ThreadTS: thread, HasReply: true, Silent: true}
+	n := &desktopNote{Team: team, Workspace: ws, Account: a.noteAccount(), Channel: ch, Msg: ts, ThreadTS: thread, HasReply: true, Silent: true}
 	if a.noteActionsOn() {
 		n.ID = buildNotificationID(team, noteTypeMessage, messageNotificationPayload(ch, ts, thread)...)
 		n.GroupID = buildNotificationID(team, noteTypeMessage, ch)
@@ -335,7 +365,7 @@ func (a *App) huddleNote(h huddleui.Notification) *desktopNote {
 	// invite (notifIsFromInvite), which rings in its own window; a
 	// suggestion's sound, when the macOS app has one, Clack plays
 	// (notifyActions)
-	n := &desktopNote{Team: team, Workspace: ws, Channel: h.Channel, Subtitle: h.Subtitle, Msg: huddleNotificationTag(h.Channel, now), Silent: true}
+	n := &desktopNote{Team: team, Workspace: ws, Account: a.noteAccount(), Channel: h.Channel, Subtitle: h.Subtitle, Msg: huddleNotificationTag(h.Channel, now), Silent: true}
 	typ := noteTypeHuddle
 	if h.Missed {
 		// showHuddleMissedNotification's title; an invite has none
@@ -367,6 +397,74 @@ func (a *App) huddleNote(h huddleui.Notification) *desktopNote {
 
 // ---- clicks (UI goroutine) ----
 
+// noteForOpenWorkspace reports whether a toast made for account (note.Account)
+// is for the account the window is on now. Replies and action buttons belong
+// only to the open core and are dropped when another workspace is open; a body
+// click on an older toast whose owning workspace is parked alive in the
+// background routes back to that workspace via OpenBackgroundNotification.
+// UI goroutine.
+func (a *App) noteForOpenWorkspace(account string) bool {
+	return account != "" && a.noteAccount() == account
+}
+
+func (a *App) canRouteParkedAccount(account string) bool {
+	if account == "" || a.ws.switchTo == nil {
+		return false
+	}
+	if a.bgs.hasParked != nil && a.bgs.hasParked(account) {
+		return true
+	}
+	return a.bgs.cores[account] != nil
+}
+
+// parkedToastActivation converts a body click on an older foreground-issued
+// toast into a BGActivation for its owning account. Returns false if the toast
+// has no navigable target (channel or saved item).
+func parkedToastActivation(n *desktopNote, act toastActivation) (BGActivation, bool) {
+	if n == nil || n.Account == "" {
+		return BGActivation{}, false
+	}
+	ch, msg, thread := act.Channel, act.MessageID, act.ThreadTS
+	if ch == "" {
+		ch = n.Channel
+	}
+	if msg == "" {
+		msg = n.Msg
+	}
+	if thread == "" {
+		thread = n.ThreadTS
+	}
+	if ch == "" && act.NotificationID != "" {
+		if _, typ, payload, truncated := parseNotificationID(act.NotificationID); !truncated && typ == noteTypeMessage && len(payload) > 0 {
+			ch = payload[0]
+			if len(payload) > 1 && msg == "" {
+				msg = payload[1]
+			}
+			if len(payload) > 2 && thread == "" {
+				thread = payload[2]
+			}
+		}
+	}
+	var savedKey string
+	if _, _, ok := core.ParseSavedItemID(msg); ok {
+		savedKey = msg
+		msg = ""
+	} else if strings.HasPrefix(msg, "huddle") {
+		msg = ""
+	}
+	if ch == "" && savedKey == "" {
+		return BGActivation{}, false
+	}
+	return BGActivation{
+		Account:  n.Account,
+		Team:     n.Team,
+		Channel:  ch,
+		TS:       msg,
+		ThreadTS: thread,
+		SavedKey: savedKey,
+	}, true
+}
+
 // toastActivated is handleToastActivation for one of Clack's toasts, and
 // the macOS shell's routing of a notification's events (notify_mac.go):
 // the notification itself (notificationClicked), its reply box
@@ -378,6 +476,17 @@ func (a *App) huddleNote(h huddleui.Notification) *desktopNote {
 // minimized, focus; a window a close hid comes back too, Raise's
 // ActionRaise); a reply and a button without a link leave it where it is.
 func (a *App) toastActivated(n *desktopNote, act toastActivation) {
+	if !a.noteForOpenWorkspace(n.Account) {
+		if act.Type == "notification" && a.canRouteParkedAccount(n.Account) {
+			if bgAct, ok := parkedToastActivation(n, act); ok {
+				logActivation(act)
+				a.OpenBackgroundNotification(bgAct)
+				return
+			}
+		}
+		log.Printf("notify: dropped a notification's %s: it is from a workspace that isn't open", act.Type)
+		return
+	}
 	raise := func() {
 		if a.winLive.Load() != nil { // Run made the window (shown or hidden)
 			a.Raise()

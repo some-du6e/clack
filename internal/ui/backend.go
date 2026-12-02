@@ -132,9 +132,8 @@ type backend struct {
 	// warmAt is when the boot data's sidebar was applied (a warm start:
 	// core.WarmSnapshot), before Boot answered; the boot placeholder lifts
 	// on it as on booted (reveal.go)
-	warmAt    time.Time
-	onSignOut func()
-	app       *App
+	warmAt time.Time
+	app    *App
 
 	// noteIgnoreDND are the messages ("channel/ts") a dnd_override showed
 	// with Do Not Disturb ignored, Slack's _ignore_dnd; noteDNDHeld (and
@@ -175,8 +174,16 @@ func (a *App) Attach(c *core.App, cacheDir string) {
 		c.SetQuipEdit(*on)
 	}
 	a.data = newBackend(c, cacheDir)
-	a.data.onSignOut = a.opts.SignOut
-	if a.win != nil && a.login == nil {
+	if key := WorkspaceKey(c); key != "" {
+		a.bgs.unreadMu.Lock()
+		delete(a.bgs.unreads, key)
+		a.bgs.unreadMu.Unlock()
+	}
+	// a session is open: the sign-in card (with any switch or add in
+	// progress) is done. Done here, not on the card's own success, so a
+	// switch from the card or the menu ends it too.
+	a.login = nil
+	if a.win != nil {
 		a.data.start(a)
 	}
 }
@@ -216,12 +223,14 @@ func (b *backend) start(a *App) {
 				continue
 			}
 			ev := ev
-			a.Post(func() { b.handle(a, ev) })
+			b.post(a, func() { b.handle(a, ev) })
 		}
 	}()
-	// Live updates only when the user opted in (realtime.go); core polls
-	// otherwise. Set before Boot so the socket is never opened unasked.
-	b.core.SetRealtime(a.realtimeOn())
+	// Live updates only when the user opted in (realtime.go) and the caller's
+	// realtime claim gate allows this session; core polls otherwise. Set before
+	// Boot so a conflicting or -no-realtime socket is never opened.
+	wantRT := a.realtimeOn() && (a.bgs.rtAllow == nil || a.bgs.rtAllow(b.core))
+	b.core.SetRealtime(wantRT)
 	a.attachOpenFiles(b.core)      // the Files sidebar's Recently viewed (files_open.go)
 	if b.core.S.HasCachedPrefs() { // the cached account theme paints the first frame
 		a.applyAccountPrefs(b.core.Prefs())
@@ -238,6 +247,7 @@ func (b *backend) start(a *App) {
 		// Taut or Slick runtime, plugin config, storage or slots)
 		b.pluginsOnce.Do(func() { close(b.pluginsReady) })
 	default:
+		a.setBGPluginPending()
 		if a.rv.inRun {
 			// The real window's launch. The runtimes are made at once:
 			// taut.New and slick.New install the user CSS and the Slick
@@ -261,7 +271,7 @@ func (b *backend) start(a *App) {
 			}
 			if len(a.prefs.PluginPatched) == 0 && !a.prefs.PluginStyled {
 				b.tautDeferJS = true
-				time.AfterFunc(tautDeferMax, func() { a.Post(func() { b.startDeferredTaut(a) }) })
+				time.AfterFunc(tautDeferMax, func() { b.post(a, func() { b.startDeferredTaut(a) }) })
 			}
 		}
 		b.startTautAsync(a)
@@ -280,10 +290,7 @@ func (b *backend) start(a *App) {
 	// the header cache. Boot's answers replace them below.
 	go func() {
 		snap, warm := b.core.WarmSnapshot() // the disk reads only
-		a.Post(func() {
-			if a.data != b || b.ctx.Err() != nil {
-				return // signed out or switched meanwhile
-			}
+		b.post(a, func() {
 			if warm && b.booted.IsZero() {
 				b.apply(a, snap)
 				b.warmAt = time.Now()
@@ -304,7 +311,7 @@ func (b *backend) start(a *App) {
 		t0 := time.Now()
 		if err := b.core.Boot(b.ctx); err != nil {
 			log.Printf("ui: boot: %v", err)
-			a.Post(func() { a.Toast("We had some trouble connecting.") }) // Slack's connection trouble text; the error is logged above
+			b.post(a, func() { a.Toast("We had some trouble connecting.") }) // Slack's connection trouble text; the error is logged above
 		}
 		snap := b.core.Snapshot()
 		log.Printf("ui: core ready %v after boot start (%d convs)", time.Since(t0).Round(time.Millisecond), len(snap.Convs))
@@ -313,14 +320,21 @@ func (b *backend) start(a *App) {
 				a.Invalidate()
 			}
 		}()
-		a.Post(func() {
+		b.post(a, func() {
 			b.apply(a, snap)
 			applog.Mark("sidebar-live", fmt.Sprintf("%d convs", len(snap.Convs)))
 			b.booted = time.Now()
-			if a.router.Current() == "" {
-				a.openDefault()
-			} else if ch := a.router.Current().Channel(); ch != "" {
-				b.opened(ch) // started at once; a no-op unless that failed early
+			a.runQueuedDetach(b) // a detach queued while this workspace started (background_session.go)
+			a.runQueuedBGSwitch(b)
+			if a.data != b {
+				return
+			}
+			if !a.consumePendingBGNav(b) {
+				if a.router.Current() == "" {
+					a.openDefault()
+				} else if ch := a.router.Current().Channel(); ch != "" {
+					b.opened(ch) // started at once; a no-op unless that failed early
+				}
 			}
 			if b.slick != nil { // the team id is certain now
 				a.slickRoute(a.router.Current())
@@ -344,6 +358,10 @@ func (b *backend) startDeferredTaut(a *App) {
 	}
 	b.tautDeferJS = false
 	startRuntimes(b.taut, b.slick)
+	if !b.tautStarting && (b.taut == nil || chanClosed(b.taut.StartDone())) && (b.slick == nil || chanClosed(b.slick.StartDone())) {
+		a.setBGPluginReady(b.taut, b.slick)
+	}
+	a.runQueuedBGSwitch(b)
 }
 
 // startRuntimes starts Taut's and Slick's plugins (made with DeferStart;
@@ -376,7 +394,7 @@ func (b *backend) maybePresencePrompt(a *App) {
 		if err != nil || !away {
 			return
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			popups.ConfirmAway(a, func() {
 				if !b.m.SelfActive {
 					b.togglePresence()
@@ -428,7 +446,7 @@ func (b *backend) loadDrafts(a *App) {
 				byChan[d.Channel] = append(byChan[d.Channel], d)
 			}
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			if seq != b.draftSeq {
 				return
 			}
@@ -444,6 +462,25 @@ func (b *backend) loadDrafts(a *App) {
 			a.Invalidate()
 		})
 	}()
+}
+
+// live reports whether b is still the window's session, on the UI
+// goroutine: a stop (quit, sign out, switch, sign-in again) ends it for
+// good, and a session attached over it is no longer a.data.
+func (b *backend) live(a *App) bool {
+	return a.data == b && (b.ctx == nil || b.ctx.Err() == nil)
+}
+
+// post runs f on the UI goroutine, from any goroutine, while b is still
+// live. A callback a stop overtook (an event, a read, a timer, or a Post
+// queued before the switch) is dropped, so it never applies the old
+// workspace's prefs, theme or state to the session that replaced it.
+func (b *backend) post(a *App, f func()) {
+	a.Post(func() {
+		if b.live(a) {
+			f()
+		}
+	})
 }
 
 // stop drops this backend (quit, sign out, account switch, session
@@ -503,6 +540,10 @@ func (b *backend) resnapshot(a *App) {
 	}
 	b.snapPending = true
 	b.snapMu.Unlock()
+	ctx := b.ctx // the session's end: a wait for its data gives up with it
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		b.snapMu.Lock()
@@ -512,9 +553,13 @@ func (b *backend) resnapshot(a *App) {
 		// start's Boot applies its own snapshot when it ends); from then on
 		// (a warm start's boot data) what the store holds now, so a change
 		// made before Boot finished shows at once
-		<-b.core.DataReady()
+		select {
+		case <-b.core.DataReady():
+		case <-ctx.Done():
+			return
+		}
 		snap := b.core.SnapshotNow()
-		a.Post(func() { b.apply(a, snap) })
+		b.post(a, func() { b.apply(a, snap) })
 	}()
 }
 
@@ -1051,6 +1096,41 @@ func (b *backend) maybeNotify(a *App, ev core.Event) { b.maybeNotifyAfter(a, ev,
 // maybeNotifyAfter is maybeNotify; resolved: the lookups it needed ran
 // (noteResolve), so it shows what it has.
 func (b *backend) maybeNotifyAfter(a *App, ev core.Event, resolved bool) {
+	b.noteRun(b.noteFlowFor(a), ev, resolved)
+}
+
+// noteFlow is one notification path's part of noteRun, the one decision
+// every path makes (Slack's maybeShowNotification). app is the window whose
+// focus and route the on-screen rule reads: a background session passes an
+// unfocused App, so it never reads the foreground's. post runs a
+// continuation on the path's goroutine (noteResolve, noteOrder). show
+// renders and delivers what the decision showed.
+type noteFlow struct {
+	app  *App
+	post func(func())
+	show func(ev core.Event, c *convInfo)
+}
+
+// noteFlowFor is the foreground's noteFlow: its continuations go through
+// b.post, so a stop that overtakes one drops it.
+func (b *backend) noteFlowFor(a *App) noteFlow {
+	return noteFlow{
+		app:  a,
+		post: func(f func()) { b.post(a, f) },
+		show: func(ev core.Event, c *convInfo) { b.noteShowForeground(a, ev, c) },
+	}
+}
+
+// noteGate is the app's switch for delivering a desktop notification
+// (notifyShow's): an inert App (the preview renderer) never shows one, nor
+// one with Notifications off. A background session's gate is this too.
+func (a *App) noteGate() bool { return !a.inert && a.notifyOn() }
+
+// noteRun is Slack's message decision (maybeNotifyAfter's) for every path:
+// the checks in Slack's order, the lookups a notification waits for, the
+// per-conversation queue, then f.show. It writes the decision line for a
+// skip; show writes the one for a show.
+func (b *backend) noteRun(f noteFlow, ev core.Event, resolved bool) {
 	if ev.Msg == nil {
 		return // no message of Slack's to decide on
 	}
@@ -1094,16 +1174,16 @@ func (b *backend) maybeNotifyAfter(a *App, ev core.Event, resolved bool) {
 	ignoreDND := b.noteDNDIgnored(ev.Channel, ev.TS)
 	var why noteSkip
 	if noteIsDM(ev, c) {
-		why = b.noteDMReason(a, ev, c, ignoreDND)
+		why = b.noteDMReason(f.app, ev, c, ignoreDND)
 	} else {
-		why = b.noteChannelReason(a, ev, c, ignoreDND)
+		why = b.noteChannelReason(f.app, ev, c, ignoreDND)
 	}
 	if why != noteShow {
 		skip(why)
 		return
 	}
 	// Slack records it as the showNotification thunk goes out, before the
-	// models it waits for (ensureModelsArePresent: noteResolve here) land
+	// models it waits for (ensureModelsArePresent: noteResolve here)
 	b.noteMarkShown(key)
 	if !resolved {
 		// a conversation core doesn't know was looked up for this very
@@ -1122,22 +1202,33 @@ func (b *backend) maybeNotifyAfter(a *App, ev core.Event, resolved bool) {
 		// and the messages its slugs link to (noteSlugs)
 		msgs := b.noteSlugs(ev.Msg.Doc)
 		if len(ids) > 0 || len(people) > 0 || len(msgs) > 0 {
-			b.noteResolve(a, ev.Channel, ids, people, msgs, func() {
+			b.noteResolveVia(f.post, ev.Channel, ids, people, msgs, func() {
 				if len(people) > 0 {
 					ev = b.noteFresh(ev)
 				}
-				b.maybeNotifyAfter(a, ev, true)
+				b.noteRun(f, ev, true)
 			})
 			return
 		}
 		// nothing to look up: now, unless an earlier notification of the
 		// conversation still waits for its lookups or is queued (noteOrder)
-		if b.notes.later(a, ev.Channel, func() { b.maybeNotifyAfter(a, ev, true) }) {
+		if b.notes.later(f.post, ev.Channel, func() { b.noteRun(f, ev, true) }) {
 			return
 		}
 	}
-	// through Taut's showNotification thunk: plugins may change or
-	// drop it (native: the desktop notification)
+	f.show(ev, c)
+}
+
+// noteShowForeground shows a decided notification in the foreground: through
+// Slack's showNotification thunk (plugins may change or drop it), then the
+// native desktop notification.
+func (b *backend) noteShowForeground(a *App, ev core.Event, c *convInfo) {
+	acct := WorkspaceAccountFor(b.core)
+	ledger := a.NotificationLedger()
+	if !ledger.Admit(Candidate{Account: acct, Eligible: true}, nil, channelTeamsFor(b.core, ev.Channel), ev.Channel, ev.TS) {
+		noteDecided(ev.Channel, ev.TS, noteSkipShown)
+		return
+	}
 	title, body := b.notifyTitle(ev, c), b.notifyBody(ev, c)
 	msg := notificationMessage(a.Taut(), ev)
 	note := a.messageNote(ev.Channel, ev.TS, ev.Msg.ThreadTS) // the toast's payload (notify.go)
@@ -1151,15 +1242,21 @@ func (b *backend) maybeNotifyAfter(a *App, ev core.Event, resolved bool) {
 	hidden := b.notifyHiddenBody(ev, c)
 	// in order with the other notifications (showNotification: taut.DispatchSeq)
 	noteDecided(ev.Channel, ev.TS, noteShow)
-	a.showNotification(map[string]any{"title": title, "message": msg, "body": body, "channelId": ev.Channel, "ts": ev.TS},
+	shown := false
+	a.showNotificationDone(map[string]any{"title": title, "message": msg, "body": body, "channelId": ev.Channel, "ts": ev.TS},
 		func(ctx context.Context, args map[string]any) (any, error) {
 			if t, text, ok := notificationText(args, msg, body); ok {
 				if b.core.Prefs().NoTextInNotifications {
 					text = hidden
 				}
-				a.notifyMessage(t, text, note)
+				shown = a.notifyMessage(t, text, note)
 			}
 			return nil, nil
+		},
+		func() {
+			if !shown {
+				ledger.Release(acct, ev.Channel, ev.TS)
+			}
 		})
 }
 
@@ -1179,10 +1276,17 @@ func (b *backend) maybeNotifyAfter(a *App, ev core.Event, resolved bool) {
 // lets it by (_clackToast; slick js 30_main.js), where they ask any other
 // dispatch over its arguments.
 func (a *App) showNotification(args map[string]any, native func(context.Context, map[string]any) (any, error)) {
+	a.showNotificationDone(args, native, nil)
+}
+
+func (a *App) showNotificationDone(args map[string]any, native func(context.Context, map[string]any) (any, error), done func()) {
 	args["_clackToast"] = true
 	taut.DispatchSeq(context.Background(), a.Taut(), "showNotification", args, native, func(_ any, err error) {
 		if err != nil {
 			log.Printf("ui: showNotification: %v", err)
+		}
+		if done != nil {
+			done()
 		}
 	})
 }
@@ -1377,7 +1481,7 @@ func (b *backend) opened(ch string) {
 		if a == nil {
 			return
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			b.headerAnswered++
 			if gen < b.headerLanded[ch] {
 				return // a newer read of this header landed: its answer wins
@@ -1702,7 +1806,7 @@ func (b *backend) retryOpened(ch string, fails int) {
 		if ctx.Err() != nil {
 			return
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			if b.stillShown(ch) {
 				b.opened(ch)
 			}
@@ -1776,7 +1880,7 @@ func (b *backend) resolved(ch string) *convInfo {
 			return
 		}
 		if !ok {
-			a.Post(func() {
+			b.post(a, func() {
 				if b.extGen[ch] != gen {
 					return
 				}
@@ -1799,7 +1903,7 @@ func (b *backend) resolved(ch string) *convInfo {
 			}
 			ci.Self = c.User == b.selfID
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			if b.extGen[ch] != gen { // forgotten meanwhile (joined, left): its answer is stale
 				return
 			}
@@ -1921,7 +2025,7 @@ func (b *backend) setMuted(ch string, muted bool) {
 	}
 	go func() {
 		if err := b.core.Mute(ctx, ch, muted); err != nil && a != nil {
-			a.Post(func() {
+			b.post(a, func() {
 				if c := b.m.conv(ch); c != nil && c.Muted == muted {
 					c.Muted = !muted
 					b.m.version++
@@ -1941,7 +2045,7 @@ func (b *backend) leave(ch string) {
 	}
 	go func() {
 		if err := b.core.Leave(b.ctx, ch); err != nil && b.app != nil {
-			b.app.Post(func() {
+			b.post(b.app, func() {
 				popups.LeaveFailed(b.app, ch, name, err, func(ctx context.Context) error { return b.core.Leave(ctx, ch) })
 			})
 		}
@@ -1997,9 +2101,6 @@ func (b *backend) signOut() {
 	// images) before stop's background save could write it again.
 	b.core.DropCache()
 	_ = b.stop()
-	if b.onSignOut != nil {
-		b.onSignOut()
-	}
 }
 
 // openURL opens a link in the system browser (http, https and mailto only;

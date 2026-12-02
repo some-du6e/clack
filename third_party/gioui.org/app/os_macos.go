@@ -582,7 +582,8 @@ func (w *window) Configure(options []Option) {
 	w.config.trafficLight = cnf.trafficLight
 	w.titlebarHidden = cnf.Decorated && cnf.hiddenTitleBar
 
-	mask := C.getWindowStyleMask(window)
+	origMask := C.getWindowStyleMask(window)
+	mask := origMask
 	fullscreen := mask&C.NSWindowStyleMaskFullScreen != 0
 	// Clack patch (CLACK_PATCHES.md §25): the size limits hold in every
 	// mode (they were only set for Windowed, so a window opened maximized
@@ -677,7 +678,9 @@ func (w *window) Configure(options []Option) {
 	}
 	C.setWindowTitlebarAppearsTransparent(window, barTrans)
 	C.setWindowTitleVisibility(window, titleVis)
-	C.setWindowStyleMask(window, mask)
+	if mask != origMask {
+		C.setWindowStyleMask(window, mask)
+	}
 	C.setWindowStandardButtonHidden(window, C.NSWindowCloseButton, buttonsHidden)
 	C.setWindowStandardButtonHidden(window, C.NSWindowMiniaturizeButton, buttonsHidden)
 	C.setWindowStandardButtonHidden(window, C.NSWindowZoomButton, buttonsHidden)
@@ -691,6 +694,7 @@ func (w *window) Configure(options []Option) {
 	// When toggling the titlebar, the layer doesn't update its frame
 	// until the next resize. Force it.
 	C.resetLayerFrame(w.view)
+	windowReapplyCursor(w.cursor)
 }
 
 // boolInt is b as a C int (Clack patch, CLACK_PATCHES.md §24).
@@ -989,6 +993,7 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 	str := nsstringToString(cstr)
 	kmods := convertMods(mods)
 	cmd := kmods.Contain(key.ModCommand)
+	ctrl := kmods.Contain(key.ModCtrl)
 	ks := key.Release
 	commanded := false
 	if keyDown {
@@ -1000,10 +1005,10 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 		C.interpretKeyEvents(w.view, event)
 		// Clack patch 29 (CLACK_PATCHES.md): AppKit's text system sends no
 		// command for a ⌘ press with ⌥ held (⌥⌘B, ⌥⇧⌘D, ⌃⌥⇧⌘D: neither
-		// doCommandBySelector: nor insertText:), and Gio lost those. Such
-		// a press is delivered below instead.
+		// doCommandBySelector: nor insertText:), nor for ⌃Tab / ⌃⇧Tab when
+		// unbound, and Gio lost those. Such presses are delivered below instead.
 		commanded = !w.cmdKeys.pending
-		if cmd && !commanded {
+		if (cmd || ctrl) && !commanded {
 			w.cmdKeys = cmdKeys{}
 		}
 	}
@@ -1016,9 +1021,10 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 			}
 			if keyDown {
 				w.keysDown[ke.Name] = struct{}{}
-				// doCommandBySelector already processed the event; a command
-				// key without ⌘ that got none went to an input method.
-				if _, isCmd := convertCommandKey(k); isCmd && !cmd || cmd && commanded {
+				// doCommandBySelector already processed command keys (when
+				// commanded) and ⌘ keys; an unmodified command key that got
+				// no selector went to an input method.
+				if _, isCmd := convertCommandKey(k); isCmd && (commanded || (!cmd && !ctrl)) || cmd && commanded {
 					return
 				}
 			} else {
@@ -1204,9 +1210,15 @@ func gio_onWindowMove(h C.uintptr_t) {
 //export gio_onFocus
 func gio_onFocus(h C.uintptr_t, focus C.int) {
 	w := windowFor(h)
-	w.SetCursor(w.cursor)
+	windowReapplyCursor(w.cursor)
 	w.config.Focused = focus == 1
 	w.ProcessEvent(ConfigEvent{Config: w.config})
+}
+
+//export gio_onCursorUpdate
+func gio_onCursorUpdate(h C.uintptr_t) {
+	w := windowFor(h)
+	windowReapplyCursor(w.cursor)
 }
 
 //export gio_onChangeScreen

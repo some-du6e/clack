@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"io"
 	"strings"
 
@@ -61,7 +62,15 @@ func (a *App) defaultShortcuts() *shortcuts {
 	add("Mod+Shift+T", "Threads", func(a *App) { a.Navigate("threads") })
 	add("Mod+Shift+K", "DMs", func(a *App) { a.Navigate("dms") })
 	add("Mod+Shift+M", "Activity", func(a *App) { a.Navigate("activity") })
-	add("Mod+Shift+S", "Later", func(a *App) { a.Navigate("later") })
+	// Slack IA4 binds Mod+Shift+S to Open workspace switcher when multiple
+	// workspaces / switcher are available; fall back to Later otherwise.
+	add("Mod+Shift+S", "Open workspace switcher", func(a *App) {
+		if a.canOpenWorkspaceSwitcher() {
+			a.toggleWorkspaceSwitcher(image.Rectangle{})
+			return
+		}
+		a.Navigate("later")
+	})
 	add("Mod+Shift+E", "People & user groups", func(a *App) { a.Navigate(peopleRoute) })
 	add("Mod+Shift+L", "Channel browser", func(a *App) { a.Navigate(channelsRoute) })
 	add("Mod+Shift+D", "Toggle sidebar", func(a *App) {
@@ -101,6 +110,24 @@ func (a *App) defaultShortcuts() *shortcuts {
 		d := z.d
 		s.list = append(s.list, keyBinding{name: z.name, mods: z.mods, desc: "Zoom", do: func(a *App) { a.zoom(d) }})
 	}
+	// Slack's "A specific workspace" (Mod+1-9) takes the first nine saved
+	// workspaces in the switcher's order. Next / Previous workspace are Ctrl+Tab
+	// and Ctrl+Shift+Tab, spelled with key.ModCtrl as navBindings does (a
+	// literal "Ctrl+" string would need shortcut.Format).
+	for i := 1; i <= 9; i++ {
+		n := i - 1
+		add("Mod+"+itoa(i), "Switch to workspace "+itoa(i), func(a *App) { a.switchWorkspaceAt(n) })
+	}
+	s.list = append(s.list,
+		keyBinding{name: key.NameTab, mods: key.ModCtrl, desc: "Next workspace", do: func(a *App) { a.cycleWorkspace(1) }},
+		keyBinding{name: key.NameTab, mods: key.ModCtrl | key.ModShift, desc: "Previous workspace", do: func(a *App) { a.cycleWorkspace(-1) }},
+		// Slack Desktop / macOS tab-switch convention: Mod+Shift+[ / Mod+Shift+]
+		// (charactersIgnoringModifiers reports "{" / "}" when Shift is held on macOS).
+		keyBinding{name: "[", mods: mod | key.ModShift, desc: "Previous workspace", do: func(a *App) { a.cycleWorkspace(-1) }},
+		keyBinding{name: "{", mods: mod | key.ModShift, desc: "Previous workspace", do: func(a *App) { a.cycleWorkspace(-1) }},
+		keyBinding{name: "]", mods: mod | key.ModShift, desc: "Next workspace", do: func(a *App) { a.cycleWorkspace(1) }},
+		keyBinding{name: "}", mods: mod | key.ModShift, desc: "Next workspace", do: func(a *App) { a.cycleWorkspace(1) }},
+	)
 	for _, b := range navBindings(shortcut.GOOS) {
 		desc, dir := "Back", b.dir
 		if dir > 0 {
@@ -373,4 +400,57 @@ func (a *App) threadJumpUnread() {
 			j.JumpToUnread()
 		}
 	}
+}
+
+// shortcutWorkspaces is the saved workspaces in the switcher's order, or nil
+// while the caller lists none or a sign-in or switch is already in progress
+// (a second switch would race the first).
+func (a *App) shortcutWorkspaces() []Workspace {
+	if a.ws.list == nil {
+		return nil
+	}
+	if l := a.login; l != nil && (l.switching || l.busy) {
+		return nil
+	}
+	return a.ws.list()
+}
+
+// switchWorkspaceAt asks for the i-th saved workspace (0-based) through
+// requestSwitch, which ignores the open one. Nothing happens past the end.
+func (a *App) switchWorkspaceAt(i int) {
+	ws := a.shortcutWorkspaces()
+	if i < 0 || i >= len(ws) {
+		return
+	}
+	a.requestSwitch(ws[i].ID)
+}
+
+// cycleWorkspace asks for the saved workspace dir steps from the open one
+// (+1 next, -1 previous), wrapping at the ends. With no open workspace in the
+// list, next is the first and previous is the last. A single workspace is the
+// open one, so requestSwitch does nothing.
+func (a *App) cycleWorkspace(dir int) {
+	ws := a.shortcutWorkspaces()
+	n := len(ws)
+	if n == 0 {
+		return
+	}
+	cur := a.currentWorkspaceID()
+	at := -1
+	for i, w := range ws {
+		if cur != "" && w.ID == cur {
+			at = i
+			break
+		}
+	}
+	var next int
+	switch {
+	case at >= 0:
+		next = (at + dir + n) % n
+	case dir > 0:
+		next = 0
+	default:
+		next = n - 1
+	}
+	a.requestSwitch(ws[next].ID)
 }
