@@ -225,6 +225,18 @@ func init() {
 	}
 }
 
+// toggleSearch closes the current search popover when one is open; otherwise
+// it opens the main search with query.
+func (a *App) toggleSearch(query string) {
+	for i := len(a.overlays) - 1; i >= 0; i-- {
+		if p, ok := a.overlays[i].(*popups.SearchPopover); ok && !p.Dismissed() {
+			a.dismissAt(i)
+			return
+		}
+	}
+	a.openSearch(query)
+}
+
 // detailsOverlay shows views.ChannelDetails (a centered modal dialog, as
 // in Slack 2026) on the overlay stack.
 // OpenInviteToChannel is the local /invite's invite modal (composer's

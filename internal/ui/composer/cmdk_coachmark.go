@@ -33,7 +33,7 @@ import (
 //	msg_input rt("Trying to add a link? Use {commandKey} + {vKey} instead")
 //	with KeyboardKey (HgMH zG) slim chips "CmdOrCtrl" and "V".
 //
-// The binding returns true, so the key goes on and the jumper opens too
+// The binding returns true, so the key goes on and the main search opens too
 // (Clack's composer opens it itself; see Composer.cmdKSelected). The card
 // is a ReactModal: Esc (shouldCloseOnEsc) and a click on the overlay
 // (shouldCloseOnOverlayClick) close it (closeCmdKCoachmark); it goes away
@@ -71,14 +71,14 @@ func (m *cmdKCoachmark) Dismiss() {
 }
 
 // cmdKSelected is MessageInput.onCmdKWhenSelected: show the coachmark
-// unless it's showing, then let the key go on to the jumper.
+// unless it's showing, then open the main search.
 func (c *Composer) cmdKSelected() {
 	if c.cmdK == nil || c.cmdK.done {
 		c.cmdK = &cmdKCoachmark{c: c}
 		c.h.ShowOverlay(c.cmdK)
 	}
-	if s, ok := c.h.(interface{ OpenQuickSwitcher() }); ok {
-		s.OpenQuickSwitcher()
+	if s, ok := c.h.(interface{ ToggleSearch() }); ok {
+		s.ToggleSearch()
 	}
 	c.h.Invalidate()
 }

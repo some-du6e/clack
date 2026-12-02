@@ -340,10 +340,11 @@ func (a *App) ApplyCoreEvent(ev core.Event) {
 	}
 }
 
-// OpenQuickSwitcher opens the jumper. The composer calls it after Mod+K
-// with text selected: Slack's SlackKeyboard binding shows the coachmark
-// (onCmdKWhenSelected) and returns true, so the key goes on to the jumper.
+// OpenQuickSwitcher opens the conversation jumper.
 func (a *App) OpenQuickSwitcher() { a.openSwitcher() }
+
+// ToggleSearch toggles the main search popover with the top-nav query.
+func (a *App) ToggleSearch() { a.toggleSearch(a.searchQuery) }
 
 // activeRail maps the current route to a rail tab.
 func (a *App) activeRail() string {

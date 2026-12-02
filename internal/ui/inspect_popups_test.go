@@ -350,20 +350,20 @@ func TestInspectPicksPeek(t *testing.T) {
 	}
 }
 
-// TestInspectPicksSwitcher: the Ctrl+K switcher (popups.SearchPopover) in
-// a session: its input row is SearchInputBox's, and the padding under it
+// TestInspectPicksSwitcher: the conversation jumper (popups.SearchPopover)
+// in a session: its input row is SearchInputBox's, and the padding under it
 // (as its footer and an empty list) outlines the switcher's card under
 // the switcher's region, not the window column under it (review of
 // a8fa243c: an overlay with neither a card box nor a Rect).
 func TestInspectPicksSwitcher(t *testing.T) {
 	fakeShots(t)
 	e := newInspectEnv(t)
-	e.key("K", key.ModShortcut)
+	e.a.openSwitcher()
 	e.frame()
 	e.frame()
 	sp, ok := topOverlay[*popups.SearchPopover](e.a)
 	if !ok {
-		t.Fatalf("no switcher after Ctrl+K (overlays %v)", e.overlayTypes())
+		t.Fatalf("no conversation jumper (overlays %v)", e.overlayTypes())
 	}
 	e.settle(300 * time.Millisecond)
 	e.startSession(t)

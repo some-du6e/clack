@@ -14,8 +14,7 @@ package ui
 //     icon hides while there is a query (--with-query), the text starting
 //     where the icon was (padding 12 + the text's 8).
 //
-// Opening shows the switcher with the query it holds, as Slack's
-// omniswitcher keeps its display query.
+// Opening shows the main search popover with the query the top bar holds.
 
 import (
 	"image"

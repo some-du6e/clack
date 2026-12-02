@@ -181,7 +181,7 @@ func TestAudioClipStopBeforeFirstPacket(t *testing.T) {
 	noPanicC(t, "Cancel after the stop", rec.Cancel)
 }
 
-// The recorder is the composer's: when another conversation opens (Mod+K,
+// The recorder is the composer's: when another conversation opens (Mod+T,
 // Alt+↑/↓, the Switch to Channel menu) or the pane closes, the composer
 // isn't drawn, and the popover goes with it as Slack's AudioPopover
 // unmounts with MessagePaneInput: the recording is dropped, ✓ can't

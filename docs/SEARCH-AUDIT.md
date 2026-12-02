@@ -22,7 +22,7 @@ Status: **matched** (no change needed), **fixed** (on this branch), **open** (st
 | Clear button | `p-top_nav__search__clear`: 26×26 at the right, a 16px close icon, tooltip "Clear search" (300 ms, below), runs `clearSearchInput` | none | **fixed** (exp-search) |
 | Opening | `onMouseDown` (left button, no Ctrl) and Enter/Space open the omniswitcher, with the query it holds | opens on click (press + release), empty | **fixed** (exp-search): on the press; Ctrl+press opens nothing |
 | Size, icon, text | measured in docs/FIDELITY.md row 10 (width `min(1000, ⅔·…)`, search icon 16 at +10, 13px text at +34) | same | **matched** |
-| ⌘K / Ctrl+K | the same omniswitcher, empty | `NewQuickSwitcher` | **matched** |
+| ⌘K / Ctrl+K | the same omniswitcher, empty | previously `NewQuickSwitcher`; now opens the top-nav search popover with its current query | **intentional divergence**: Mod+T retains the conversation jumper |
 
 ## Search popover (omniswitcher)
 

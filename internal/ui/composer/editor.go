@@ -116,7 +116,7 @@ const (
 	EvDownEmpty  // Down in an empty editor (onDownArrowWhenEmpty); the caret still moves (it can't)
 	// Mod+K with text selected, when CmdKCoachmark is set
 	// (onCmdKWhenSelected): the composer shows the coachmark and opens
-	// the jumper
+	// main search
 	EvCmdKSelected
 	// PageUp, PageDown, Home and End in an empty editor (MessagePane's
 	// document keydown hands them to the message list)
@@ -220,7 +220,7 @@ type Editor struct {
 	events  []EditorEvent
 	filters []event.Filter
 	// filtersSel is filters plus Mod+K, read while text is selected and
-	// CmdKCoachmark is set; otherwise Mod+K goes on to the shell's jumper.
+	// CmdKCoachmark is set; otherwise Mod+K goes on to the shell's main search.
 	filtersSel []event.Filter
 	// CmdKCoachmark is MessageInput's onCmdKWhenSelected (not the edit
 	// composer's).
