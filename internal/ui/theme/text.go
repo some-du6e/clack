@@ -383,6 +383,44 @@ func (t *Theme) textWithEmoji(gtx layout.Context, o LabelOpts, segs []segment) l
 
 // ---- glyph painting (adapted from gioui.org/widget's Label, MIT/Unlicense) ----
 
+type labelCacheKey struct {
+	font       font.Font
+	pxPerEm    fixed.Int26_6
+	lineHeight fixed.Int26_6
+	maxLines   int
+	align      text.Alignment
+	wrap       text.WrapPolicy
+	maxW, minW int
+	maxH, minH int
+	col        color.NRGBA
+	emb        float32
+	txt        string
+}
+
+type labelCacheEntry struct {
+	ops  op.Ops
+	call op.CallOp
+	dims layout.Dimensions
+}
+
+type labelCache struct {
+	mu sync.Mutex
+	m  map[labelCacheKey]*labelCacheEntry
+}
+
+const maxLabelCache = 512
+
+var shaperLabelCaches sync.Map // *text.Shaper -> *labelCache
+
+func labelCacheFor(sh *text.Shaper) *labelCache {
+	if v, ok := shaperLabelCaches.Load(sh); ok {
+		return v.(*labelCache)
+	}
+	lc := &labelCache{m: make(map[labelCacheKey]*labelCacheEntry, 128)}
+	v, _ := shaperLabelCaches.LoadOrStore(sh, lc)
+	return v.(*labelCache)
+}
+
 func drawText(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string, emb float32) layout.Dimensions {
 	return drawTextSlots(gtx, sh, o, txt, emb, nil)
 }
@@ -395,13 +433,40 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		emb = lightBlackEmbolden
 	}
 	cs := gtx.Constraints
+	key := labelCacheKey{
+		font:       o.Font,
+		pxPerEm:    fixed.I(gtx.Sp(o.Size)),
+		lineHeight: fixed.I(gtx.Sp(o.LineHeight)),
+		maxLines:   o.MaxLines,
+		align:      o.Align,
+		wrap:       o.Wrap,
+		maxW:       cs.Max.X,
+		minW:       cs.Min.X,
+		maxH:       cs.Max.Y,
+		minH:       cs.Min.Y,
+		col:        o.Color,
+		emb:        emb,
+		txt:        txt,
+	}
+	lc := labelCacheFor(sh)
+	if slots == nil {
+		lc.mu.Lock()
+		if e, ok := lc.m[key]; ok {
+			e.call.Add(gtx.Ops)
+			dims := e.dims
+			lc.mu.Unlock()
+			return dims
+		}
+		lc.mu.Unlock()
+	}
+
 	trunc := ""
 	if o.MaxLines > 0 {
 		trunc = "…"
 	}
 	params := text.Parameters{
 		Font:       o.Font,
-		PxPerEm:    fixed.I(gtx.Sp(o.Size)),
+		PxPerEm:    key.pxPerEm,
 		MaxLines:   o.MaxLines,
 		Truncator:  trunc,
 		Alignment:  o.Align,
@@ -409,29 +474,50 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		MaxWidth:   cs.Max.X,
 		MinWidth:   cs.Min.X,
 		Locale:     gtx.Locale,
-		LineHeight: fixed.I(gtx.Sp(o.LineHeight)),
+		LineHeight: key.lineHeight,
 	}
 	paramsPxPerSp(&params, gtx.Metric.PxPerSp) // the UI font's tracking (tracking.go)
 	sh.LayoutString(params, txt)
-	m := op.Record(gtx.Ops)
+
+	entry := &labelCacheEntry{}
+	recGtx := gtx
+	recGtx.Ops = &entry.ops
+	outer := op.Record(&entry.ops)
+
+	var innerOps op.Ops
+	innerGtx := gtx
+	innerGtx.Ops = &innerOps
+	m := op.Record(&innerOps)
 	viewport := image.Rectangle{Max: cs.Max}
 	it := glyphIter{viewport: viewport, maxLines: o.MaxLines, col: o.Color, emb: emb, slots: slots} // px, not dp
 	var glyphs [512]text.Glyph                                                                      // one batch per line in practice (see paint)
 	line := glyphs[:0]
 	for g, ok := sh.NextGlyph(); ok; g, ok = sh.NextGlyph() {
 		var ok bool
-		if line, ok = it.paint(gtx, sh, g, line); !ok {
+		if line, ok = it.paint(innerGtx, sh, g, line); !ok {
 			break
 		}
 	}
 	call := m.Stop()
 	viewport.Min = viewport.Min.Add(it.padding.Min)
 	viewport.Max = viewport.Max.Add(it.padding.Max)
-	cl := clip.Rect(viewport).Push(gtx.Ops)
-	call.Add(gtx.Ops)
+	cl := clip.Rect(viewport).Push(recGtx.Ops)
+	call.Add(recGtx.Ops)
 	cl.Pop()
+	entry.call = outer.Stop()
 	dims := layout.Dimensions{Size: cs.Constrain(it.bounds.Size())}
 	dims.Baseline = dims.Size.Y - it.baseline
+	entry.dims = dims
+
+	if slots == nil {
+		lc.mu.Lock()
+		if len(lc.m) >= maxLabelCache {
+			clear(lc.m)
+		}
+		lc.m[key] = entry
+		lc.mu.Unlock()
+	}
+	entry.call.Add(gtx.Ops)
 	return dims
 }
 
@@ -512,14 +598,16 @@ func (it *glyphIter) paint(gtx layout.Context, sh *text.Shaper, g text.Glyph, li
 		// Dark text gets its extra ink from an emboldened outline (one
 		// fill, see EmboldenedShape) under the legacy model, from Skia's
 		// contrast under the Windows one (FillText); fallback-font runs
-		// keep the stroke.
+		// use a shifted second fill instead of clip.Stroke tessellation.
 		if path, ok := EmboldenedShape(sh, line, it.emb); ok {
 			FillText(gtx.Ops, it.col, path)
 		} else {
 			path := sh.Shape(line)
 			FillText(gtx.Ops, it.col, path)
 			if it.emb > 0 {
-				paint.FillShape(gtx.Ops, it.col, clip.Stroke{Path: path, Width: it.emb}.Op())
+				s := op.Affine(f32.AffineId().Offset(f32.Pt(it.emb, 0))).Push(gtx.Ops)
+				FillText(gtx.Ops, it.col, path)
+				s.Pop()
 			}
 		}
 		if call := sh.Bitmaps(line); call != (op.CallOp{}) {
