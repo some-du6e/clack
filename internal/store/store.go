@@ -2732,6 +2732,38 @@ func (s *Store) LoadCacheBase() (rest func()) {
 		return nil
 	}
 	t0 := time.Now()
+	if mb, ok := openMetaBin(s.cacheDir); ok {
+		var d diskCache
+		var users []*slack.User
+		if err := mb.readBase(&d, func(u *slack.User) { users = append(users, u) }); err == nil {
+			s.cachePending.Store(true)
+			s.installCacheBase(&d, users)
+			gen := s.gen.Load()
+			tBase := time.Since(t0)
+			return func() {
+				defer s.cachePending.Store(false)
+				t1 := time.Now()
+				err := mb.readRest(&d)
+				mb.close()
+				if err != nil || s.dropped.Load() {
+					return
+				}
+				packed := len(d.EmojiPacked)
+				s.installCacheRest(&d)
+				s.saveMu.Lock()
+				if s.gen.Load() == gen || !s.saved {
+					s.saved, s.savedGen, s.savedEmo = true, s.gen.Load(), s.CustomEmoji.Version()
+				}
+				s.saveMu.Unlock()
+				if f := cacheLoadLog; f != nil {
+					f(fmt.Sprintf("cache: meta.bin %d users, prefs and names in %s; %d emoji (%.1f MB packed) and %d user groups in %s",
+						len(users), tBase.Round(time.Millisecond), s.CustomEmoji.Len(), float64(packed)/(1<<20), len(d.Usergroups),
+						time.Since(t1).Round(time.Millisecond)))
+				}
+			}
+		}
+		mb.close()
+	}
 	f, err := os.Open(filepath.Join(s.cacheDir, "meta.json"))
 	if err != nil {
 		return nil
@@ -3005,6 +3037,7 @@ func (s *Store) SaveCache() error {
 	if err := writeAtomicStream(s.cacheDir, "meta.json", func(w io.Writer) error { return writeDiskCache(w, &d, users) }); err != nil {
 		return err
 	}
+	writeMetaBin(s.cacheDir, &d, users)
 	s.saved, s.savedGen, s.savedEmo = true, gen, emo
 	return nil
 }
