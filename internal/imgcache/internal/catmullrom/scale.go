@@ -377,25 +377,31 @@ func (z *kernelScaler) scaleX_NRGBA(tmp [][4]float64, src *image.NRGBA, sr image
 // Clack: rows y0 to y1 of sr into tmp (x/image's scaled all sh of them).
 func (z *kernelScaler) scaleX_RGBA(tmp [][4]float64, src *image.RGBA, sr image.Rectangle, y0, y1 int32) {
 	t := 0
+	sources := z.horizontal.sources
+	contribs := z.horizontal.contribs
+	baseX := (sr.Min.X - src.Rect.Min.X) * 4
+	baseY := sr.Min.Y - src.Rect.Min.Y
+	stride := src.Stride
+	pix := src.Pix
 	for y := y0; y < y1; y++ { // Clack: was 0 to z.sh
-		for _, s := range z.horizontal.sources {
+		row := pix[(baseY+int(y))*stride+baseX:]
+		for _, s := range sources {
 			var pr, pg, pb, pa float64
-			for _, c := range z.horizontal.contribs[s.i:s.j] {
-				pi := (sr.Min.Y+int(y)-src.Rect.Min.Y)*src.Stride + (sr.Min.X+int(c.coord)-src.Rect.Min.X)*4
-				pru := uint32(src.Pix[pi+0]) * 0x101
-				pgu := uint32(src.Pix[pi+1]) * 0x101
-				pbu := uint32(src.Pix[pi+2]) * 0x101
-				pau := uint32(src.Pix[pi+3]) * 0x101
-				pr += float64(float64(pru) * c.weight)
-				pg += float64(float64(pgu) * c.weight)
-				pb += float64(float64(pbu) * c.weight)
-				pa += float64(float64(pau) * c.weight)
+			for _, c := range contribs[s.i:s.j] {
+				p := row[int(c.coord)*4:]
+				_ = p[3]
+				w := c.weight
+				pr += float64(p[0]) * w
+				pg += float64(p[1]) * w
+				pb += float64(p[2]) * w
+				pa += float64(p[3]) * w
 			}
+			inv := s.invTotalWeightFFFF * 0x101
 			tmp[t] = [4]float64{
-				pr * s.invTotalWeightFFFF,
-				pg * s.invTotalWeightFFFF,
-				pb * s.invTotalWeightFFFF,
-				pa * s.invTotalWeightFFFF,
+				pr * inv,
+				pg * inv,
+				pb * inv,
+				pa * inv,
 			}
 			t++
 		}
@@ -646,16 +652,28 @@ func (z *kernelScaler) scaleX_Image(tmp [][4]float64, src image.Image, sr image.
 
 // Clack: tmp starts at source row lo (x/image's started at row 0).
 func (z *kernelScaler) scaleY_RGBA_Src(dst *image.RGBA, dr, adr image.Rectangle, tmp [][4]float64, lo int32) {
-	for dx := int32(adr.Min.X); dx < int32(adr.Max.X); dx++ {
-		d := (dr.Min.Y+adr.Min.Y-dst.Rect.Min.Y)*dst.Stride + (dr.Min.X+int(dx)-dst.Rect.Min.X)*4
-		for _, s := range z.vertical.sources[adr.Min.Y:adr.Max.Y] {
+	dw := z.dw
+	minX := int32(adr.Min.X)
+	maxX := int32(adr.Max.X)
+	if minX >= maxX {
+		return
+	}
+	contribs := z.vertical.contribs
+	rowOff := (dr.Min.Y+adr.Min.Y-dst.Rect.Min.Y)*dst.Stride + (dr.Min.X+adr.Min.X-dst.Rect.Min.X)*4
+	for _, s := range z.vertical.sources[adr.Min.Y:adr.Max.Y] {
+		cs := contribs[s.i:s.j]
+		inv := s.invTotalWeight
+		dstRow := dst.Pix[rowOff:]
+		di := 0
+		for dx := minX; dx < maxX; dx++ {
 			var pr, pg, pb, pa float64
-			for _, c := range z.vertical.contribs[s.i:s.j] {
-				p := &tmp[(c.coord-lo)*z.dw+dx] // Clack: was c.coord*z.dw+dx
-				pr += float64(p[0] * c.weight)
-				pg += float64(p[1] * c.weight)
-				pb += float64(p[2] * c.weight)
-				pa += float64(p[3] * c.weight)
+			for _, c := range cs {
+				p := &tmp[(c.coord-lo)*dw+dx] // Clack: was c.coord*z.dw+dx
+				w := c.weight
+				pr += p[0] * w
+				pg += p[1] * w
+				pb += p[2] * w
+				pa += p[3] * w
 			}
 
 			if pr > pa {
@@ -668,11 +686,13 @@ func (z *kernelScaler) scaleY_RGBA_Src(dst *image.RGBA, dr, adr image.Rectangle,
 				pb = pa
 			}
 
-			dst.Pix[d+0] = uint8(ftou(pr*s.invTotalWeight) >> 8)
-			dst.Pix[d+1] = uint8(ftou(pg*s.invTotalWeight) >> 8)
-			dst.Pix[d+2] = uint8(ftou(pb*s.invTotalWeight) >> 8)
-			dst.Pix[d+3] = uint8(ftou(pa*s.invTotalWeight) >> 8)
-			d += dst.Stride
+			_ = dstRow[di+3]
+			dstRow[di+0] = uint8(ftou(pr*inv) >> 8)
+			dstRow[di+1] = uint8(ftou(pg*inv) >> 8)
+			dstRow[di+2] = uint8(ftou(pb*inv) >> 8)
+			dstRow[di+3] = uint8(ftou(pa*inv) >> 8)
+			di += 4
 		}
+		rowOff += dst.Stride
 	}
 }
