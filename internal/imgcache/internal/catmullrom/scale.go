@@ -25,6 +25,7 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"sync"
 	"unsafe"
 
 	"github.com/some-du6e/clack/internal/imgcache/internal/budget"
@@ -178,6 +179,10 @@ func ftou(f float64) uint16 {
 	return 0
 }
 
+const maxPoolTmp = 16384 // 512 KB cap so huge images don't pin pool memory
+
+var tmpPool sync.Pool
+
 // Scale draws src's sr scaled to the whole of dst, exactly as x/image/draw's
 // CatmullRom.Scale(dst, dst.Bounds(), src, sr, draw.Src, nil) does (its
 // kernelScaler.Scale, for Src and no options), a band of destination rows
@@ -261,7 +266,21 @@ func Scale(dst *image.RGBA, src image.Image, sr image.Rectangle, b *budget.Budge
 	if err := b.Charge(int64(most) * int64(z.dw) * tmpEntryBytes); err != nil {
 		return err
 	}
-	tmp := make([][4]float64, int(most)*int(z.dw))
+	need := int(most) * int(z.dw)
+	var tmp [][4]float64
+	if p, ok := tmpPool.Get().(*[][4]float64); ok && cap(*p) >= need {
+		tmp = (*p)[:need]
+		defer tmpPool.Put(p)
+	} else {
+		if p != nil {
+			tmpPool.Put(p)
+		}
+		tmp = make([][4]float64, need)
+		if need <= maxPoolTmp {
+			tp := tmp
+			defer tmpPool.Put(&tp)
+		}
+	}
 	dw := int(z.dw)
 	have0, have1 := int32(0), int32(0) // the source rows in tmp
 	for y := int32(adr.Min.Y); y < int32(adr.Max.Y); y += rows {
