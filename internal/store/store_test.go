@@ -273,8 +273,18 @@ func TestCacheRoundTripMetadataOnly(t *testing.T) {
 		t.Errorf("cache mode = %v", fi.Mode().Perm())
 	}
 	entries, _ := os.ReadDir(dir)
-	if len(entries) != 1 {
-		t.Errorf("unexpected files in cache dir: %v", entries)
+	for _, e := range entries {
+		if e.Name() != "meta.json" && e.Name() != "meta.bin" {
+			t.Errorf("unexpected file in cache dir: %s", e.Name())
+		}
+	}
+	if mb, err := os.ReadFile(filepath.Join(dir, "meta.bin")); err == nil {
+		if strings.Contains(string(mb), secret) {
+			t.Fatal("message contents written to meta.bin")
+		}
+		if fi, _ := os.Stat(filepath.Join(dir, "meta.bin")); fi.Mode().Perm() != 0o600 {
+			t.Errorf("meta.bin mode = %v", fi.Mode().Perm())
+		}
 	}
 	s2 := New(dir)
 	s2.LoadCache()
