@@ -50,6 +50,7 @@ type Timeline struct {
 	// holding an older epoch's messages takes this one whole instead of
 	// keeping its own in front (Slack keeps such a page a slice of its own)
 	Epoch uint64
+	Stale bool // hydrated from disk cache; refresh in background on first open
 }
 
 type Store struct {
@@ -1673,6 +1674,18 @@ func (s *Store) TimelineIDs() []string {
 	return ids
 }
 
+// ClearStale clears the Stale flag on ch's timeline (returning true if it was stale).
+func (s *Store) ClearStale(ch string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.timelines[ch]
+	if t == nil || !t.Stale {
+		return false
+	}
+	t.Stale = false
+	return true
+}
+
 // SetLatest replaces the newest window (from a fresh history fetch); a
 // window it now meets joins it (windows.go).
 func (s *Store) SetLatest(ch string, msgs []slack.Message, hasMore bool) {
@@ -2861,6 +2874,87 @@ func (s *Store) installCacheBase(d *diskCache, users []*slack.User) {
 		s.prefsCached = true
 		s.mu.Unlock()
 	}
+	s.loadHistoryCache()
+}
+
+type historyDiskCache struct {
+	Convs     []slack.Conversation      `json:"convs,omitempty"`
+	Sections  []slack.Section           `json:"sections,omitempty"`
+	Timelines map[string]cachedTimeline `json:"timelines,omitempty"`
+}
+
+type cachedTimeline struct {
+	Msgs    []slack.Message `json:"msgs"`
+	HasMore bool            `json:"has_more"`
+}
+
+const maxCachedMsgsPerConv = 100
+
+func (s *Store) loadHistoryCache() {
+	b, err := os.ReadFile(filepath.Join(s.cacheDir, "history.json"))
+	if err != nil {
+		return
+	}
+	var h historyDiskCache
+	if json.Unmarshal(b, &h) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.Convs) == 0 && len(h.Convs) > 0 {
+		for i := range h.Convs {
+			c := h.Convs[i]
+			s.Convs[c.ID] = &c
+		}
+	}
+	if len(s.Sections) == 0 && len(h.Sections) > 0 {
+		s.Sections = h.Sections
+	}
+	for ch, ct := range h.Timelines {
+		if s.timelines[ch] == nil && len(ct.Msgs) > 0 {
+			SortAsc(ct.Msgs)
+			s.timelines[ch] = &Timeline{Msgs: ct.Msgs, HasMore: ct.HasMore, Loaded: true, Stale: true}
+		}
+	}
+}
+
+func (s *Store) saveHistoryCache() error {
+	s.mu.RLock()
+	h := historyDiskCache{
+		Sections:  append([]slack.Section(nil), s.Sections...),
+		Timelines: make(map[string]cachedTimeline, len(s.timelines)),
+	}
+	for _, c := range s.Convs {
+		h.Convs = append(h.Convs, *c)
+	}
+	for ch, t := range s.timelines {
+		if t == nil || len(t.Msgs) == 0 {
+			continue
+		}
+		msgs := t.Msgs
+		hasMore := t.HasMore
+		if len(msgs) > maxCachedMsgsPerConv {
+			msgs = msgs[len(msgs)-maxCachedMsgsPerConv:]
+			hasMore = true
+		}
+		h.Timelines[ch] = cachedTimeline{
+			Msgs:    append([]slack.Message(nil), msgs...),
+			HasMore: hasMore,
+		}
+	}
+	s.mu.RUnlock()
+	if len(h.Convs) == 0 && len(h.Sections) == 0 && len(h.Timelines) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(s.cacheDir, "history.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(s.cacheDir, "history.json"))
 }
 
 // installCacheRest installs the rest's part: the custom emoji (over the
@@ -3039,7 +3133,7 @@ func (s *Store) SaveCache() error {
 	}
 	writeMetaBin(s.cacheDir, &d, users)
 	s.saved, s.savedGen, s.savedEmo = true, gen, emo
-	return nil
+	return s.saveHistoryCache()
 }
 
 func SortAsc(m []slack.Message) {
