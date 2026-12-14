@@ -2878,8 +2878,6 @@ func (s *Store) installCacheBase(d *diskCache, users []*slack.User) {
 }
 
 type historyDiskCache struct {
-	Convs     []slack.Conversation      `json:"convs,omitempty"`
-	Sections  []slack.Section           `json:"sections,omitempty"`
 	Timelines map[string]cachedTimeline `json:"timelines,omitempty"`
 }
 
@@ -2901,15 +2899,6 @@ func (s *Store) loadHistoryCache() {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.Convs) == 0 && len(h.Convs) > 0 {
-		for i := range h.Convs {
-			c := h.Convs[i]
-			s.Convs[c.ID] = &c
-		}
-	}
-	if len(s.Sections) == 0 && len(h.Sections) > 0 {
-		s.Sections = h.Sections
-	}
 	for ch, ct := range h.Timelines {
 		if s.timelines[ch] == nil && len(ct.Msgs) > 0 {
 			SortAsc(ct.Msgs)
@@ -2921,11 +2910,7 @@ func (s *Store) loadHistoryCache() {
 func (s *Store) saveHistoryCache() error {
 	s.mu.RLock()
 	h := historyDiskCache{
-		Sections:  append([]slack.Section(nil), s.Sections...),
 		Timelines: make(map[string]cachedTimeline, len(s.timelines)),
-	}
-	for _, c := range s.Convs {
-		h.Convs = append(h.Convs, *c)
 	}
 	for ch, t := range s.timelines {
 		if t == nil || len(t.Msgs) == 0 {
@@ -2943,7 +2928,7 @@ func (s *Store) saveHistoryCache() error {
 		}
 	}
 	s.mu.RUnlock()
-	if len(h.Convs) == 0 && len(h.Sections) == 0 && len(h.Timelines) == 0 {
+	if len(h.Timelines) == 0 {
 		return nil
 	}
 	b, err := json.Marshal(h)

@@ -274,9 +274,12 @@ func TestCacheRoundTripMetadataOnly(t *testing.T) {
 	}
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
-		if e.Name() != "meta.json" && e.Name() != "meta.bin" {
+		if e.Name() != "meta.json" && e.Name() != "meta.bin" && e.Name() != "history.json" {
 			t.Errorf("unexpected file in cache dir: %s", e.Name())
 		}
+	}
+	if fi, err := os.Stat(filepath.Join(dir, "history.json")); err == nil && fi.Mode().Perm() != 0o600 {
+		t.Errorf("history.json mode = %v", fi.Mode().Perm())
 	}
 	if mb, err := os.ReadFile(filepath.Join(dir, "meta.bin")); err == nil {
 		if strings.Contains(string(mb), secret) {
@@ -291,8 +294,8 @@ func TestCacheRoundTripMetadataOnly(t *testing.T) {
 	if s2.UserName("U1") != "Alice" || s2.CustomEmoji.Len() != 1 || s2.UsergroupName("S1") != "design" {
 		t.Error("cache round trip lost metadata")
 	}
-	if s2.Timeline("C1") != nil {
-		t.Error("timeline restored from disk")
+	if tl := s2.Timeline("C1"); tl == nil || !tl.Stale || len(tl.Msgs) != 1 {
+		t.Errorf("expected stale cached timeline for C1, got %+v", tl)
 	}
 }
 
