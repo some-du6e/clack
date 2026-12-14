@@ -374,12 +374,15 @@ func (v *View) record(st *Style) {
 			paint.PaintOp{}.Add(ops)
 			cs.Pop()
 			if st.Embolden > 0 {
-				// Browsers render Lato visibly heavier than Gio's linear
-				// coverage; a hairline stroke of the outline matches it.
-				// Width is in pixels, not dp: measured against Chrome, the
-				// missing ink is ~0.45px at both 1x and 2x (thinning comes
-				// from coverage at the pixel level, not from glyph size).
-				paint.FillShape(ops, f.col, clip.Stroke{Path: path, Width: st.Embolden}.Op())
+				// Second fill shifted right by st.Embolden px: thickens
+				// stems to match browser Lato weight without per-frame
+				// clip.Stroke tessellation.
+				s := op.Affine(f32.AffineId().Offset(f32.Pt(st.Embolden, 0))).Push(ops)
+				cs2 := clip.Outline{Path: path}.Op().Push(ops)
+				paint.ColorOp{Color: f.col}.Add(ops)
+				paint.PaintOp{}.Add(ops)
+				cs2.Pop()
+				s.Pop()
 			}
 			if f.sh.color {
 				bm.Add(ops)
