@@ -39,7 +39,8 @@ type App struct {
 
 	prio      prioState  // the VIP unreads section's open conversation (prefs_a.go)
 	topMem    topMembers // the channels' first members (membershipOrdered, code_card.go)
-	acs       acState    // the composer autocomplete's frecency, model and history (autocomplete.go)
+	emojiAll  emojiAllCache
+	acs       acState // the composer autocomplete's frecency, model and history (autocomplete.go)
 	ready     chan struct{}
 	warm      warmState     // the warm boot: boot data, DataReady, the header cache (warmboot.go)
 	recent    recentSnap    // RecentSnapshot's (snapshot_recent.go)
