@@ -383,20 +383,21 @@ func (a *App) sidebarPeopleNow() []string {
 // miss ("names" follows), and are remembered as sidebarPeople; any other
 // DM's partner is read as the store holds it (RawUser).
 func (a *App) sidebarUsers(convs []Conv, secs []Section, self string) map[string]User {
-	listed := map[string]bool{}
+	listed := make(map[string]bool, len(convs))
 	for _, s := range secs {
-		for _, l := range [][]string{s.All, s.Channels} {
-			for _, id := range l {
-				listed[id] = true
-			}
+		for _, id := range s.All {
+			listed[id] = true
+		}
+		for _, id := range s.Channels {
+			listed[id] = true
 		}
 	}
-	out := map[string]User{}
+	out := make(map[string]User, len(convs)/2+1)
 	if u, ok := a.User(self); ok {
 		out[self] = u
 	}
 	var people []string
-	seen := map[string]bool{}
+	seen := make(map[string]bool, len(convs)/2+1)
 	for _, c := range convs {
 		if !listed[c.ID] {
 			continue

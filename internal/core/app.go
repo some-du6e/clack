@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1374,7 +1375,7 @@ func (a *App) snapshotNow() Snapshot {
 	for _, c := range cs {
 		convs = append(convs, a.convOf(c, false))
 	}
-	sort.Slice(convs, func(i, j int) bool { return convs[i].Name < convs[j].Name })
+	slices.SortFunc(convs, func(a, b Conv) int { return cmp.Compare(a.Name, b.Name) })
 	a.mu.Lock()
 	connected := a.connected
 	a.mu.Unlock()
@@ -1927,16 +1928,16 @@ func (a *App) sections(convs []Conv) []Section {
 	if a.sessionChannelsOn() && !hasSectionType(ordered, "coding_channels") {
 		ordered = append([]slack.Section{{ID: LocalCodingChannelsID, Name: "Code channels", Type: "coding_channels"}}, ordered...)
 	}
-	assigned := map[string]bool{}
-	var out []Section
+	assigned := make(map[string]bool, len(convs))
+	out := make([]Section, 0, len(ordered)+2)
 	chIdx, dmIdx, appIdx, codeIdx := -1, -1, -1, -1
 	a.mu.Lock()
-	var starred []string
+	starred := make([]string, 0, len(a.starred))
 	for id := range a.starred {
 		starred = append(starred, id)
 	}
 	a.mu.Unlock()
-	names := map[string]string{}
+	names := make(map[string]string, len(convs))
 	for _, c := range convs {
 		names[c.ID] = a.sortName(c)
 	}
@@ -2100,13 +2101,13 @@ func (a *App) sections(convs []Conv) []Section {
 			out[codeIdx].Channels = append(out[codeIdx].Channels, c.ID)
 			continue
 		}
-		if connectIdx >= 0 && a.extShared(c.ID) && visibleDM(c.ID) { // then Slack Connect, before agents, apps and DMs
+		if connectIdx >= 0 && a.extShared(c.ID) && (c.ID == sel || (c.Kind != "im" && c.Kind != "mpim") || a.dmCandidate(c.ID, keep)) { // then Slack Connect, before agents, apps and DMs
 			out[connectIdx].Channels = append(out[connectIdx].Channels, c.ID)
 			continue
 		}
 		switch c.Kind {
 		case "im", "mpim":
-			if !visibleDM(c.ID) {
+			if c.ID != sel && !a.dmCandidate(c.ID, keep) {
 				continue // closed (or inactive): Slack keeps it out of the sidebar
 			}
 			if a.isAppDM(c.ID) && !a.AgentInDMSidebar(c.ID) {

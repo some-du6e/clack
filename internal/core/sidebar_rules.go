@@ -858,6 +858,7 @@ func (a *App) sortName(c Conv) string {
 	self := a.S.SelfID()
 	var names []string
 	if len(c.Members) > 0 {
+		names = make([]string, 0, len(c.Members))
 		for _, m := range c.Members {
 			if m != self {
 				// raw: the snapshot reads the listed group DMs' members
