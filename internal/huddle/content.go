@@ -402,7 +402,11 @@ func (c *contentConn) setupMedia(turn *turnCreds) error {
 	case <-time.After(10 * time.Second):
 		c.s.logf("huddle: screen share ICE gathering slow; sending what we have")
 	}
-	sdp := strings.Replace(pc.LocalDescription().SDP, "o=- ", "o=mozilla-chrome ", 1)
+	ld := pc.LocalDescription()
+	if ld == nil {
+		return errors.New("huddle: content peer connection closed during ICE gathering")
+	}
+	sdp := strings.Replace(ld.SDP, "o=- ", "o=mozilla-chrome ", 1)
 	ackCh := c.wait(ftSubscribeAck)
 	if err := c.send(encodeSubscribe(subscribeReq{SDP: sdp, AudioHost: c.s.join.Meeting.MediaPlacement.AudioHostURL,
 		AttendeeID: c.att, Receive: []uint32{0}, Video: c.contentDesc()})); err != nil {
