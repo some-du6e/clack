@@ -55,6 +55,13 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 				return Page{}, err
 			}
 			t = a.S.Timeline(ch)
+		} else if t.Stale && a.S.ClearStale(ch) {
+			source = "disk-cache"
+			go func() {
+				bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				defer cancel()
+				_ = a.loadLatest(bgCtx, ch)
+			}()
 		}
 		if t != nil {
 			msgs, hasMore = t.Msgs, t.HasMore
