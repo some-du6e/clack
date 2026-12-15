@@ -61,11 +61,7 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 			waitSide(conv)
 		} else if t.Stale && a.S.ClearStale(ch) {
 			source = "disk-cache"
-			go func() {
-				bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				defer cancel()
-				_ = a.loadLatest(bgCtx, ch)
-			}()
+			a.startStaleRead(ch)
 		}
 		if t != nil {
 			msgs, hasMore, epoch = t.Msgs, t.HasMore, t.Epoch
