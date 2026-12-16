@@ -1896,7 +1896,7 @@ jobs:
   macos-appkit:
     if: ${{ !inputs.only || startsWith('macos-appkit', inputs.only) }}
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -2094,7 +2094,7 @@ jobs:
   macos-metal:
     if: ${{ !inputs.only || startsWith('macos-metal', inputs.only) }}
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -2150,7 +2150,7 @@ jobs:
   macos-idle:
     if: ${{ !inputs.only || startsWith('macos-idle', inputs.only) }}
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
