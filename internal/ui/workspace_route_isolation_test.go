@@ -112,6 +112,12 @@ func TestAccountSwitchDropsOldWorkspaceRoute(t *testing.T) {
 func TestAccountSwitchClearsHistoryRecents(t *testing.T) {
 	fs, cache, a := fakeWorkspaceApp(t)
 	a.Attach(core.New(slack.New(fs.Creds()), store.New(cache)), cache)
+	old := a.data
+	t.Cleanup(func() {
+		if old != nil {
+			<-old.stop()
+		}
+	})
 	a.router.Push(Route("c/" + wsOldChannel))
 	a.router.Push(Route("activity"))
 	a.router.cleared = time.Unix(1762900000, 0)
@@ -141,6 +147,12 @@ func TestAccountSwitchClearsHistoryRecents(t *testing.T) {
 func TestSameWorkspaceReconnectKeepsRoute(t *testing.T) {
 	fs, cache, a := fakeWorkspaceApp(t)
 	a.Attach(core.New(slack.New(fs.Creds()), store.New(cache)), cache)
+	old := a.data
+	t.Cleanup(func() {
+		if old != nil {
+			<-old.stop()
+		}
+	})
 	a.router.Push(Route("c/" + wsOldChannel))
 	a.secondary = secondaryState{kind: secThread, channel: wsOldChannel, ts: "1762900000.000100"}
 	a.opts.SwitchAccount = func(c slack.Creds) {
@@ -162,6 +174,12 @@ func TestSameWorkspaceReconnectKeepsRoute(t *testing.T) {
 func TestSameWorkspaceReconnectKeepsHistoryRecents(t *testing.T) {
 	fs, cache, a := fakeWorkspaceApp(t)
 	a.Attach(core.New(slack.New(fs.Creds()), store.New(cache)), cache)
+	old := a.data
+	t.Cleanup(func() {
+		if old != nil {
+			<-old.stop()
+		}
+	})
 	a.router.Push(Route("c/" + wsOldChannel))
 	mark := time.Unix(1762900000, 0)
 	a.router.cleared = mark

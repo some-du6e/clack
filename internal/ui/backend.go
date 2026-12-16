@@ -46,11 +46,13 @@ type backend struct {
 	// (ui.json's plugin_styled for the next start)
 	pluginStyled atomic.Bool
 
-	m       model
-	started bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	unsub   func()
+	m        model
+	started  bool
+	stopOnce sync.Once
+	stopDone chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	unsub    func()
 	// people: the viewer and the partners and members of the model's
 	// DMs, app DMs and group DMs (apply), the people handle's presence
 	// and profile changes can show; the event goroutine reads it (wants)
@@ -489,44 +491,47 @@ func (b *backend) post(a *App, f func()) {
 // every plugin's stop hook (seconds with a slow plugin) and core.Close
 // writes the metadata cache. The channel closes when all of it is done.
 func (b *backend) stop() <-chan struct{} {
-	s, t := b.slick, b.taut
-	if b.app != nil {
-		b.app.tickler.CompareAndSwap(b.core, nil) // this session's: no tickles once it ends
-	}
-	b.detachTaut()
-	b.stopBlockkit()
-	uninstallMemberRead(b.core)
-	if b.cancel != nil {
-		b.cancel()
-	}
-	if b.unsub != nil {
-		b.unsub()
-	}
-	// Every caller drops this backend: stop core's socket and loops too,
-	// or the old session keeps a second realtime connection open next to
-	// the new one.
-	b.core.StopTraffic() // Close, below and off this goroutine, waits for disk saves
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// the next warm start's sidebar and headers first: the window's
-		// close waits only so long, and plugins' stop hooks can be slow
-		b.core.SaveWarm()
-		// a section collapse still in its 3 s debounce goes out now
-		// (flushPendingChannelSectionCollapsedSync on teardown)
-		b.core.FlushSectionCollapsed()
-		closeTaut(s, t)
-		_ = b.core.Close() // and its Release: core's maps keyed by the App
-		// what the UI's packages keep of the session beside it: its
-		// message hub, its app DMs, its plugin credit names (each kept the
-		// session in memory for good after a sign-out or a switch;
-		// ci-speed-3)
-		messages.ForgetCore(b.core)
-		blockkit.ForgetCore(b.core)
-		composer.ForgetCore(b.core)
-		forgetCreditNames(b.core.S)
-	}()
-	return done
+	b.stopOnce.Do(func() {
+		b.stopDone = make(chan struct{})
+		s, t := b.slick, b.taut
+		if b.app != nil {
+			b.app.tickler.CompareAndSwap(b.core, nil) // this session's: no tickles once it ends
+		}
+		b.detachTaut()
+		b.stopBlockkit()
+		uninstallMemberRead(b.core)
+		if b.cancel != nil {
+			b.cancel()
+		}
+		if b.unsub != nil {
+			b.unsub()
+		}
+		// Every caller drops this backend: stop core's socket and loops too,
+		// or the old session keeps a second realtime connection open next to
+		// the new one.
+		b.core.StopTraffic() // Close, below and off this goroutine, waits for disk saves
+		done := b.stopDone
+		go func() {
+			defer close(done)
+			// the next warm start's sidebar and headers first: the window's
+			// close waits only so long, and plugins' stop hooks can be slow
+			b.core.SaveWarm()
+			// a section collapse still in its 3 s debounce goes out now
+			// (flushPendingChannelSectionCollapsedSync on teardown)
+			b.core.FlushSectionCollapsed()
+			closeTaut(s, t)
+			_ = b.core.Close() // and its Release: core's maps keyed by the App
+			// what the UI's packages keep of the session beside it: its
+			// message hub, its app DMs, its plugin credit names (each kept the
+			// session in memory for good after a sign-out or a switch;
+			// ci-speed-3)
+			messages.ForgetCore(b.core)
+			blockkit.ForgetCore(b.core)
+			composer.ForgetCore(b.core)
+			forgetCreditNames(b.core.S)
+		}()
+	})
+	return b.stopDone
 }
 
 // resnapshot rebuilds the model off the UI goroutine (sidebar_changed,

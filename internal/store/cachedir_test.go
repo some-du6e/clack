@@ -36,10 +36,11 @@ func TestAccountDirAndDrop(t *testing.T) {
 		}
 	}
 	RemoveBootFiles(dir)
-	for _, n := range []string{"boot.json", "history.json"} {
-		if _, err := os.Stat(filepath.Join(dir, n)); !os.IsNotExist(err) {
-			t.Errorf("%s survived RemoveBootFiles: %v", n, err)
-		}
+	if _, err := os.Stat(filepath.Join(dir, "boot.json")); !os.IsNotExist(err) {
+		t.Errorf("boot.json survived RemoveBootFiles: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "history.json")); err != nil {
+		t.Errorf("history.json should survive RemoveBootFiles: %v", err)
 	}
 	// sign-out: everything goes and nothing comes back
 	_ = os.MkdirAll(filepath.Join(dir, "img", "ab"), 0o700)

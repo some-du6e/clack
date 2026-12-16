@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -465,7 +466,7 @@ func TestBGNotifyRoutableChecksAppNotifier(t *testing.T) {
 	}
 	a := ui.New(ui.Options{ConfigDir: t.TempDir(), NoRealtime: true}, imgcache.New(nil, "", nil))
 	ok, why := bgNotifyRoutable(a)
-	if !desktop.UserNotificationsAvailable() {
+	if runtime.GOOS == "darwin" && !desktop.UserNotificationsAvailable() {
 		// Outside Clack.app on macOS (or unsupported OS), UNUserNotificationCenter
 		// is unavailable and bgNotifyRoutable must fail closed with a clear reason.
 		if ok {

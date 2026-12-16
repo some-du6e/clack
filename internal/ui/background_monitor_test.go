@@ -529,7 +529,6 @@ func TestBGMonitorRealNotifierViaFakeEvents(t *testing.T) {
 	const ts = "1762900000.000200"
 	f.ch <- bgMsg(loud, ts, fs.UserIDs()[7], "loud")
 	bgWaitFor(t, "the loud channel's toast", func() bool { return len(sink.toasts()) >= 1 })
-	m.Stop()
 	toasts := sink.toasts()
 	if len(toasts) != 1 {
 		t.Fatalf("toasts %d, want 1 (the loud channel only)", len(toasts))
