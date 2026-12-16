@@ -733,3 +733,5 @@ One row per platform per run of perf.yml's scale jobs (fakeslackd -scale: 65,846
 | 2026-12-16 | `b780e17` | ui | windows | 269 MB | 267 MB | 802 MB | 746 MB | 712 MB | 486 MB | 2 MB |
 | 2026-12-16 | `f1f92d2` | main | linux | 235 MB | 510 MB | 953 MB | 948 MB | 835 MB | 504 MB | 2 MB |
 | 2026-12-16 | `f1f92d2` | main | windows | 285 MB | 242 MB | 790 MB | 741 MB | 710 MB | 476 MB | 2 MB |
+| 2026-12-16 | `f1f92d2` | ui | linux | 223 MB | 606 MB | 933 MB | 929 MB | 742 MB | 447 MB | 2 MB |
+| 2026-12-16 | `f1f92d2` | ui | windows | 257 MB | 249 MB | 844 MB | 751 MB | 724 MB | 466 MB | 2 MB |
