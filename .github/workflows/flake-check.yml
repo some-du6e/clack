@@ -334,6 +334,10 @@ on:
       - "internal/ui/messages/scroll_gaps_test.go"
       - "internal/ui/messages/compact_test.go"
       - "third_party/gioui.org/app/clack_bounds_darwin_test.go"
+      # the lost-release job's own
+      - "third_party/gioui.org/app/clack_buttons*.go"
+      - "third_party/gioui.org/app/os_macos.*"
+      - "internal/ui/composer_ctxclick_darwin_test.go"
 
 permissions:
   contents: read
@@ -7330,6 +7334,362 @@ jobs:
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
+  # file-thumbs: the file tiles' look and the composer's media chips
+  # (bk-file-thumbs-2): a restored chip drawn by its file object, the
+  # pending video tile, the card's inset, IconThumbnail's tiles, search's
+  # svgicons and the dark theme's video square (CLACK_PIXEL_TESTS).
+  # Dispatch with only=file-thumbs.
+  file-thumbs:
+    if: ${{ !inputs.only || startsWith('file-thumbs', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
+      - name: file tiles and the composer's media chips, COUNT runs
+        env:
+          CLACK_PIXEL_TESTS: "1"
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          rc=0
+          go test -count="$COUNT" -timeout 10m -run '^(TestRestoredChipsDrawTheirFile|TestPendingVideoChip|TestFileCardInset|TestAttIconArt)$' ./internal/ui/composer || rc=1
+          go test -count="$COUNT" -timeout 5m -run '^TestFileIconLook$' ./internal/ui/richview || rc=1
+          go test -count="$COUNT" -timeout 5m -run '^TestSearchFileTileSvgIcons$' ./internal/ui/popups || rc=1
+          xvfb-run -a go test -count="$COUNT" -timeout 10m -run '^(TestFileTileSvgIcons|TestFileTileVideoSquareDark)$' ./internal/ui/views || rc=1
+          exit $rc
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # prefs-write (2026-11-24): TestWindowBoundsOffScreenWindow waited 30 s
+  # for ui.json to take the window's restore (windows-applog 45372867201):
+  # Windows refuses the rename that replaces ui.json while another handle
+  # has it open without FILE_SHARE_DELETE (Go's os.Open: the test's 20 ms
+  # poll), and the one write after the restore was lost. writePrefsFile
+  # tries a refused rename again now, giving way to newer bytes. The
+  # TestPrefsWrite tests COUNT times (a held ui.json, a newer write, a
+  # refusal that lasts, a read-only ui.json), then the bounds tests COUNT
+  # rounds. Dispatch with only=prefs-write.
+  prefs-write:
+    if: ${{ !inputs.only || startsWith('prefs-write', inputs.only) }}
+    runs-on: windows-latest
+    timeout-minutes: 40 # budget, min (new job: no p95 yet)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: a ui.json write while a reader has it open, then the window's place, COUNT times
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          CLACK_WINDOWS_BOUNDS_TESTS: "1"
+        run: |
+          rc=0
+          go test -c -o "$RUNNER_TEMP/ui-bounds.test.exe" ./internal/ui || exit 1
+          cd internal/ui
+          # through expect-fail's wrapper, which judges a prebuilt binary run from its package's directory
+          ${XF_BIN:+"$XF_BIN"} "$RUNNER_TEMP/ui-bounds.test.exe" -test.v -test.count=$COUNT -test.timeout 5m -test.run '^TestPrefsWrite' || rc=1
+          n=$COUNT; [ "$n" -gt 20 ] && n=20
+          for i in $(seq 1 "$n"); do
+            for t in TestWindowBoundsWindow TestWindowBoundsOffScreenWindow; do
+              ${XF_BIN:+"$XF_BIN"} "$RUNNER_TEMP/ui-bounds.test.exe" -test.count=1 -test.timeout 2m -test.run "^$t\$" || rc=1
+            done
+          done
+          exit $rc
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # email-pane: the email pane's header icon and its From pill's icon
+  # drawn, natively and on Karim's path (a theme sheet, MessageFile,
+  # MessageFiles and Blocks patched: the file a MessageFile component),
+  # with the file cards' (CLACK_PIXEL_TESTS). Dispatch with only=email-pane.
+  email-pane:
+    if: ${{ !inputs.only || startsWith('email-pane', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
+      - name: richview's email pane and file icons in and out of component mode, COUNT runs
+        env:
+          CLACK_PIXEL_TESTS: "1"
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: xvfb-run -a go test -count=$COUNT -timeout 15m -v -run '^(TestEmailPaneIconsInComponentMode|TestFileIconInComponentMode)$' ./internal/ui/richview
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # connect-to-apps (2026-11-23): the message menu's Connect to apps as
+  # Slack's: the message shortcuts in the frecency pref's order (the one
+  # every device writes), three of them, the browse row by count, a change
+  # from another device through pref_change (blockkit); a pick recording
+  # its frecencyId and the pref going out only then (popups); with the
+  # menus' tests they touch. COUNT runs each. Dispatch with
+  # only=connect-to-apps.
+  connect-to-apps:
+    if: ${{ !inputs.only || startsWith('connect-to-apps', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25 # budget, min (new job: no p95 yet)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
+      - name: blockkit, popups, frecency (COUNT runs)
+        run: |
+          set +e
+          rc=0
+          go test -count="$COUNT" -v -timeout 10m -run '^(TestConnectToAppsOrderLikeSlack|TestConnectToAppsBrowseRowLikeSlack|TestConnectToAppsFollowsOtherDevices|TestConnectToAppsGuestsKeepBrowse)$' ./internal/ui/blockkit || rc=1
+          go test -count="$COUNT" -v -timeout 8m -run '^(TestMessageMenuPickRecordsFrecency|TestMessageContextMenuThreadAction|TestMenuHintsPerOS)$' ./internal/ui/popups || rc=1
+          go test -count="$COUNT" -v -timeout 4m ./internal/frecency || rc=1
+          exit $rc
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # focused-keys (2026-11-23): a focused message's keys, Slack's
+  # MessageActions key commands (popups/actions_keys.go): R, T, S, F, A,
+  # U, P, M, L, Mod+Shift+S, Mod+C and Delete on an ordinary and an
+  # ephemeral message, in the channel list and the thread pane, with
+  # modifiers and a local notice; the follow, reminder and Copy message
+  # rows by message kind, no right-click menu on restricted messages, a
+  # failed send's Delete kept local (messages); Threads' typed text
+  # (views); typing from the list and with nothing focused still reaching
+  # the input (ui). COUNT runs each. Dispatch with only=focused-keys.
+  focused-keys:
+    if: ${{ !inputs.only || startsWith('focused-keys', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # budget, min (new job: no p95 yet)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
+      - name: messages, views, ui (COUNT runs)
+        run: |
+          set +e
+          rc=0
+          go test -count="$COUNT" -v -timeout 12m -run '^(TestFocusedMessageKeysLikeSlack|TestFocusedMessageKeysExactly|TestFocusedReplyKeysLikeSlack|TestMenuRowsByMessageKindLikeSlack|TestContextMenuNotOnRestrictedMessages|TestFailedSendDeleteIsLocal|TestAddToListShortcut|TestEphemeralAddToListKeyIsNoOp|TestEphemeralMenuActionsLikeSlack|TestContextMenuOnMessageBody|TestFocusedKeysFollowPinAndUnreadRules)$' ./internal/ui/messages || rc=1
+          xvfb-run -a go test -count="$COUNT" -v -timeout 6m -run '^(TestThreadsTypedTextLikeSlack|TestThreadsKeysNeedKeyboardFocus)$' ./internal/ui/views || rc=1
+          xvfb-run -a go test -count="$COUNT" -v -timeout 8m -run '^(TestThreadsAuditTypingFromTheList|TestThreadsAuditTypingGoesToTheInput)$' ./internal/ui || rc=1
+          exit $rc
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # parity-actions (2026-11-24): the message-actions parity dimension
+  # (messages/message_actions_parity_test.go, testdata/parity/
+  # message-actions.json) with -v, so every case's Slack and Clack rows
+  # are in the log (parity-divergences-1). Dispatch with only=parity-actions.
+  parity-actions:
+    if: ${{ !inputs.only || startsWith('parity-actions', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20 # budget, min (new job: no p95 yet)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
+      - name: messages (the parity dimension, COUNT runs)
+        run: go test -count="$COUNT" -v -timeout 12m -run '^TestMessageActionsLikeSlack$' ./internal/ui/messages
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # paste-clipboard (2026-11-24): Slack's composer as Quill for plugins
+  # that reach it through the DOM. Each native composer kind has a stand-in
+  # .ql-container whose editor takes the focus with the composer, and while
+  # a plugin has patched its clipboard's preparePastedDelta every paste
+  # goes through it (taut); the composer's paste hook, its formats and the
+  # delta round trip, and the whole path with a plugin that patches it on
+  # focusin (composer); Slick's ClearURLs cleaning a pasted link (slick
+  # acceptance, at slick.yml's pin). The review round: a paste a plugin
+  # leaves goes in as it was (& < > in Go's JSON aren't a change), one it
+  # changes keeps what ops don't carry and reads back in linear memory,
+  # only Slack's Texty inputs paste through it (with their kinds), and the
+  # composer's deadline bounds a running plugin call (jsrt LeaveRunning).
+  # COUNT runs each.
+  # Dispatch with only=paste-clipboard.
+  paste-clipboard:
+    if: ${{ !inputs.only || startsWith('paste-clipboard', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30 # budget, min (new job: no p95 yet)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "24"
+      - id: setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        continue-on-error: true # GitHub release downloads sometimes 504 three times running
+        with:
+          bun-version: 1.4.4
+      - name: bun from npm (setup-bun's download failed)
+        if: steps.setup-bun.outcome == 'failure'
+        run: |
+          for i in 1 2 3; do npm install -g bun@1.4.4 && break; sleep 15; done
+          bun --version
+      - name: clone slick at the slick workflow's pin (slick.yml's SLICK_PIN)
+        run: |
+          pin=$(sed -n 's/^  SLICK_PIN: \([0-9a-f]\{40\}\).*/\1/p' .github/workflows/slick.yml | head -1)
+          case "$pin" in *[!0-9a-f]*|"") echo "no SLICK_PIN in slick.yml: '$pin'"; exit 1;; esac
+          git clone -q https://github.com/3kh0/slick /tmp/slick
+          git -C /tmp/slick checkout -q "$pin"
+          git -C /tmp/slick log --oneline -1
+      - name: "install slick deps (no scripts)"
+        working-directory: /tmp/slick
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: build every plugin with slick's build
+        run: |
+          set -o pipefail
+          mkdir -p dist/slick-plugins
+          node internal/slick/build/build.mjs /tmp/slick dist/slick-plugins 2>&1 | tail -5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false # this job runs third-party code (Slick); never share its Go cache
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
+      - name: the stand-in Quill, the composer's paste hook, Slick's ClearURLs on paste, COUNT runs each
+        env:
+          SLICK_PLUGINS_DIR: ${{ github.workspace }}/dist/slick-plugins
+        run: |
+          set +e
+          rc=0
+          go test -count="$COUNT" -timeout 5m -run '^(TestQuillClipboardStandIn|TestQuillFocusBeforeStart|TestPreparePasteBoundedWhileRunning)$' ./internal/taut || rc=1
+          go test -count="$COUNT" -timeout 8m -run '^(TestPastePreparedByPlugin|TestPasteThroughDelta|TestTautPasteClipboard|TestPasteUnchangedOpsKeepTheirDoc|TestPasteRebuildIsLinear|TestPasteHookOnlyInTextyInputs|TestPasteOwnCopyAndRichThroughClipboard)$' ./internal/ui/composer || rc=1
+          go test -count="$COUNT" -timeout 5m -run '^TestLeaveRunningEndsARunningCall$' ./internal/jsrt || rc=1
+          go test -count="$COUNT" -timeout 10m -run '^TestAcceptance$/^ClearURLs$' ./internal/slick || rc=1
+          go test -count="$COUNT" -timeout 5m -run '^(TestCompatDocInStep|TestCompatMatchesDocs)$' ./internal/pluginlib || rc=1
+          exit $rc
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # canvas-preview: a message's canvas card's Quip thumbnail (Karim's
+  # α.165 dates): its read and retry, the dates in their own zone under
+  # America/Chicago, the old preview through an edit, Quip's own thumbnail,
+  # Slack's first-header and year rules. Dispatch with only=canvas-preview.
+  canvas-preview:
+    if: ${{ !inputs.only || startsWith('canvas-preview', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: canvas card previews, COUNT runs
+        run: |
+          rc=0
+          go test -count="$COUNT" -timeout 15m -run '^(TestCanvasCardThumbnail|TestCanvasCardDatesWestOfUTC|TestCanvasCardQuipMadeThumbnail|TestCanvasCardThumbnailBackoff|TestReleaseCoversAppMaps)$' ./internal/core || rc=1
+          go test -count="$COUNT" -timeout 5m -run '^(TestCanvasCardQuipBlocks|TestCanvasPreviewMentions|TestFormatDate)$' ./internal/richtext || rc=1
+          exit $rc
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # lost-release (2026-11-24, Karim: a left click in the composer opened
+  # its text menu on macOS): the native menu's tracking loop took the
+  # right-click's release, Gio kept the secondary button down, and every
+  # later left press was a context click. Gio patch 68 ends a button AppKit
+  # has up at the next press or mouseMoved:. Its window test (a right press
+  # with no release, then a left click and a move) and unit test, then the
+  # composer's left click after its menu in App.Run's own window, COUNT
+  # times, on a real macOS window. Dispatch with only=lost-release.
+  lost-release:
+    if: ${{ !inputs.only || startsWith('lost-release', inputs.only) }}
+    runs-on: macos-latest
+    timeout-minutes: 40 # budget, min (new job: no p95 yet)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: "a right press's lost release, on a real window, COUNT runs"
+        env:
+          CLACK_MACOS_WINDOW_TESTS: "1"
+        run: go test -count=$COUNT -v -timeout 10m -run '^(TestClackLostReleaseMac|TestClackStaleButtons)$' gioui.org/app
+      - name: "the composer's left click after its menu, App.Run's window, COUNT runs"
+        if: ${{ !cancelled() }}
+        env:
+          CLACK_MACOS_WINDOW_TESTS: "1"
+        run: go test -count=$COUNT -v -timeout 15m -run '^TestMacComposerLeftClickAfterMenu$' ./internal/ui
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
   # expect_fail's verdict across the jobs (docs/CI-SPEED.md, "Proof runs"):
   # every listed test failed in some job and passed in none, nothing else
   # failed, every job that ran succeeded. Proof runs only. A new job goes
@@ -7495,6 +7855,15 @@ jobs:
       - entprefs
       - scroll-cpu
       - member-subs
+      - file-thumbs
+      - prefs-write
+      - email-pane
+      - connect-to-apps
+      - focused-keys
+      - parity-actions
+      - paste-clipboard
+      - canvas-preview
+      - lost-release
     if: ${{ always() && inputs.expect_fail != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10 # budget, min (a checkout, setup-go and the check)

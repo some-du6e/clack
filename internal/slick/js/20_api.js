@@ -533,6 +533,27 @@ function createScopedAPI(entry, id, scope) {
     onDocument: tracked(onDocument),
     deferResizeWork: tracked(deferResizeWork),
     setStyle: tracked((css, key = 'default') => TA.setStyle(css, `plugin:${id}:${key}`)),
+    notifications: {
+      filter: tracked((fn) =>
+        TA.redux.patchThunk('showNotification', (original) => (args, ...rest) => {
+          if (typeof fn === 'function' && fn({ name: 'showNotification', message: args?.message, ...(args && typeof args === 'object' ? args : {}) }) === false) {
+            return undefined
+          }
+          return original(args, ...rest)
+        }),
+      ),
+      transform: tracked((fn) =>
+        TA.redux.patchThunk('showNotification', (original) => (args, ...rest) => {
+          if (typeof fn === 'function' && args && typeof args === 'object') {
+            const next = fn({ name: 'showNotification', message: args.message, ...args })
+            if (next !== undefined) {
+              return original({ ...args, message: next }, ...rest)
+            }
+          }
+          return original(args, ...rest)
+        }),
+      ),
+    },
     storage,
     storedFileUrl: async (setting) => {
       let file = await readStoredFile(fileBlob, setting).catch(() => null)

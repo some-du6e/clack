@@ -25,13 +25,13 @@ import (
 // gap-w28's ports (docs/GAPS-2026-11-12.md gap 17, docs/COMPOSER-AUDIT.md).
 // Synthetic data and internal/fakeslack only.
 
-// cmdKHost counts the jumpers the composer opens.
+// cmdKHost counts the main search views the composer opens.
 type cmdKHost struct {
 	*ovHost
-	switchers int
+	searches int
 }
 
-func (h *cmdKHost) OpenQuickSwitcher() { h.switchers++ }
+func (h *cmdKHost) ToggleSearch() { h.searches++ }
 
 func (h *cmdKHost) coachmarks() int {
 	n := 0
@@ -44,7 +44,7 @@ func (h *cmdKHost) coachmarks() int {
 }
 
 // TestW28CmdKCoachmark: MessageInput's onCmdKWhenSelected (rs9k). Mod+K
-// with text selected shows MessageInputCmdKCoachmark and the jumper
+// with text selected shows MessageInputCmdKCoachmark and main search
 // opens too (the binding returns true); with nothing selected the key
 // isn't the editor's; a second Mod+K while it shows adds none; the edit
 // composer has no coachmark; the overlay and Esc (Dismiss) close it, and
@@ -97,12 +97,12 @@ func TestW28CmdKCoachmark(t *testing.T) {
 		t.Fatal("Mod+K over a selection: no EvCmdKSelected")
 	}
 	c.cmdKSelected()
-	if h.coachmarks() != 1 || h.switchers != 1 {
-		t.Fatalf("after Mod+K: %d coachmarks, %d jumpers; want 1 and 1", h.coachmarks(), h.switchers)
+	if h.coachmarks() != 1 || h.searches != 1 {
+		t.Fatalf("after Mod+K: %d coachmarks, %d searches; want 1 and 1", h.coachmarks(), h.searches)
 	}
 	c.cmdKSelected() // cmdKCoachmarkVisible already: no second one
-	if h.coachmarks() != 1 || h.switchers != 2 {
-		t.Fatalf("second Mod+K: %d coachmarks, %d jumpers; want 1 and 2", h.coachmarks(), h.switchers)
+	if h.coachmarks() != 1 || h.searches != 2 {
+		t.Fatalf("second Mod+K: %d coachmarks, %d searches; want 1 and 2", h.coachmarks(), h.searches)
 	}
 	cm := c.cmdK
 
@@ -169,7 +169,7 @@ func TestW28CmdKCoachmark(t *testing.T) {
 		t.Error("Dismiss left it showing")
 	}
 
-	// the edit composer (cjbg) has none: Mod+K is the jumper's
+	// the edit composer (cjbg) has none; Mod+K goes to main search
 	ec := NewEdit(h, core.Message{Channel: ch, TS: "1700000000.000100", Text: "edit me"}, nil)
 	t.Cleanup(ec.Close)
 	ec.ed.SetSelection(0, 4)

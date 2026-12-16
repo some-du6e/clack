@@ -173,12 +173,20 @@ func (a *App) loadWarm(cacheBase <-chan struct{}) {
 		a.loadExpandables(team, user)
 	}()
 	var d *store.BootData
+	var hdr chan struct{}
 	skipWarm := noWarmBoot || a.bgMode.Load()
 	if !skipWarm {
+		hdr = make(chan struct{})
+		go func() {
+			defer close(hdr)
+			a.loadHeaders(team, user)
+		}()
 		d = a.S.ReadBootData(team, user)
-		a.loadHeaders(team, user)
 	} else {
 		a.loadHeaders("", "") // none: headers come from their reads, as before the warm boot
+	}
+	if hdr != nil {
+		<-hdr
 	}
 	<-cacheBase // the users, prefs and experiments the snapshot reads
 	<-exp

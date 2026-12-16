@@ -408,6 +408,9 @@ func (b *base) msgBodyLive(gtx C, m *core.Message, compact, muted bool, maxLines
 
 // richDoc draws any document under a stable key.
 func (b *base) richDoc(gtx C, key, ver string, doc richtext.Doc, o richview.Options, maxLines int) D {
+	if maxLines > 0 && o.MaxLines == 0 {
+		o.MaxLines = maxLines
+	}
 	if b.rich == nil {
 		b.rich = richCache{}
 	}

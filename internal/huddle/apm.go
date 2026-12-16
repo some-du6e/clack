@@ -94,7 +94,9 @@ func (p *micProcessor) enabled() (agc, ns bool) {
 // process runs the chain over pcm (any whole number of 10 ms frames) in
 // place.
 func (p *micProcessor) process(pcm []int16) {
-	agcOn, nsOn := p.enabled()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	agcOn, nsOn := p.agcOn, p.nsOn
 	if !agcOn && !nsOn {
 		return
 	}

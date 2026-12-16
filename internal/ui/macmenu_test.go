@@ -110,7 +110,7 @@ View
   Zoom In|⌘+|→ fwd
   Zoom Out|⌘-|→ fwd
 Go
-  Switch to Channel|⌘K|→ fwd
+  Switch to Channel|⌘T|→ fwd
   ---
   All Unreads|⇧⌘A|→ fwd
   Threads|⇧⌘T|→ fwd

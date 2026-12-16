@@ -201,6 +201,9 @@ func (w *window) run() {
 		caption.sync(ev, ww, look)
 		switch e := ev.(type) {
 		case app.DestroyEvent:
+			w.mu.Lock()
+			w.w = nil
+			w.mu.Unlock()
 			w.insp.close()
 			patch.Close()
 			if w.popout != "" {

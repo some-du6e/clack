@@ -112,11 +112,24 @@ func parseFace(b []byte) font.Face {
 // FacesFor returns the Lato collection (the same for both modes; text
 // weight is matched to Chrome with the Embolden stroke instead).
 func FacesFor(dark bool) []font.FontFace {
-	out := append(latoFaces(), keysFaces()...)
+	var (
+		lato, keys, mono []font.FontFace
+		emojiSlot        font.Face
+		wg               sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() { defer wg.Done(); lato = latoFaces() }()
+	go func() { defer wg.Done(); keys = keysFaces() }()
+	go func() { defer wg.Done(); mono = MonoFaces() }()
+	go func() { defer wg.Done(); emojiSlot = parseFace(emojiSlotTTF) }()
+	wg.Wait()
+	out := make([]font.FontFace, 0, len(lato)+len(keys)+len(mono)+1)
+	out = append(out, lato...)
+	out = append(out, keys...)
 	// after Lato: the first face is the shaper's default. The emoji slot
 	// face goes last (slotIndex reads its index from the collection).
-	out = append(out, MonoFaces()...)
-	return append(out, font.FontFace{Font: font.Font{Typeface: EmojiSlotTypeface}, Face: parseFace(emojiSlotTTF)})
+	out = append(out, mono...)
+	return append(out, font.FontFace{Font: font.Font{Typeface: EmojiSlotTypeface}, Face: emojiSlot})
 }
 
 // latoFaces are the embedded Lato's eight faces under Family, in Slots

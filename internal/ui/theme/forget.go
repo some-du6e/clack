@@ -34,6 +34,7 @@ func ForgetShaper(sh *text.Shaper) {
 	}
 	shaperThemes.Delete(sh)
 	shaperFaces.Delete(sh)
+	shaperLabelCaches.Delete(sh)
 	forgetMu.Lock()
 	fs := append([]func(*text.Shaper){}, shaperForgets...)
 	forgetMu.Unlock()

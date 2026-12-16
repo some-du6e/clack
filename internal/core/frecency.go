@@ -93,6 +93,22 @@ func (a *App) FrecencyCache() *frecency.Cache {
 	return frecency.Parse(v)
 }
 
+// MessageActionFrecencyPrefix starts a message action's frecency id
+// (getMessageActionsFrecencyId, 52Ue: "MA" + the action id).
+const MessageActionFrecencyPrefix = "MA"
+
+// MessageActionFrecency is the frecency store's v selector (tyx1 rM):
+// the ten message actions used most (MostCommonWithPrefix "MA"), their
+// frecency ids, highest first. The pref is the one every device writes,
+// so the list follows the account (frecencyPrefsChanged).
+func (a *App) MessageActionFrecency() []string {
+	var ids []string
+	for _, c := range a.FrecencyCache().MostCommonWithPrefix(MessageActionFrecencyPrefix, 10, a.frecNow()) {
+		ids = append(ids, c.ID)
+	}
+	return ids
+}
+
 // RecordFrecency is recordFrecencyEvent {id, text}: the pref changes
 // locally at once and is saved through the throttle.
 func (a *App) RecordFrecency(id, text string) {
@@ -393,10 +409,21 @@ func (a *App) FrequentlyUsedEmoji() []string {
 // emoji (primary names) then the workspace's custom emoji by name;
 // aliases fold into their targets.
 func (a *App) emojiSet() frecency.EmojiSet {
-	return &coreEmojiSet{custom: a.S.CustomEmoji.Snapshot()}
+	ver := a.S.CustomEmoji.Version()
+	return &coreEmojiSet{app: a, ver: ver, custom: a.S.CustomEmoji.Snapshot()}
+}
+
+type emojiAllCache struct {
+	mu  sync.Mutex
+	ver uint64
+	si  int
+	ok  bool
+	all []frecency.Emoji
 }
 
 type coreEmojiSet struct {
+	app    *App
+	ver    uint64
 	custom map[string]string
 }
 
@@ -418,6 +445,15 @@ func emojiSetIndex() int {
 
 func (s *coreEmojiSet) All() []frecency.Emoji {
 	si := emojiSetIndex()
+	if s.app != nil {
+		s.app.emojiAll.mu.Lock()
+		if s.app.emojiAll.ok && s.app.emojiAll.ver == s.ver && s.app.emojiAll.si == si {
+			all := s.app.emojiAll.all
+			s.app.emojiAll.mu.Unlock()
+			return all
+		}
+		s.app.emojiAll.mu.Unlock()
+	}
 	stdFrecOnce[si].Do(func() {
 		for _, e := range emoji.StandardListFor(si == 1) {
 			if len(e.Names) > 0 {
@@ -437,6 +473,14 @@ func (s *coreEmojiSet) All() []frecency.Emoji {
 	out = append(out, stdFrec...)
 	for _, n := range names {
 		out = append(out, frecency.Emoji{Name: n, ID: frecency.EmojiID("", n)})
+	}
+	if s.app != nil {
+		s.app.emojiAll.mu.Lock()
+		s.app.emojiAll.ver = s.ver
+		s.app.emojiAll.si = si
+		s.app.emojiAll.ok = true
+		s.app.emojiAll.all = out
+		s.app.emojiAll.mu.Unlock()
 	}
 	return out
 }

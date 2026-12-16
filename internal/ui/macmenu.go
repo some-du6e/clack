@@ -117,7 +117,7 @@ func (a *App) macMenus() []menubar.Menu {
 			{ID: "menuitem-zoom-out", Title: "Zoom Out", Key: "-", Mods: C, Forward: true, Do: on(func() { a.zoom(-1) })},
 		}},
 		{Title: "Go", Items: []menubar.Item{
-			{ID: "menuitem-switch-to-channel", Title: "Switch to Channel", Key: "k", Mods: C, Forward: true, Do: on(a.openSwitcher)},
+			{ID: "menuitem-switch-to-channel", Title: "Switch to Channel", Key: "t", Mods: C, Forward: true, Do: on(a.openSwitcher)},
 			sep,
 			{ID: "menuitem-all-unreads", Title: "All Unreads", Key: "a", Mods: S | C, Forward: true, Do: nav("unreads")},
 			{ID: "menuitem-threads", Title: "Threads", Key: "t", Mods: S | C, Forward: true, Do: nav("threads")},

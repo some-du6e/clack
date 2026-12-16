@@ -59,6 +59,9 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 			// a fetched page comes with the conversation it resolved
 			// alongside (Page.Conv); the count lands on its own
 			waitSide(conv)
+		} else if t.Stale && a.S.ClearStale(ch) {
+			source = "disk-cache"
+			a.startStaleRead(ch)
 		}
 		if t != nil {
 			msgs, hasMore, epoch = t.Msgs, t.HasMore, t.Epoch

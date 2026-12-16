@@ -558,7 +558,7 @@ func (e sbEntity) layout(gtx layout.Context, p slackc.Props) layout.Dimensions {
 		is := clsSbIcon.Enter(gtx, 0, 0)
 		if !is.Hidden() {
 			ic := is.Color(fg)
-			at(gtx, image.Pt(0, iy), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
+			at(gtx, image.Pt(0, iy+gtx.Dp(1)), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
 				return is.Wrap(gtx, func(gtx layout.Context) layout.Dimensions {
 					return icons.Get(icon)(gtx, 16, ic)
 				})

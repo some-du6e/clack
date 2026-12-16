@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"errors"
-	"fmt"
 	"image"
 	"image/png"
 	"os"
@@ -24,6 +23,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/views"
@@ -31,7 +31,7 @@ import (
 
 // The Activity tab in the whole client, on internal/fakeslack's activity
 // fixture (Karim, alpha.33: the rows took the left half of the page
-// beside an empty half, and ⌘K did nothing there). Synthetic content
+// beside an empty half, and ⌘K now opens the main search). Synthetic content
 // only.
 
 type actShellEnv struct {
@@ -244,8 +244,9 @@ func TestActivityItemOpensBesideTheInbox(t *testing.T) {
 	}
 }
 
-// Slack's global keymap (PG1Q) with the Activity list focused: ⌘K the
-// quick switcher, ⌘G search, ⌘/ the shortcuts pane; Esc closes what's on
+// The global keymap with the Activity list focused: ⌘K opens the main
+// search popover, ⌘T the quick switcher, ⌘G search, ⌘/ the shortcuts pane;
+// Esc closes what's on
 // top, then the item beside the inbox (N8Zu esc); ⌥↓ is the inbox's next
 // item, never the next conversation.
 func TestActivityGlobalShortcutsLikeSlack(t *testing.T) {
@@ -269,15 +270,19 @@ func TestActivityGlobalShortcutsLikeSlack(t *testing.T) {
 	if len(e.a.overlays) != n+1 {
 		t.Fatalf("⌘K on Activity: %d overlays, want %d", len(e.a.overlays), n+1)
 	}
-	if got := fmt.Sprintf("%T", e.a.overlays[len(e.a.overlays)-1]); got != "*popups.SearchPopover" {
-		t.Errorf("⌘K opened %s", got)
+	sp, ok := e.a.overlays[len(e.a.overlays)-1].(*popups.SearchPopover)
+	if !ok {
+		t.Fatalf("⌘K opened %T, want the main search popover", e.a.overlays[len(e.a.overlays)-1])
 	}
-	e.key(key.NameEscape, 0)
+	if pill := e.a.searchPill; sp.Rect().Min.X != pill.Min.X-8 || sp.Rect().Max.X != pill.Max.X+8 {
+		t.Errorf("⌘K popover rect %v, want top-nav search pill %v", sp.Rect(), pill)
+	}
+	e.key("K", key.ModShortcut)
 	if len(e.a.overlays) != n {
-		t.Fatalf("Esc left %d overlays", len(e.a.overlays))
+		t.Fatalf("second ⌘K left %d overlays, want %d", len(e.a.overlays), n)
 	}
 	if !e.a.secondary.open() {
-		t.Error("the first Esc closed the item too")
+		t.Error("second ⌘K closed the item beside the inbox")
 	}
 	e.key("G", key.ModShortcut)
 	if len(e.a.overlays) != n+1 {

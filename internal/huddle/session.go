@@ -677,6 +677,12 @@ func (s *Session) finish(err error) {
 	s.logMu.Lock()
 	s.logOff = true
 	s.logMu.Unlock()
+	s.changeMu.Lock()
+	if s.changeT != nil {
+		s.changeT.Stop()
+		s.changeT = nil
+	}
+	s.changeMu.Unlock()
 	if s.o.OnEnd != nil {
 		s.o.OnEnd(err)
 	}
@@ -794,7 +800,11 @@ func (s *Session) connect() error {
 	s.conn = conn
 	s.wmu.Unlock()
 	readErr := make(chan error, 1)
-	s.connDone = make(chan struct{})
+	connDone := make(chan struct{})
+	s.wmu.Lock()
+	s.connDone = connDone
+	s.wmu.Unlock()
+	defer close(connDone)
 	go func() { readErr <- s.readLoop(conn) }()
 
 	var sid [8]byte
@@ -819,11 +829,10 @@ func (s *Session) connect() error {
 	s.changed()
 	s.logf("huddle: media connected (attendee %s)", ji.Attendee.AttendeeID)
 
-	go s.sendAudio(s.connDone)
-	go s.awarenessOnConnect(s.connDone)
+	go s.sendAudio(connDone)
+	go s.awarenessOnConnect(connDone)
 	ping := time.NewTicker(10 * time.Second)
 	defer ping.Stop()
-	defer close(s.connDone)
 	var pid uint32
 	for {
 		select {
@@ -1047,7 +1056,11 @@ func (s *Session) subscribe(first bool) error {
 	case <-time.After(10 * time.Second):
 		s.logf("huddle: ICE gathering slow; sending what we have")
 	}
-	sdp := strings.Replace(pc.LocalDescription().SDP, "o=- ", "o=mozilla-chrome ", 1)
+	ld := pc.LocalDescription()
+	if ld == nil {
+		return errors.New("huddle: peer connection closed during ICE gathering")
+	}
+	sdp := strings.Replace(ld.SDP, "o=- ", "o=mozilla-chrome ", 1)
 	s.mu.Lock()
 	muted := s.muted
 	s.mu.Unlock()
@@ -1156,7 +1169,9 @@ func (s *Session) sendAudio(done <-chan struct{}) {
 
 func (s *Session) onTrack(track *webrtc.TrackRemote, recv *webrtc.RTPReceiver) {
 	s.logf("huddle: remote %s track ssrc %d codec %s", track.Kind(), track.SSRC(), track.Codec().MimeType)
+	s.wmu.Lock()
 	done := s.connDone
+	s.wmu.Unlock()
 	if track.Kind() == webrtc.RTPCodecTypeAudio {
 		go s.recvAudio(track, done)
 		return
@@ -1264,10 +1279,11 @@ func (s *Session) recvAudio(track *webrtc.TrackRemote, done <-chan struct{}) {
 		}
 		s.mu.Lock()
 		s.stats.audioIn++
+		audioIn := s.stats.audioIn
 		s.stats.inLevel = lv
 		s.mu.Unlock()
 		if debugLog && time.Since(logAt) > 3*time.Second {
-			s.logf("huddle: audio in: %d packets, peak level %.3f", s.stats.audioIn, peak)
+			s.logf("huddle: audio in: %d packets, peak level %.3f", audioIn, peak)
 			logAt, peak = time.Now(), 0
 		}
 	}

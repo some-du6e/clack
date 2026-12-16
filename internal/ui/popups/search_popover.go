@@ -1,7 +1,7 @@
 package popups
 
-// Search popover / quick switcher (Ctrl+K and the top-nav search pill open
-// the same component in the 2026 client). Measured from app.slack.com
+// Search popover / conversation jumper (the top-nav search pill and the
+// jumper open the same component in the 2026 client). Measured from app.slack.com
 // (2026-11): 649 wide (pill x-8, pill width+16) at y=4 so it covers the
 // pill, radius 8, popover shadow. Input row 48 tall + 1px #dddddd border:
 // search icon 20 at x+20, text at x+56 15px, placeholder "Search across
@@ -284,8 +284,8 @@ type SearchPopover struct {
 	uqArmed bool
 }
 
-// NewQuickSwitcher opens the Ctrl+K switcher: empty query, centered at the
-// top of the window; Enter on the top suggestion jumps there.
+// NewQuickSwitcher opens the conversation jumper: empty query, centered at
+// the top of the window; Enter on the top suggestion jumps there.
 func NewQuickSwitcher(h Host) *SearchPopover {
 	return NewSearchPopover(h, "", image.Rectangle{})
 }

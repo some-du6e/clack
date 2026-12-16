@@ -50,6 +50,7 @@ type Timeline struct {
 	// holding an older epoch's messages takes this one whole instead of
 	// keeping its own in front (Slack keeps such a page a slice of its own)
 	Epoch uint64
+	Stale bool // hydrated from disk cache; refresh in background on first open
 }
 
 type Store struct {
@@ -1687,6 +1688,18 @@ func (s *Store) TimelineIDs() []string {
 	return ids
 }
 
+// ClearStale clears the Stale flag on ch's timeline (returning true if it was stale).
+func (s *Store) ClearStale(ch string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.timelines[ch]
+	if t == nil || !t.Stale {
+		return false
+	}
+	t.Stale = false
+	return true
+}
+
 // SetLatest replaces the newest window (from a fresh history fetch); a
 // window it now meets joins it (windows.go).
 func (s *Store) SetLatest(ch string, msgs []slack.Message, hasMore bool) {
@@ -2746,6 +2759,38 @@ func (s *Store) LoadCacheBase() (rest func()) {
 		return nil
 	}
 	t0 := time.Now()
+	if mb, ok := openMetaBin(s.cacheDir); ok {
+		var d diskCache
+		var users []*slack.User
+		if err := mb.readBase(&d, func(u *slack.User) { users = append(users, u) }); err == nil {
+			s.cachePending.Store(true)
+			s.installCacheBase(&d, users)
+			gen := s.gen.Load()
+			tBase := time.Since(t0)
+			return func() {
+				defer s.cachePending.Store(false)
+				t1 := time.Now()
+				err := mb.readRest(&d)
+				mb.close()
+				if err != nil || s.dropped.Load() {
+					return
+				}
+				packed := len(d.EmojiPacked)
+				s.installCacheRest(&d)
+				s.saveMu.Lock()
+				if s.gen.Load() == gen || !s.saved {
+					s.saved, s.savedGen, s.savedEmo = true, s.gen.Load(), s.CustomEmoji.Version()
+				}
+				s.saveMu.Unlock()
+				if f := cacheLoadLog; f != nil {
+					f(fmt.Sprintf("cache: meta.bin %d users, prefs and names in %s; %d emoji (%.1f MB packed) and %d user groups in %s",
+						len(users), tBase.Round(time.Millisecond), s.CustomEmoji.Len(), float64(packed)/(1<<20), len(d.Usergroups),
+						time.Since(t1).Round(time.Millisecond)))
+				}
+			}
+		}
+		mb.close()
+	}
 	f, err := os.Open(filepath.Join(s.cacheDir, "meta.json"))
 	if err != nil {
 		return nil
@@ -2931,6 +2976,72 @@ func (s *Store) installCacheBase(d *diskCache, users []*slack.User) {
 		s.prefsCached = true
 		s.mu.Unlock()
 	}
+	s.loadHistoryCache()
+}
+
+type historyDiskCache struct {
+	Timelines map[string]cachedTimeline `json:"timelines,omitempty"`
+}
+
+type cachedTimeline struct {
+	Msgs    []slack.Message `json:"msgs"`
+	HasMore bool            `json:"has_more"`
+}
+
+const maxCachedMsgsPerConv = 100
+
+func (s *Store) loadHistoryCache() {
+	b, err := os.ReadFile(filepath.Join(s.cacheDir, "history.json"))
+	if err != nil {
+		return
+	}
+	var h historyDiskCache
+	if json.Unmarshal(b, &h) != nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for ch, ct := range h.Timelines {
+		if s.timelines[ch] == nil && len(ct.Msgs) > 0 {
+			SortAsc(ct.Msgs)
+			s.timelines[ch] = &Timeline{Msgs: ct.Msgs, HasMore: ct.HasMore, Loaded: true, Stale: true}
+		}
+	}
+}
+
+func (s *Store) saveHistoryCache() error {
+	s.mu.RLock()
+	h := historyDiskCache{
+		Timelines: make(map[string]cachedTimeline, len(s.timelines)),
+	}
+	for ch, t := range s.timelines {
+		if t == nil || len(t.Msgs) == 0 {
+			continue
+		}
+		msgs := t.Msgs
+		hasMore := t.HasMore
+		if len(msgs) > maxCachedMsgsPerConv {
+			msgs = msgs[len(msgs)-maxCachedMsgsPerConv:]
+			hasMore = true
+		}
+		h.Timelines[ch] = cachedTimeline{
+			Msgs:    append([]slack.Message(nil), msgs...),
+			HasMore: hasMore,
+		}
+	}
+	s.mu.RUnlock()
+	if len(h.Timelines) == 0 {
+		return nil
+	}
+	b, err := json.Marshal(h)
+	if err != nil {
+		return err
+	}
+	tmp := filepath.Join(s.cacheDir, "history.json.tmp")
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, filepath.Join(s.cacheDir, "history.json"))
 }
 
 // installCacheRest installs the rest's part: the custom emoji (over the
@@ -3035,7 +3146,7 @@ func (s *Store) SaveCache() error {
 	}
 	gen, emo := s.gen.Load(), s.CustomEmoji.Version()
 	if s.saved && gen == s.savedGen && emo == s.savedEmo {
-		return nil // unchanged since the last load or save
+		return s.saveHistoryCache() // metadata unchanged; still persist any new channel history
 	}
 	s.emojiAtMu.Lock()
 	emojiAt := s.emojiAt
@@ -3107,8 +3218,9 @@ func (s *Store) SaveCache() error {
 	if err := writeAtomicStream(s.cacheDir, "meta.json", func(w io.Writer) error { return writeDiskCache(w, &d, users) }); err != nil {
 		return err
 	}
+	writeMetaBin(s.cacheDir, &d, users)
 	s.saved, s.savedGen, s.savedEmo = true, gen, emo
-	return nil
+	return s.saveHistoryCache()
 }
 
 func SortAsc(m []slack.Message) {
