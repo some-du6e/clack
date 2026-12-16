@@ -44,6 +44,10 @@ func navBindings(goos string) []navBinding {
 // navigate goes dir steps through history (-1 back, +1 forward).
 func (a *App) navigate(dir int) {
 	if dir < 0 {
+		if a.secondary.kind == secThread && !a.secondary.hidden {
+			a.CloseSecondary()
+			return
+		}
 		a.Back()
 	} else if dir > 0 {
 		a.Forward()
@@ -100,7 +104,8 @@ func (a *App) navGestures(gtx layout.Context) clip.Stack {
 // letting go would navigate.
 func (a *App) layoutSwipe(gtx layout.Context, panel image.Rectangle) {
 	st := a.swipeNow
-	if st.progress <= 0.05 || (st.dir < 0 && !a.router.CanBack()) || (st.dir > 0 && !a.router.CanForward()) {
+	canBack := a.router.CanBack() || (a.secondary.kind == secThread && !a.secondary.hidden)
+	if st.progress <= 0.05 || (st.dir < 0 && !canBack) || (st.dir > 0 && !a.router.CanForward()) {
 		return
 	}
 	p := min(st.progress, 1)
