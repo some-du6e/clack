@@ -404,11 +404,12 @@ type labelCacheEntry struct {
 }
 
 type labelCache struct {
-	mu sync.Mutex
-	m  map[labelCacheKey]*labelCacheEntry
+	mu   sync.Mutex
+	m    map[labelCacheKey]*labelCacheEntry
+	prev map[labelCacheKey]*labelCacheEntry
 }
 
-const maxLabelCache = 512
+const maxLabelCache = 4096
 
 var shaperLabelCaches sync.Map // *text.Shaper -> *labelCache
 
@@ -451,7 +452,13 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 	lc := labelCacheFor(sh)
 	if slots == nil {
 		lc.mu.Lock()
-		if e, ok := lc.m[key]; ok {
+		e, ok := lc.m[key]
+		if !ok && lc.prev != nil {
+			if e, ok = lc.prev[key]; ok {
+				lc.m[key] = e
+			}
+		}
+		if ok {
 			e.call.Add(gtx.Ops)
 			dims := e.dims
 			lc.mu.Unlock()
@@ -512,7 +519,8 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 	if slots == nil {
 		lc.mu.Lock()
 		if len(lc.m) >= maxLabelCache {
-			clear(lc.m)
+			lc.prev = lc.m
+			lc.m = make(map[labelCacheKey]*labelCacheEntry, 256)
 		}
 		lc.m[key] = entry
 		lc.mu.Unlock()
