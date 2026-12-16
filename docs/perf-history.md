@@ -433,3 +433,4 @@ One row per push (perf workflow, GitHub runner, llvmpipe). Paint and RSS are the
 | 2026-12-16 | `d5f04a5` | ui | 231 ms | 227 ms | 319 MB | 117 MB | 103.50 ms | 53.03 ms | 48.98 ms / 1,926 | 125.40 ms | 85.8 |
 | 2026-12-16 | `b780e17` | main | 240 ms | 204 ms | 305 MB | 117 MB | 93.57 ms | 51.36 ms | 48.96 ms / 1,926 | 120.65 ms | 85.8 |
 | 2026-12-16 | `b780e17` | ui | 327 ms | 303 ms | 319 MB | 121 MB | 159.60 ms | 84.68 ms | 77.18 ms / 1,964 | 204.01 ms | 85.8 |
+| 2026-12-16 | `f1f92d2` | main | 258 ms | 259 ms | 304 MB | 118 MB | 123.52 ms | 64.22 ms | 60.11 ms / 1,926 | 165.30 ms | 85.8 |
