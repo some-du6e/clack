@@ -1448,7 +1448,9 @@ func (v *Activity) describeItem(it *core.ActivityItem, refs map[string]core.Conv
 		d.tile = d.avatar == ""
 	case it.Type == "internal_channel_invite" || it.Type == "quietly_added_to_channel":
 		// InviteContent: the message text becomes "invited you to <#C>".
-		if it.Type == "quietly_added_to_channel" && hasActor {
+		// The channel_join message's user is the joiner (self); the inviter
+		// is in Actor.
+		if hasActor {
 			d.name, d.avatar = actor, actorAv
 		}
 		// "invited you to <#{channelId}|{channelName}>": the channel
