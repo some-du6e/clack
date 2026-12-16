@@ -83,10 +83,10 @@ type accountHub struct {
 	pendingPath string
 	ws          accountStore // nil: one account, nothing saved
 
-	adoptMu sync.Mutex // serializes sign-in, switch, sign-out and settling
-	mu      sync.Mutex // guards the fields below and every save of the live account
-	live    *slack.Client
-	acct    workspaceRef
+	adoptMu  sync.Mutex // serializes sign-in, switch, sign-out and settling
+	mu       sync.Mutex // guards the fields below and every save of the live account
+	live     *slack.Client
+	acct     workspaceRef
 	gen      uint64            // bumps whenever the live account changes or ends
 	pool     *accountPool      // nil until newAccountPool; guarded by mu
 	onRotate func(slack.Creds) // optional: notified off mu after a live rotation saves

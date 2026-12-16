@@ -140,7 +140,7 @@ var entMethods = map[string]bool{
 	"conversations.close": true, "conversations.archive": true, "conversations.unarchive": true,
 	"conversations.rename": true, "conversations.setTopic": true, "conversations.setPurpose": true,
 	"conversations.invite": true,
-	"chat.postMessage": true, "chat.update": true, "chat.delete": true,
+	"chat.postMessage":     true, "chat.update": true, "chat.delete": true,
 	"chat.deleteAttachment": true, "chat.getPermalink": true,
 	"chat.scheduleMessage": true, "chat.scheduledMessages.list": true, "chat.deleteScheduledMessage": true,
 	"reactions.add": true, "reactions.remove": true,
