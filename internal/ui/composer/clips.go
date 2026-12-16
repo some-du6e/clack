@@ -262,7 +262,7 @@ func (p *audioPopover) layout(gtx layout.Context) layout.Dimensions {
 	c := p.c
 	// gone with its composer, which wasn't drawn this frame (the shell lays
 	// the views out before the overlays): AudioPopover is the composer's
-	// child and unmounts with it when another conversation opens (Mod+K,
+	// child and unmounts with it when another conversation opens (Mod+T,
 	// Alt+arrows, the Switch to Channel menu), its pane closes or the
 	// session ends; the recording goes, and ✓ can't attach it to the
 	// conversation that was

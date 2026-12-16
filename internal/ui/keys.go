@@ -49,7 +49,7 @@ func (a *App) defaultShortcuts() *shortcuts {
 		n, m := parseCombo(combo)
 		s.list = append(s.list, keyBinding{name: n, mods: m, desc: desc, do: do})
 	}
-	add("Mod+K", "Jump to a conversation", func(a *App) { a.openSwitcher() })
+	add("Mod+K", "Search", func(a *App) { a.toggleSearch(a.searchQuery) })
 	add("Mod+T", "Jump to a conversation", func(a *App) { a.openSwitcher() })
 	add("Mod+G", "Search", func(a *App) { a.openSearch("") })
 	add("Mod+F", "Search in conversation", func(a *App) { a.findInConversation() })
