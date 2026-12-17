@@ -259,6 +259,8 @@ func (r *RTM) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-r.kick:
+			backoff = rtmBackoffBase
+			continue
 		case <-time.After(wait):
 		}
 		if stale {
@@ -899,11 +901,11 @@ func (r *RTM) userChangeRequest(ctx context.Context, subtype string, ids []strin
 	return r.Request(ctx, map[string]any{"type": "subscription_update", "subtype": subtype, "ids": ids})
 }
 
-// Connected reports whether the socket is currently up.
+// Connected reports whether the socket is currently up and has completed hello.
 func (r *RTM) Connected() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.conn != nil
+	return r.conn != nil && r.helloOK
 }
 
 // dropLogEvery is how often a full event buffer says how many it dropped.

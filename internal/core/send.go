@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/some-du6e/clack/internal/slack"
@@ -227,32 +228,68 @@ func (a *App) confirmPending(ch string, m *slack.Message) bool {
 	return true
 }
 
+// sendLane serializes chat.postMessage per (channel, threadTS) so rapid or
+// ratelimited sends always land in FIFO order.
+func (a *App) sendLane(ch, threadTS string) func() {
+	key := ch + "\x00" + threadTS
+	a.mu.Lock()
+	if a.sendMu == nil {
+		a.sendMu = map[string]*sync.Mutex{}
+	}
+	mu := a.sendMu[key]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		a.sendMu[key] = mu
+	}
+	a.mu.Unlock()
+	mu.Lock()
+	return mu.Unlock
+}
+
 // postWithRateLimitRetry sends chat.postMessage, automatically queuing and
-// retrying on Slack 429 / ratelimited responses (respecting Retry-After and
-// ctx cancellation) with the same ClientMsgID so Slack deduplicates.
+// retrying on Slack 429 / ratelimited responses and transient 5xx/network
+// errors (respecting Retry-After and ctx cancellation) with the same
+// ClientMsgID so Slack deduplicates.
 func (a *App) postWithRateLimitRetry(ctx context.Context, opts slack.PostOpts) (*slack.Message, error) {
+	unlock := a.sendLane(opts.Channel, opts.ThreadTS)
+	defer unlock()
 	const maxRetries = 5
 	for attempt := 0; ; attempt++ {
 		m, err := a.C.Post(ctx, opts)
 		if err == nil {
 			return m, nil
 		}
+		if ctx.Err() != nil || errors.Is(err, slack.ErrSignedOut) {
+			return nil, err
+		}
 		var wait time.Duration
 		var he *slack.HTTPError
-		if errors.As(err, &he) && he.RetryAfter > 0 {
-			wait = time.Duration(he.RetryAfter) * time.Second
+		var se *slack.Error
+		retryable := false
+		if errors.As(err, &he) {
+			if he.RetryAfter > 0 {
+				wait = time.Duration(he.RetryAfter) * time.Second
+			}
+			retryable = he.Status == 429 || he.Status >= 500
+		} else if errors.As(err, &se) {
+			retryable = se.Code == "ratelimited" || se.Code == "internal_error" || se.Code == "service_unavailable"
+		} else {
+			// Transport / network error (EOF, connection reset, DNS, timeout)
+			retryable = true
 		}
-		isRL := errors.Is(err, slack.RateLimited) || wait > 0 || isCode(err, "ratelimited")
-		if !isRL || attempt >= maxRetries {
+		if errors.Is(err, slack.RateLimited) {
+			retryable = true
+		}
+		if !retryable || attempt >= maxRetries {
 			return nil, err
 		}
 		if wait <= 0 {
-			wait = time.Duration(attempt+1) * 2 * time.Second
+			wait = time.Duration(attempt+1) * 1500 * time.Millisecond
 		}
 		if wait > 30*time.Second {
 			wait = 30 * time.Second
 		}
-		log.Printf("core: Send %s ratelimited (attempt %d/%d), retrying in %s", opts.Channel, attempt+1, maxRetries, wait)
+		log.Printf("core: Send %s transient error (%v, attempt %d/%d), retrying in %s", opts.Channel, err, attempt+1, maxRetries, wait)
 		t := time.NewTimer(wait)
 		select {
 		case <-t.C:
@@ -267,12 +304,15 @@ func (a *App) postWithRateLimitRetry(ctx context.Context, opts slack.PostOpts) (
 func (a *App) Resend(ctx context.Context, ch, clientMsgID string) (Message, error) {
 	a.mu.Lock()
 	p, ok := a.pending[clientMsgID]
-	a.mu.Unlock()
-	if !ok || !p.failed || p.files {
+	if !ok || !p.failed || p.confirmed || p.files {
+		a.mu.Unlock()
 		return Message{}, errors.New("core: no failed message to resend")
 	}
+	p.failed = false // claim this resend atomically so concurrent Resend calls can't race
+	opts := p.opts
+	a.mu.Unlock()
 	a.DiscardPending(ch, clientMsgID)
-	return a.send(slack.NoBackoff(ctx), p.opts, clientMsgID) // a user retry: skip the backoff window
+	return a.send(slack.NoBackoff(ctx), opts, clientMsgID) // a user retry: skip the backoff window
 }
 
 // DiscardPending drops a pending or failed local message (emits "delete").
