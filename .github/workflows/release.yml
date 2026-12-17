@@ -276,17 +276,23 @@ jobs:
         run: |
           set -eu
           mkdir -p dist
+          pids=""
           for arch in amd64 arm64; do
-            mkdir -p build/windows-$arch/Clack
-            cgo=0; cc=; if [ $arch = amd64 ]; then cgo=1; cc=x86_64-w64-mingw32-gcc; fi
-            CGO_ENABLED=$cgo CC=$cc GOOS=windows GOARCH=$arch go build -trimpath -gcflags=all=-dwarf=false -ldflags="-s -w -H windowsgui -X main.version=$TAG" -o build/windows-$arch/Clack/Clack.exe ./cmd/clack
-            cp packaging/windows/README.txt build/windows-$arch/Clack/README.txt
-            cp LICENSE build/windows-$arch/Clack/LICENSE.txt
-            cp THIRD_PARTY_NOTICES.md build/windows-$arch/Clack/THIRD_PARTY_NOTICES.md
-            (cd build/windows-$arch && zip -9 -r "../../dist/Clack-${VERSION}-windows-$arch.zip" Clack)
-            unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | tee /dev/stderr | grep -q 'Clack/LICENSE.txt'
-            unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | grep -q 'Clack/THIRD_PARTY_NOTICES.md'
+            (
+              set -eu
+              mkdir -p build/windows-$arch/Clack
+              cgo=0; cc=; if [ $arch = amd64 ]; then cgo=1; cc=x86_64-w64-mingw32-gcc; fi
+              CGO_ENABLED=$cgo CC=$cc GOOS=windows GOARCH=$arch go build -trimpath -gcflags=all=-dwarf=false -ldflags="-s -w -H windowsgui -X main.version=$TAG" -o build/windows-$arch/Clack/Clack.exe ./cmd/clack
+              cp packaging/windows/README.txt build/windows-$arch/Clack/README.txt
+              cp LICENSE build/windows-$arch/Clack/LICENSE.txt
+              cp THIRD_PARTY_NOTICES.md build/windows-$arch/Clack/THIRD_PARTY_NOTICES.md
+              (cd build/windows-$arch && zip -6 -r "../../dist/Clack-${VERSION}-windows-$arch.zip" Clack)
+              unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | tee /dev/stderr | grep -q 'Clack/LICENSE.txt'
+              unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | grep -q 'Clack/THIRD_PARTY_NOTICES.md'
+            ) &
+            pids="$pids $!"
           done
+          for pid in $pids; do wait "$pid"; done
       - name: check resources in Clack.exe
         run: |
           set -eu
