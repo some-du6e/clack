@@ -2456,27 +2456,47 @@ func (a *App) presenceIDs(add []string) []string {
 	}
 	sort.Slice(recent, func(i, j int) bool { return recent[i].t.After(recent[j].t) })
 	const maxSubs = 500
-	out := make([]string, 0, len(base)+len(recent))
-	for id := range base {
-		out = append(out, id)
+	const hardMaxSubs = 900 // Slack's gateway drops the socket with EOF after 5s when presence_sub exceeds ~1000 IDs
+	out := make([]string, 0, min(len(base), maxSubs))
+	if a.C.Creds.UserID != "" {
+		out = append(out, a.C.Creds.UserID)
+		delete(base, a.C.Creds.UserID)
 	}
-	sort.Strings(out)
+	dms := make([]string, 0, len(base))
+	for id := range base {
+		dms = append(dms, id)
+	}
+	sort.Strings(dms)
+	if len(out)+len(dms) > maxSubs {
+		dms = dms[:maxSubs-len(out)]
+	}
+	out = append(out, dms...)
+	inOut := make(map[string]bool, len(out))
+	for _, id := range out {
+		inOut[id] = true
+	}
 	for _, r := range recent {
 		if len(out) >= maxSubs {
 			delete(a.presSeen, r.id)
 			continue
 		}
-		out = append(out, r.id)
-		base[r.id] = true
+		if !inOut[r.id] {
+			out = append(out, r.id)
+			inOut[r.id] = true
+		}
 	}
 	subs := make([]string, 0, len(a.presSubs))
 	for id := range a.presSubs { // members plugins subscribed to, beside Clack's own
-		if !base[id] {
+		if !inOut[id] {
 			subs = append(subs, id)
 		}
 	}
 	sort.Strings(subs)
-	return append(out, subs...)
+	out = append(out, subs...)
+	if len(out) > hardMaxSubs {
+		out = out[:hardMaxSubs]
+	}
+	return out
 }
 
 // SubscribePresence adds users the UI is showing to the realtime presence

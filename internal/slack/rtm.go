@@ -871,6 +871,11 @@ func (r *RTM) SubscribePresence(ids []string) error {
 	if ids == nil {
 		ids = []string{}
 	}
+	// Slack's gateway drops the WebSocket with EOF after 5s if presence_sub
+	// carries >~1000 IDs; hard-cap here so no caller or plugin can trigger it.
+	if len(ids) > 900 {
+		ids = ids[:900]
+	}
 	return r.Send(map[string]any{"type": "presence_sub", "ids": ids})
 }
 
