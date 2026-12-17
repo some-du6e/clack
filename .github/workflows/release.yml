@@ -39,11 +39,17 @@ env:
   GO_WINRES_VERSION: v0.3.3
 
 jobs:
-  # Same tests as ci.yml, on the same runner image (the 22.04 package
+  # Same tests as ci.yml, sharded across 5 runners like ci's linux-test (~4m
+  # instead of ~14m on one runner), on the same runner image (the 22.04 package
   # builders below lay out text 1px differently in internal/ui/slackc).
   test:
+    name: test (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/4, 2/4, 3/4, 4/4, rest]
     runs-on: ubuntu-latest
-    timeout-minutes: 40 # budget, min (ci full-test's p95 32.0 before round 4's split, 14.5-15.0 after; its go test -timeout is 30m): docs/CI-SPEED.md
+    timeout-minutes: 15 # budget, min (sharded like ci's linux-test, ~4m per shard): docs/CI-SPEED.md
     permissions:
       contents: read
       actions: read # prior: ci's runs and jobs
@@ -86,26 +92,15 @@ jobs:
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
       - name: test
         if: ${{ steps.prior.outputs.passed != 'true' }}
-        # one job runs every package (ci's linux-test shards internal/ui across
-        # jobs); internal/ui alone passed Go's 10m default on 2026-11-13
-        # (v0.1.0-alpha.64's run 43503494822 timed out), so give the whole
-        # suite room, and, as ci's full-test, run internal/ui as two test
-        # binaries beside the rest (test-shard.py full: the one binary reached
-        # 1,713 s of its 30 min); whatever still runs 35 min in prints its
-        # goroutines inside the budget, and runner-load.sh logs the runner's
-        # memory and load each minute (the scripts and test times from this
-        # run's own commit, as meta's)
+        env:
+          SHARD: ${{ matrix.shard }}
+          HEAVY: github.com/some-du6e/clack/internal/ui,github.com/some-du6e/clack/internal/ui/messages
         run: |
           git fetch -q --depth=1 origin "$GITHUB_SHA"
-          for s in dump-before-budget runner-load; do
-            git show "$GITHUB_SHA:.github/scripts/$s.sh" > "$RUNNER_TEMP/$s.sh"
-          done
           git show "$GITHUB_SHA:.github/scripts/test-shard.py" > "$RUNNER_TEMP/test-shard.py"
           git show "$GITHUB_SHA:.github/test-times.json" > "$RUNNER_TEMP/test-times.json"
-          bash "$RUNNER_TEMP/dump-before-budget.sh" 35 & wd=$!
-          bash "$RUNNER_TEMP/runner-load.sh" 60 & rl=$!
-          trap 'kill $wd $rl 2>/dev/null' EXIT
-          python3 "$RUNNER_TEMP/test-shard.py" full --heavy github.com/some-du6e/clack/internal/ui --split 2 --times "$RUNNER_TEMP/test-times.json" --timeout 30m --out "$RUNNER_TEMP/full" # no GOMEMLIMIT since ci-speed-3, as ci's full-test
+          if [ "$SHARD" = rest ]; then set -- --rest; else set -- --shard "$SHARD" --split 2 --times "$RUNNER_TEMP/test-times.json"; fi
+          python3 "$RUNNER_TEMP/test-shard.py" run --heavy "$HEAVY" "$@" --out "$RUNNER_TEMP/shard"
 
   linux:
     name: linux-${{ matrix.arch }}
