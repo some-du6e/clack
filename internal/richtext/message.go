@@ -328,11 +328,13 @@ func tombstone(s string) Block {
 
 // fileBlock converts a shared file. Deleted/hidden files become Tombstones.
 func (c *builder) fileBlock(f *slack.File) Block {
-	switch f.Mode {
-	case "tombstone":
+	switch {
+	case f.Mode == "tombstone" || f.IsDeleted || f.IsTombstoned:
 		return tombstone("This file was deleted.")
-	case "hidden_by_limit":
+	case f.Mode == "hidden_by_limit" || f.IsHiddenByLimit:
 		return tombstone("This file is hidden because it is older than the workspace's visible history.")
+	case f.Mode == "not_found" || f.FileAccess == "file_not_found":
+		return tombstone("This file was not found.")
 	}
 	out := convertFile(f)
 	c.canvasFile(f, out) // canvasfile.go
