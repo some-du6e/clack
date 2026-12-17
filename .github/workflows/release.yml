@@ -519,6 +519,21 @@ jobs:
             echo "hdiutil create failed (try $i)"; sleep 5
           done
           test -f "$dmg"
+          # Per-arch DMGs (~half the size for auto-updates) alongside the universal DMG
+          for arch in arm64 amd64; do
+            stage="build/dmg-${arch}"
+            mkdir -p "$stage"
+            ditto build/Clack.app "$stage/Clack.app"
+            cp "build/clack-${arch}" "$stage/Clack.app/Contents/MacOS/clack"
+            codesign --force --deep --sign - --entitlements packaging/macos/Clack.entitlements "$stage/Clack.app"
+            ln -s /Applications "$stage/Applications"
+            admg="dist/Clack-${VERSION}-macos-${arch}.dmg"
+            for i in 1 2 3 4 5; do
+              hdiutil create -volname Clack -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$admg" && break
+              echo "hdiutil create ${arch} failed (try $i)"; sleep 5
+            done
+            test -f "$admg"
+          done
       - name: check zip + dmg
         run: |
           set -eu

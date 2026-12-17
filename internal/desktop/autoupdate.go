@@ -147,7 +147,11 @@ func (in Install) AssetNames(tag string) []string {
 	linuxArch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[in.GOARCH]
 	switch in.Kind {
 	case KindMacApp:
-		return []string{"Clack-" + ver + "-macos-universal.dmg", "Clack-" + ver + "-macos-universal.zip"}
+		var names []string
+		if in.GOARCH == "arm64" || in.GOARCH == "amd64" {
+			names = append(names, "Clack-"+ver+"-macos-"+in.GOARCH+".dmg")
+		}
+		return append(names, "Clack-"+ver+"-macos-universal.dmg", "Clack-"+ver+"-macos-universal.zip")
 	case KindWinInstaller: // the installer is amd64 only (and runs on arm64 under emulation)
 		return []string{"Clack-" + ver + "-windows-amd64-setup.exe"}
 	case KindWinPortable:
