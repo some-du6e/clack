@@ -23,6 +23,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
@@ -379,15 +380,16 @@ type App struct {
 	quietFrames        atomic.Uint64 // QuietFrames
 	quietWhy           string        // why the last frame wasn't quiet ("" when it was; tests, the perf job)
 
-	swipe         swiper          // trackpad history swipes (swipe.go, nav.go)
-	swipeNow      swipeState      // this frame's swipe progress, for the arrow
-	navTag        int             // the window-wide scroll handler (navGestures)
-	ptrBtns       pointer.Buttons // mouse buttons held, for back/forward (navButtons)
-	railOverflow  []string        // tabs under the rail's More (layoutRail)
-	bbm           bbmState        // Simplified layout mode's panel (bbm.go)
-	bbmListBase   color.NRGBA     // its list surface, opaque (bbm_views.go)
-	teamIconShown string          // the last workspace icon URL that drew (kept while a new one loads)
-	mbar          menuBar         // the macOS menu bar's state (macmenu.go)
+	swipe         swiper           // trackpad history swipes (swipe.go, nav.go)
+	swipeNow      swipeState       // this frame's swipe progress, for the arrow
+	navTag        int              // the window-wide scroll handler (navGestures)
+	connRetryBtn  widget.Clickable // offline/reconnecting banner retry button
+	ptrBtns       pointer.Buttons  // mouse buttons held, for back/forward (navButtons)
+	railOverflow  []string         // tabs under the rail's More (layoutRail)
+	bbm           bbmState         // Simplified layout mode's panel (bbm.go)
+	bbmListBase   color.NRGBA      // its list surface, opaque (bbm_views.go)
+	teamIconShown string           // the last workspace icon URL that drew (kept while a new one loads)
+	mbar          menuBar          // the macOS menu bar's state (macmenu.go)
 
 	split       splitState    // Slack's split view (split.go)
 	pane        string        // the view container being drawn or acted on: "" main, paneSplit
@@ -1019,6 +1021,7 @@ func (a *App) frame(gtx layout.Context) {
 	a.syncSplitWindow(gtx) // the split view's minimum window width (split.go)
 
 	a.layoutSwipe(gtx, primary)
+	a.layoutConnBanner(gtx, primary)
 	a.layoutVideoPip(gtx)  // the mini player: over the content, under the overlays (video_pip.go)
 	a.layoutHoverCard(gtx) // above the content, under the overlays
 	a.layoutOverlays(gtx)
@@ -1404,6 +1407,61 @@ func (a *App) undoToast() {
 		a.toast = toastState{}
 		u()
 	}
+}
+
+// layoutConnBanner draws a Slack-style connectivity banner at the top of the
+// primary pane when the client is offline or the RTM socket is disconnected.
+func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
+	if a.opts.NoRealtime || a.data == nil || a.data.core == nil || a.data.core.RTM == nil || !a.data.started {
+		return
+	}
+	if time.Since(a.opts.Started) < 3*time.Second {
+		return
+	}
+	offline := !a.data.core.ClientOnline()
+	disconnected := !a.data.core.RTM.Connected()
+	if !offline && !disconnected {
+		return
+	}
+	if a.connRetryBtn.Clicked(gtx) {
+		a.data.core.RTM.Reconnect("user_banner")
+	}
+	msg := "Trouble connecting to Slack — reconnecting…"
+	btnLabel := "Try now"
+	bg := color.NRGBA{R: 0xb5, G: 0x67, B: 0x00, A: 0xf2}
+	if offline {
+		msg = "You're offline — check your internet connection"
+		btnLabel = "Retry"
+		bg = color.NRGBA{R: 0xb0, G: 0x1e, B: 0x3b, A: 0xf2}
+	}
+	fg := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	padX, padY, gap := gtx.Dp(14), gtx.Dp(7), gtx.Dp(12)
+	tw := a.th.Measure(gtx, 13, theme.Bold, msg)
+	bw := a.th.Measure(gtx, 13, theme.Bold, btnLabel) + gtx.Dp(14)
+	w := min(primary.Dx()-gtx.Dp(24), tw+gap+bw+padX*2)
+	h := gtx.Dp(32)
+	if w < gtx.Dp(120) {
+		return
+	}
+	x := primary.Min.X + (primary.Dx()-w)/2
+	y := primary.Min.Y + gtx.Dp(10)
+	rect := image.Rect(x, y, x+w, y+h)
+	r := gtx.Dp(8)
+	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, r).Op(gtx.Ops))
+	at(gtx, image.Pt(x+padX, y+padY), image.Pt(max(0, w-padX*2-gap-bw), h-padY*2), func(gtx layout.Context) layout.Dimensions {
+		return a.th.Label(gtx, 13, theme.Bold, fg, msg)
+	})
+	bx := x + w - padX - bw
+	by := y + gtx.Dp(4)
+	bh := h - gtx.Dp(8)
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x2e}, clip.UniformRRect(image.Rect(bx, by, bx+bw, by+bh), gtx.Dp(5)).Op(gtx.Ops))
+	at(gtx, image.Pt(bx, by), image.Pt(bw, bh), func(gtx layout.Context) layout.Dimensions {
+		return a.connRetryBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.th.Label(gtx, 13, theme.Bold, fg, btnLabel)
+			})
+		})
+	})
 }
 
 func (a *App) layoutToast(gtx layout.Context) {
