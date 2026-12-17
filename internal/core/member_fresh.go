@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -81,21 +82,23 @@ var (
 )
 
 type memberFresh struct {
-	mu          sync.Mutex
-	ttl         map[string]time.Time // freshness, as a deadline
-	subscribed  map[string]bool
-	held        map[string]bool // subscribed, then marked stale: unsubscribed once the store lets them go
-	pending     map[string]bool
-	keepPending map[string]bool // refetched after a fast reconnect, kept pending once more
-	out         map[string]bool // the operation's ids: fresh while it runs
-	staleOut    map[string]bool // marked stale while the operation ran
-	full        bool            // the gateway refused for its id cap
-	conn        uint64          // the connection the state is for
-	booting     bool            // pauseRefetchForBoot until bootDone
-	typingUntil time.Time
-	lastFetch   time.Time // _lastRefetchTimesByTeam
-	lastSettled time.Time // _lastSettledTimesByTeam
-	notify      chan struct{}
+	mu            sync.Mutex
+	ttl           map[string]time.Time // freshness, as a deadline
+	subscribed    map[string]bool
+	held          map[string]bool // subscribed, then marked stale: unsubscribed once the store lets them go
+	pending       map[string]bool
+	keepPending   map[string]bool // refetched after a fast reconnect, kept pending once more
+	out           map[string]bool // the operation's ids: fresh while it runs
+	staleOut      map[string]bool // marked stale while the operation ran
+	full          bool            // the gateway refused for its id cap
+	subKickStreak int             // consecutive disconnects during SubscribeUsers
+	subDisabled   bool            // circuit breaker: stop sending user_change_subscribe_request after repeated kicks
+	conn          uint64          // the connection the state is for
+	booting       bool            // pauseRefetchForBoot until bootDone
+	typingUntil   time.Time
+	lastFetch     time.Time // _lastRefetchTimesByTeam
+	lastSettled   time.Time // _lastSettledTimesByTeam
+	notify        chan struct{}
 	// asked counts the conditional users/info requests (tests)
 	asked int
 }
@@ -418,7 +421,7 @@ func (a *App) fetchMemberBatch(ctx context.Context, ids []string, conn uint64) {
 			subIDs = append(subIDs, id)
 		}
 	}
-	try := len(subIDs) > 0 && !m.full
+	try := len(subIDs) > 0 && !m.full && !m.subDisabled
 	m.out, m.staleOut = map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
 		m.out[id] = true
@@ -450,6 +453,17 @@ func (a *App) fetchMemberBatch(ctx context.Context, ids []string, conn uint64) {
 	var ge *slack.GatewayError
 	if errors.As(subErr, &ge) && ge.Code == gatewayIDCap {
 		m.full = true
+	} else if try && subErr == nil {
+		m.subKickStreak = 0
+	} else if try && subErr != nil && !errors.Is(subErr, context.Canceled) && !errors.As(subErr, &ge) {
+		msg := subErr.Error()
+		if strings.Contains(msg, "StatusGoingAway") || strings.Contains(msg, "closed before the reply") || strings.Contains(msg, "EOF") {
+			m.subKickStreak++
+			if m.subKickStreak >= 2 && !m.subDisabled {
+				m.subDisabled = true
+				log.Printf("members: disabling user_change_subscribe_request after %d gateway disconnects (falling back to conditional refetch)", m.subKickStreak)
+			}
+		}
 	}
 	for _, id := range heldIDs {
 		if !stale[id] && m.held[id] {

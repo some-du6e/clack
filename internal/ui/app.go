@@ -1428,18 +1428,22 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	}
 	msg := "Trouble connecting to Slack — reconnecting…"
 	btnLabel := "Try now"
-	bg := color.NRGBA{R: 0xb5, G: 0x67, B: 0x00, A: 0xf2}
+	bg := color.NRGBA{R: 0x9a, G: 0x55, B: 0x00, A: 0xff}
+	border := color.NRGBA{R: 0xc8, G: 0x7a, B: 0x18, A: 0xff}
 	if offline {
 		msg = "You're offline — check your internet connection"
 		btnLabel = "Retry"
-		bg = color.NRGBA{R: 0xb0, G: 0x1e, B: 0x3b, A: 0xf2}
+		bg = color.NRGBA{R: 0x9e, G: 0x1c, B: 0x36, A: 0xff}
+		border = color.NRGBA{R: 0xc9, G: 0x3b, B: 0x56, A: 0xff}
 	}
 	fg := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	padX, padY, gap := gtx.Dp(14), gtx.Dp(7), gtx.Dp(12)
+	padX, gap := gtx.Dp(14), gtx.Dp(12)
+	textH := gtx.Sp(13) + gtx.Dp(6)
+	bh := textH + gtx.Dp(6)
+	h := bh + gtx.Dp(10)
 	tw := a.th.Measure(gtx, 13, theme.Bold, msg)
-	bw := a.th.Measure(gtx, 13, theme.Bold, btnLabel) + gtx.Dp(14)
+	bw := a.th.Measure(gtx, 13, theme.Bold, btnLabel) + gtx.Dp(18)
 	w := min(primary.Dx()-gtx.Dp(24), tw+gap+bw+padX*2)
-	h := gtx.Dp(32)
 	if w < gtx.Dp(120) {
 		return
 	}
@@ -1447,14 +1451,16 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	y := primary.Min.Y + gtx.Dp(10)
 	rect := image.Rect(x, y, x+w, y+h)
 	r := gtx.Dp(8)
+	paint.FillShape(gtx.Ops, border, clip.UniformRRect(rect.Inset(-gtx.Dp(1)), r+gtx.Dp(1)).Op(gtx.Ops))
 	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, r).Op(gtx.Ops))
-	at(gtx, image.Pt(x+padX, y+padY), image.Pt(max(0, w-padX*2-gap-bw), h-padY*2), func(gtx layout.Context) layout.Dimensions {
-		return a.th.Label(gtx, 13, theme.Bold, fg, msg)
+	at(gtx, image.Pt(x+padX, y), image.Pt(max(0, w-padX*2-gap-bw), h), func(gtx layout.Context) layout.Dimensions {
+		return layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return a.th.Label(gtx, 13, theme.Bold, fg, msg)
+		})
 	})
 	bx := x + w - padX - bw
-	by := y + gtx.Dp(4)
-	bh := h - gtx.Dp(8)
-	paint.FillShape(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x2e}, clip.UniformRRect(image.Rect(bx, by, bx+bw, by+bh), gtx.Dp(5)).Op(gtx.Ops))
+	by := y + (h-bh)/2
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x38}, clip.UniformRRect(image.Rect(bx, by, bx+bw, by+bh), gtx.Dp(5)).Op(gtx.Ops))
 	at(gtx, image.Pt(bx, by), image.Pt(bw, bh), func(gtx layout.Context) layout.Dimensions {
 		return a.connRetryBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
