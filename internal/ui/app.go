@@ -384,6 +384,7 @@ type App struct {
 	swipeNow      swipeState       // this frame's swipe progress, for the arrow
 	navTag        int              // the window-wide scroll handler (navGestures)
 	connRetryBtn  widget.Clickable // offline/reconnecting banner retry button
+	connDownSince time.Time        // when RTM first disconnected (grace period before showing banner)
 	ptrBtns       pointer.Buttons  // mouse buttons held, for back/forward (navButtons)
 	railOverflow  []string         // tabs under the rail's More (layoutRail)
 	bbm           bbmState         // Simplified layout mode's panel (bbm.go)
@@ -1421,7 +1422,16 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	offline := !a.data.core.ClientOnline()
 	disconnected := !a.data.core.RTM.Connected()
 	if !offline && !disconnected {
+		a.connDownSince = time.Time{}
 		return
+	}
+	if !offline {
+		if a.connDownSince.IsZero() {
+			a.connDownSince = gtx.Now
+		}
+		if gtx.Now.Sub(a.connDownSince) < 4*time.Second {
+			return
+		}
 	}
 	if a.connRetryBtn.Clicked(gtx) {
 		a.data.core.RTM.Reconnect("user_banner")
