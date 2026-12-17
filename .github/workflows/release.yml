@@ -86,7 +86,7 @@ jobs:
         if: ${{ steps.prior.outputs.passed != 'true' }}
         with:
           go-version-file: go.mod
-          cache: false # release binaries build from a clean module/build cache
+          cache: true # test shards reuse Go/Gio build cache; release binaries below still build clean
       - name: gio deps
         if: ${{ steps.prior.outputs.passed != 'true' }}
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
