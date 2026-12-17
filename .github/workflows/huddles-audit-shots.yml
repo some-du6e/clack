@@ -12,7 +12,7 @@ name: huddles-audit-shots
 # joins, starts or rings a real huddle, and no screen is captured.
 on:
   push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run huddles-audit-shots.yml --ref <branch>)
+    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run huddles-audit-shots.yml --ref <branch>)
     paths:
       - "internal/ui/huddleui/**"
       - "internal/ui/huddle_wire.go"

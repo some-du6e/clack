@@ -12,7 +12,7 @@ name: hover-card
 # (GPU, synthetic fakeslack data only: nothing here talks to Slack).
 on:
   push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run hover-card.yml --ref <branch>)
+    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run hover-card.yml --ref <branch>)
     paths:
       - "internal/ui/hovercard/**"
       - "internal/ui/hover_card*.go"

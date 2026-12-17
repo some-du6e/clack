@@ -10,7 +10,7 @@ name: ch-details-shots
 # sends an email or changes a setting (fakeslack answers the writes).
 on:
   push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run ch-details-shots.yml --ref <branch>)
+    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run ch-details-shots.yml --ref <branch>)
     paths:
       - "internal/ui/views/details.go"
       - "internal/ui/details_title_shot_test.go"

@@ -191,7 +191,7 @@ on:
         required: false
         default: ""
   push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run flake-check.yml --ref <branch>)
+    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run flake-check.yml --ref <branch>)
     paths:
       - ".github/workflows/flake-check.yml"
       - ".github/flake-count.sh"

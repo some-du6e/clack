@@ -154,9 +154,6 @@ func TestEvidenceBranchesSkipPushRuns(t *testing.T) {
 		text := readWorkflow(t, name)
 		on := text[strings.Index(text, "\non:\n"):]
 		on = on[:strings.Index(on, "\n  pull_request:")]
-		if !strings.Contains(on, `tags: ["**"]`) {
-			t.Errorf("%s: push lacks tags: [\"**\"]", name)
-		}
 		m := regexp.MustCompile(`branches-ignore: \[([^\]\n]*(?:\][^\]\n]*)*)\]\n`).FindStringSubmatch(on)
 		if m == nil {
 			t.Errorf("%s: push has no branches-ignore", name)

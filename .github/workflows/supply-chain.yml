@@ -14,7 +14,6 @@ on:
     # dispatched with expect_fail, and a push run would only end red
     # (docs/CI-SPEED.md, "Proof runs")
     branches-ignore: ["**-red", "**-red[0-9]+", "**-red[0-9]+[a-z]", "**-mut", "**-mut[0-9]+", "**-mut[0-9]+[a-z]", "**-r[0-9]+red", "**-r[0-9]+red[0-9]+", "**-r[0-9]+red[0-9]+[a-z]", "**-r[0-9]+mut", "**-r[0-9]+mut[0-9]+", "**-r[0-9]+mut[0-9]+[a-z]"]
-    tags: ["**"]
   pull_request:
   workflow_dispatch:
 

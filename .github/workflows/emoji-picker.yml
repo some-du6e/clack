@@ -20,7 +20,7 @@ name: emoji-picker
 # inline emoji, reactions and a status emoji at 100%, 125% and 150%.
 on:
   push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run emoji-picker.yml --ref <branch>)
+    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run emoji-picker.yml --ref <branch>)
     paths:
       - "internal/frecency/**"
       - "internal/core/frecency*.go"

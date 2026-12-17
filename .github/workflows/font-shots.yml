@@ -34,7 +34,7 @@ name: font-shots
 # (internal/ui/testdata/theme-oracle.json, from Slack's own code).
 on:
   push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run font-shots.yml --ref <branch>)
+    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run font-shots.yml --ref <branch>)
     paths:
       - "internal/woff2/**"
       - "internal/ui/uifont/**"
