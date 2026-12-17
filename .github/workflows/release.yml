@@ -146,7 +146,7 @@ jobs:
       - name: build
         run: |
           mkdir -p build/linux dist
-          CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X main.version=$TAG" -o build/linux/clack ./cmd/clack
+          CGO_ENABLED=1 go build -trimpath -gcflags=all=-dwarf=false -ldflags="-s -w -X main.version=$TAG" -o build/linux/clack ./cmd/clack
           build/linux/clack -version | tee /dev/stderr | grep -qF "$TAG"
           echo "linked libraries:"; readelf -d build/linux/clack | grep NEEDED
           echo "glibc symbol versions:"; objdump -T build/linux/clack | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -3
@@ -279,7 +279,7 @@ jobs:
           for arch in amd64 arm64; do
             mkdir -p build/windows-$arch/Clack
             cgo=0; cc=; if [ $arch = amd64 ]; then cgo=1; cc=x86_64-w64-mingw32-gcc; fi
-            CGO_ENABLED=$cgo CC=$cc GOOS=windows GOARCH=$arch go build -trimpath -ldflags="-s -w -H windowsgui -X main.version=$TAG" -o build/windows-$arch/Clack/Clack.exe ./cmd/clack
+            CGO_ENABLED=$cgo CC=$cc GOOS=windows GOARCH=$arch go build -trimpath -gcflags=all=-dwarf=false -ldflags="-s -w -H windowsgui -X main.version=$TAG" -o build/windows-$arch/Clack/Clack.exe ./cmd/clack
             cp packaging/windows/README.txt build/windows-$arch/Clack/README.txt
             cp LICENSE build/windows-$arch/Clack/LICENSE.txt
             cp THIRD_PARTY_NOTICES.md build/windows-$arch/Clack/THIRD_PARTY_NOTICES.md
@@ -470,8 +470,11 @@ jobs:
           set -eu
           mkdir -p build dist
           flags="-s -w -X main.version=$TAG"
-          CGO_ENABLED=1 GOARCH=arm64 CC="clang -arch arm64" go build -trimpath -ldflags="$flags" -o build/clack-arm64 ./cmd/clack
-          CGO_ENABLED=1 GOARCH=amd64 CC="clang -arch x86_64" go build -trimpath -ldflags="$flags" -o build/clack-amd64 ./cmd/clack
+          CGO_ENABLED=1 GOARCH=arm64 CC="clang -arch arm64" go build -trimpath -gcflags=all=-dwarf=false -ldflags="$flags" -o build/clack-arm64 ./cmd/clack &
+          p1=$!
+          CGO_ENABLED=1 GOARCH=amd64 CC="clang -arch x86_64" go build -trimpath -gcflags=all=-dwarf=false -ldflags="$flags" -o build/clack-amd64 ./cmd/clack &
+          p2=$!
+          wait "$p1" "$p2"
           lipo -create -output build/clack build/clack-arm64 build/clack-amd64
           lipo -info build/clack
           lipo build/clack -verify_arch arm64 x86_64
