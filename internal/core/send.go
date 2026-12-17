@@ -137,7 +137,7 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 	a.emit(Event{Type: "message", Channel: o.Channel, TS: p.ts, ThreadTS: o.ThreadTS, UserID: local.User, Msg: &v,
 		ClientMsgID: cid, Reply: !isTopLevel(&local), ConvKind: a.kindOf(o.Channel)})
 
-	m, err := a.C.Post(ctx, slack.PostOpts{Channel: o.Channel, Text: o.Text, ThreadTS: o.ThreadTS,
+	m, err := a.postWithRateLimitRetry(ctx, slack.PostOpts{Channel: o.Channel, Text: o.Text, ThreadTS: o.ThreadTS,
 		Broadcast: o.Broadcast, Blocks: o.Blocks, Attachments: o.Attachments, ClientMsgID: cid, BlocksOnly: o.BlocksOnly,
 		AgentMessageSourceType: o.AgentMessageSourceType})
 	if err != nil {
@@ -225,6 +225,42 @@ func (a *App) confirmPending(ch string, m *slack.Message) bool {
 	a.emit(Event{Type: "sent", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, ReplacesTS: p.ts, ClientMsgID: cid,
 		UserID: m.User, Msg: &v, Reply: !isTopLevel(m), ConvKind: a.kindOf(ch)})
 	return true
+}
+
+// postWithRateLimitRetry sends chat.postMessage, automatically queuing and
+// retrying on Slack 429 / ratelimited responses (respecting Retry-After and
+// ctx cancellation) with the same ClientMsgID so Slack deduplicates.
+func (a *App) postWithRateLimitRetry(ctx context.Context, opts slack.PostOpts) (*slack.Message, error) {
+	const maxRetries = 5
+	for attempt := 0; ; attempt++ {
+		m, err := a.C.Post(ctx, opts)
+		if err == nil {
+			return m, nil
+		}
+		var wait time.Duration
+		var he *slack.HTTPError
+		if errors.As(err, &he) && he.RetryAfter > 0 {
+			wait = time.Duration(he.RetryAfter) * time.Second
+		}
+		isRL := errors.Is(err, slack.RateLimited) || wait > 0 || isCode(err, "ratelimited")
+		if !isRL || attempt >= maxRetries {
+			return nil, err
+		}
+		if wait <= 0 {
+			wait = time.Duration(attempt+1) * 2 * time.Second
+		}
+		if wait > 30*time.Second {
+			wait = 30 * time.Second
+		}
+		log.Printf("core: Send %s ratelimited (attempt %d/%d), retrying in %s", opts.Channel, attempt+1, maxRetries, wait)
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		}
+	}
 }
 
 // Resend retries a failed send (same client_msg_id, so Slack de-duplicates).
