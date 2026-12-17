@@ -93,6 +93,7 @@ jobs:
       - name: test
         if: ${{ steps.prior.outputs.passed != 'true' }}
         env:
+          GOGC: "100"
           SHARD: ${{ matrix.shard }}
           HEAVY: github.com/some-du6e/clack/internal/ui,github.com/some-du6e/clack/internal/ui/messages
         run: |

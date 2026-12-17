@@ -905,7 +905,7 @@ func (r *RTM) userChangeRequest(ctx context.Context, subtype string, ids []strin
 func (r *RTM) Connected() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.conn != nil && r.helloOK
+	return r.conn != nil
 }
 
 // dropLogEvery is how often a full event buffer says how many it dropped.
