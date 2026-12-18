@@ -3,6 +3,7 @@ package composer
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 	"weak"
