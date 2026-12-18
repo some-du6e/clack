@@ -341,6 +341,7 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	}
 	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rect(x, y, x+pw, y+ph), ph/2).Op(gtx.Ops))
 	at(gtx, image.Pt(x, y), image.Pt(pw, ph), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = gtx.Constraints.Max
 		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return a.th.Label(gtx, 12, theme.Bold, fg, label)

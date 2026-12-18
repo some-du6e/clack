@@ -1454,6 +1454,7 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	paint.FillShape(gtx.Ops, border, clip.UniformRRect(rect.Inset(-gtx.Dp(1)), r+gtx.Dp(1)).Op(gtx.Ops))
 	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, r).Op(gtx.Ops))
 	at(gtx, image.Pt(x+padX, y), image.Pt(max(0, w-padX*2-gap-bw), h), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = gtx.Constraints.Max
 		return layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return a.th.Label(gtx, 13, theme.Bold, fg, msg)
 		})
@@ -1462,6 +1463,7 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	by := y + (h-bh)/2
 	paint.FillShape(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x38}, clip.UniformRRect(image.Rect(bx, by, bx+bw, by+bh), gtx.Dp(5)).Op(gtx.Ops))
 	at(gtx, image.Pt(bx, by), image.Pt(bw, bh), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = gtx.Constraints.Max
 		return a.connRetryBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return a.th.Label(gtx, 13, theme.Bold, fg, btnLabel)
