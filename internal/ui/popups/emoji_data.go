@@ -683,14 +683,14 @@ func epIndexBuild(h Host) (*emojiIndex, bool, chan struct{}) {
 	epNoteCore(h)
 	style := epStyle(h)
 	v17 := emoji.V17()
-	var custom map[string]string
+	var n int
 	if h != nil && h.Core() != nil {
-		custom = h.Core().CustomEmoji()
+		n = h.Core().CustomEmojiCount()
 	}
-	if len(custom) == 0 {
+	if n == 0 {
 		return epStdIndex(style, v17), true, nil
 	}
-	key := epKey{len(custom), style, v17}
+	key := epKey{n, style, v17}
 	epCacheMu.Lock()
 	full := epFull
 	if full != nil && full.key == key {
@@ -705,8 +705,9 @@ func epIndexBuild(h Host) (*emojiIndex, bool, chan struct{}) {
 	epCacheMu.Unlock()
 	if !building {
 		std := epStandardFor(v17)
+		c := h.Core()
 		run(h, func(ctx context.Context) (struct{}, error) {
-			x := epBuild(std, style, custom)
+			x := epBuild(std, style, c.CustomEmoji())
 			epCacheMu.Lock()
 			delete(epBuilding, key)
 			epFull = x

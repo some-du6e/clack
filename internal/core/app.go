@@ -2005,6 +2005,7 @@ func (a *App) EmojiVersion() uint64 { return a.S.CustomEmoji.Version() }
 // CustomEmoji returns the workspace's custom emoji: name -> URL or
 // "alias:other". The map must not be modified.
 func (a *App) CustomEmoji() map[string]string { return a.S.CustomEmoji.Snapshot() }
+func (a *App) CustomEmojiCount() int          { return a.S.CustomEmoji.Len() }
 
 // ---- sidebar sections ----
 

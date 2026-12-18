@@ -155,16 +155,18 @@ func (c *Client) SectionsAll(ctx context.Context) ([]Section, error) {
 		}
 		cursor = r.Cursor
 	}
-	// Page through any section whose channel list is truncated: the
-	// sections at once (each section's own pages follow its cursor).
+	// Page through any section whose channel list is truncated, bounded so
+	// workspaces with many large sections don't storm users.channelSections.list.
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
 	for i := range all {
 		if all[i].ChannelIDsPage.Cursor == "" {
 			continue
 		}
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(s *Section) {
-			defer wg.Done()
+			defer func() { <-sem; wg.Done() }()
 			c.sectionPages(ctx, s)
 		}(&all[i])
 	}
