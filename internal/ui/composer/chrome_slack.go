@@ -932,10 +932,18 @@ func (c *chrome) barText() slackc.InheritText {
 func (c *chrome) layoutTypingNames(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	th := c.f.h.Theme()
 	maxW := gtx.Constraints.Max.X
-	x, h := 0, 0
-	add := func(d layout.Dimensions) {
+	type piece struct {
+		x    int
+		call op.CallOp
+		d    layout.Dimensions
+	}
+	var pieces []piece
+	x := 0
+	record := func(fn func(layout.Context) layout.Dimensions) {
+		m := op.Record(gtx.Ops)
+		d := fn(gtx)
+		pieces = append(pieces, piece{x: x, call: m.Stop(), d: d})
 		x += d.Size.X
-		h = max(h, d.Size.Y)
 	}
 	sp := c.space(gtx, th.Shaper, 2) // a 10.5px space
 	text := func(s string, bold bool) {
@@ -944,7 +952,10 @@ func (c *chrome) layoutTypingNames(gtx layout.Context, p slackc.Props) layout.Di
 			s = s[1:]
 		}
 		if x < maxW && s != "" {
-			add(crText(gtx, th.Shaper, x, 0, maxW-x, c.typingText(bold), s))
+			rem := maxW - x
+			record(func(gtx layout.Context) layout.Dimensions {
+				return crText(gtx, th.Shaper, 0, 0, rem, c.typingText(bold), s)
+			})
 		}
 	}
 	name := func(prop string) {
@@ -952,22 +963,41 @@ func (c *chrome) layoutTypingNames(gtx layout.Context, p slackc.Props) layout.Di
 			return
 		}
 		if e, ok := p.Elem(prop); ok {
-			t := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
-			g := gtx
-			g.Constraints = layout.Constraints{Max: image.Pt(maxW-x, gtx.Constraints.Max.Y)}
-			in := c.barText()
-			in.Weight = 700 // <b>
-			d := slackc.LayoutElementText(g, e, in)
-			t.Pop()
-			add(d)
+			rem := maxW - x
+			record(func(gtx layout.Context) layout.Dimensions {
+				g := gtx
+				g.Constraints = layout.Constraints{Max: image.Pt(rem, gtx.Constraints.Max.Y)}
+				in := c.barText()
+				in.Weight = 700 // <b>
+				return slackc.LayoutElementText(g, e, in)
+			})
 			return
 		}
 		text(p.StrOr(prop, ""), true)
 	}
+	flush := func() layout.Dimensions {
+		maxAsc := 0
+		for _, pc := range pieces {
+			if asc := pc.d.Size.Y - pc.d.Baseline; asc > maxAsc {
+				maxAsc = asc
+			}
+		}
+		h := 0
+		for _, pc := range pieces {
+			y := maxAsc - (pc.d.Size.Y - pc.d.Baseline)
+			t := op.Offset(image.Pt(pc.x, y)).Push(gtx.Ops)
+			pc.call.Add(gtx.Ops)
+			t.Pop()
+			if bottom := y + pc.d.Size.Y; bottom > h {
+				h = bottom
+			}
+		}
+		return layout.Dimensions{Size: image.Pt(min(x, maxW), h), Baseline: h - maxAsc}
+	}
 	if c.cur.TypingStatus != "" {
 		text(c.cur.TypingAgent, true)
 		text(" "+c.cur.TypingStatus, false)
-		return layout.Dimensions{Size: image.Pt(min(x, maxW), h)}
+		return flush()
 	}
 	if p == nil {
 		p = c.typingNamesProps()
@@ -985,7 +1015,7 @@ func (c *chrome) layoutTypingNames(gtx layout.Context, p slackc.Props) layout.Di
 		name("firstTyper")
 		text(" is typing", false)
 	}
-	return layout.Dimensions{Size: image.Pt(min(x, maxW), h)}
+	return flush()
 }
 
 // tautButtons is internal/taut's boundary for composer.addButton entries
