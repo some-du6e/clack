@@ -297,57 +297,85 @@ func (a *App) layoutTopNav(gtx layout.Context, width int) {
 	a.layoutTopNavUpdate(gtx, sorg.X+sw+gtx.Dp(8), width-gtx.Dp(8)-wco-d.Size.X-gtx.Dp(6), h)
 }
 
-// layoutTopNavUpdate draws a compact update pill in the top nav bar just left
-// of the Help (?) button whenever an update is available, downloading, or ready.
+// layoutTopNavUpdate draws a compact circular update icon button (like T3's)
+// in the top nav bar just left of the Help (?) button whenever an update is
+// available, downloading, or ready, with a hover tooltip card.
 func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	u := &a.update
 	if u.info.Tag == "" {
 		return
 	}
-	var label string
-	bg := color.NRGBA{R: 0x11, G: 0x64, B: 0xa3, A: 0xff}
+	var title, sub string
+	ring := color.NRGBA{R: 0x3b, G: 0x9e, B: 0xe8, A: 0xff}
 	switch u.phase {
 	case updDownloading:
 		if frac := u.prog.frac(); frac > 0 {
-			label = fmt.Sprintf("Updating %d%%", int(frac*100+0.5))
+			title = fmt.Sprintf("Downloading %s (%d%%)", u.info.Tag, int(frac*100+0.5))
 		} else {
-			label = "Updating…"
+			title = "Downloading " + u.info.Tag + "…"
 		}
+		sub = "Click to view progress"
 	case updReady:
-		label = "Restart to update"
-		bg = color.NRGBA{R: 0x00, G: 0x7a, B: 0x5a, A: 0xff}
+		title = "Update ready · " + u.info.Tag
+		sub = "Click to restart and install"
+		ring = color.NRGBA{R: 0x2b, G: 0xac, B: 0x76, A: 0xff}
 	case updInstalling:
-		label = "Installing…"
+		title = "Installing " + u.info.Tag + "…"
+		sub = "Clack will restart shortly"
 	case updAvailable:
-		label = "Update available"
+		title = "Update available · " + u.info.Tag
+		sub = "Click to download"
 	case updFailed:
-		label = "Update failed"
-		bg = color.NRGBA{R: 0xb0, G: 0x1e, B: 0x3b, A: 0xff}
+		title = "Update failed · " + u.info.Tag
+		sub = "Click to retry"
+		ring = color.NRGBA{R: 0xe0, G: 0x48, B: 0x62, A: 0xff}
 	default:
 		return
 	}
-	fg := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
-	padX := gtx.Dp(10)
-	pw := a.th.Measure(gtx, 12, theme.Bold, label) + padX*2
-	ph := min(h-gtx.Dp(12), gtx.Sp(12)+gtx.Dp(10))
-	if pw <= 0 || maxX-minX < pw {
+	sz := gtx.Dp(26)
+	if maxX-minX < sz {
 		return
 	}
-	x := maxX - pw
-	y := (h - ph) / 2
+	x := maxX - sz
+	y := (h - sz) / 2
 	btn := a.clicks.get("nav.update")
+	bg := color.NRGBA{R: ring.R, G: ring.G, B: ring.B, A: 0x28}
 	if btn.Hovered() {
-		bg = theme.Mix(bg, fg, 0.14)
+		bg.A = 0x48
 	}
-	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rect(x, y, x+pw, y+ph), ph/2).Op(gtx.Ops))
-	at(gtx, image.Pt(x, y), image.Pt(pw, ph), func(gtx layout.Context) layout.Dimensions {
+	rect := image.Rect(x, y, x+sz, y+sz)
+	paint.FillShape(gtx.Ops, ring, clip.UniformRRect(rect, sz/2).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, a.th.C.ChromeA, clip.UniformRRect(rect.Inset(gtx.Dp(1.5)), sz/2-gtx.Dp(1.5)).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect.Inset(gtx.Dp(1.5)), sz/2-gtx.Dp(1.5)).Op(gtx.Ops))
+	at(gtx, image.Pt(x, y), image.Pt(sz, sz), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = gtx.Constraints.Max
 		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return a.th.Label(gtx, 12, theme.Bold, fg, label)
+				return icons.Get("arrow-up")(gtx, 14, ring)
 			})
 		})
 	})
+	if btn.Hovered() {
+		m := op.Record(gtx.Ops)
+		padX, padY := gtx.Dp(12), gtx.Dp(8)
+		tw := max(a.th.Measure(gtx, 13, theme.Bold, title), a.th.Measure(gtx, 12, theme.Regular, sub))
+		cw := tw + padX*2
+		lh1, lh2 := gtx.Sp(13)+gtx.Dp(5), gtx.Sp(12)+gtx.Dp(4)
+		ch := padY*2 + lh1 + lh2 + gtx.Dp(2)
+		cx := max(gtx.Dp(8), x+sz-cw)
+		cy := h + gtx.Dp(4)
+		crect := image.Rect(cx, cy, cx+cw, cy+ch)
+		cr := gtx.Dp(8)
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.UniformRRect(crect.Inset(-gtx.Dp(1)), cr+gtx.Dp(1)).Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x1a, G: 0x1d, B: 0x21, A: 0xff}, clip.UniformRRect(crect, cr).Op(gtx.Ops))
+		at(gtx, image.Pt(cx+padX, cy+padY), image.Pt(tw, lh1), func(gtx layout.Context) layout.Dimensions {
+			return a.th.Label(gtx, 13, theme.Bold, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, title)
+		})
+		at(gtx, image.Pt(cx+padX, cy+padY+lh1+gtx.Dp(2)), image.Pt(tw, lh2), func(gtx layout.Context) layout.Dimensions {
+			return a.th.Label(gtx, 12, theme.Regular, color.NRGBA{R: 0xab, G: 0xab, B: 0xad, A: 0xff}, sub)
+		})
+		op.Defer(gtx.Ops, m.Stop())
+	}
 	if clicked(btn) {
 		if u.phase == updReady || u.phase == updFailed || u.phase == updInstalling {
 			a.openHelpPane()
