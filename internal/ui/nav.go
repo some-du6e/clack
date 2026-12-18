@@ -83,7 +83,11 @@ func (a *App) navGestures(gtx layout.Context) clip.Stack {
 			break
 		}
 		if pe, ok := e.(pointer.Event); ok && pe.Kind == pointer.Scroll && pe.Scroll.X != 0 {
-			a.swipe.leftover(pe.Time, pe.Scroll.X, gtx.Metric.PxPerDp)
+			pxPerPt := gtx.Metric.PxPerDp
+			if f := a.zoomFactor(); f > 0 {
+				pxPerPt /= f
+			}
+			a.swipe.leftover(pe.Time, pe.Scroll.X, pxPerPt)
 		}
 	}
 	st := a.swipe.poll(time.Now())
