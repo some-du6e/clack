@@ -107,3 +107,45 @@ func colorDist(a, b color.RGBA) int {
 	}
 	return d(a.R, b.R) + d(a.G, b.G) + d(a.B, b.B)
 }
+
+// In a thread, with profile pictures on (the plugin's default), Better
+// Typing Indicator draws its own line: the typer's 16px avatar and a
+// member link, not Slack's plain "<b>name</b> is typing". Karim's thread
+// composer (2026-12-18) showed the plain line with no picture, the
+// plugin's fallback when it finds no typers for the conversation or no
+// phrases. The line also sits in the 24px bar like the channel's.
+func TestSlickViewBetterTypingIndicatorThread(t *testing.T) {
+	e := smEnv(t)
+	e.install("BetterTypingIndicator", map[string]any{"showAvatars": true})
+	e.until(5*time.Second, "TypingNames patched", func() bool {
+		return slackc.Patched("TypingNames") && slackc.Patched("ThreadTypingIndicator")
+	})
+	e.smThread()
+	var cv *convo
+	e.until(8*time.Second, "the thread's composer laid out", func() bool {
+		cv = e.a.convos[smPriv+"/"+smRootTS]
+		return cv != nil && !cv.compRect.Empty()
+	})
+	raw, _ := json.Marshal(map[string]any{"type": "user_typing", "channel": smPriv, "user": svAlice, "thread_ts": smRootTS})
+	e.ca.Inject(slack.Event{Type: "user_typing", Channel: json.RawMessage(`"` + smPriv + `"`), Raw: raw})
+	if !e.wait(6*time.Second, func() bool { return e.tree("slick-typing-indicator__member") != "" }) {
+		tr := e.tree("TypingNames")
+		t.Fatalf("the thread's typing line fell back to Slack's plain one (no slick-typing-indicator__member); tree: %.3000s", tr)
+	}
+	if e.tree("slick-typing-indicator__avatar") == "" {
+		t.Error("the thread's typing line has no avatar slot")
+	}
+	sh := newSVShooter(t, e)
+	e.wait(600*time.Millisecond, func() bool { return false })
+	img := sh.shot()
+	r := cv.compRect
+	sh.save("better-typing-thread", img.SubImage(image.Rect(r.Min.X, max(r.Min.Y-20, 0), r.Max.X, min(r.Max.Y+10, e.sz.Y))).(*image.RGBA))
+	bar := image.Rect(r.Min.X, r.Max.Y-24, r.Max.X, r.Max.Y)
+	top, bottom, ok := inkRows(img, bar)
+	if !ok {
+		t.Fatalf("no typing line drawn in the thread's bar %v", bar)
+	}
+	if top <= bar.Min.Y || bottom >= bar.Max.Y-1 {
+		t.Errorf("the thread's typing line (%d..%d) leaves the 24px bar %d..%d", top, bottom, bar.Min.Y, bar.Max.Y)
+	}
+}
