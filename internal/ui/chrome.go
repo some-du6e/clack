@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
@@ -292,6 +293,66 @@ func (a *App) layoutTopNav(gtx layout.Context, width int) {
 	place(gtx, call, image.Pt(width-gtx.Dp(8)-wco-d.Size.X, (h-d.Size.Y)/2))
 	if clicked(a.clicks.get("nav.help")) {
 		a.helpClick() // update_ui.go: the Help flexpane while an update waits
+	}
+	a.layoutTopNavUpdate(gtx, sorg.X+sw+gtx.Dp(8), width-gtx.Dp(8)-wco-d.Size.X-gtx.Dp(6), h)
+}
+
+// layoutTopNavUpdate draws a compact update pill in the top nav bar just left
+// of the Help (?) button whenever an update is available, downloading, or ready.
+func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
+	u := &a.update
+	if u.info.Tag == "" {
+		return
+	}
+	var label string
+	bg := color.NRGBA{R: 0x11, G: 0x64, B: 0xa3, A: 0xff}
+	switch u.phase {
+	case updDownloading:
+		if frac := u.prog.frac(); frac > 0 {
+			label = fmt.Sprintf("Updating %d%%", int(frac*100+0.5))
+		} else {
+			label = "Updating…"
+		}
+	case updReady:
+		label = "Restart to update"
+		bg = color.NRGBA{R: 0x00, G: 0x7a, B: 0x5a, A: 0xff}
+	case updInstalling:
+		label = "Installing…"
+	case updAvailable:
+		label = "Update available"
+	case updFailed:
+		label = "Update failed"
+		bg = color.NRGBA{R: 0xb0, G: 0x1e, B: 0x3b, A: 0xff}
+	default:
+		return
+	}
+	fg := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	padX := gtx.Dp(10)
+	pw := a.th.Measure(gtx, 12, theme.Bold, label) + padX*2
+	ph := min(h-gtx.Dp(12), gtx.Sp(12)+gtx.Dp(10))
+	if pw <= 0 || maxX-minX < pw {
+		return
+	}
+	x := maxX - pw
+	y := (h - ph) / 2
+	btn := a.clicks.get("nav.update")
+	if btn.Hovered() {
+		bg = mix(bg, fg, 0.14)
+	}
+	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rect(x, y, x+pw, y+ph), ph/2).Op(gtx.Ops))
+	at(gtx, image.Pt(x, y), image.Pt(pw, ph), func(gtx layout.Context) layout.Dimensions {
+		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.th.Label(gtx, 12, theme.Bold, fg, label)
+			})
+		})
+	})
+	if clicked(btn) {
+		if u.phase == updReady || u.phase == updFailed || u.phase == updInstalling {
+			a.openHelpPane()
+		} else {
+			a.openPrefsSection("clack")
+		}
 	}
 }
 
