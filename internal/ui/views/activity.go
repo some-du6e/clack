@@ -1605,11 +1605,6 @@ func (v *Activity) rebuild(page *core.ActivityPage) {
 		// to take past the change table's floor waits for the row to draw,
 		// unless the search filters on the text
 		li := v.rowItemAdopt(r, it, v.searchOn && v.query.text() != "")
-		if actRowGone(li, r.msgGone) {
-			// the row draws nothing (row): no day divider over it either,
-			// and it doesn't count toward filling the list
-			continue
-		}
 		if !r.built || r.gen != i18n.Gen() || patchedViews || r.dSrc != r.liSrc {
 			r.d, r.built, r.gen, r.dSrc = v.describe(li, page.Convs), true, i18n.Gen(), r.liSrc
 			if v.selOK && key == v.selKey {
