@@ -3037,11 +3037,7 @@ func (s *Store) saveHistoryCache() error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(s.cacheDir, "history.json.tmp")
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(s.cacheDir, "history.json"))
+	return writeAtomic(s.cacheDir, "history.json", b)
 }
 
 // installCacheRest installs the rest's part: the custom emoji (over the
@@ -3141,7 +3137,7 @@ func (s *Store) SaveCache() error {
 	}
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	if s.dropped.Load() {
+	if s.dropped.Load() || s.cachePending.Load() {
 		return nil
 	}
 	gen, emo := s.gen.Load(), s.CustomEmoji.Version()

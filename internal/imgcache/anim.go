@@ -110,15 +110,16 @@ type player struct {
 	// streaming: the decoder (only the worker touches it while busy) and
 	// three frames: the one shown, the one decoded next, and the one
 	// shown before (another window may still be drawing it)
-	src    *gifSource
-	dec    *gifDecoder
-	sc     frameScaler
-	bufs   [3]*image.RGBA
-	front  int // the buffer cur shows (-1: the still)
-	busy   bool
-	next   int // the frame in nextOp, -1 none
-	nextOp paint.ImageOp
-	nextB  int
+	src      *gifSource
+	dec      *gifDecoder
+	sc       frameScaler
+	bufs     [3]*image.RGBA
+	front    int // the buffer cur shows (-1: the still)
+	busy     bool
+	endEntry *entry // set by endLocked when busy; completed once decodeFrame finishes
+	next     int    // the frame in nextOp, -1 none
+	nextOp   paint.ImageOp
+	nextB    int
 	// budget holds a streaming player's decoder, scaler and frames from the
 	// decode pool while it plays: released when it stops (by whoever is
 	// last: releaseLocked, or the worker busy then). A frame that couldn't
@@ -594,6 +595,13 @@ func (c *Cache) decodeFrame(p *player, t int) {
 		c.mu.Unlock()
 		return
 	}
+	if p.endEntry != nil {
+		e := p.endEntry
+		p.endEntry = nil
+		c.endLocked(e, p)
+		c.mu.Unlock()
+		return
+	}
 	if err != nil { // the frame it shows stays; this one again shortly
 		p.fails++
 		p.retryAt = time.Now().Add(retryAfter(p.fails, budgetErr(err)))
@@ -620,6 +628,7 @@ func (c *Cache) decodeFrame(p *player, t int) {
 func (c *Cache) endLocked(e *entry, p *player) {
 	delete(c.playing, e)
 	if p.busy {
+		p.endEntry = e
 		return
 	}
 	p.budget.Release() // the frame it stays on is the cache's (keep)
