@@ -36,6 +36,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -313,6 +314,9 @@ func (t *Taut) Start() {
 			t0 := time.Now()
 			t.StartEnabled(context.Background())
 			applog.Mark("taut-started", fmt.Sprintf("%d running, in %s", t.running.Load(), time.Since(t0).Round(time.Millisecond)))
+			// which ones, so a bug report's log says what plugins it ran
+			// (ids only, as Copy Diagnostics lists them)
+			log.Printf("taut: running %s", strings.Join(t.Running(), ", "))
 			close(t.startDone)
 		}()
 		t.mu.Lock()
