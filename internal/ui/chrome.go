@@ -339,19 +339,15 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	x := maxX - sz
 	y := (h - sz) / 2
 	btn := a.clicks.get("nav.update")
-	bg := color.NRGBA{R: ring.R, G: ring.G, B: ring.B, A: 0x28}
-	if btn.Hovered() {
-		bg.A = 0x48
-	}
 	rect := image.Rect(x, y, x+sz, y+sz)
-	paint.FillShape(gtx.Ops, ring, clip.UniformRRect(rect, sz/2).Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, a.th.C.ChromeA, clip.UniformRRect(rect.Inset(gtx.Dp(1.5)), sz/2-gtx.Dp(1.5)).Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect.Inset(gtx.Dp(1.5)), sz/2-gtx.Dp(1.5)).Op(gtx.Ops))
+	if btn.Hovered() {
+		paint.FillShape(gtx.Ops, a.th.C.ChromeHoverTint, clip.UniformRRect(rect, gtx.Dp(4)).Op(gtx.Ops))
+	}
 	at(gtx, image.Pt(x, y), image.Pt(sz, sz), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = gtx.Constraints.Max
 		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return icons.Get("arrow-up")(gtx, 14, ring)
+				return icons.Get("download")(gtx, 16, ring)
 			})
 		})
 	})
