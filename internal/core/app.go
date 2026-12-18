@@ -91,8 +91,8 @@ type App struct {
 	prefsMu sync.Mutex
 
 	presSeen     map[string]time.Time
-	lastPresSent []string                 // last presence_sub IDs sent on the current connection
-	mrkdwnCache  map[string]*richtext.Doc // cached TopicDoc/PurposeDoc by raw text (avoids re-parsing 2000+ convs on resnapshot)
+	lastPresSent []string                    // last presence_sub IDs sent on the current connection
+	mrkdwnCache  map[string][]richtext.Block // cached TopicDoc/PurposeDoc by raw text (avoids re-parsing 2000+ convs on resnapshot)
 	presWaiters  []chan struct{}
 	presSubs     map[string]int // Slack's presence manager's counts (presence_subs.go)
 	mfresh       memberFresh    // the members' freshness and user_change subscriptions (member_fresh.go)
@@ -1811,9 +1811,9 @@ func (a *App) convOf(c *slack.Conversation, lookup bool) Conv {
 	return v
 }
 
-// cachedMrkdwn caches parsed topic/purpose richtext docs by raw string so
+// cachedMrkdwn caches parsed topic/purpose richtext blocks by raw string so
 // snapshotNow doesn't re-parse thousands of unchanged topics on every resnapshot.
-func (a *App) cachedMrkdwn(raw string) *richtext.Doc {
+func (a *App) cachedMrkdwn(raw string) []richtext.Block {
 	a.mu.Lock()
 	if d, ok := a.mrkdwnCache[raw]; ok {
 		a.mu.Unlock()
@@ -1823,7 +1823,7 @@ func (a *App) cachedMrkdwn(raw string) *richtext.Doc {
 	d := richtext.FromMrkdwn(a.S, raw)
 	a.mu.Lock()
 	if a.mrkdwnCache == nil {
-		a.mrkdwnCache = make(map[string]*richtext.Doc, 256)
+		a.mrkdwnCache = make(map[string][]richtext.Block, 256)
 	} else if len(a.mrkdwnCache) >= 4096 {
 		clear(a.mrkdwnCache)
 	}
