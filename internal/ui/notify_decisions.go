@@ -1,7 +1,12 @@
 package ui
 
 import (
+	"fmt"
 	"log"
+	"sort"
+	"strings"
+	"sync"
+	"time"
 
 	"github.com/some-du6e/clack/internal/logtag"
 )
@@ -67,5 +72,61 @@ func noteDecided(ch, ts string, why noteSkip) {
 		log.Printf("notify: show %s", at)
 		return
 	}
+	if noteSkipThrottled(why, time.Now()) {
+		return
+	}
 	log.Printf("notify: skip %s %s", why, at)
+}
+
+// The skip lines are throttled: a busy workspace skips a few notifications
+// every second (bots' messages, replies, unmentioned channel messages), and
+// a line for each one filled most of clack.log (2026-12-17: 61k of 120k
+// lines), rotating out what a bug report needs within days. Each reason
+// logs its first noteSkipCap lines a minute; the rest are counted and
+// summed up in one line when the minute is over. Shown notifications are
+// always logged.
+var (
+	noteSkipCap    = 5 // per reason a minute; 0 = every line (tests)
+	noteSkipWindow = time.Minute
+
+	noteSkipMu    sync.Mutex
+	noteSkipStart time.Time
+	noteSkipSeen  = map[noteSkip]int{}
+)
+
+// noteSkipThrottled reports whether the skip line for why is over this
+// minute's cap, writing the summary of the minute before when a new one
+// starts.
+func noteSkipThrottled(why noteSkip, now time.Time) bool {
+	if noteSkipCap <= 0 {
+		return false
+	}
+	noteSkipMu.Lock()
+	defer noteSkipMu.Unlock()
+	if now.Sub(noteSkipStart) >= noteSkipWindow {
+		if s := noteSkipSummaryLocked(); s != "" {
+			log.Print(s)
+		}
+		noteSkipStart = now
+		clear(noteSkipSeen)
+	}
+	noteSkipSeen[why]++
+	return noteSkipSeen[why] > noteSkipCap
+}
+
+// noteSkipSummaryLocked is "notify: skipped 412 more in 1m0s (9: 300, 6: 112)"
+// for the lines the minute held back, or "" when it held none back.
+func noteSkipSummaryLocked() string {
+	total, parts := 0, []string(nil)
+	for why, n := range noteSkipSeen {
+		if over := n - noteSkipCap; over > 0 {
+			total += over
+			parts = append(parts, fmt.Sprintf("%s: %d", why, over))
+		}
+	}
+	if total == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	return fmt.Sprintf("notify: skipped %d more in %s (%s)", total, noteSkipWindow, strings.Join(parts, ", "))
 }

@@ -480,6 +480,7 @@ type Activity struct {
 	failedCursor string
 	retry        widget.Clickable
 	retryMore    widget.Clickable
+	more         actMoreGate // when the list reads its next page by itself
 	showAll      widget.Clickable
 
 	sel      core.ActivityItem
@@ -850,6 +851,7 @@ func (v *Activity) update(gtx C) {
 	}
 	if v.retryMore.Clicked(gtx) {
 		v.failedCursor = ""
+		v.more = actMoreGate{} // "Load more" reads the next page now
 	}
 	if v.showAll.Clicked(gtx) {
 		// "Show all activity": the All view, nothing filtered
@@ -1089,6 +1091,9 @@ func (v *Activity) load(mode actLoad) {
 	if mode == actMore {
 		opts.Cursor = old.Next
 		v.pageCursor = old.Next
+	}
+	if mode != actMore {
+		v.more = actMoreGate{} // a new list pages by itself again
 	}
 	if mode == actFresh {
 		// the rows start over, what each sent its patched components
@@ -1600,6 +1605,11 @@ func (v *Activity) rebuild(page *core.ActivityPage) {
 		// to take past the change table's floor waits for the row to draw,
 		// unless the search filters on the text
 		li := v.rowItemAdopt(r, it, v.searchOn && v.query.text() != "")
+		if actRowGone(li, r.msgGone) {
+			// the row draws nothing (row): no day divider over it either,
+			// and it doesn't count toward filling the list
+			continue
+		}
 		if !r.built || r.gen != i18n.Gen() || patchedViews || r.dSrc != r.liSrc {
 			r.d, r.built, r.gen, r.dSrc = v.describe(li, page.Convs), true, i18n.Gen(), r.liSrc
 			if v.selOK && key == v.selKey {
@@ -2165,10 +2175,36 @@ func (v *Activity) items(gtx C) D {
 	// the VIP sort's sticky section header over the list (activity_rows.go)
 	v.stickyHeader(gtx, d.Size)
 	area.Pop()
-	if page.Next != "" && !failed && !v.data.busy() && v.list.Position.First+v.list.Position.Count >= n-5 {
+	if page.Next != "" && !failed && !v.data.busy() && v.list.Position.First+v.list.Position.Count >= n-5 && v.autoMoreOK(n) {
 		v.load(actMore)
 	}
 	return d
+}
+
+// actMoreGate stops the feed paging on its own: the next page is read near
+// the list's end only when you scrolled since the last one was asked for,
+// or that page added rows (the list may still not fill the window). A page
+// that added none while the list stayed put (its entries all filtered out,
+// or rows that draw nothing) pauses the paging, with a "Load more" button
+// in the footer, instead of reading page after page with every frame
+// (2026-12-17: 60 pages in 40s, the window frozen while each one landed).
+type actMoreGate struct {
+	armed  bool
+	pos    layout.Position // the list's position when the last page was asked for
+	n      int             // the rows shown then
+	paused bool
+}
+
+func (v *Activity) autoMoreOK(n int) bool {
+	g := &v.more
+	pos := v.list.Position
+	moved := pos.First != g.pos.First || pos.Offset != g.pos.Offset
+	if g.armed && !moved && n <= g.n {
+		g.paused = true
+		return false
+	}
+	g.armed, g.pos, g.n, g.paused = true, pos, n, false
+	return true
 }
 
 // listItem is the list's item i: a row, a day divider, a section header
@@ -2314,7 +2350,7 @@ func (v *Activity) footer(gtx C, failed bool) D {
 	case failed && v.offline:
 		// ActivityRowLoader without a connection: InlineOfflineIndicator
 		return v.offlineFooter(gtx)
-	case failed:
+	case failed, v.more.paused:
 		return layout.Inset{Top: 12, Bottom: 16}.Layout(gtx, func(gtx C) D {
 			return layout.Center.Layout(gtx, func(gtx C) D {
 				return v.button(gtx, &v.retryMore, btnOutline, true, "Load more")
