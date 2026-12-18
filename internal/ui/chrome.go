@@ -337,7 +337,7 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	y := (h - ph) / 2
 	btn := a.clicks.get("nav.update")
 	if btn.Hovered() {
-		bg = mix(bg, fg, 0.14)
+		bg = theme.Mix(bg, fg, 0.14)
 	}
 	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(image.Rect(x, y, x+pw, y+ph), ph/2).Op(gtx.Ops))
 	at(gtx, image.Pt(x, y), image.Pt(pw, ph), func(gtx layout.Context) layout.Dimensions {
