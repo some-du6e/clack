@@ -116,6 +116,12 @@ func colorDist(a, b color.RGBA) int {
 // phrases. The line also sits in the 24px bar like the channel's.
 func TestSlickViewBetterTypingIndicatorThread(t *testing.T) {
 	e := smEnv(t)
+	// a root and a reply in the store: the thread list gives the reply box
+	// its row only once it has the thread (this harness serves no API)
+	e.ca.S.SetThread(smPriv, smRootTS, []slack.Message{
+		{Type: "message", TS: smRootTS, ThreadTS: smRootTS, User: svBob, Text: "the root", ReplyCount: 1},
+		{Type: "message", TS: "1700000200.000200", ThreadTS: smRootTS, User: svBob, Text: "a reply"},
+	})
 	e.install("BetterTypingIndicator", map[string]any{"showAvatars": true})
 	e.until(5*time.Second, "TypingNames patched", func() bool {
 		return slackc.Patched("TypingNames") && slackc.Patched("ThreadTypingIndicator")
