@@ -639,6 +639,10 @@ func (a *App) Run() error {
 	var ops, coverOps op.Ops
 	uiguard.MarkUI() // this goroutine handles every window event (uiguard)
 	wd := newWatchdog(a.opts.ConfigDir, a.opts.Started)
+	if d := freezeDir(a.opts.LogDir, a.opts.ConfigDir); d != wd.dir {
+		wd.dir = d // beside clack.log (freezeDir)
+		go moveOldFreezeReports(a.opts.ConfigDir, d)
+	}
 	// the execution trace of the seconds before a slow frame (flightrec.go)
 	wd.startRecorder(a.prefs.FlightRecorder)
 	a.wd = wd // drainIdle's stage

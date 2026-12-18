@@ -25,7 +25,7 @@ import (
 // Run marks when it starts handling a window event (a frame, the posted
 // work drained before it, the GPU submit) and when it's done. If one of
 // those takes longer than freezeAfter, a goroutine writes every
-// goroutine's stack to <config dir>/freeze-reports/freeze-<time>.txt and
+// goroutine's stack to <log dir>/freeze-reports/freeze-<time>.txt and
 // the app keeps running; at freezeSecond it adds a second snapshot, and
 // when the stuck work finishes, the report gets how long it took. Each
 // snapshot has the Go runtime's stop-the-world figures and what every
@@ -214,15 +214,54 @@ func (w *watchdog) notePage(p string) {
 // showFreezeReports is Help > Troubleshooting > Show Freeze Reports: the folder in Finder (or
 // a toast when there are none). Any goroutine.
 func (a *App) showFreezeReports() {
-	if a.opts.ConfigDir == "" {
+	dir := freezeDir(a.opts.LogDir, a.opts.ConfigDir)
+	if dir == "" {
 		return
 	}
-	dir := filepath.Join(a.opts.ConfigDir, "freeze-reports")
 	if ents, err := os.ReadDir(dir); err != nil || len(ents) == 0 {
 		a.Post(func() { a.Toast("No freeze reports: Clack hasn't frozen on this computer") })
 		return
 	}
 	_ = openurl.OpenFolder(dir)
+}
+
+// freezeDir is where freeze reports and traces go: freeze-reports next to
+// clack.log (the log folder, so one folder holds everything to send with
+// a bug report), or under the config dir when there's no log folder.
+func freezeDir(logDir, configDir string) string {
+	switch {
+	case logDir != "":
+		return filepath.Join(logDir, "freeze-reports")
+	case configDir != "":
+		return filepath.Join(configDir, "freeze-reports")
+	}
+	return ""
+}
+
+// moveOldFreezeReports moves what an older Clack wrote under the config
+// dir's freeze-reports into dir (the log folder's). Called off the UI
+// goroutine; a no-op once the old folder is gone.
+func moveOldFreezeReports(configDir, dir string) {
+	if configDir == "" || dir == "" {
+		return
+	}
+	old := filepath.Join(configDir, "freeze-reports")
+	if old == dir {
+		return
+	}
+	ents, err := os.ReadDir(old)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() {
+			_ = os.Rename(filepath.Join(old, e.Name()), filepath.Join(dir, e.Name()))
+		}
+	}
+	_ = os.Remove(old) // only when empty
 }
 
 // run is the watchdog goroutine.

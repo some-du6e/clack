@@ -51,9 +51,9 @@ func (a *App) copyDiagnostics() {
 		route:    a.router.Current().logString(),
 	}
 	t, s, tail := a.Taut(), a.Slick(), a.opts.LogTail
-	cfg := a.opts.ConfigDir
+	fdir := freezeDir(a.opts.LogDir, a.opts.ConfigDir)
 	go func() {
-		in.freeze = freezeSummary(cfg)
+		in.freeze = freezeSummary(fdir)
 		in.plugins = pluginStates(t, s)
 		if tail != nil {
 			in.log = tail(diagLogLines)
@@ -122,11 +122,10 @@ func (in diagInfo) text(now time.Time) string {
 
 // freezeSummary is the diagnostics' freeze reports line: "none", or
 // "3 in ~/.config/clack/freeze-reports, newest freeze-….txt".
-func freezeSummary(configDir string) string {
-	if configDir == "" {
+func freezeSummary(dir string) string {
+	if dir == "" {
 		return ""
 	}
-	dir := filepath.Join(configDir, "freeze-reports")
 	ents, _ := os.ReadDir(dir)
 	n, newest := 0, ""
 	for _, e := range ents {

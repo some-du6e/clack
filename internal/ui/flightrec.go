@@ -26,7 +26,7 @@ import (
 // finishing during it made wait, with the UI goroutine runnable but not
 // running, shows as just that.
 //
-// Files, in <config dir>/freeze-reports beside the reports:
+// Files, in <log dir>/freeze-reports beside the reports:
 //   - slow-<time>.trace: a task took slowTrace or more; at most one per
 //     traceGap, the gap doubling up to traceGapMax while slow tasks keep
 //     coming (slowPacer)
