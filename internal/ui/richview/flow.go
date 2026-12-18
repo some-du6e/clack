@@ -1101,7 +1101,7 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 		l.decos = append(l.decos, deco{kind: 3, bg: bg, see: see, face: k, target: -1, part: pt})
 		dc = int16(len(l.decos) - 1)
 	} else if st&richtext.Highlight != 0 && dc < 0 {
-		l.decos = append(l.decos, deco{kind: 3, bg: p.Highlight, see: p.raw.Highlight, face: k, target: -1, part: pt})
+		l.decos = append(l.decos, deco{kind: 3, bg: p.Highlight, see: p.raw.Highlight, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(1), padB: l.dpf(1), radius: l.dp(3), face: k, target: -1, part: pt})
 		dc = int16(len(l.decos) - 1)
 	}
 	if pill && ps.edge[0] != 0 {
