@@ -292,6 +292,9 @@ func draftHasContent(d Draft) bool {
 
 // Drafts lists unsent drafts, including scheduled ones (DateScheduled > 0).
 func (a *App) Drafts(ctx context.Context) ([]Draft, error) {
+	a.mu.Lock()
+	startGen := a.drafts.gen
+	a.mu.Unlock()
 	var res struct {
 		Drafts []draftRaw `json:"drafts"`
 	}
@@ -312,6 +315,14 @@ func (a *App) Drafts(ctx context.Context) ([]Draft, error) {
 		byID[v.ID] = v
 	}
 	a.mu.Lock()
+	if a.drafts.gen != startGen {
+		// Preserve concurrent local SaveDraft mutations that landed while drafts.list was in flight.
+		for id, local := range a.drafts.byID {
+			if srv, ok := byID[id]; !ok || draftNewer(local, srv) {
+				byID[id] = local
+			}
+		}
+	}
 	a.drafts.byID = byID
 	a.drafts.gen++
 	moved := a.sidebarDraftsMovedLocked()

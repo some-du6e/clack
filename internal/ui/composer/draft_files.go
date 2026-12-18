@@ -68,6 +68,13 @@ func ForgetCore(c *core.App) {
 	attStore.Unlock()
 	forgetLive(c)  // its open composers (liveComposers)
 	forgetLater(c) // what it queued for the UI (restoreQ)
+	drafts.Lock()
+	clear(drafts.m)
+	drafts.Unlock()
+	serverDraftIDs.Range(func(k, _ any) bool {
+		serverDraftIDs.Delete(k)
+		return true
+	})
 }
 
 // storedFiles reports whether key's conversation has files attached

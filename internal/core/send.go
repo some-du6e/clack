@@ -152,6 +152,9 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 			if got, ok := a.S.Find(o.Channel, p.realTS); ok {
 				return a.message(o.Channel, &got), nil
 			}
+			// Even if the confirmed message was evicted from the window, never
+			// fall through and re-insert the local copy as failed.
+			return Message{TS: p.realTS, ClientMsgID: cid, Text: o.Text, ThreadTS: o.ThreadTS}, nil
 		}
 		fm, ok := a.S.Find(o.Channel, p.ts)
 		if !ok {
@@ -228,22 +231,36 @@ func (a *App) confirmPending(ch string, m *slack.Message) bool {
 	return true
 }
 
+type sendLaneEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // sendLane serializes chat.postMessage per (channel, threadTS) so rapid or
-// ratelimited sends always land in FIFO order.
+// ratelimited sends always land in FIFO order, and cleans up idle entries.
 func (a *App) sendLane(ch, threadTS string) func() {
 	key := ch + "\x00" + threadTS
 	a.mu.Lock()
 	if a.sendMu == nil {
-		a.sendMu = map[string]*sync.Mutex{}
+		a.sendMu = map[string]*sendLaneEntry{}
 	}
-	mu := a.sendMu[key]
-	if mu == nil {
-		mu = &sync.Mutex{}
-		a.sendMu[key] = mu
+	e := a.sendMu[key]
+	if e == nil {
+		e = &sendLaneEntry{}
+		a.sendMu[key] = e
 	}
+	e.refs++
 	a.mu.Unlock()
-	mu.Lock()
-	return mu.Unlock
+	e.mu.Lock()
+	return func() {
+		e.mu.Unlock()
+		a.mu.Lock()
+		e.refs--
+		if e.refs == 0 && a.sendMu[key] == e {
+			delete(a.sendMu, key)
+		}
+		a.mu.Unlock()
+	}
 }
 
 // postWithRateLimitRetry sends chat.postMessage, automatically queuing and

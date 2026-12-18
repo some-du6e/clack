@@ -198,7 +198,8 @@ func runDraftOp(key string, op draftOp) error {
 	// inOrder): a plugin click after it can't go ahead (OwlMode decides in
 	// the draft's patch whether it syncs), and it doesn't jump the renders
 	// or a send queued before it
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
 	if op.stash != nil {
 		args := *op.stash
 		args.ID = ""
@@ -215,10 +216,13 @@ func runDraftOp(key string, op draftOp) error {
 		if cur == "" {
 			return nil
 		}
-		serverDraftIDs.Delete(key)
 		args := *op.del
 		args.Draft.ID = cur
-		return deleteDraft(ctx, op.api, args)
+		err := deleteDraft(ctx, op.api, args)
+		if err == nil || strings.Contains(err.Error(), "draft_not_found") {
+			serverDraftIDs.Delete(key)
+		}
+		return err
 	}
 	args := *op.save
 	args.ID = cur
