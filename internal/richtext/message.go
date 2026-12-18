@@ -274,7 +274,13 @@ func FromMessageIn(r Resolver, m *slack.Message, ch string) Doc {
 				// the media's expandable (getExpandableKey("attachment"):
 				// the view's context ends it, richview appends it)
 				at.MediaKey = expandable.AttachmentKey(a, m.TS, "")
-				at.BotID = firstNonEmpty(a.BotID, m.BotID)
+				// the attachment's own bot_id only: Slack hands each
+				// attachment its own fields (botId: the attachment's
+				// bot_id), and AttachmentFooter / renderAttributionMaybe
+				// draw "Added by <app>" for isAppUnfurl or that bot. The
+				// message's bot_id isn't the attachment's: a bot's message
+				// with a plain attachment (an alert card) has no "Added by"
+				at.BotID = a.BotID
 				at.BotName = botName(r, m, at.BotID)
 				at.LinkedInText = a.FromURL != "" && linksURL(m, a.FromURL)
 			}

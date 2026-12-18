@@ -320,6 +320,17 @@ func TestAddedBy(t *testing.T) {
 	if v := layoutDoc(t, embedDoc(t, "large image"), 900, Options{}); textHas(v, "Added by") {
 		t.Error("an unfurl with no app or bot says Added by")
 	}
+	// a bot's own message with a plain attachment (an alert card with
+	// fields): the attachment has no bot_id of its own, so no "Added by",
+	// whoever posted the message (Slack hands each attachment its own
+	// bot_id; 2026-12-18, a quota alert drew "Added by <the app>")
+	alert := slack.Message{Type: "message", Subtype: "bot_message", TS: "1762700000.000300", BotID: "B0ALERT001",
+		Text: "Quota reset", Attachments: []slack.Attachment{{ID: 1, Color: "#2eb67d", Title: "Quota reset",
+			Text: "This account is available again.", Fields: []slack.AttachmentField{{Title: "Provider", Value: "Antigravity", Short: true}},
+			Footer: "100% remaining"}}}
+	if v := layoutDoc(t, rt.FromMessage(codeRes{}, &alert), 900, Options{}); textHas(v, "Added by") {
+		t.Errorf("a bot message's plain attachment says Added by: %q", string(v.d.plain))
+	}
 }
 
 // lastFrag is findFrag's last match.
