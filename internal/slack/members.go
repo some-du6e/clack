@@ -170,7 +170,7 @@ func (c *Client) membersChunk(ctx context.Context, ids []string, stamps map[stri
 				}
 			}
 		}
-		if r.NextMark == "" {
+		if r.NextMark == "" || r.NextMark == body["marker"] {
 			break
 		}
 		body["marker"] = r.NextMark

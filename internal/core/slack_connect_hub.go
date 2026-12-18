@@ -138,23 +138,27 @@ func (a *App) SearchExternalTeams(ctx context.Context, query string) ([]External
 // externalTeams/counts {team_ids, count}, with conversations_member_of
 // counted from the open DMs connected to each team.
 func (a *App) ExternalTeamCounts(ctx context.Context, ids []string, count int) (map[string]ExternalTeamCount, error) {
-	var res struct {
-		Counts map[string]struct {
-			PublicMemberOf    int `json:"public_channels_member_of"`
-			PublicNotMemberOf int `json:"public_channels_not_member_of"`
-			PrivateMemberOf   int `json:"private_channels_member_of"`
-		} `json:"counts"`
-	}
-	if err := a.C.Edge(ctx, "externalTeams/counts", map[string]any{"team_ids": ids, "count": count}, &res); err != nil {
-		return nil, err
-	}
 	dms := a.connectedDMTeams()
-	out := make(map[string]ExternalTeamCount, len(res.Counts))
-	for id, c := range res.Counts {
-		n := ExternalTeamCount{ConversationsMemberOf: dms[id], PublicMemberOf: c.PublicMemberOf, PublicNotMemberOf: c.PublicNotMemberOf,
-			PrivateMemberOf: c.PrivateMemberOf}
-		n.Total = n.ConversationsMemberOf + n.PublicMemberOf + n.PublicNotMemberOf + n.PrivateMemberOf
-		out[id] = n
+	out := make(map[string]ExternalTeamCount, len(ids))
+	const batch = 100
+	for start := 0; start < len(ids); start += batch {
+		chunk := ids[start:min(start+batch, len(ids))]
+		var res struct {
+			Counts map[string]struct {
+				PublicMemberOf    int `json:"public_channels_member_of"`
+				PublicNotMemberOf int `json:"public_channels_not_member_of"`
+				PrivateMemberOf   int `json:"private_channels_member_of"`
+			} `json:"counts"`
+		}
+		if err := a.C.Edge(ctx, "externalTeams/counts", map[string]any{"team_ids": chunk, "count": count}, &res); err != nil {
+			return nil, err
+		}
+		for id, c := range res.Counts {
+			n := ExternalTeamCount{ConversationsMemberOf: dms[id], PublicMemberOf: c.PublicMemberOf, PublicNotMemberOf: c.PublicNotMemberOf,
+				PrivateMemberOf: c.PrivateMemberOf}
+			n.Total = n.ConversationsMemberOf + n.PublicMemberOf + n.PublicNotMemberOf + n.PrivateMemberOf
+			out[id] = n
+		}
 	}
 	return out, nil
 }

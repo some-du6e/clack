@@ -20,19 +20,23 @@ import (
 // channels/membership {channel, users, as_admin} answers members and
 // non_members. The add-to-channel dialog asks it for the picked channel.
 func (a *App) ChannelMembership(ctx context.Context, ch string, users []string) (map[string]bool, error) {
-	var r struct {
-		Members    []string `json:"members"`
-		NonMembers []string `json:"non_members"`
-	}
-	if err := a.C.Edge(ctx, "channels/membership", map[string]any{"channel": ch, "users": users, "as_admin": false}, &r); err != nil {
-		return nil, err
-	}
 	out := make(map[string]bool, len(users))
-	for _, u := range r.Members {
-		out[u] = true
-	}
-	for _, u := range r.NonMembers {
-		out[u] = false
+	const batch = 100
+	for start := 0; start < len(users); start += batch {
+		chunk := users[start:min(start+batch, len(users))]
+		var r struct {
+			Members    []string `json:"members"`
+			NonMembers []string `json:"non_members"`
+		}
+		if err := a.C.Edge(ctx, "channels/membership", map[string]any{"channel": ch, "users": chunk, "as_admin": false}, &r); err != nil {
+			return nil, err
+		}
+		for _, u := range r.Members {
+			out[u] = true
+		}
+		for _, u := range r.NonMembers {
+			out[u] = false
+		}
 	}
 	return out, nil
 }

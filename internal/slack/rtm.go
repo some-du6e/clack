@@ -230,10 +230,14 @@ func (r *RTM) Run(ctx context.Context) {
 		switch {
 		case stale:
 			wait = 0 // not the network's fault: straight back with a fresh URL
-		case s.hello:
+		case s.hello && s.up >= 15*time.Second:
 			r.fails = 0
 			backoff = rtmBackoffBase
 			wait = backoff
+		case s.hello:
+			// Connected and got hello, but dropped almost immediately:
+			// back off instead of hammering the gateway every second.
+			r.fails++
 		default:
 			r.fails++
 		}

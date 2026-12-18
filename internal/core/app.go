@@ -91,6 +91,7 @@ type App struct {
 	prefsMu sync.Mutex
 
 	presSeen     map[string]time.Time
+	lastPresSent []string // last presence_sub IDs sent on the current connection
 	presWaiters  []chan struct{}
 	presSubs     map[string]int // Slack's presence manager's counts (presence_subs.go)
 	mfresh       memberFresh    // the members' freshness and user_change subscriptions (member_fresh.go)
@@ -2412,6 +2413,9 @@ func (a *App) emptyDM(ch string) bool {
 
 func (a *App) onHello() {
 	ids := a.presenceIDs(nil)
+	a.mu.Lock()
+	a.lastPresSent = slices.Clone(ids)
+	a.mu.Unlock()
 	if err := a.RTM.SubscribePresence(ids); err != nil {
 		log.Printf("rtm: presence_sub: %v", err)
 	}
@@ -2516,7 +2520,15 @@ func (a *App) SubscribePresence(ids []string) {
 	a.mu.Unlock()
 	all := a.presenceIDs(ids)
 	if fresh && a.RTM.Connected() {
-		_ = a.RTM.SubscribePresence(all)
+		a.mu.Lock()
+		changed := !slices.Equal(all, a.lastPresSent)
+		if changed {
+			a.lastPresSent = slices.Clone(all)
+		}
+		a.mu.Unlock()
+		if changed {
+			_ = a.RTM.SubscribePresence(all)
+		}
 	}
 }
 

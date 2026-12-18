@@ -65,7 +65,7 @@ func (c *Client) Conversations(ctx context.Context) ([]Conversation, error) {
 			}
 			all = append(all, ch)
 		}
-		if r.Meta.NextCursor == "" {
+		if r.Meta.NextCursor == "" || r.Meta.NextCursor == cursor {
 			return all, nil
 		}
 		cursor = r.Meta.NextCursor
