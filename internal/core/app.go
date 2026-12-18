@@ -91,7 +91,8 @@ type App struct {
 	prefsMu sync.Mutex
 
 	presSeen     map[string]time.Time
-	lastPresSent []string // last presence_sub IDs sent on the current connection
+	lastPresSent []string                 // last presence_sub IDs sent on the current connection
+	mrkdwnCache  map[string]*richtext.Doc // cached TopicDoc/PurposeDoc by raw text (avoids re-parsing 2000+ convs on resnapshot)
 	presWaiters  []chan struct{}
 	presSubs     map[string]int // Slack's presence manager's counts (presence_subs.go)
 	mfresh       memberFresh    // the members' freshness and user_change subscriptions (member_fresh.go)
@@ -1783,11 +1784,11 @@ func (a *App) convOf(c *slack.Conversation, lookup bool) Conv {
 	}
 	if c.Topic != nil && c.Topic.Value != "" {
 		v.Topic = c.Topic.Value
-		v.TopicDoc = richtext.FromMrkdwn(a.S, v.Topic)
+		v.TopicDoc = a.cachedMrkdwn(v.Topic)
 	}
 	if c.Purpose != nil && c.Purpose.Value != "" {
 		v.Purpose = c.Purpose.Value
-		v.PurposeDoc = richtext.FromMrkdwn(a.S, v.Purpose)
+		v.PurposeDoc = a.cachedMrkdwn(v.Purpose)
 	}
 	a.S.RLock()
 	v.Muted = a.S.Muted[c.ID]
@@ -1808,6 +1809,27 @@ func (a *App) convOf(c *slack.Conversation, lookup bool) Conv {
 	}
 	a.fileChannelConv(c, &v) // a canvas's or list's conversation (sidebar_docs.go)
 	return v
+}
+
+// cachedMrkdwn caches parsed topic/purpose richtext docs by raw string so
+// snapshotNow doesn't re-parse thousands of unchanged topics on every resnapshot.
+func (a *App) cachedMrkdwn(raw string) *richtext.Doc {
+	a.mu.Lock()
+	if d, ok := a.mrkdwnCache[raw]; ok {
+		a.mu.Unlock()
+		return d
+	}
+	a.mu.Unlock()
+	d := richtext.FromMrkdwn(a.S, raw)
+	a.mu.Lock()
+	if a.mrkdwnCache == nil {
+		a.mrkdwnCache = make(map[string]*richtext.Doc, 256)
+	} else if len(a.mrkdwnCache) >= 4096 {
+		clear(a.mrkdwnCache)
+	}
+	a.mrkdwnCache[raw] = d
+	a.mu.Unlock()
+	return d
 }
 
 // Conv returns a known conversation: the sidebar's, or one resolved

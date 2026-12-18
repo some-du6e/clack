@@ -58,11 +58,13 @@ type backend struct {
 	// and profile changes can show; the event goroutine reads it (wants)
 	people atomic.Pointer[map[string]bool]
 
-	selfID string
-	domain string
-	teamID string
-	notes  noteOrder            // notifications waiting for their lookups, in order (notify_conv.go)
-	ext    map[string]*convInfo // ResolveConv results for convs outside the sidebar
+	selfID     string
+	domain     string
+	teamID     string
+	imByUser   map[string][]*convInfo // O(1) presence/user lookup by user ID (avoids scanning 2000+ Convs per RTM event)
+	mpimByUser map[string][]*convInfo
+	notes      noteOrder            // notifications waiting for their lookups, in order (notify_conv.go)
+	ext        map[string]*convInfo // ResolveConv results for convs outside the sidebar
 	// extGen counts forgetExt calls per conversation: a resolve that
 	// started before one is stale and must not land (resolved).
 	extGen map[string]int
@@ -648,6 +650,20 @@ func (b *backend) apply(a *App, s core.Snapshot) {
 		convs[c.ID] = ci
 	}
 	m.Convs = convs
+	imByUser := make(map[string][]*convInfo, len(convs)/2)
+	mpimByUser := make(map[string][]*convInfo, 64)
+	for _, ci := range convs {
+		if (ci.Kind == "im" || ci.Kind == "app") && ci.User != "" {
+			imByUser[ci.User] = append(imByUser[ci.User], ci)
+		} else if ci.Kind == "mpim" {
+			for _, uid := range ci.Members {
+				if uid != "" {
+					mpimByUser[uid] = append(mpimByUser[uid], ci)
+				}
+			}
+		}
+	}
+	b.imByUser, b.mpimByUser = imByUser, mpimByUser
 	b.notePeople()
 	m.FilterNames = s.FilterNames
 	m.Sections = m.Sections[:0]
@@ -901,14 +917,25 @@ func (b *backend) handle(a *App, ev core.Event) {
 	case "thread_activity": // a channel's unread thread activity: its reply bars' Unread marks (core channel_thread_activity.go)
 		a.Invalidate()
 	case "presence":
-		for _, c := range m.Convs {
-			if c.Kind == "im" && (c.User == ev.UserID || contains(ev.Users, c.User)) {
-				c.Active = ev.Presence == "active"
-				changed = true
+		active := ev.Presence == "active"
+		if ev.UserID != "" {
+			for _, c := range b.imByUser[ev.UserID] {
+				if c.Kind == "im" {
+					c.Active = active
+					changed = true
+				}
+			}
+		}
+		for _, uid := range ev.Users {
+			for _, c := range b.imByUser[uid] {
+				if c.Kind == "im" {
+					c.Active = active
+					changed = true
+				}
 			}
 		}
 		if ev.UserID == b.selfID || contains(ev.Users, b.selfID) {
-			m.SelfActive = ev.Presence == "active"
+			m.SelfActive = active
 			changed = true
 		}
 	case "user":
@@ -917,14 +944,12 @@ func (b *backend) handle(a *App, ev core.Event) {
 				m.SelfName, m.SelfAvatar = ev.User.Name, ev.User.Avatar
 				changed = true
 			}
-			for _, c := range m.Convs {
-				switch {
-				case (c.Kind == "im" || c.Kind == "app") && c.User == ev.User.ID:
-					c.Avatar, c.Name, c.StatusEmoji = ev.User.Avatar, ev.User.Name, ev.User.StatusEmojiURL
-					changed = true
-				case c.Kind == "mpim" && contains(c.Members, ev.User.ID):
-					changed = true // its name lists its members
-				}
+			for _, c := range b.imByUser[ev.User.ID] {
+				c.Avatar, c.Name, c.StatusEmoji = ev.User.Avatar, ev.User.Name, ev.User.StatusEmojiURL
+				changed = true
+			}
+			if len(b.mpimByUser[ev.User.ID]) > 0 {
+				changed = true // its name lists its members
 			}
 		}
 	case "conv", "conv_removed", "sidebar_changed", "resync", "team": // "prefs" is handled above (it resnapshots too)
