@@ -158,9 +158,11 @@ func tipPosition(s string) string {
 // ---- Popover ----
 
 type popoverState struct {
-	org   origin
-	layer layer
-	h     *slackc.Host // this frame's (LayerEscape)
+	org          origin
+	layer        layer
+	h            *slackc.Host // this frame's (LayerEscape)
+	frozenAnchor image.Rectangle
+	hasAnchor    bool
 }
 
 // LayerEscape (slackc.Layer) is an Escape that bubbled up from the
@@ -220,13 +222,24 @@ func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	st.org.track(gtx, image.Rectangle{Max: gtx.Constraints.Min})
 	if !h.Props.Bool("isOpen") {
 		st.layer.opened = false // the next open takes the focus again
+		st.hasAnchor = false
 		return layout.Dimensions{}
 	}
 	st.h = h
 	anchor, ok := domRect(gtx, h.Props.Map("targetBounds"))
 	if !ok {
-		// no target: open at the popover's own place in the flow.
-		anchor = image.Rectangle{Min: st.org.get(), Max: st.org.get()}
+		// no target: freeze the anchor on open so pointer moves never make the popover chase the cursor.
+		if !st.hasAnchor {
+			pt := st.org.get()
+			if !st.org.ok {
+				if w, wok := pointerWin(); wok {
+					pt = w
+				}
+			}
+			st.frozenAnchor = image.Rectangle{Min: pt, Max: pt}
+			st.hasAnchor = true
+		}
+		anchor = st.frozenAnchor
 	}
 	side, align := position(h.Props.StrOr("position", "bottom"), popups.Below)
 	if v, ok := h.Props.Num("offsetX"); ok {
