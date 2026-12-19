@@ -44,6 +44,13 @@ const freezeAfter = 2 * time.Second
 // snapshot in its report.
 const freezeSecond = 5 * time.Second
 
+// A freeze report dumps every goroutine's stack (a stop-the-world) at
+// most once per stackGap, or per stackSlowGap after a slow dump.
+const (
+	stackGap     = 2 * time.Minute
+	stackSlowGap = 5 * time.Minute
+)
+
 // Reports are kept for freezeKeepAge, and only the newest that fit in
 // freezeKeepBytes (the one just written always stays).
 const (
@@ -384,10 +391,16 @@ func (w *watchdog) snapshot(title string) string {
 	}
 	stacks := allStacks()
 	got := time.Now()
-	// Under memory pressure a stop-the-world dump can itself stall the
-	// window for seconds. Keep recording timings without repeating it.
+	// A dump stops the world, and under memory pressure that can itself
+	// stall the window for seconds: Karim's Mac after a wake from
+	// hibernation (2026-12-19 13:13-13:20) wrote 25 reports in 7 minutes,
+	// their dumps taking up to 5.1 s each. One dump per stackGap is plenty
+	// to tell what's stuck; a slow one (100 ms or more) waits stackSlowGap.
+	if title == "" { // a report's first snapshot; its second one may dump again
+		w.stackRetry = got.Add(stackGap)
+	}
 	if got.Sub(asked) >= 100*time.Millisecond {
-		w.stackRetry = got.Add(time.Minute)
+		w.stackRetry = got.Add(stackSlowGap)
 	}
 	// runtime.Stack stops the world first: a long wait here is something
 	// that wouldn't stop (a JS thread in a native loop, say)
