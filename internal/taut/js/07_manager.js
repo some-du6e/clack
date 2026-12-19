@@ -26,15 +26,16 @@ function createScope() {
   let tail = Promise.resolve()
   const controller = new AbortController()
   const pending = new Set()
-  const cleanups = []
+  const cleanups = new Set()
   const track = (cleanup) => {
     let done = false
     const wrapped = () => {
       if (done) return
       done = true
+      cleanups.delete(wrapped)
       cleanup?.()
     }
-    if (active) cleanups.push(wrapped)
+    if (active) cleanups.add(wrapped)
     else wrapped()
     return wrapped
   }
@@ -64,9 +65,9 @@ function createScope() {
       if (!active) return
       active = false
       controller.abort()
-      for (let i = cleanups.length - 1; i >= 0; i--) {
+      for (const cleanup of [...cleanups].reverse()) {
         try {
-          cleanups[i]()
+          cleanup()
         } catch (err) {
           error('Error disposing plugin resource:', err)
         }

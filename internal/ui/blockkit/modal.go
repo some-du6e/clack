@@ -41,8 +41,9 @@ type Stack struct {
 	views []*Surface
 	done  bool
 
-	busy   bool
-	banner string
+	submitSeq uint64
+	busy      bool
+	banner    string
 	// bannerRetry: the banner is BlockKitModalError's default ("We had
 	// some trouble connecting. Try again?" with the link); an app's
 	// view_error shows alone.
@@ -152,6 +153,9 @@ func (s *Stack) push(v *core.View) {
 
 // update replaces a view in place (views.update), keeping typed values.
 func (s *Stack) update(v *core.View) {
+	if v == nil || s.done {
+		return
+	}
 	for i, sf := range s.views {
 		if sf.view.ID == v.ID {
 			if v.Hash != "" && v.Hash == sf.view.Hash && v.Blocks == nil {
@@ -474,18 +478,34 @@ func (s *Stack) closeViews(id, root string) {
 	}()
 }
 
+// A push, back or top-view update clears busy. A later submission can
+// set it again before the previous request returns.
+func (s *Stack) beginSubmit() uint64 {
+	s.submitSeq++
+	s.busy, s.banner, s.bannerRetry = true, "", false
+	return s.submitSeq
+}
+
+func (s *Stack) finishSubmit(seq uint64) bool {
+	if s.done || !s.busy || seq != s.submitSeq {
+		return false
+	}
+	s.busy = false
+	return true
+}
+
 // doSubmit validates and submits the top view.
 func (s *Stack) doSubmit() {
-	if s.busy {
+	if s.done || s.busy || len(s.views) == 0 {
 		return
 	}
 	sf := s.top()
 	if !sf.validate() {
 		return
 	}
-	s.busy, s.banner, s.bannerRetry = true, "", false
+	seq := s.beginSubmit()
 	if s.dialog != nil {
-		s.submitDialog(sf)
+		s.submitDialog(sf, seq)
 		return
 	}
 	v := sf.view
@@ -493,10 +513,9 @@ func (s *Stack) doSubmit() {
 	run(s.h, 15*time.Second, func(ctx context.Context) (core.SubmitResult, error) {
 		return dispatchSubmit(ctx, s.h, v.ID, values)
 	}, func(r core.SubmitResult, err error) {
-		if s.done {
+		if !s.finishSubmit(seq) {
 			return
 		}
-		s.busy = false
 		if err != nil {
 			s.failed("")
 			return
@@ -1041,7 +1060,7 @@ func dialogBlocks(raw json.RawMessage) json.RawMessage {
 	return out
 }
 
-func (s *Stack) submitDialog(sf *Surface) {
+func (s *Stack) submitDialog(sf *Surface, seq uint64) {
 	sub := map[string]string{}
 	for bid, acts := range sf.vals {
 		for _, v := range acts {
@@ -1063,7 +1082,9 @@ func (s *Stack) submitDialog(sf *Surface) {
 	run(s.h, 15*time.Second, func(ctx context.Context) (map[string]string, error) {
 		return s.h.Core().Interactive().DialogSubmit(ctx, d, sub)
 	}, func(errs map[string]string, err error) {
-		s.busy = false
+		if !s.finishSubmit(seq) {
+			return
+		}
 		if len(errs) > 0 {
 			for k, m := range errs {
 				sf.errs[k] = m

@@ -772,12 +772,16 @@ const RESERVED_SCHEMES = new Set(['http', 'https', 'ws', 'wss', 'file', 'ftp', '
 const SCHEME = /^[a-z][a-z0-9+.-]{0,63}$/
 const setHas = Set.prototype.has
 
-function createMainCtx(id, main) {
+function createMainCtx(id, main, boot = false) {
+  // A failed or stopped ready() can keep running after its deadline. Its
+  // callbacks must not install new global hooks in a later activation.
+  const active = () => main.ctx && (boot || main.ctx === ctx) && plugins.get(id)?.main === main
   const allowed = main.allowed
   const need = (cap) => {
     if (!apply(setHas, allowed, [cap])) throw new Error(`[slick] ${id} used "${cap}" without declaring it`)
   }
   const disposers = (set, item, after) => {
+    if (!active()) return () => {}
     set.add(item)
     after?.()
     return () => {
@@ -787,18 +791,19 @@ function createMainCtx(id, main) {
   }
   const blob = blobStore(`plugin:${id}`)
   const secrets = blobStore(`plugin:${id}:secrets`)
-  return {
+  const ctx = {
     id,
     get settings() {
       return main.settings
     },
     onSettingsChange(cb) {
+      if (!active()) return () => {}
       main.settingsListeners.add(cb)
       return () => void main.settingsListeners.delete(cb)
     },
     log: (...args) => console.log(`[slick] [${id}]`, ...args),
-    emit: (event, payload) => emitToRenderer(id, event, payload),
-    emitTo: (_contents, event, payload) => emitToRenderer(id, event, payload),
+    emit: (event, payload) => { if (active()) emitToRenderer(id, event, payload) },
+    emitTo: (_contents, event, payload) => { if (active()) emitToRenderer(id, event, payload) },
     storage: {
       list: () => blob.list(),
       read: (key) => blob.read(key),
@@ -914,6 +919,7 @@ function createMainCtx(id, main) {
       },
     },
   }
+  return ctx
 }
 
 function mainPluginFrom(code) {
@@ -944,7 +950,7 @@ S.loadMain = (code, caps) => {
   const allowed = new Set(declared.filter((c) => CAPABILITIES.has(c) && (!approved || approved.has(c))))
   let entry = plugins.get(plugin.id)
   if (!entry) plugins.set(plugin.id, (entry = { Class: null, instance: null, scope: null }))
-  if (entry.main?.running) throw new Error(`${plugin.id}'s main half is running; stop it before loading new code`)
+  if (entry.main?.ctx) throw new Error(`${plugin.id}'s main half is running; stop it before loading new code`)
   entry.main = { plugin, allowed, ctx: null, settings: null, settingsListeners: new Set(), protocols: new Map(), running: false, booted: false, dispose: null }
   return mainMeta(plugin)
 }
@@ -954,20 +960,31 @@ S.startMain = async (id, settings) => {
   const main = plugins.get(id)?.main
   if (!main) return null
   main.settings = { ...settings }
-  if (!main.ctx) main.ctx = createMainCtx(id, main)
+  if (main.running) return null
+  if (main.starting) return main.starting
+  main.ctx = createMainCtx(id, main)
   if (!main.booted) {
     try {
-      main.plugin.boot?.(main.ctx)
+      // A protocol registered at boot keeps its context across restarts.
+      main.plugin.boot?.(createMainCtx(id, main, true))
     } catch (err) {
       console.error(`[slick] ${id} boot failed:`, err)
     }
     main.booted = true
   }
-  if (main.running) return null
+  main.starting = readyMain(id, main, main.ctx)
+  return main.starting
+}
+
+async function readyMain(id, main, ctx) {
   try {
     for (const [scheme, handler] of main.protocols) protocols.set(scheme, { id, handler })
     syncFetchHook()
-    const dispose = await withTimeout(id, 'ready', Promise.resolve().then(() => main.plugin.ready?.(main.ctx)))
+    const dispose = await withTimeout(id, 'ready', Promise.resolve().then(() => main.plugin.ready?.(ctx)))
+    if (main.ctx !== ctx) {
+      if (typeof dispose === 'function') await withTimeout(id, 'dispose', Promise.resolve().then(dispose))
+      return null
+    }
     main.dispose = typeof dispose === 'function' ? dispose : null
     main.running = true
     try {
@@ -977,10 +994,7 @@ S.startMain = async (id, settings) => {
     }
     return null
   } catch (err) {
-    for (const [scheme] of main.protocols) protocols.delete(scheme)
-    dropMainHooks(id) // what it registered before it threw (SelfCare's notification filter)
-    main.settingsListeners.clear() // its next ready adds its own again
-    syncFetchHook()
+    if (main.ctx === ctx) detachMain(id, main)
     console.error(`[slick] ${id} ready failed:`, err)
     return errorText(err)
   }
@@ -1006,23 +1020,30 @@ function dropMainHooks(id) {
   if (filters) syncNotificationPatch()
 }
 
-S.stopMain = async (id) => {
-  const main = plugins.get(id)?.main
-  if (!main?.running) return null
+function detachMain(id, main) {
   main.running = false
-  let problem = null
-  try {
-    await withTimeout(id, 'dispose', Promise.resolve().then(() => main.dispose?.()))
-  } catch (err) {
-    console.error(`[slick] ${id} dispose failed:`, err)
-    problem = errorText(err)
-  }
+  main.starting = null
+  main.ctx = null
   main.dispose = null
   main.settingsListeners.clear()
   for (const [scheme] of main.protocols) if (protocols.get(scheme)?.id === id) protocols.delete(scheme)
   dropMainHooks(id) // a disposer that forgot one leaves nothing behind
   syncFetchHook()
-  return problem
+}
+
+S.stopMain = async (id) => {
+  const main = plugins.get(id)?.main
+  if (!main?.ctx) return null
+  const dispose = main.dispose
+  detachMain(id, main)
+  if (!dispose) return null
+  try {
+    await withTimeout(id, 'dispose', Promise.resolve().then(dispose))
+    return null
+  } catch (err) {
+    console.error(`[slick] ${id} dispose failed:`, err)
+    return errorText(err)
+  }
 }
 
 function mainSettingsChanged(id, settings) {

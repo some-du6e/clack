@@ -6,6 +6,7 @@ import (
 	"image"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/io/event"
@@ -239,7 +240,7 @@ type selectMenu struct {
 	sel    int
 	kbd    bool
 	query  string
-	gen    int
+	gen    atomic.Uint64
 	busy   bool
 	errMsg string
 	done   bool
@@ -271,6 +272,7 @@ func (m *selectMenu) Dismiss() {
 		return
 	}
 	m.done = true
+	m.gen.Add(1)
 	m.w.open = false
 	m.w.o.changed()
 }
@@ -287,9 +289,12 @@ func (m *selectMenu) minQuery() int {
 
 // refresh recomputes the rows for the current query.
 func (m *selectMenu) refresh() {
+	if m.done {
+		return
+	}
 	q := strings.ToLower(strings.TrimSpace(m.query))
-	m.gen++
-	gen := m.gen
+	gen := m.gen.Add(1)
+	m.busy, m.errMsg = false, ""
 	h := m.w.o.host()
 	switch m.base() {
 	case "static_select":
@@ -330,7 +335,7 @@ func (m *selectMenu) refresh() {
 		query := m.query
 		run(h, 10*time.Second, func(ctx context.Context) ([]item, error) {
 			time.Sleep(200 * time.Millisecond) // Slack debounces typing
-			if gen != m.gen {
+			if gen != m.gen.Load() {
 				return nil, nil
 			}
 			opts, groups, err := h.Core().Interactive().Suggestions(ctx, b, e.ActionID, bid, query)
@@ -339,7 +344,7 @@ func (m *selectMenu) refresh() {
 			}
 			return suggestionItems(opts, groups), nil
 		}, func(its []item, err error) {
-			if gen != m.gen {
+			if gen != m.gen.Load() {
 				return
 			}
 			m.busy = false
@@ -356,6 +361,7 @@ func (m *selectMenu) refresh() {
 		// the member searcher allows an empty query (allowEmptyQuery,
 		// includeSelf): opening the menu lists people right away
 		m.busy = true
+		filter := m.w.e.Filter
 		run(h, 10*time.Second, func(ctx context.Context) ([]item, error) {
 			var us []core.User
 			if q == "" {
@@ -371,7 +377,7 @@ func (m *selectMenu) refresh() {
 				if u.Deleted {
 					continue
 				}
-				if f := m.w.e.Filter; f != nil && f.ExcludeBotUsers && u.IsBot {
+				if filter != nil && filter.ExcludeBotUsers && u.IsBot {
 					continue
 				}
 				name := u.Name
@@ -382,7 +388,7 @@ func (m *selectMenu) refresh() {
 			}
 			return its, nil
 		}, func(its []item, err error) {
-			if gen != m.gen {
+			if gen != m.gen.Load() {
 				return
 			}
 			m.busy = false
@@ -416,6 +422,9 @@ func (m *selectMenu) refresh() {
 				}
 				return its, nil
 			}, func(its []item, err error) {
+				if m.done {
+					return
+				}
 				m.local = its
 				m.refresh()
 			})
@@ -447,7 +456,7 @@ func (m *selectMenu) refresh() {
 				}
 				return its, nil
 			}, func(its []item, err error) {
-				if gen != m.gen {
+				if gen != m.gen.Load() {
 					return
 				}
 				m.busy = false

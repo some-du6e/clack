@@ -1748,7 +1748,7 @@ const composer = { patchInlineMarkup, addButton, addSendCheck, addLinkTransform 
 
 // ---- setStyle (forwarded to taut-ui's CSS engine) ----
 
-const sheets = new Map() // key → css
+const sheets = new Map() // key → registration, even when the CSS is unchanged
 let anonSheet = 0
 function setStyle(css, key) {
   const k = key === undefined ? `anon:${++anonSheet}` : key
@@ -1756,13 +1756,14 @@ function setStyle(css, key) {
     if (sheets.delete(k)) goOr(null, 'style', k, null)
     return () => {}
   }
-  sheets.set(k, css)
+  const registration = {}
+  sheets.set(k, registration)
   goOr(null, 'style', k, css)
   let dropped = false
   return () => {
     if (dropped) return
     dropped = true
-    if (sheets.get(k) === css || key === undefined) {
+    if (sheets.get(k) === registration) {
       sheets.delete(k)
       goOr(null, 'style', k, null)
     }

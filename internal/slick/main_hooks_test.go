@@ -100,3 +100,43 @@ func TestMainHalfBreakHooks(t *testing.T) {
 		t.Errorf("stopped with a forgetful disposer: %d notification filters", st.NotifyFilters)
 	}
 }
+
+// A ready callback can finish after a stop. Its hooks must be removed
+// immediately and its late registrations must not affect the next run.
+func TestMainStopDuringReady(t *testing.T) {
+	h := newHarness(t)
+	var got []int
+	h.jsInto(`
+ S.loadMain('globalThis.__slickMainPlugins.push(() => ({ id: "Pending", capabilities: ["notifications"], ready: ctx => globalThis.startPending(ctx) }))')
+ let release, entered, stale
+ let disposed = 0
+ const started = new Promise(resolve => entered = resolve)
+ const gate = new Promise(resolve => release = resolve)
+ globalThis.startPending = async ctx => {
+   ctx.notifications.filter(() => true)
+   if (!stale) {
+     stale = ctx
+     entered()
+     await gate
+     ctx.notifications.filter(() => false)
+   }
+   return () => { disposed++ }
+ }
+ const count = () => S.introspect().notificationFilters
+ const pending = S.startMain('Pending', {})
+ await Promise.race([started, pending.then(err => { throw Error(err || 'missing ready') })])
+ const results = [count()]
+ await S.stopMain('Pending')
+ results.push(count())
+ await S.startMain('Pending', {})
+ release()
+ await pending
+ results.push(count(), disposed)
+ await S.stopMain('Pending')
+ stale.notifications.filter(() => false)
+ results.push(count(), disposed)
+ return results`, &got)
+	if !slices.Equal(got, []int{1, 0, 1, 1, 0, 2}) {
+		t.Fatalf("filters and disposer counts %v", got)
+	}
+}

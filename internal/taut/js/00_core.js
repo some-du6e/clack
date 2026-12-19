@@ -143,6 +143,7 @@ function anySignal(signals) {
 const unavailableReported = new Set()
 /** `work` (a promise, or a function given an AbortSignal) settled within `ms`, else undefined and one log naming `what` */
 function within(work, ms, what, signal) {
+  if (signal?.aborted && typeof work === 'function') return Promise.resolve(undefined)
   const deadline = new AbortController()
   let promise
   try {
@@ -154,7 +155,14 @@ function within(work, ms, what, signal) {
     return Promise.reject(err)
   }
   return new Promise((resolve, reject) => {
+    // A plugin can stop while work ignores its signal. Release the deadline
+    // immediately and still observe a late rejection from the underlying work.
+    const onAbort = () => {
+      clearTimeout(t)
+      resolve(undefined)
+    }
     const t = setTimeout(() => {
+      signal?.removeEventListener?.('abort', onAbort)
       if (what && !unavailableReported.has(what)) {
         unavailableReported.add(what)
         error(`${what} is unavailable`)
@@ -162,12 +170,16 @@ function within(work, ms, what, signal) {
       deadline.abort()
       resolve(undefined)
     }, ms)
+    if (signal?.aborted) onAbort()
+    else signal?.addEventListener?.('abort', onAbort, { once: true })
     Promise.resolve(promise).then(
       (v) => {
+        signal?.removeEventListener?.('abort', onAbort)
         clearTimeout(t)
         resolve(v)
       },
       (e) => {
+        signal?.removeEventListener?.('abort', onAbort)
         clearTimeout(t)
         reject(e)
       }
