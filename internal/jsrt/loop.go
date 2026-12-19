@@ -1099,13 +1099,32 @@ func (r *Runtime) watchdog() {
 	}
 	tick := time.NewTicker(grace / 4)
 	defer tick.Stop()
+	// starved: how long the watchdog's own ticks have been late. A tick
+	// grace/4 apart that comes much later means this process wasn't
+	// running (a Mac waking from hibernate, deep in swap): the JS thread
+	// didn't get to run either, so the time isn't the task's. Karim's Mac
+	// 2026-12-19 13:13: both plugin runtimes abandoned right after a wake
+	// (the task "running 11.269s"), and their restarts froze the window
+	// again.
+	var starved int64
+	last := monoNow()
 	for {
 		select {
 		case <-r.done:
 			return
 		case <-tick.C:
 		}
-		if d := r.deadline.Load(); d != 0 && monoNow() > d+int64(grace) {
+		now := monoNow()
+		if late := now - last - int64(grace/4); late > int64(250*time.Millisecond) {
+			starved += late
+		}
+		last = now
+		d := r.deadline.Load()
+		if d == 0 {
+			starved = 0
+			continue
+		}
+		if now > d+int64(grace)+starved {
 			what := ""
 			if l := r.runningLabel(); l != "" {
 				what = " (" + l + ")"
