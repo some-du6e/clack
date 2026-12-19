@@ -176,7 +176,10 @@ func TestResnapshotStopsWaitingWhenSessionEnds(t *testing.T) {
 	// The session ends. Core is not released here (it would release
 	// DataReady itself): only the backend's own context ends.
 	cancel()
-	time.Sleep(200 * time.Millisecond)
+	// a loaded runner can take a while to schedule the woken goroutine
+	for end := time.Now().Add(5 * time.Second); resnapshotWaiting() && time.Now().Before(end); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if resnapshotWaiting() {
 		t.Error("the resnapshot still waits for the sidebar data after its session ended")
 	}

@@ -273,7 +273,7 @@ jobs:
           .github/scripts/dump-before-budget.sh 35 & wd=$!
           .github/scripts/runner-load.sh 60 & rl=$!
           trap 'kill $wd $rl 2>/dev/null' EXIT
-          python3 .github/scripts/test-shard.py full --heavy github.com/some-du6e/clack/internal/ui --split 2 --times .github/test-times.json --timeout 30m --out "$RUNNER_TEMP/full"
+          python3 .github/scripts/test-shard.py full --heavy github.com/some-du6e/clack/internal/ui --split 3 --times .github/test-times.json --timeout 30m --out "$RUNNER_TEMP/full"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
