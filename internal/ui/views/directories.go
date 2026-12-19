@@ -1067,6 +1067,7 @@ func (d *Directories) applyNotes() {
 		}
 		switch {
 		case n.verify:
+			d.opSeq[n.id]++
 			id, seq := n.id, d.opSeq[n.id]
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -1075,15 +1076,21 @@ func (d *Directories) applyNotes() {
 					d.evq.push(h, dirMemberNote{id: id, member: inf.IsMember, seq: seq})
 				}
 			}()
-		case n.ev:
-			if !d.pending(n.id) {
-				d.member[n.id] = n.member
-			}
-		default: // a verification result
-			if n.seq == d.opSeq[n.id] && !d.pending(n.id) {
-				d.member[n.id] = n.member
-			}
+		default:
+			d.applyMembership(n)
 		}
+	}
+}
+
+func (d *Directories) applyMembership(n dirMemberNote) {
+	if n.ev {
+		// A removal supersedes reads started before the event.
+		d.opSeq[n.id]++
+	} else if n.seq != d.opSeq[n.id] {
+		return
+	}
+	if !d.pending(n.id) {
+		d.member[n.id] = n.member
 	}
 }
 
