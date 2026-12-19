@@ -325,6 +325,9 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	case updAvailable:
 		title = "Update available · " + u.info.Tag
 		sub = "Click to download"
+		if a.opts.DownloadUpdate == nil {
+			sub = "Click to view update instructions"
+		}
 	case updFailed:
 		title = "Update failed · " + u.info.Tag
 		sub = "Click to retry"
@@ -345,7 +348,7 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	}
 	at(gtx, image.Pt(x, y), image.Pt(sz, sz), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = gtx.Constraints.Max
-		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return clickArea(gtx, btn, nil, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 				return icons.Get("download")(gtx, 16, ring)
 			})
@@ -373,9 +376,16 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 		op.Defer(gtx.Ops, m.Stop())
 	}
 	if clicked(btn) {
-		if u.phase == updReady || u.phase == updFailed || u.phase == updInstalling {
-			a.openHelpPane()
-		} else {
+		switch u.phase {
+		case updReady, updFailed:
+			a.updateRowClick(updRowRestart)
+		case updAvailable:
+			if a.opts.DownloadUpdate != nil {
+				a.updateRowClick(updRowGet)
+				return
+			}
+			a.openPrefsSection("clack")
+		case updDownloading:
 			a.openPrefsSection("clack")
 		}
 	}

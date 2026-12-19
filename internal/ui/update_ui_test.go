@@ -48,6 +48,32 @@ func updateApp(t *testing.T, f *fakeUpdater) *App {
 	return a
 }
 
+func TestTopNavUpdateClick(t *testing.T) {
+	f := &fakeUpdater{release: make(chan error, 1)}
+	a := updateApp(t, f)
+	a.update.info = UpdateInfo{Tag: "v0.2.0"}
+	a.update.phase = updAvailable
+	click := func() {
+		a.clicks.get("nav.update").Click()
+		a.layoutTopNavUpdate(ttContext(new(op.Ops), image.Pt(800, 40)), 400, 750, 40)
+	}
+	click()
+	if a.update.phase != updDownloading {
+		t.Fatal("update icon did not start download")
+	}
+	f.release <- nil
+	waitPhase(t, a, updReady)
+	click()
+	if a.update.phase != updInstalling {
+		t.Fatal("ready icon did not start installation")
+	}
+	click()
+	waitUpd(t, a, "restart", func() bool { return f.quits == 1 })
+	if f.installs.Load() != 1 || f.downloads.Load() != 1 {
+		t.Fatal("repeated click started duplicate update work")
+	}
+}
+
 func waitPhase(t *testing.T, a *App, want updatePhase) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
