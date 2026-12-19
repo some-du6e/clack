@@ -44,12 +44,17 @@ func isCode(err error, codes ...string) bool {
 // (Up, /s) see it at once. Like the reducer it sets the blocks when there
 // are any, else the text, and drops edited (the call passes no editTs:
 // "(edited)" comes back with message_changed). chat.update goes out next,
-// and a failure puts the message back as it was (text, blocks, edited,
-// files).
+// and a failure rolls back only our own changes.
 func (a *App) Edit(ctx context.Context, ch, ts, text string, blocks json.RawMessage) error {
 	prev, had := a.S.Find(ch, ts)
+	var optimistic slack.Message
+	applied := false
 	if had && !editUnchanged(&prev, text, blocks) {
 		if upd, ok := a.S.MutateNoted(ch, ts, func(x *slack.Message) {
+			if !applied {
+				prev = *x
+				applied = true
+			}
 			if len(blocks) > 0 {
 				x.Blocks = blocks
 			} else {
@@ -57,6 +62,7 @@ func (a *App) Edit(ctx context.Context, ch, ts, text string, blocks json.RawMess
 			}
 			x.Edited = nil
 		}); ok {
+			optimistic = upd
 			a.emitUpdate(ch, &upd)
 		}
 	}
@@ -64,10 +70,16 @@ func (a *App) Edit(ctx context.Context, ch, ts, text string, blocks json.RawMess
 	if err == nil {
 		a.ownMutation(ch, false) // history_changed.go
 	}
-	if err != nil && had {
+	if err != nil && applied {
+		restored := false
 		if upd, ok := a.S.MutateNoted(ch, ts, func(x *slack.Message) {
-			x.Text, x.Blocks, x.Edited, x.Files = prev.Text, prev.Blocks, prev.Edited, prev.Files
-		}); ok {
+			// A newer edit or the server echo can beat the HTTP failure.
+			if x.Edited != nil || x.Text != optimistic.Text || !bytes.Equal(x.Blocks, optimistic.Blocks) {
+				return
+			}
+			x.Text, x.Blocks, x.Edited = prev.Text, prev.Blocks, prev.Edited
+			restored = true
+		}); ok && restored {
 			a.emitUpdate(ch, &upd)
 		}
 	}
@@ -107,6 +119,19 @@ func (a *App) EditWithFiles(ctx context.Context, ch, ts, text string, blocks jso
 func (a *App) Delete(ctx context.Context, ch, ts string) error {
 	err := a.C.Delete(ctx, ch, ts)
 	if err == nil {
+		// Without a socket the delete event never arrives. Note the
+		// tombstone even for an uncached message to fence in-flight reads.
+		if a.RTM == nil || !a.RTM.Connected() {
+			old, held := a.S.FindHeld(ch, ts)
+			a.S.NoteRemove(ch, ts)
+			if held {
+				thread := old.ThreadTS
+				if thread == ts {
+					thread = ""
+				}
+				a.emit(Event{Type: "delete", Channel: ch, TS: ts, ThreadTS: thread})
+			}
+		}
 		a.ownMutation(ch, true) // history_changed.go
 	}
 	return err
@@ -282,6 +307,9 @@ func (a *App) Upload(ctx context.Context, o UploadOpts) ([]UploadedFile, error) 
 	var ph *filePlaceholder
 	if o.Channel != "" {
 		ph = a.startPlaceholder(ctx, o, raws, cid)
+		if ph == nil {
+			return nil, errors.New("core: upload client_msg_id already in use")
+		}
 	}
 	fail := func(err error) ([]UploadedFile, error) {
 		if ph != nil {

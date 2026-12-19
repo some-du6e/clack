@@ -126,12 +126,13 @@ func (a *App) Send(ctx context.Context, o SendOpts) (Message, error) {
 	return a.send(ctx, o, cid)
 }
 
-func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error) {
-	p := &pendingSend{opts: o, ts: a.pendingTS(o.Channel, o.ThreadTS), done: make(chan struct{})}
+// registerPending reserves a unique timestamp for both text and file sends.
+func (a *App) registerPending(cid string, p *pendingSend) bool {
+	p.ts = a.pendingTS(p.opts.Channel, p.opts.ThreadTS)
 	a.mu.Lock()
+	defer a.mu.Unlock()
 	if a.pending[cid] != nil {
-		a.mu.Unlock()
-		return Message{}, errors.New("core: client_msg_id already in use")
+		return false
 	}
 	// Concurrent sends can compute the same timestamp before either registers.
 	for _, other := range a.pending {
@@ -140,7 +141,14 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 		}
 	}
 	a.pending[cid] = p
-	a.mu.Unlock()
+	return true
+}
+
+func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error) {
+	p := &pendingSend{opts: o, done: make(chan struct{})}
+	if !a.registerPending(cid, p) {
+		return Message{}, errors.New("core: client_msg_id already in use")
+	}
 	local := slack.Message{Type: "message", TS: p.ts, User: a.S.SelfID(), Text: o.Text, ThreadTS: o.ThreadTS,
 		ClientMsgID: cid, Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != ""}
 	a.putLocal(o.Channel, local)
