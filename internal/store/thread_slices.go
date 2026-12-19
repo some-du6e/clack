@@ -692,7 +692,9 @@ func (s *Store) AddThreadPageSince(ch, ts string, msgs []slack.Message, tss []st
 			list[m.TS] = true
 		}
 	}
-	SortAsc(out)
+	// Overlapping pages may repeat the boundary reply. Keep only one
+	// copy so a later deletion removes it from the thread completely.
+	out = dedupe(out)
 	s.replayAllReactsLocked(ch, out, since) // the socket's reactions meanwhile (reacts.go)
 	s.readThreadLocked(ch, ts, out)         // a new revision reaches every copy, and core (read_revisions.go)
 	// the messages store: the thread's held messages with these over them

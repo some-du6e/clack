@@ -293,3 +293,45 @@ func slowRefetch(fs *fakeslack.Server) {
 		fs.SetFault("edge/users/info", fakeslack.Fault{Delay: 300 * time.Millisecond})
 	}
 }
+
+func TestMemberSubscriptionsResumeAfterOfflineFailures(t *testing.T) {
+	a := &App{C: slack.New(slack.Creds{Team: "E1"})}
+	m := &a.mfresh
+	m.init()
+	m.subDisabled, m.subKickStreak = true, 2
+	m.subRetryAt = time.Now().Add(time.Minute)
+	m.subscribed["U0FRESH001"] = true
+	a.memberFreshConnected(true)
+	if !m.subDisabled || m.subKickStreak != 2 {
+		t.Fatal("quick reconnect bypassed the subscription cooldown")
+	}
+	m.resumeSubscriptions(m.subRetryAt)
+	if m.subDisabled || m.subKickStreak != 0 || !m.pending["U0FRESH001"] {
+		t.Fatalf("new connection did not restore subscriptions: disabled=%v streak=%d pending=%v", m.subDisabled, m.subKickStreak, m.pending)
+	}
+}
+
+func TestMemberRetiredSubscriptionWorkCannotChangeNewConnection(t *testing.T) {
+	a := &App{C: slack.New(slack.Creds{Team: "E1"})}
+	a.RTM = a.C.NewRTM()
+	m := &a.mfresh
+	m.init()
+	old := m.conn
+	a.memberFreshConnected(false)
+	const id = "U0FRESH001"
+	m.held[id] = true
+	ctx := context.Background()
+	err := a.subscribeRequest(ctx, old, func(context.Context) error {
+		t.Fatal("sent a request for a retired connection")
+		return nil
+	})
+	if err != slack.ErrHelloWaited {
+		t.Fatalf("retired subscription returned %v", err)
+	}
+	if a.unsubscribeMembers(ctx, []string{id}, old) || !m.held[id] || !m.lastSettled.IsZero() {
+		t.Fatal("old unsubscribe changed the new connection's state")
+	}
+	if a.unsubscribeMembers(ctx, []string{id}, m.conn) || !m.held[id] {
+		t.Fatal("unacknowledged unsubscribe lost track of a held member")
+	}
+}

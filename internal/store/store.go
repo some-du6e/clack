@@ -2305,6 +2305,11 @@ func (s *Store) NoteMessage(ch string, m *slack.Message, mentionsSelf bool) slac
 	self := s.Self.ID
 	invited := (m.Subtype == "channel_join" || m.Subtype == "group_join") && m.Inviter != ""
 	if m.User == self && self != "" && m.WorkflowID == "" && !invited {
+		// A delayed echo must not move the cursor backward or clear
+		// unread messages that arrived after this send.
+		if TSLess(m.TS, e.Latest) || e.LastRead != "" && TSLess(m.TS, e.LastRead) {
+			return *e
+		}
 		// Our own message (from any client) reads the conversation; a
 		// workflow's post as us doesn't, nor our join when someone added
 		// us (canCountAsUnreadForCurrentUser's isInviteForCurrentUser).

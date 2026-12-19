@@ -20,9 +20,10 @@ import (
 // events do (pins.go).
 
 type liveRec struct {
-	seq  uint64
-	msg  *slack.Message // the socket's copy; nil when deleted
-	gone bool
+	heard uint64 // top-level arrival, preserved across subsequent edits
+	seq   uint64
+	msg   *slack.Message // the socket's copy; nil when deleted
+	gone  bool
 }
 
 // maxLiveRecs bounds the remembered changes (a fetch takes seconds; a
@@ -60,6 +61,9 @@ func (s *Store) noteLiveLocked(ch, ts string, m *slack.Message) {
 		s.live = map[string]liveRec{}
 	}
 	k := ch + "/" + ts
+	if m != nil {
+		r.heard = s.live[k].heard
+	}
 	if _, ok := s.live[k]; !ok {
 		s.liveQ = append(s.liveQ, k)
 		for len(s.liveQ) > maxLiveRecs {
@@ -217,7 +221,7 @@ func (s *Store) SetThreadSince(ch, ts string, msgs []slack.Message, since uint64
 			out = append(out, *m)
 		}
 	}
-	SortAsc(out)
+	out = dedupe(out)
 	s.replayAllReactsLocked(ch, out, since) // the socket's reactions meanwhile (reacts.go)
 	s.readThreadLocked(ch, ts, out)         // a new revision reaches every copy, and core (read_revisions.go)
 	s.threads[ch+"/"+ts] = out

@@ -87,14 +87,14 @@ type memberFresh struct {
 	subscribed    map[string]bool
 	held          map[string]bool // subscribed, then marked stale: unsubscribed once the store lets them go
 	pending       map[string]bool
-	keepPending   map[string]bool // refetched after a fast reconnect, kept pending once more
 	out           map[string]bool // the operation's ids: fresh while it runs
 	staleOut      map[string]bool // marked stale while the operation ran
 	full          bool            // the gateway refused for its id cap
 	subKickStreak int             // consecutive disconnects during SubscribeUsers
-	subDisabled   bool            // circuit breaker: stop sending user_change_subscribe_request after repeated kicks
-	conn          uint64          // the connection the state is for
-	booting       bool            // pauseRefetchForBoot until bootDone
+	subRetryAt    time.Time
+	subDisabled   bool   // circuit breaker: stop sending user_change_subscribe_request after repeated kicks
+	conn          uint64 // the connection the state is for
+	booting       bool   // pauseRefetchForBoot until bootDone
 	typingUntil   time.Time
 	lastFetch     time.Time // _lastRefetchTimesByTeam
 	lastSettled   time.Time // _lastSettledTimesByTeam
@@ -107,7 +107,7 @@ func (m *memberFresh) init() {
 	if m.notify == nil {
 		m.notify = make(chan struct{}, 1)
 		m.ttl, m.subscribed, m.held = map[string]time.Time{}, map[string]bool{}, map[string]bool{}
-		m.pending, m.keepPending, m.out, m.staleOut = map[string]bool{}, map[string]bool{}, map[string]bool{}, map[string]bool{}
+		m.pending, m.out, m.staleOut = map[string]bool{}, map[string]bool{}, map[string]bool{}
 		m.booting = true
 	}
 }
@@ -247,11 +247,11 @@ func (a *App) memberFreshConnected(fast bool) {
 	m.conn++
 	m.subscribed, m.held, m.ttl = map[string]bool{}, map[string]bool{}, map[string]time.Time{}
 	m.full = false
+	m.resumeSubscriptions(time.Now())
 	for id := range m.out {
 		m.staleOut[id] = true
 	}
 	for _, id := range again {
-		m.keepPending[id] = true
 		m.pending[id] = true
 	}
 	m.mu.Unlock()
@@ -329,10 +329,6 @@ func (a *App) memberFreshLoop(ctx context.Context) {
 		m.mu.Lock()
 		now, again := time.Now(), false
 		for _, id := range ids {
-			if m.keepPending[id] {
-				delete(m.keepPending, id)
-				continue
-			}
 			if m.conn != conn && !m.freshLocked(id, now) {
 				m.pending[id], again = true, true
 			}
@@ -413,6 +409,10 @@ func (a *App) memberCycle(ctx context.Context, ids []string, conn uint64) {
 func (a *App) fetchMemberBatch(ctx context.Context, ids []string, conn uint64) {
 	m := &a.mfresh
 	m.mu.Lock()
+	if m.conn != conn {
+		m.mu.Unlock()
+		return
+	}
 	var heldIDs, subIDs []string
 	for _, id := range ids {
 		if m.held[id] {
@@ -421,6 +421,7 @@ func (a *App) fetchMemberBatch(ctx context.Context, ids []string, conn uint64) {
 			subIDs = append(subIDs, id)
 		}
 	}
+	m.resumeSubscriptions(time.Now())
 	try := len(subIDs) > 0 && !m.full && !m.subDisabled
 	m.out, m.staleOut = map[string]bool{}, map[string]bool{}
 	for _, id := range ids {
@@ -461,6 +462,7 @@ func (a *App) fetchMemberBatch(ctx context.Context, ids []string, conn uint64) {
 			m.subKickStreak++
 			if m.subKickStreak >= 2 && !m.subDisabled {
 				m.subDisabled = true
+				m.subRetryAt = time.Now().Add(time.Minute)
 				log.Printf("members: disabling user_change_subscribe_request after %d gateway disconnects (falling back to conditional refetch)", m.subKickStreak)
 			}
 		}
@@ -485,8 +487,14 @@ func (a *App) fetchMemberBatch(ctx context.Context, ids []string, conn uint64) {
 	}
 }
 
-// unsubscribeMembers is _unsubscribeBatch: false when the gateway refused
-// for its rate (no more unsubscribing this cycle).
+// Preserve the breaker across quick reconnects after gateway kicks.
+func (m *memberFresh) resumeSubscriptions(now time.Time) {
+	if m.subDisabled && !now.Before(m.subRetryAt) {
+		m.subDisabled, m.subKickStreak = false, 0
+	}
+}
+
+// unsubscribeMembers stops the unsubscribe pass on a failed request.
 func (a *App) unsubscribeMembers(ctx context.Context, ids []string, conn uint64) bool {
 	err := a.subscribeRequest(ctx, conn, func(c context.Context) error {
 		return a.RTM.UnsubscribeUsers(c, ids)
@@ -494,20 +502,19 @@ func (a *App) unsubscribeMembers(ctx context.Context, ids []string, conn uint64)
 	m := &a.mfresh
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.lastSettled = time.Now()
-	var ge *slack.GatewayError
-	if errors.As(err, &ge) && ge.Code == gatewayRateLimit {
+	if m.conn != conn {
 		return false
 	}
-	if errors.Is(err, slack.ErrHelloWaited) {
-		return true // nothing sent: still held, unsubscribed by the next cycle
+	m.lastSettled = time.Now()
+	if err != nil {
+		// Keep the held ids until the gateway acknowledges the release.
+		// End this cycle's unsubscribe pass to avoid an immediate retry.
+		return false
 	}
 	for _, id := range ids {
 		delete(m.held, id)
 	}
-	if err == nil {
-		m.full = false
-	}
+	m.full = false
 	return true
 }
 
@@ -519,6 +526,12 @@ func (a *App) subscribeRequest(ctx context.Context, conn uint64, send func(conte
 		return errors.New("core: no realtime connection")
 	}
 	try := func() error {
+		a.mfresh.mu.Lock()
+		same := a.mfresh.conn == conn
+		a.mfresh.mu.Unlock()
+		if !same {
+			return slack.ErrHelloWaited
+		}
 		c, cancel := context.WithTimeout(ctx, memberSubTimeout)
 		defer cancel()
 		return send(c)
@@ -535,12 +548,6 @@ func (a *App) subscribeRequest(ctx context.Context, conn uint64, send func(conte
 	case <-ctx.Done():
 		return err
 	case <-time.After(memberRateLimitWait):
-	}
-	a.mfresh.mu.Lock()
-	same := a.mfresh.conn == conn
-	a.mfresh.mu.Unlock()
-	if !same {
-		return err
 	}
 	return try()
 }

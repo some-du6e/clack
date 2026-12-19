@@ -106,6 +106,9 @@ func (d *dataStore) load(ns string) map[string]string {
 	if b, err := os.ReadFile(d.fileFor(ns)); err == nil {
 		_ = json.Unmarshal(b, &m)
 	}
+	if m == nil {
+		m = map[string]string{}
+	}
 	d.ns[ns] = m
 	d.loaded[ns] = true
 	return m
@@ -198,6 +201,9 @@ func (d *dataStore) loadSecrets() {
 	if b, err := os.ReadFile(d.secretsPath()); err == nil {
 		_ = json.Unmarshal(b, &d.secrets)
 	}
+	if d.secrets == nil {
+		d.secrets = map[string]string{}
+	}
 }
 
 func (d *dataStore) readSecret(name string) (string, bool) {
@@ -253,19 +259,20 @@ func (d *dataStore) flush() error {
 		d.timer = nil
 	}
 	type job struct {
-		path string
-		data []byte
-		mode os.FileMode
+		path    string
+		data    []byte
+		ns      string
+		secrets bool
 	}
 	var jobs []job
 	for ns := range d.dirty {
 		b, _ := json.Marshal(d.ns[ns])
-		jobs = append(jobs, job{d.fileFor(ns), b, 0o600})
+		jobs = append(jobs, job{path: d.fileFor(ns), data: b, ns: ns})
 	}
 	d.dirty = map[string]bool{}
 	if d.secDirt {
 		b, _ := json.MarshalIndent(d.secrets, "", "  ")
-		jobs = append(jobs, job{d.secretsPath(), b, 0o600})
+		jobs = append(jobs, job{path: d.secretsPath(), data: b, secrets: true})
 		d.secDirt = false
 	}
 	d.mu.Unlock()
@@ -274,7 +281,16 @@ func (d *dataStore) flush() error {
 	}
 	var errs []error
 	for _, j := range jobs {
-		if err := writeFileAtomic(j.path, j.data, j.mode); err != nil {
+		if err := writeFileAtomic(j.path, j.data, 0o600); err != nil {
+			// Retry on the next mutation or final flush. Keep newer values
+			// written during I/O, never the failed job's older snapshot.
+			d.mu.Lock()
+			if j.secrets {
+				d.secDirt = true
+			} else {
+				d.dirty[j.ns] = true
+			}
+			d.mu.Unlock()
 			errs = append(errs, err)
 		}
 	}

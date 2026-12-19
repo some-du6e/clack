@@ -108,6 +108,13 @@ func (s *Store) UpsertHeard(ch string, m slack.Message) (ahead bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.noteAddedTSLocked(m.TS)
+	if ch != "" && m.TS != "" {
+		s.noteLiveLocked(ch, m.TS, &m)
+		key := ch + "/" + m.TS
+		r := s.live[key]
+		r.heard = r.seq
+		s.live[key] = r
+	}
 	t := s.timelines[ch]
 	if t == nil {
 		return false
@@ -320,6 +327,22 @@ func (s *Store) SetLatestReadAt(ch string, msgs []slack.Message, hasMore bool, s
 	defer s.mu.Unlock()
 	s.noteAddedLocked(msgs) // the page's own, not the local sends it carries over
 	out := s.liveKeepLocked(ch, msgs, since)
+	if s.endGen == gen {
+		// The page can predate a message even on the first open, before
+		// there's a timeline for UpsertHeard to append to. Edits alone
+		// mustn't pull an old message into a new window.
+		for key, r := range s.live {
+			if r.heard <= since || r.gone || key != ch+"/"+r.msg.TS {
+				continue
+			}
+			if hasMore && len(msgs) > 0 && TSLess(r.msg.TS, msgs[0].TS) {
+				continue
+			}
+			m, _, _ := s.liveReadLocked(ch, r.msg, since)
+			out = append(out, m)
+		}
+		out = dedupe(out)
+	}
 	s.readWindowLocked(ch, out, since)
 	old := s.timelines[ch]
 	newest := newestTS(msgs)

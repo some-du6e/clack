@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -501,6 +502,26 @@ func (s *Slick) saveConfigLocked() error {
 	return s.cfg.save(s.path("settings.json"))
 }
 
+// editConfigLocked publishes an edit only after its atomic write succeeds.
+// Settings are replaced as whole JSON values, so each block needs one copy.
+func (s *Slick) editConfigLocked(edit func(*storedConfig)) error {
+	next := *s.cfg
+	next.Plugins = maps.Clone(next.Plugins)
+	for id, block := range next.Plugins {
+		next.Plugins[id] = maps.Clone(block)
+	}
+	next.ImportedThemes = maps.Clone(next.ImportedThemes)
+	next.PluginWorkspaces = maps.Clone(next.PluginWorkspaces)
+	edit(&next)
+	prev := s.cfg
+	s.cfg = &next
+	if err := s.saveConfigLocked(); err != nil {
+		s.cfg = prev
+		return err
+	}
+	return nil
+}
+
 // SetEnabled turns a plugin on or off.
 func (s *Slick) SetEnabled(ctx context.Context, id string, on bool) error {
 	return s.setPluginValue(ctx, id, "enabled", on)
@@ -543,10 +564,11 @@ func (s *Slick) saveOption(id, key string, value any) error {
 // ResetOption removes a stored setting (back to its default).
 func (s *Slick) ResetOption(ctx context.Context, id, key string) error {
 	s.mu.Lock()
-	if b := s.cfg.Plugins[id]; b != nil {
-		delete(b, key)
-	}
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		if b := c.Plugins[id]; b != nil {
+			delete(b, key)
+		}
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -571,13 +593,14 @@ func (s *Slick) store(id, key string, value any) error {
 		s.mu.Unlock()
 		return fmt.Errorf("slick: %s isn't installed", id)
 	}
-	b := s.cfg.Plugins[id]
-	if b == nil {
-		b = map[string]any{}
-		s.cfg.Plugins[id] = b
-	}
-	b[key] = value
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		b := c.Plugins[id]
+		if b == nil {
+			b = map[string]any{}
+			c.Plugins[id] = b
+		}
+		b[key] = value
+	})
 	s.mu.Unlock()
 	return err
 }
@@ -596,13 +619,14 @@ func normalize(v any) any {
 // SetGlobalEnabled is Slick's global kill switch.
 func (s *Slick) SetGlobalEnabled(ctx context.Context, on bool) error {
 	s.mu.Lock()
-	if on {
-		s.cfg.Enabled = nil
-	} else {
-		f := false
-		s.cfg.Enabled = &f
-	}
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		if on {
+			c.Enabled = nil
+		} else {
+			f := false
+			c.Enabled = &f
+		}
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -615,19 +639,20 @@ func (s *Slick) SetGlobalEnabled(ctx context.Context, on bool) error {
 // SetWorkspaces restricts a plugin to workspaces (nil = all, empty = none).
 func (s *Slick) SetWorkspaces(ctx context.Context, id string, workspaces []string) error {
 	s.mu.Lock()
-	if workspaces == nil {
-		delete(s.cfg.PluginWorkspaces, id)
-	} else {
-		clean := []string{}
-		for _, w := range workspaces {
-			if workspaceID.MatchString(w) {
-				clean = append(clean, w)
+	err := s.editConfigLocked(func(c *storedConfig) {
+		if workspaces == nil {
+			delete(c.PluginWorkspaces, id)
+		} else {
+			clean := []string{}
+			for _, w := range workspaces {
+				if workspaceID.MatchString(w) {
+					clean = append(clean, w)
+				}
 			}
+			b, _ := json.Marshal(clean)
+			c.PluginWorkspaces[id] = b
 		}
-		b, _ := json.Marshal(clean)
-		s.cfg.PluginWorkspaces[id] = b
-	}
-	err := s.saveConfigLocked()
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -641,8 +666,9 @@ func (s *Slick) SetWorkspaces(ctx context.Context, id string, workspaces []strin
 // bundled theme id or an imported one.
 func (s *Slick) SetTheme(id string) error {
 	s.mu.Lock()
-	s.cfg.Theme = id
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		c.Theme = id
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -664,14 +690,10 @@ func (s *Slick) ImportTheme(data []byte, filename string) (string, error) {
 	}
 	id := "imported:" + newUUID()
 	s.mu.Lock()
-	s.cfg.ImportedThemes[id] = t
-	prev := s.cfg.Theme
-	s.cfg.Theme = id
-	err = s.saveConfigLocked()
-	if err != nil {
-		delete(s.cfg.ImportedThemes, id)
-		s.cfg.Theme = prev
-	}
+	err = s.editConfigLocked(func(c *storedConfig) {
+		c.ImportedThemes[id] = t
+		c.Theme = id
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return "", err
@@ -684,11 +706,12 @@ func (s *Slick) ImportTheme(data []byte, filename string) (string, error) {
 // RemoveTheme deletes an imported theme (selecting Slack's if it was picked).
 func (s *Slick) RemoveTheme(id string) error {
 	s.mu.Lock()
-	delete(s.cfg.ImportedThemes, id)
-	if s.cfg.Theme == id {
-		s.cfg.Theme = ""
-	}
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		delete(c.ImportedThemes, id)
+		if c.Theme == id {
+			c.Theme = ""
+		}
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err

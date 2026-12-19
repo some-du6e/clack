@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,6 +43,9 @@ func loadConfig(path string) (*configFile, error) {
 		c.root = map[string]json.RawMessage{}
 		return c, c.err
 	}
+	if c.root == nil {
+		c.root = map[string]json.RawMessage{}
+	}
 	if raw, ok := c.root["plugins"]; ok {
 		if err := json.Unmarshal(raw, &c.plugins); err != nil {
 			c.err = errors.New(`"plugins" must be an object`)
@@ -78,32 +82,33 @@ func (c *configFile) edit(id string, fn func(b map[string]json.RawMessage)) erro
 	if c.err != nil {
 		return fmt.Errorf("config.json can't be written until it's fixed: %w", c.err)
 	}
-	before, _ := json.Marshal(c.plugins[id])
-	b := c.plugins[id]
+	before, existed := c.plugins[id]
+	b := maps.Clone(before)
 	if b == nil {
 		b = map[string]json.RawMessage{}
 	}
 	fn(b)
+	if (len(b) > 0 || !existed) && maps.EqualFunc(before, b, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
+		return nil
+	}
 	if len(b) == 0 {
 		delete(c.plugins, id)
 	} else {
 		c.plugins[id] = b
 	}
-	after, _ := json.Marshal(c.plugins[id])
-	if bytes.Equal(before, after) {
-		return nil
+	if err := c.save(); err != nil {
+		if existed {
+			c.plugins[id] = before
+		} else {
+			delete(c.plugins, id)
+		}
+		return err
 	}
-	return c.save()
+	return nil
 }
 
 func (c *configFile) remove(id string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.plugins[id]; !ok {
-		return nil
-	}
-	delete(c.plugins, id)
-	return c.save()
+	return c.edit(id, func(b map[string]json.RawMessage) { clear(b) })
 }
 
 // save writes the file the way Taut does: indented JSON plus a newline.
@@ -112,13 +117,18 @@ func (c *configFile) save() error {
 	if err != nil {
 		return err
 	}
-	c.root["plugins"] = raw
-	out, err := json.MarshalIndent(c.root, "", "  ")
+	root := maps.Clone(c.root)
+	root["plugins"] = raw
+	out, err := json.MarshalIndent(root, "", "  ")
 	if err != nil {
 		return err
 	}
 	out = append(out, '\n')
-	return writeFileAtomic(c.path, out, 0o600)
+	if err := writeFileAtomic(c.path, out, 0o600); err != nil {
+		return err
+	}
+	c.root = root
+	return nil
 }
 
 // jsonEqual compares two JSON values semantically.
