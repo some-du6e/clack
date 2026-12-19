@@ -82,11 +82,16 @@ func TestSlickViewBetterTypingIndicator(t *testing.T) {
 // far from the row's left-edge background.
 func inkRows(img *image.RGBA, r image.Rectangle) (top, bottom int, ok bool) {
 	r = r.Intersect(img.Bounds())
-	bg := img.RGBAAt(r.Max.X-4, r.Min.Y+r.Dy()/2)
+	return inkRowsIn(img, r.Min.X+4, r.Min.X+r.Dx()/2, r, img.RGBAAt(r.Max.X-4, r.Min.Y+r.Dy()/2), 90)
+}
+
+// inkRowsIn is inkRows over columns x0..x1 of r, against bg, for ink
+// further than lim from it.
+func inkRowsIn(img *image.RGBA, x0, x1 int, r image.Rectangle, bg color.RGBA, lim int) (top, bottom int, ok bool) {
 	top, bottom = -1, -1
 	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X + 4; x < r.Min.X+r.Dx()/2; x++ {
-			if colorDist(img.RGBAAt(x, y), bg) > 90 {
+		for x := x0; x < x1; x++ {
+			if colorDist(img.RGBAAt(x, y), bg) > lim {
 				if top < 0 {
 					top = y
 				}
@@ -155,34 +160,61 @@ func TestSlickViewBetterTypingIndicatorThread(t *testing.T) {
 		t.Errorf("the thread's typing line (%d..%d) leaves the 24px bar %d..%d", top, bottom, bar.Min.Y, bar.Max.Y)
 	}
 	// the avatar centres on the name (.slick-typing-indicator__avatar
-	// align-self: center in MemberLink's flex box), not on its baseline:
-	// Karim saw it sit high in this test's own screenshot (2026-12-18)
-	ax, ok := firstInkCol(img, bar)
-	if !ok {
-		t.Fatal("no avatar ink in the bar")
+	// align-self: center in MemberLink's flex box) and the name and "is
+	// typing" share one baseline (the link's baseline is its name's, CSS
+	// Flexbox 8.5). Karim saw the line off in this test's own screenshot
+	// (2026-12-18): the phrase sat 4px below the name, the flex link's
+	// baseline taken from the avatar. Columns: the avatar's (any tint: the
+	// light theme's placeholder is pale), then the name's and the phrase's
+	// ink runs, split at the first blank gap of 3px or more after the name.
+	cols := inkCols(img, bar, 15)
+	if len(cols) < 3 {
+		t.Fatalf("ink runs in the bar %v: %v, want the avatar, the name and the phrase", bar, cols)
 	}
-	at, ab, _ := inkRows(img, image.Rect(ax, bar.Min.Y, ax+16, bar.Max.Y))
-	tt, tb, ok := inkRows(img, image.Rect(ax+20, bar.Min.Y, ax+140, bar.Max.Y))
-	if !ok {
-		t.Fatal("no name ink after the avatar")
+	av, name, phrase := cols[0], cols[1], cols[2]
+	bg := img.RGBAAt(bar.Max.X-4, bar.Min.Y+bar.Dy()/2)
+	at, ab, _ := inkRowsIn(img, av[0], av[1], bar, bg, 15)
+	nt, nb, _ := inkRowsIn(img, name[0], name[1], bar, bg, 90)
+	_, pb, _ := inkRowsIn(img, phrase[0], phrase[1], bar, bg, 90)
+	ac, nc := float64(at+ab)/2, float64(nt+nb)/2
+	t.Logf("avatar x%v rows %d..%d; name x%v rows %d..%d; phrase x%v bottom %d", av, at, ab, name, nt, nb, phrase, pb)
+	if d := ac - nc; d < -2.5 || d > 2.5 {
+		t.Errorf("the avatar's centre (%.1f) is %.1fpx off the name's (%.1f)", ac, d, nc)
 	}
-	ac, tc := float64(at+ab)/2, float64(tt+tb)/2
-	t.Logf("avatar rows %d..%d (centre %.1f), text rows %d..%d (centre %.1f)", at, ab, ac, tt, tb, tc)
-	if d := ac - tc; d < -2.5 || d > 2.5 {
-		t.Errorf("the avatar's centre (%.1f) is %.1fpx off the name's (%.1f)", ac, d, tc)
+	// "alice" has no descender; "is typing" does (y, p, g): its bottom is
+	// the baseline plus the descender, ~2-4px below the name's
+	if d := pb - nb; d < 1 || d > 5 {
+		t.Errorf("the phrase's ink ends %dpx below the name's (want 1..5: one baseline, the phrase's descenders)", d)
 	}
 }
 
-// firstInkCol is the first column of r, past its left 4px, holding ink.
-func firstInkCol(img *image.RGBA, r image.Rectangle) (int, bool) {
+// inkCols is r's runs of columns holding ink (further than thr from the
+// bar's background), split at gaps of 3 or more blank columns, past r's
+// left 4px.
+func inkCols(img *image.RGBA, r image.Rectangle, thr int) [][2]int {
 	r = r.Intersect(img.Bounds())
 	bg := img.RGBAAt(r.Max.X-4, r.Min.Y+r.Dy()/2)
+	var out [][2]int
+	start, blank := -1, 0
 	for x := r.Min.X + 4; x < r.Max.X; x++ {
-		for y := r.Min.Y; y < r.Max.Y; y++ {
-			if colorDist(img.RGBAAt(x, y), bg) > 90 {
-				return x, true
+		ink := false
+		for y := r.Min.Y; y < r.Max.Y && !ink; y++ {
+			ink = colorDist(img.RGBAAt(x, y), bg) > thr
+		}
+		switch {
+		case ink && start < 0:
+			start, blank = x, 0
+		case ink:
+			blank = 0
+		case start >= 0:
+			if blank++; blank >= 3 {
+				out = append(out, [2]int{start, x - blank + 1})
+				start = -1
 			}
 		}
 	}
-	return 0, false
+	if start >= 0 {
+		out = append(out, [2]int{start, r.Max.X})
+	}
+	return out
 }

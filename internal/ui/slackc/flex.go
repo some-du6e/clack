@@ -494,6 +494,7 @@ func (v *View) layoutFlex(b *box, cw, ch, avail, lo, hi, hlo, hhi float32, c lc)
 	}
 
 	// final item layout and placement
+	firstBaseAln := false // b.base is a baseline-aligned item's
 	for li := range lines {
 		ln := &lines[li]
 		its := items[ln.i0:ln.i1]
@@ -625,8 +626,15 @@ func (v *View) layoutFlex(b *box, cw, ch, avail, lo, hi, hlo, hhi float32, c lc)
 				k.y = cy + mpos
 			}
 			pos += it.mm0 + mainB + it.mm1 + gapMain + between
-			if b.base < 0 && k.base >= 0 && li == 0 {
-				b.base = k.y + k.base
+			// the first line's baseline (CSS Flexbox 8.5): a baseline-aligned
+			// item's, else the first item's that has one. A flex member link's
+			// centred avatar then neither sets the row's baseline nor puts
+			// the name after it below the text beside the link.
+			if li == 0 && k.base >= 0 {
+				if baseFromAln := row && al == css.AlignBaseline && ln.hasBaseAln; b.base < 0 || baseFromAln && !firstBaseAln {
+					b.base = k.y + k.base
+					firstBaseAln = firstBaseAln || baseFromAln
+				}
 			}
 			if k.lastBase >= 0 {
 				b.lastBase = k.y + k.lastBase
