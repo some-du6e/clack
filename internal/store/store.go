@@ -3015,12 +3015,26 @@ func (s *Store) loadHistoryCache() {
 }
 
 func (s *Store) saveHistoryCache() error {
+	// the conversations first, then each one's messages under its own
+	// short read lock: one read lock over every copy held a waiting
+	// writer (a message arriving) and, behind it, the UI's reads for
+	// seconds (Karim's Mac, freeze-20261218-215013: 5.6 s)
 	s.mu.RLock()
-	h := historyDiskCache{
-		Timelines: make(map[string]cachedTimeline, len(s.timelines)),
-	}
+	chans := make([]string, 0, len(s.timelines))
 	for ch, t := range s.timelines {
+		if t != nil && len(t.Msgs) > 0 {
+			chans = append(chans, ch)
+		}
+	}
+	s.mu.RUnlock()
+	h := historyDiskCache{
+		Timelines: make(map[string]cachedTimeline, len(chans)),
+	}
+	for _, ch := range chans {
+		s.mu.RLock()
+		t := s.timelines[ch]
 		if t == nil || len(t.Msgs) == 0 {
+			s.mu.RUnlock()
 			continue
 		}
 		msgs := t.Msgs
@@ -3033,8 +3047,8 @@ func (s *Store) saveHistoryCache() error {
 			Msgs:    append([]slack.Message(nil), msgs...),
 			HasMore: hasMore,
 		}
+		s.mu.RUnlock()
 	}
-	s.mu.RUnlock()
 	if len(h.Timelines) == 0 {
 		return nil
 	}
@@ -3152,9 +3166,13 @@ func (s *Store) SaveCache() error {
 	s.emojiAtMu.Lock()
 	emojiAt := s.emojiAt
 	s.emojiAtMu.Unlock()
+	// packed before the lock: the emoji map is its own (replaced whole,
+	// emoji.Custom), and packing thousands of them under s.mu held a
+	// waiting writer and the UI's reads behind it
+	emojiPacked := packEmoji(s.CustomEmoji.Snapshot())
 	s.mu.RLock()
 	prefs := s.Prefs
-	d := diskCache{EmojiPacked: packEmoji(s.CustomEmoji.Snapshot()), Usergroups: append([]slack.Usergroup(nil), s.Groups...), Prefs: &prefs,
+	d := diskCache{EmojiPacked: emojiPacked, Usergroups: append([]slack.Usergroup(nil), s.Groups...), Prefs: &prefs,
 		Names: map[string]string{}, Bots: map[string]BotInfo{}}
 	if !emojiAt.IsZero() {
 		d.EmojiAt = emojiAt.Unix()
