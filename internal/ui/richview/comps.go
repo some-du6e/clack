@@ -425,7 +425,16 @@ func (c *compRef) paint(gtx layout.Context, s slackc.Styled) layout.Dimensions {
 	}
 	o := b.origin()
 	t := op.Offset(o.Min.Mul(-1)).Push(gtx.Ops)
-	c.v.paint(gtx.Ops, c.st, int16(c.i+1), fg)
+	c.v.paintBelow(gtx.Ops, c.st, int16(c.i+1))
+	if c.v.selA != c.v.selB && (b.kind == compUser || b.kind == compChannel) {
+		// the selection over the pill's fill, under its text, as
+		// Chromium paints ::selection with the text: the component draws
+		// its fill after the view's selection pass, which it hid
+		// (Karim, 2026-12-18: a selected @mention or #channel showed no
+		// highlight)
+		c.v.paintSelectionComp(gtx, c.st, int16(c.i+1))
+	}
+	c.v.paintAbove(gtx.Ops, c.st, int16(c.i+1), fg)
 	t.Pop()
 	if b.media > 0 {
 		c.layoutCardMedia(gtx, b)

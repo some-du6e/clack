@@ -1284,11 +1284,20 @@ func (v *View) insetLine(ops *op.Ops, t int16, thick int) {
 }
 
 func (v *View) paintSelection(gtx layout.Context, st *Style) {
+	v.paintSelectionComp(gtx, st, -1)
+}
+
+// paintSelectionComp is paintSelection for the frags of component comp
+// (c.i+1), or every frag for -1.
+func (v *View) paintSelectionComp(gtx layout.Context, st *Style, comp int16) {
 	a, b := v.selRange()
 	col := st.Palette.Selection
 	fr := v.d.frags
 	for i := range fr {
 		f := &fr[i]
+		if comp >= 0 && f.comp != comp {
+			continue
+		}
 		if f.line < 0 || f.p1 <= a || f.p0 >= b || f.p0 == f.p1 || !v.inClip(f.top, f.bot) {
 			continue
 		}
