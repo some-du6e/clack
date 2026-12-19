@@ -10,6 +10,14 @@ import (
 	"time"
 )
 
+func TestWatchdogSlowCaptureCooldown(t *testing.T) {
+	w := &watchdog{stackRetry: time.Now().Add(time.Minute)}
+	s := w.snapshot("follow-up")
+	if !strings.Contains(s, "stacks: skipped") || !strings.Contains(s, "Go runtime: heap") || strings.Contains(s, "stacks: asked") {
+		t.Fatal("cooldown should preserve metrics without another stack dump")
+	}
+}
+
 // A task still stuck at the second mark gets a second snapshot in its
 // report. Each snapshot has the Go runtime's stop-the-world figures, the
 // JS runtimes and when the stacks were asked for and got.

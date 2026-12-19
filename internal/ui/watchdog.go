@@ -52,13 +52,14 @@ const (
 )
 
 type watchdog struct {
-	dir     string // freeze-reports directory ("" = off)
-	ui      string // ui.json, copied into the report
-	started time.Time
-	after   time.Duration // freezeAfter (shorter in tests)
-	second  time.Duration // freezeSecond
-	keepAge time.Duration // freezeKeepAge
-	keepMax int64         // freezeKeepBytes
+	stackRetry time.Time // owned by the reporting goroutine
+	dir        string    // freeze-reports directory ("" = off)
+	ui         string    // ui.json, copied into the report
+	started    time.Time
+	after      time.Duration // freezeAfter (shorter in tests)
+	second     time.Duration // freezeSecond
+	keepAge    time.Duration // freezeKeepAge
+	keepMax    int64         // freezeKeepBytes
 
 	// busy is when the current task began on the awake clock
 	// (internal/awake: ns, never 0); 0 = idle. It stands still while the
@@ -377,8 +378,17 @@ func (w *watchdog) snapshot(title string) string {
 	b.WriteString(runtimeFigures())
 	b.WriteString(jsFigures())
 	asked := time.Now()
+	if asked.Before(w.stackRetry) {
+		b.WriteString("\nstacks: skipped after slow stack capture\n")
+		return b.String()
+	}
 	stacks := allStacks()
 	got := time.Now()
+	// Under memory pressure a stop-the-world dump can itself stall the
+	// window for seconds. Keep recording timings without repeating it.
+	if got.Sub(asked) >= 100*time.Millisecond {
+		w.stackRetry = got.Add(time.Minute)
+	}
 	// runtime.Stack stops the world first: a long wait here is something
 	// that wouldn't stop (a JS thread in a native loop, say)
 	fmt.Fprintf(&b, "\nstacks: asked for at %s, got at %s (%v)\n", asked.Format("15:04:05.000"), got.Format("15:04:05.000"), got.Sub(asked).Round(time.Millisecond))
