@@ -578,21 +578,34 @@ func (ph *filePlaceholder) takeProgress() bool {
 func (a *App) sharedAnyway(ch, threadTS, cid string) bool {
 	ctx, cancel := context.WithTimeout(a.bg, 15*time.Second)
 	defer cancel()
-	var r struct {
-		Messages []slack.Message `json:"messages"`
-	}
 	method, p := "conversations.history", url.Values{"channel": {ch}, "limit": {"20"}}
 	if threadTS != "" {
 		method, p = "conversations.replies", url.Values{"channel": {ch}, "ts": {threadTS}, "limit": {"50"}}
 	}
-	if a.C.Call(ctx, method, p, &r) != nil {
-		return false
-	}
-	for i := range r.Messages {
-		if m := r.Messages[i]; m.ClientMsgID == cid && m.TS != "" {
-			a.confirmPending(ch, &m)
-			return true
+	seen := map[string]bool{}
+	for ctx.Err() == nil {
+		var r struct {
+			Messages []slack.Message `json:"messages"`
+			Meta     struct {
+				Next string `json:"next_cursor"`
+			} `json:"response_metadata"`
 		}
+		if a.C.Call(ctx, method, p, &r) != nil {
+			return false
+		}
+		for i := range r.Messages {
+			if m := r.Messages[i]; m.ClientMsgID == cid && m.TS != "" {
+				a.confirmPending(ch, &m)
+				return true
+			}
+		}
+		// Thread replies arrive oldest first. Channel history is newest first.
+		next := r.Meta.Next
+		if threadTS == "" || next == "" || seen[next] {
+			break
+		}
+		seen[next] = true
+		p.Set("cursor", next)
 	}
 	return false
 }

@@ -83,17 +83,17 @@ type ShareSectionModal struct {
 	sel     []string
 	errs    map[string][]string // validateShare's refusals by channel
 
-	to      widget.Editor
-	toBox   widget.Clickable
-	query   string
-	local   []shareTarget
-	remote  []shareTarget
-	remoteQ string
-	match   []shareTarget
-	hl      int
-	sugg    [6]widget.Clickable
-	chips   []*shareChip
-	focusTo bool
+	to        widget.Editor
+	toBox     widget.Clickable
+	query     string
+	local     []shareTarget
+	remote    []shareTarget
+	searchGen uint64
+	match     []shareTarget
+	hl        int
+	sugg      [6]widget.Clickable
+	chips     []*shareChip
+	focusTo   bool
 
 	dest, destKind string // the conversation the picks became (im | mpim)
 	destErr        string // too_many_users | unknown
@@ -386,7 +386,8 @@ func (m *ShareSectionModal) addChip(t shareTarget) {
 		m.resolve()
 	}
 	m.to.SetText("")
-	m.query, m.match = "", nil
+	m.searchGen++
+	m.query, m.match, m.remote = "", nil, nil
 	m.focusTo = true
 }
 
@@ -536,8 +537,11 @@ func (m *ShareSectionModal) refilter(force bool) {
 	if q == m.query && !force {
 		return
 	}
-	if q != m.query {
+	changed := q != m.query
+	if changed {
 		m.hl = 0
+		m.searchGen++
+		m.remote = nil
 	}
 	m.query = q
 	type hit struct {
@@ -572,20 +576,16 @@ func (m *ShareSectionModal) refilter(force bool) {
 	if m.hl >= len(m.match) {
 		m.hl = 0
 	}
-	if q != "" && q != m.remoteQ {
-		m.remoteQ = q
-		self := ""
-		if a := m.h.Core(); a != nil {
-			self = a.S.SelfID()
+	if q != "" && changed {
+		a, err := cxApp(m.h)
+		if err != nil {
+			return
 		}
+		self, gen := a.S.SelfID(), m.searchGen
 		run(m.h, func(ctx context.Context) ([]core.User, error) {
-			a, err := cxApp(m.h)
-			if err != nil {
-				return nil, err
-			}
 			return a.SearchUsers(ctx, q, 20)
 		}, func(us []core.User, err error) {
-			if err != nil || q != m.query {
+			if err != nil || gen != m.searchGen || m.Dismissed() || m.h.Core() != a {
 				return
 			}
 			m.remote = m.remote[:0]
@@ -606,6 +606,30 @@ func (m *ShareSectionModal) refilter(force bool) {
 			m.refilter(true)
 			m.h.Invalidate()
 		})
+	}
+}
+
+// Filters cover the whole frame. A previous key in the queue may already
+// have cleared the suggestions or removed the last recipient.
+func (m *ShareSectionModal) pickerKey(name key.Name) {
+	if name == key.NameDeleteBackward {
+		if len(m.chips) > 0 && m.to.Len() == 0 {
+			m.chips = m.chips[:len(m.chips)-1]
+			m.resolve()
+			m.refilter(true)
+		}
+		return
+	}
+	if len(m.match) == 0 {
+		return
+	}
+	switch name {
+	case key.NameUpArrow:
+		m.hl = (m.hl - 1 + len(m.match)) % len(m.match)
+	case key.NameDownArrow:
+		m.hl = (m.hl + 1) % len(m.match)
+	case key.NameTab:
+		m.addChip(m.match[m.hl])
 	}
 }
 
@@ -631,18 +655,7 @@ func (m *ShareSectionModal) events(gtx layout.Context) {
 		if !isKey || ke.State != key.Press {
 			continue
 		}
-		switch ke.Name {
-		case key.NameUpArrow:
-			m.hl = (m.hl - 1 + len(m.match)) % len(m.match)
-		case key.NameDownArrow:
-			m.hl = (m.hl + 1) % len(m.match)
-		case key.NameTab:
-			m.addChip(m.match[m.hl])
-		case key.NameDeleteBackward:
-			m.chips = m.chips[:len(m.chips)-1]
-			m.resolve()
-			m.refilter(true)
-		}
+		m.pickerKey(ke.Name)
 	}
 	for {
 		e, ok := m.to.Update(gtx)
@@ -650,7 +663,8 @@ func (m *ShareSectionModal) events(gtx layout.Context) {
 			break
 		}
 		if _, sub := e.(widget.SubmitEvent); sub && gtx.Focused(&m.to) && len(m.match) > 0 {
-			m.addChip(m.match[m.hl])
+			m.refilter(false)
+			m.pickerKey(key.NameTab)
 		}
 	}
 	m.refilter(false)

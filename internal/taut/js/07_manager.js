@@ -143,8 +143,12 @@ function createScopedAPI(id, scope) {
   const base = makeBaseAPI()
   const tracked =
     (fn) =>
-    (...args) =>
-      scope.track(fn(...args))
+    (...args) => {
+      // Registering and immediately undoing a keyed resource can still
+      // overwrite its replacement before cleanup runs.
+      if (scope.signal.aborted) return () => {}
+      return scope.track(fn(...args))
+    }
   const experiments = new ForcedExperiments()
   scope.track(experiments.dispose)
   const openModal = (options) => {

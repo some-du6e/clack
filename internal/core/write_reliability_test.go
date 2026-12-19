@@ -10,6 +10,20 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 )
 
+func TestUploadRecoveryFollowsReplyCursor(t *testing.T) {
+	a, f := testApp(t)
+	const method = "conversations.replies"
+	f.reply[method] = `{"ok":true,"response_metadata":{"next_cursor":"more"}}`
+	f.hooks[method] = func(url.Values) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.reply[method] = `{"ok":true,"messages":[{"ts":"2.000001","client_msg_id":"upload"}]}`
+	}
+	if !a.sharedAnyway("C1", "1.000001", "upload") || f.last(method).Get("cursor") != "more" {
+		t.Fatal("missed file share on second page")
+	}
+}
+
 func TestFailedEditPreservesConcurrentChanges(t *testing.T) {
 	for _, newer := range []bool{false, true} {
 		a, f := testApp(t)

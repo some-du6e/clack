@@ -222,8 +222,17 @@ func (s *Store) SetThreadSince(ch, ts string, msgs []slack.Message, since uint64
 		}
 	}
 	out = dedupe(out)
-	s.replayAllReactsLocked(ch, out, since) // the socket's reactions meanwhile (reacts.go)
-	s.readThreadLocked(ch, ts, out)         // a new revision reaches every copy, and core (read_revisions.go)
+	if len(s.reacts) != 0 {
+		for i := range out {
+			// A socket copy already reflects reactions up to its own revision.
+			after := since
+			if r, ok := newer(out[i].TS); ok {
+				after = r.seq
+			}
+			s.replayReactsLocked(ch, &out[i], after)
+		}
+	}
+	s.readThreadLocked(ch, ts, out) // a new revision reaches every copy, and core (read_revisions.go)
 	s.threads[ch+"/"+ts] = out
 	s.setThreadWholeLocked(ch+"/"+ts, out) // the whole thread: one slice, both ends (thread_slices.go)
 }

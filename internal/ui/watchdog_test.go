@@ -19,8 +19,7 @@ func TestWatchdogSlowCaptureCooldown(t *testing.T) {
 }
 
 // A task still stuck at the second mark gets a second snapshot in its
-// report. Each snapshot has the Go runtime's stop-the-world figures, the
-// JS runtimes and when the stacks were asked for and got.
+// report. The second snapshot keeps runtime metrics without another dump.
 func TestWatchdogSecondSnapshot(t *testing.T) {
 	home := t.TempDir()
 	wd := newWatchdog(home, time.Now())
@@ -67,8 +66,11 @@ func TestWatchdogSecondSnapshot(t *testing.T) {
 			t.Errorf("report lacks %q:\n%.3000s", want, s)
 		}
 	}
-	if n := strings.Count(s, "stacks: asked for at "); n != 2 {
-		t.Errorf("%d snapshots in the report, want 2 (no third one)", n)
+	if n := strings.Count(s, "Go runtime: heap"); n != 2 {
+		t.Errorf("%d runtime snapshots, want 2", n)
+	}
+	if n := strings.Count(s, "stacks: asked for at "); n != 1 || !strings.Contains(s, "stacks: skipped") {
+		t.Errorf("%d stack dumps, want one dump and one cooldown skip", n)
 	}
 	if n := strings.Count(s, "a second snapshot"); n != 1 {
 		t.Errorf("%d second snapshots, want 1", n)

@@ -68,3 +68,27 @@ func TestLateStopKeepsReplacement(t *testing.T) {
 		t.Fatalf("completed %d replacement cases", count)
 	}
 }
+
+func TestStoppedScopeCannotOverwriteReplacementStyle(t *testing.T) {
+	h := newHarness(t)
+	var ok bool
+	h.jsInto(`
+ const id='LateStyle'
+ T.load("class extends globalThis.TautPlugin { static id = 'LateStyle'; static defaultConfig = {enabled:false}; start(){ globalThis.lateStyleAPI = this.api; this.api.setStyle('body{}','theme') } }")
+ const start=async()=>{const err=await T.start(id,{}); if(err) throw Error(err)}
+ await start()
+ const stale=globalThis.lateStyleAPI
+ await T.stop(id)
+ await start()
+ stale.setStyle('div{}','theme')()
+ stale.setStyle(null,'theme')()
+ const present=()=>T.introspect().styles.includes('plugin:LateStyle:theme')
+ const kept=present()
+ await T.unload(id)
+ delete globalThis.lateStyleAPI
+ return kept && !present()
+ `, &ok)
+	if !ok {
+		t.Fatal("stopped plugin changed the replacement's style")
+	}
+}

@@ -386,7 +386,7 @@ func (w *watchdog) snapshot(title string) string {
 	b.WriteString(jsFigures())
 	asked := time.Now()
 	if asked.Before(w.stackRetry) {
-		b.WriteString("\nstacks: skipped after slow stack capture\n")
+		b.WriteString("\nstacks: skipped during stack capture cooldown\n")
 		return b.String()
 	}
 	stacks := allStacks()
@@ -396,9 +396,7 @@ func (w *watchdog) snapshot(title string) string {
 	// hibernation (2026-12-19 13:13-13:20) wrote 25 reports in 7 minutes,
 	// their dumps taking up to 5.1 s each. One dump per stackGap is plenty
 	// to tell what's stuck; a slow one (100 ms or more) waits stackSlowGap.
-	if title == "" { // a report's first snapshot; its second one may dump again
-		w.stackRetry = got.Add(stackGap)
-	}
+	w.stackRetry = got.Add(stackGap)
 	if got.Sub(asked) >= 100*time.Millisecond {
 		w.stackRetry = got.Add(stackSlowGap)
 	}

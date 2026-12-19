@@ -6,6 +6,20 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 )
 
+func TestThreadReplayStartsAtLiveCopy(t *testing.T) {
+	s := New("")
+	m := slack.Message{TS: "100.000001"}
+	since := s.LiveSeq()
+	s.NoteReaction("C1", m.TS, "old", "U1", true)
+	s.NoteLive("C1", m.TS, &m)
+	s.NoteReaction("C1", m.TS, "new", "U2", true)
+	s.SetThreadSince("C1", m.TS, []slack.Message{m}, since)
+	got, _ := s.Thread("C1", m.TS)
+	if len(got) != 1 || len(got[0].Reactions) != 1 || got[0].Reactions[0].Name != "new" {
+		t.Fatalf("unexpected reactions after live replacement: %+v", got)
+	}
+}
+
 func TestNewestPageKeepsSocketArrivals(t *testing.T) {
 	const ch = "C1"
 	for _, firstOpen := range []bool{true, false} {

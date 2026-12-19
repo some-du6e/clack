@@ -41,7 +41,7 @@ func (hb *hub) historyChanged(ch, latest string) bool {
 		chm.mu.Lock()
 		if chm.loading || chm.older {
 			// a load or page out: its answer may be from before the change
-			chm.cut, chm.cutSet = latest, true
+			chm.recordCut(latest)
 		}
 		chm.cutAt(latest)
 		changed = true
@@ -59,7 +59,7 @@ func (hb *hub) historyChanged(ch, latest string) bool {
 		m.mu.Lock()
 		if m.loading || m.around != "" || m.older || m.newer {
 			// a load or page out: its answer may be from before the change
-			m.cut, m.cutSet = latest, true
+			m.recordCut(latest)
 		}
 		anchor := ""
 		if n := len(m.msgs); n > 0 {
@@ -113,6 +113,14 @@ func (m *model) cutAt(latest string) {
 		m.hasMore = true
 		m.evictGen++
 		m.rev++
+	}
+}
+
+// A page can span multiple history changes. Keep the strongest cutoff
+// even when notifications arrive out of order. An empty cutoff drops all.
+func (m *model) recordCut(latest string) {
+	if !m.cutSet || latest == "" || (m.cut != "" && tsLess(m.cut, latest)) {
+		m.cut, m.cutSet = latest, true
 	}
 }
 

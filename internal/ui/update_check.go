@@ -66,7 +66,14 @@ func (s *updateSched) dueAtLaunch(now time.Time) bool {
 		return true
 	}
 	_, lim := s.limited(now)
-	return s.found && !lim && !now.Round(0).Before(s.retry)
+	return s.found && !lim && !s.retryPending(now.Round(0))
+}
+
+func (s *updateSched) retryPending(now time.Time) bool {
+	// No retry is scheduled more than an hour ahead. Ignore a deadline
+	// from before a backwards wall-clock correction.
+	left := s.retry.Sub(now)
+	return left > 0 && left <= updateEvery
 }
 
 // due reports whether an automatic check should run at now.
@@ -75,7 +82,7 @@ func (s *updateSched) due(now time.Time) bool {
 	if now.Before(s.Limited) && s.Limited.Sub(now) <= 24*time.Hour {
 		return false
 	}
-	if now.Before(s.retry) {
+	if s.retryPending(now) {
 		return false
 	}
 	if !s.soon.IsZero() && !now.Before(s.soon) {

@@ -545,7 +545,7 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 			}
 			pings[id] = true
 			pongMu.Unlock()
-			if err := writeRTMFrame(conn, map[string]any{"type": "ping", "id": id}); err != nil {
+			if err := writeRTMFrame(cctx, conn, map[string]any{"type": "ping", "id": id}); err != nil {
 				_ = conn.CloseNow()
 				return
 			}
@@ -767,15 +767,18 @@ func (r *RTM) Send(v map[string]any) error {
 	if _, ok := v["id"]; !ok {
 		v["id"] = r.next.Add(1)
 	}
-	return writeRTMFrame(conn, v)
+	return writeRTMFrame(context.Background(), conn, v)
 }
 
-func writeRTMFrame(conn *websocket.Conn, v map[string]any) error {
+func writeRTMFrame(ctx context.Context, conn *websocket.Conn, v map[string]any) error {
 	b, err := json.Marshal(v)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return conn.Write(ctx, websocket.MessageText, b)
 }
@@ -850,8 +853,11 @@ func (r *RTM) Request(ctx context.Context, v map[string]any) error {
 		drop()
 		return err
 	}
-	if err := writeRTMFrame(conn, v); err != nil {
+	if err := writeRTMFrame(ctx, conn, v); err != nil {
 		drop()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return err
 	}
 	select {

@@ -400,6 +400,9 @@ func (b *backend) maybePresencePrompt(a *App) {
 		}
 		b.post(a, func() {
 			popups.ConfirmAway(a, func() {
+				if !b.live(a) {
+					return
+				}
 				if !b.m.SelfActive {
 					b.togglePresence()
 				} else {

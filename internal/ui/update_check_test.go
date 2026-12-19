@@ -41,6 +41,11 @@ var offline = &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connect: net
 // rate limit waited out, a clock set back not freezing checks forever.
 func TestUpdateSchedWallClock(t *testing.T) {
 	t0 := time.Date(2026, 11, 8, 9, 0, 0, 0, time.Local)
+	back := updateSched{Last: t0}
+	back.record(t0, ErrUpdatePending)
+	if back.due(t0) || !back.due(t0.Add(-48*time.Hour)) {
+		t.Fatal("pending release retry must respect backoff but recover from clock rollback")
+	}
 	var s updateSched
 	if !s.due(t0) {
 		t.Fatal("never checked: not due")

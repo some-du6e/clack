@@ -980,7 +980,17 @@ async function readyMain(id, main, ctx) {
   try {
     for (const [scheme, handler] of main.protocols) protocols.set(scheme, { id, handler })
     syncFetchHook()
-    const dispose = await withTimeout(id, 'ready', Promise.resolve().then(() => main.plugin.ready?.(ctx)))
+    const pending = Promise.resolve().then(() => main.plugin.ready?.(ctx))
+    let dispose
+    try {
+      dispose = await withTimeout(id, 'ready', pending)
+    } catch (err) {
+      // A timeout doesn't cancel ready. Release resources it returns later.
+      pending.then(late => {
+        if (typeof late === 'function') return withTimeout(id, 'dispose', Promise.resolve().then(late))
+      }, () => {}).catch(e => console.error(`[slick] ${id} late dispose failed:`, e))
+      throw err
+    }
     if (main.ctx !== ctx) {
       if (typeof dispose === 'function') await withTimeout(id, 'dispose', Promise.resolve().then(dispose))
       return null

@@ -31,6 +31,28 @@ func hcHas(tss []string, ts string) bool {
 	return false
 }
 
+func TestHistoryChangeAcrossMultipleCuts(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		kept          int
+	}{
+		{"3.000000", "2.000000", 1},
+		{"2.000000", "3.000000", 1},
+		{"", "2.000000", 0},
+		{"2.000000", "", 0},
+	} {
+		m := &model{loading: true}
+		hb := &hub{chans: map[string]*model{"C1": m}}
+		hb.historyChanged("C1", tc.first)
+		hb.historyChanged("C1", tc.second)
+		m.setAll([]core.Message{{TS: "2.000000"}, {TS: "3.000000"}})
+		m.applyCut()
+		if len(m.msgs) != tc.kept || (tc.kept == 1 && m.msgs[0].m.TS != "3.000000") || m.cutSet {
+			t.Errorf("cuts %q then %q left %d messages, pending=%v", tc.first, tc.second, len(m.msgs), m.cutSet)
+		}
+	}
+}
+
 // A newest-page load that read core's cached history before the change
 // and lands after it: the messages before the change don't come back
 // (mergeNewest kept everything older than the page's first for good).
