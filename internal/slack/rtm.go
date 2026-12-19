@@ -59,8 +59,9 @@ type RTM struct {
 	// helloCh closes when the current connection says hello (helloOK) or
 	// ends without one; Request waits for it, as Slack's sendMessage waits
 	// for the socket to be connected (r.mu)
-	helloCh chan struct{}
-	helloOK bool
+	helloCh      chan struct{}
+	helloOK      bool
+	helloTimeout time.Duration
 
 	// OnHello runs after every (re)connect, e.g. to resend subscriptions.
 	OnHello func()
@@ -79,7 +80,7 @@ type RTM struct {
 func (r *RTM) LastConnectFast() bool { return r.fast.Load() }
 
 func (c *Client) NewRTM() *RTM {
-	return &RTM{c: c, Events: make(chan Event, 1024), kick: make(chan struct{}, 1), dumps: stackdump.Limiter{Every: 10 * time.Minute}}
+	return &RTM{c: c, helloTimeout: 20 * time.Second, Events: make(chan Event, 1024), kick: make(chan struct{}, 1), dumps: stackdump.Limiter{Every: 10 * time.Minute}}
 }
 
 // MaxRTMFails is how many failed connects in a row (none reached hello)
@@ -509,16 +510,18 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 				_ = conn.Close(websocket.StatusCode(4998), pongTimeout)
 				return
 			}
-			ping := map[string]any{"type": "ping"}
-			if r.Send(ping) == nil {
-				if id, ok := ping["id"].(int64); ok {
-					pongMu.Lock()
-					if len(pings) >= 64 { // pings never answered
-						clear(pings)
-					}
-					pings[id] = true
-					pongMu.Unlock()
-				}
+			// A fast gateway can reply before Write returns. Register first,
+			// and keep this heartbeat on the socket that owns its timer.
+			id := r.next.Add(1)
+			pongMu.Lock()
+			if len(pings) >= 64 {
+				clear(pings)
+			}
+			pings[id] = true
+			pongMu.Unlock()
+			if err := writeRTMFrame(conn, map[string]any{"type": "ping", "id": id}); err != nil {
+				_ = conn.CloseNow()
+				return
 			}
 		}
 	}()
@@ -528,8 +531,12 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 	var dropped, dropWindow int
 	var dropAt ClockReading
 	dropTypes := map[string]int{}
+	// A gateway can answer pings without ever completing the handshake.
+	// Keep one deadline across all frames until hello arrives.
+	readCtx, endHandshake := context.WithTimeout(cctx, r.helloTimeout)
+	defer endHandshake()
 	for {
-		_, data, err := conn.Read(cctx)
+		_, data, err := conn.Read(readCtx)
 		if err != nil {
 			s.err = err
 			if noPong.Load() {
@@ -562,6 +569,11 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 		}
 		switch ev.Type {
 		case "hello":
+			if s.hello {
+				continue
+			}
+			readCtx = cctx
+			endHandshake()
 			s.hello = true
 			log.Printf("rtm: connected in %s", time.Since(t0).Round(time.Millisecond))
 			if r.OnState != nil {
@@ -723,7 +735,14 @@ func (r *RTM) Send(v map[string]any) error {
 	if _, ok := v["id"]; !ok {
 		v["id"] = r.next.Add(1)
 	}
-	b, _ := json.Marshal(v)
+	return writeRTMFrame(conn, v)
+}
+
+func writeRTMFrame(conn *websocket.Conn, v map[string]any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	return conn.Write(ctx, websocket.MessageText, b)
@@ -793,7 +812,13 @@ func (r *RTM) Request(ctx context.Context, v map[string]any) error {
 		}
 		r.mu.Unlock()
 	}
-	if err := r.Send(v); err != nil {
+	// Reconnect can replace r.conn after registration. A subscription
+	// from the old epoch must never be written to its replacement.
+	if err := ctx.Err(); err != nil {
+		drop()
+		return err
+	}
+	if err := writeRTMFrame(conn, v); err != nil {
 		drop()
 		return err
 	}
@@ -910,7 +935,7 @@ func (r *RTM) userChangeRequest(ctx context.Context, subtype string, ids []strin
 	return r.Request(ctx, map[string]any{"type": "subscription_update", "subtype": subtype, "ids": ids})
 }
 
-// Connected reports whether the socket is currently up and has completed hello.
+// Connected reports whether the socket is open, including while waiting for hello.
 func (r *RTM) Connected() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()

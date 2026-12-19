@@ -210,3 +210,20 @@ func TestHeaderAgentCount(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionResetDropsChannelAndCanvasState(t *testing.T) {
+	a := &App{chAgents: map[string]*agentApps{"C": {done: true}}, chTab: map[string]int{"C": 2}, chTabPicked: map[string]bool{"C": true}}
+	defer canvasJumps.Delete(a)
+	st := a.canvasJumpsOf()
+	st.waiting["F"] = fileWait{}
+	st.focus["F"] = "old"
+	gen := st.gen
+	a.resetSessionViews(true)
+	if a.chAgents != nil || st.gen == gen || len(st.waiting)+len(st.focus) != 0 || a.chTab["C"] != 2 {
+		t.Fatal("reconnect must discard cached data and pending jumps while retaining the selected tab")
+	}
+	a.resetSessionViews(false)
+	if a.chTab["C"] != 0 || a.chTabPicked["C"] {
+		t.Fatal("channel tab leaked across accounts")
+	}
+}

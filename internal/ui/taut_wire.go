@@ -549,7 +549,14 @@ func (a *App) resetSessionViews(keepRoute bool) {
 	a.views = map[Route]View{}
 	a.viewOrder = nil
 	a.convos, a.convoOrder = nil, nil
+	a.chAgents = nil
+	if v, ok := canvasJumps.Load(a); ok {
+		// Invalidate callbacks already holding a generation, including timers.
+		st := v.(*canvasJumpState)
+		*st = canvasJumpState{gen: st.gen + 1, waiting: map[string]fileWait{}, focus: map[string]string{}}
+	}
 	if !keepRoute {
+		a.chTab, a.chTabPicked = nil, nil
 		a.router.stack, a.router.pos = nil, 0 // Current() is "": the next session opens its default
 		// the recents name the old account's places, and the Clear history
 		// mark filters the old account's server visits. Not ClearRecents: its

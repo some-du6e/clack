@@ -249,6 +249,7 @@ type SearchPopover struct {
 	sess        core.SearchSession
 	recVer      uint64 // core.RecentsVersion the rows were built with
 	recRead     string // desktop_search_recents_read's group the rows were built with
+	histFailed  bool   // retry on reopening, never in a redraw loop
 	histLoading bool   // Recent searches are being fetched (search.autocomplete)
 
 	// Slick boundaries (slick_search.go)
@@ -732,10 +733,14 @@ func (p *SearchPopover) historyRows(rows []srRow) []srRow {
 	var queries []string
 	if c := p.h.Core(); c != nil {
 		items, ok := c.CachedRecentSearches(10)
+		if !ok && p.histFailed {
+			return append(rows, srRow{kind: srRNote, title: nsSearch.T("Could not load recent searches. Reopen history to try again.")})
+		}
 		if !ok && !p.histLoading {
 			p.histLoading = true
 			run(p.h, func(ctx context.Context) ([]core.QueryHistoryItem, error) { return c.RecentSearches(ctx, 10) },
-				func(_ []core.QueryHistoryItem, _ error) {
+				func(_ []core.QueryHistoryItem, err error) {
+					p.histFailed = err != nil
 					p.histLoading = false
 					if !p.done && p.histMode {
 						p.rebuild(time.Now(), false)
@@ -1611,6 +1616,7 @@ func (p *SearchPopover) Layout(gtx layout.Context) layout.Dimensions {
 	}
 	if p.history.Clicked(gtx) {
 		p.histMode = !p.histMode
+		p.histFailed = false
 		p.refocus = true
 		p.rebuild(gtx.Now, true)
 	}

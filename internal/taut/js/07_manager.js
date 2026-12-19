@@ -312,13 +312,14 @@ T.start = async (id, config) => {
     entry.instance = instance
     entry.scope = scope
     await withLifecycleTimeout(id, 'start', Promise.resolve().then(() => instance.start()))
+    if (entry.scope !== scope) return null
     log(`Plugin ${id} started successfully`)
     return null
   } catch (err) {
     error(`Plugin ${id} failed to start:`, err)
-    await stopRuntime(id, { instance, scope })
-    entry.instance = null
-    entry.scope = null
+    // Detach before awaiting stop. A replacement may already be running.
+    if (entry.scope === scope) await T.stop(id)
+    else if (!instance) await scope.dispose()
     return `Failed to start: ${errorText(err)}`
   }
 }

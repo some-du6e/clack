@@ -1687,3 +1687,23 @@ func TestSearchShots(t *testing.T) {
 		dmc.over = nil
 	}
 }
+
+func TestHistoryFailureWaitsForReopen(t *testing.T) {
+	e := srNewEnv(t, false)
+	p := NewQuickSwitcher(e.h)
+	d := &srDrv{size: image.Pt(1280, 800), w: p}
+	d.until(t, "snapshot", func() bool { return p.snapOK })
+	p.histMode, p.histFailed = true, true
+	for range 3 {
+		rows := p.historyRows(nil)
+		if p.histLoading || len(rows) != 1 || rows[0].kind != srRNote || !strings.Contains(rows[0].title, "try again") {
+			t.Fatalf("unexpected retry or missing failure message: %+v", rows)
+		}
+	}
+	e.fs.SetSearchHistory("recovered")
+	for range 2 {
+		p.history.Click()
+		d.frame()
+	}
+	d.until(t, "reopened history", func() bool { return slices.Contains(srTitles(p.rows, srRQuery), "recovered") })
+}

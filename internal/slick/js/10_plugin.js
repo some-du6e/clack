@@ -229,19 +229,16 @@ S.start = async (id, settings) => {
     entry.instance = instance
     entry.scope = scope
     await withTimeout(id, 'start', Promise.resolve().then(() => instance.start()))
-    if (scope.signal.aborted) {
-      await S.stop(id)
-      return null
-    }
+    // A stop or restart may have taken ownership while start was pending.
+    if (entry.scope !== scope) return null
     entry.running = true
     console.log(`[slick] started ${id}`)
     panelPage.update((n) => n + 1)
     return null
   } catch (err) {
     console.error(`[slick] ${id} failed to start:`, err)
-    entry.instance = instance ?? null
-    entry.scope = scope
-    await S.stop(id)
+    if (entry.scope === scope) await S.stop(id)
+    else scope.dispose() // constructor failure, or already stopped
     return errorText(err)
   }
 }
