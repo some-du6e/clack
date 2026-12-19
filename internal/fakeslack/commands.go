@@ -69,6 +69,12 @@ func commandAPI(s *Server, method string, f url.Values) (any, bool) {
 		return nil, false
 	}
 	switch method {
+	case "client.appCommands": // Slack's loadClientAppCommands: a list
+		return map[string]any{"ok": true, "cache_ts": "1", "app_actions": []any{}, "commands": []any{
+			map[string]any{"name": TicketCommand, "desc": "File a ticket with Deploy Bot", "usage": "[title]",
+				"type": "app", "app": AppAppID, "app_name": "Deploy Bot",
+				"icons": map[string]any{"image_32": s.imgURL(32, 32, "app"), "image_72": s.imgURL(72, 72, "app")}},
+		}}, true
 	case "commands.list":
 		return ok("commands", map[string]any{
 			TicketCommand: map[string]any{"name": TicketCommand, "desc": "File a ticket with Deploy Bot", "usage": "[title]",

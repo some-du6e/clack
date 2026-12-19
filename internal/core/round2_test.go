@@ -375,6 +375,31 @@ func TestCommandsAppInfo(t *testing.T) {
 	}
 }
 
+// TestCommandsFromAppCommands: the slash command store is
+// client.appCommands' list, as Slack's loadClientAppCommands loads it.
+// commands.list leaves out most apps' commands: /github and izie's /rss
+// went out as unknown commands (Karim, 2026-12-18).
+func TestCommandsFromAppCommands(t *testing.T) {
+	a, f := testApp(t)
+	f.reply["client.appCommands"] = `{"ok":true,"cache_ts":"1","app_actions":[],"commands":[` +
+		`{"name":"/rss","desc":"better slack rss feeds","type":"app","app":"A0RSS","app_name":"izie's pet","teams":["T1"]},` +
+		`{"name":"/github","desc":"Get GitHub repo info","type":"app","app":"A0GH","app_name":"Bob","teams":["T1"]},` +
+		`{"name":"/remind","canonical_name":"/remind","type":"core","is_workspace_agnostic":true}]}`
+	f.reply["commands.list"] = `{"ok":true,"commands":{"/remind":{"name":"/remind","type":"core"}}}`
+	cs, err := a.Commands(context.Background(), "git")
+	if err != nil || len(cs) != 1 || cs[0].Name != "/github" || cs[0].AppID != "A0GH" || cs[0].AppName != "Bob" {
+		t.Fatalf("commands matching git: %+v %v", cs, err)
+	}
+	if k, ok := a.knownCommand("/rss"); !ok || k.AppID != "A0RSS" {
+		t.Errorf("/rss isn't a known command: %+v %v", k, ok)
+	}
+	for _, m := range f.calls {
+		if m == "commands.list" {
+			t.Error("commands.list read although client.appCommands answered")
+		}
+	}
+}
+
 func TestSetNotifyPrefsSyncRule(t *testing.T) {
 	a, f := testApp(t)
 	f.reply["users.prefs.setNotifications"] = `{"ok":true}`

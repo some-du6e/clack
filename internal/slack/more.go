@@ -758,7 +758,34 @@ func (c *Command) IconURL() string {
 	return ""
 }
 
+// Commands is the slash command store's commands as Slack's client loads
+// them: client.appCommands (loadClientAppCommands, "Load apps actions and
+// slash commands for the client": a list of every command the viewer's
+// workspaces have, apps' included). commands.list, which Clack read
+// before, leaves out most apps' commands (on Hack Club 110 of about
+// 9,000: /github and izie's /rss weren't offered and went out as
+// messages, Karim 2026-12-18); it stays the fallback when
+// client.appCommands fails.
 func (c *Client) Commands(ctx context.Context) ([]Command, error) {
+	var r struct {
+		Commands []Command `json:"commands"`
+	}
+	err := c.Call(ctx, "client.appCommands", nil, &r)
+	if err != nil {
+		return c.commandsList(ctx)
+	}
+	out := make([]Command, 0, len(r.Commands))
+	for _, cmd := range r.Commands {
+		if cmd.Name != "" {
+			out = append(out, cmd)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// commandsList is commands.list's commands, by name.
+func (c *Client) commandsList(ctx context.Context) ([]Command, error) {
 	var r struct {
 		Commands map[string]Command `json:"commands"`
 	}

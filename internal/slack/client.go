@@ -129,7 +129,7 @@ var entMethods = map[string]bool{
 	"subscriptions.thread.getView": true, "subscriptions.thread.add": true, "subscriptions.thread.remove": true,
 	"subscriptions.thread.mark": true, "messages.list": true, "search.modules.people": true,
 	"search.modules.channels": true, "search.modules.messages": true, "search.modules.files": true,
-	"commands.list": true,
+	"commands.list": true, "client.appCommands": true,
 	// Cross-workspace conversation, message, reaction, pin, bookmark, star and
 	// file methods: on a multi-workspace Enterprise Grid org, the single
 	// workspace token only sees one sub-workspace's channels and answers
