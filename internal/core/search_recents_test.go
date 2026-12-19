@@ -350,3 +350,18 @@ func TestSearchRecentsReadGroups(t *testing.T) {
 		t.Errorf("search_recents update not reloaded: %+v", hs)
 	}
 }
+
+func TestHistoryReplyAfterInvalidation(t *testing.T) {
+	a := &App{}
+	old := a.rec.histGen
+	a.flushQueryHistory()
+	a.rec.cacheHistory(old, []QueryHistoryItem{{Query: "deleted"}})
+	if a.rec.histOK {
+		t.Fatal("late reply repopulated invalidated search history")
+	}
+	a.rec.cacheHistory(a.rec.histGen, []QueryHistoryItem{{Query: "new"}})
+	a.rec.cacheHistory(old, nil)
+	if !a.rec.histOK || len(a.rec.hist) != 1 || a.rec.hist[0].Query != "new" {
+		t.Fatal("late reply displaced fresh history")
+	}
+}

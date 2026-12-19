@@ -150,9 +150,10 @@ type recentsState struct {
 	loadTried      bool      // a load was claimed with recents read on (claimRecentsLoad)
 
 	// search.autocomplete's QueryHistoryCache (CZjT)
-	hist   []QueryHistoryItem
-	histAt time.Time
-	histOK bool
+	hist    []QueryHistoryItem
+	histAt  time.Time
+	histOK  bool
+	histGen uint64
 
 	// forgotten are the deleted queries (canonicalSearchQuery) later
 	// writes of the pref leave out (4jD3 forgetSearchQuery)
@@ -957,6 +958,7 @@ func (a *App) queryHistory(ctx context.Context) ([]QueryHistoryItem, error) {
 		r.mu.Unlock()
 		return out, nil
 	}
+	gen := r.histGen
 	r.mu.Unlock()
 	var res struct {
 		Suggestions []struct {
@@ -984,17 +986,27 @@ func (a *App) queryHistory(ctx context.Context) ([]QueryHistoryItem, error) {
 		}
 		out = append(out, it)
 	}
-	r.mu.Lock()
-	r.hist, r.histAt, r.histOK = out, r.clock(), true
-	r.ver++
-	r.mu.Unlock()
+	r.cacheHistory(gen, out)
 	return append([]QueryHistoryItem(nil), out...), nil
+}
+
+func (r *recentsState) cacheHistory(gen uint64, out []QueryHistoryItem) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// A save or deletion can invalidate a request already in flight.
+	if gen != r.histGen {
+		return
+	}
+	r.hist, r.histAt, r.histOK = out, r.clock(), true
+	r.histGen++
+	r.ver++
 }
 
 // flushQueryHistory is QueryHistoryCache.flushAll (after search.save).
 func (a *App) flushQueryHistory() {
 	a.rec.mu.Lock()
 	a.rec.hist, a.rec.histOK = nil, false
+	a.rec.histGen++
 	a.rec.ver++
 	a.rec.mu.Unlock()
 }
