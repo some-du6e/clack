@@ -847,8 +847,20 @@ func (v *libraryPage) versions(g libGroup, face pluginlib.Entry, pick rowPick) (
 			which = "Both versions are installed."
 		} else {
 			which = systemName(face.System) + "'s version is installed."
+			if d, ok := libDiff(g.Entries); ok {
+				for _, e := range g.Entries {
+					if e.System != face.System {
+						which += " " + systemName(e.System) + "'s is different: " + lowerFirst(d.For(e.System)) + "."
+					}
+				}
+			}
 		}
 	case pickBest:
+		if d, ok := libDiff(g.Entries); ok {
+			// not the same plugin: Install asks, and the row says why
+			which = "The versions differ, Install asks which: " + libDiffLine(d) + "."
+			break
+		}
 		// which one Install adds and why, in one line (installPick)
 		which = "Install adds " + systemName(face.System) + "'s version"
 		if _, why := v.installPick(v.installChoices(g)); why != "" {
@@ -1103,7 +1115,8 @@ func (v *libraryPage) action(g libGroup) libAction {
 		act := libAction{label: "Settings", kind: popups.BtnOutline, do: func() { v.openSettings(e) }}
 		// a version that does nothing in Clack keeps the other one offered
 		// (nothing swaps it: installing the other is the user's pick)
-		if pluginlib.CompatOf(e.System, e.ID).Status == pluginlib.CompatBroken {
+		_, differ := libDiff(g.Entries)
+		if differ || pluginlib.CompatOf(e.System, e.ID).Status == pluginlib.CompatBroken {
 			var others []pluginlib.Entry
 			for _, c := range v.installChoices(g) {
 				if c.System != e.System {
@@ -1123,6 +1136,12 @@ func (v *libraryPage) action(g libGroup) libAction {
 			e = choices[0]
 		}
 		return libAction{label: "Install", kind: popups.BtnPrimary, do: func() { v.installEntry(e, false) }}
+	}
+	if _, ok := libDiff(choices); ok {
+		// not the same plugin: Install asks which, saying what each has
+		return libAction{label: "Install", kind: popups.BtnPrimary,
+			do:   func() { v.a.menu(v.a.PointerPos(), v.installMenu(choices)) },
+			menu: func() { v.a.menu(v.a.PointerPos(), v.installMenu(choices)) }}
 	}
 	// the better version (installPick), never a question; the chevron
 	// offers each version
@@ -1167,6 +1186,10 @@ func (v *libraryPage) installMenuFor(choices []pluginlib.Entry, title pluginlib.
 	items := []MenuItem{{Label: "Install for", Disabled: true}}
 	order := append([]pluginlib.Entry(nil), choices...)
 	w, why := v.installPick(choices)
+	diff, differ := libDiff(append(append([]pluginlib.Entry(nil), choices...), title))
+	if differ {
+		why = "" // not the same plugin: nothing to recommend, each says what it has
+	}
 	if why != "" {
 		sort.SliceStable(order, func(i, j int) bool { return order[i].System == w.System && order[j].System != w.System })
 	}
@@ -1178,6 +1201,12 @@ func (v *libraryPage) installMenuFor(choices []pluginlib.Entry, title pluginlib.
 		if c := pluginlib.CompatOf(e.System, e.ID); c.Line != "" {
 			it.Subtitle = c.Line
 		}
+		if differ {
+			it.Subtitle = diff.For(e.System)
+			if c := pluginlib.CompatOf(e.System, e.ID); c.Line != "" {
+				it.Subtitle += ". " + c.Line
+			}
+		}
 		if why != "" && e.System == w.System {
 			it.Label += " (recommended)"
 			it.Subtitle = strings.ToUpper(why[:1]) + why[1:]
@@ -1185,6 +1214,37 @@ func (v *libraryPage) installMenuFor(choices []pluginlib.Entry, title pluginlib.
 		items = append(items, it)
 	}
 	return items
+}
+
+// libDiff is how a plugin's Taut and Slick versions among es differ (pluginlib.DiffOf);
+// ok is false when es hasn't both or they do the same thing.
+func libDiff(es []pluginlib.Entry) (pluginlib.Diff, bool) {
+	var t, s string
+	for _, e := range es {
+		switch e.System {
+		case pluginlib.Taut:
+			t = e.ID
+		case pluginlib.Slick:
+			s = e.ID
+		}
+	}
+	if t == "" || s == "" {
+		return pluginlib.Diff{}, false
+	}
+	return pluginlib.DiffOf(t, s)
+}
+
+// libDiffLine is "Taut: names only, …; Slick: names with …".
+func libDiffLine(d pluginlib.Diff) string {
+	return "Taut: " + lowerFirst(d.Taut) + "; Slick: " + lowerFirst(d.Slick)
+}
+
+// lowerFirst lower-cases s's first letter.
+func lowerFirst(s string) string {
+	if s == "" {
+		return s
+	}
+	return strings.ToLower(s[:1]) + s[1:]
 }
 
 // systemBlurb tells the two systems apart in Install's choice.
