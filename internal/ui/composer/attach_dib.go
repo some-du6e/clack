@@ -67,7 +67,7 @@ func attDIBImage(dib []byte) (image.Image, error) {
 	h := int(int32(le.Uint32(dib[8:])))
 	bpp := int(le.Uint16(dib[14:]))
 	comp := le.Uint32(dib[16:])
-	clrUsed := int(le.Uint32(dib[32:]))
+	clrUsed := le.Uint32(dib[32:])
 	topDown := h < 0
 	if topDown {
 		h = -h
@@ -86,11 +86,11 @@ func attDIBImage(dib []byte) (image.Image, error) {
 		if comp != attBIRGB {
 			return nil, errAttDIB // RLE
 		}
-		n := clrUsed
-		if n == 0 || n > 1<<bpp {
-			n = 1 << bpp
+		n := 1 << bpp
+		if clrUsed != 0 && clrUsed < uint32(n) {
+			n = int(clrUsed)
 		}
-		if off+4*n > len(dib) {
+		if n > (len(dib)-off)/4 {
 			return nil, errAttDIB
 		}
 		for i := 0; i < n; i++ {
@@ -119,7 +119,7 @@ func attDIBImage(dib []byte) (image.Image, error) {
 			}
 			if hs == 40 {
 				// BITMAPINFOHEADER: the masks follow the header.
-				if off+4*n > len(dib) {
+				if n > (len(dib)-off)/4 {
 					return nil, errAttDIB
 				}
 				for i := 0; i < n; i++ {
@@ -133,7 +133,7 @@ func attDIBImage(dib []byte) (image.Image, error) {
 				for i := 0; i < 4 && 40+4*i+4 <= hs; i++ {
 					masks[i] = le.Uint32(dib[40+4*i:])
 				}
-				if len(dib) == off+12+size {
+				if clrUsed == 0 && hs >= 52 && len(dib)-off-size == 12 && bytes.Equal(dib[off:off+12], dib[40:52]) {
 					off += 12
 				}
 			}
@@ -144,10 +144,15 @@ func attDIBImage(dib []byte) (image.Image, error) {
 		default:
 			return nil, errAttDIB
 		}
+		// True-colour DIBs can include an optional RGBQUAD table.
+		if uint64(clrUsed)*4 > uint64(len(dib)-off) {
+			return nil, errAttDIB
+		}
+		off += int(clrUsed) * 4
 	default:
 		return nil, errAttDIB
 	}
-	if off+size > len(dib) {
+	if size > len(dib)-off {
 		return nil, errAttDIB
 	}
 	px := dib[off : off+size]

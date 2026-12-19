@@ -318,3 +318,25 @@ func TestRichCopyWindowsNames(t *testing.T) {
 		t.Error("a browser's Copy image counts as rich text")
 	}
 }
+
+func TestDIBTrueColorTable(t *testing.T) {
+	d := dibSpec{hdr: 40, w: 1, h: 1, bpp: 24, clrUsed: 1, palette: []color.NRGBA{{B: 255}}, pixel: func(int, int) uint32 { return 0xff0000 }}
+	img := decodeDIB(t, d.bytes())
+	if got := color.NRGBAModel.Convert(img.At(0, 0)); got != (color.NRGBA{R: 255, A: 255}) {
+		t.Fatalf("decoded table entry as pixel: %v", got)
+	}
+	for _, count := range []int{2, 1 << 30} {
+		d.clrUsed = count
+		if _, err := attDIBImage(d.bytes()); err == nil {
+			t.Errorf("accepted truncated table with %d entries", count)
+		}
+	}
+}
+
+func TestDIBTrailingPaddingIsNotRepeatedMasks(t *testing.T) {
+	d := dibSpec{hdr: 124, w: 1, h: 1, bpp: 32, comp: attBIBitfields, masks: []uint32{0xff0000, 0xff00, 0xff}, pixel: func(int, int) uint32 { return 0xff00ff00 }}
+	img := decodeDIB(t, append(d.bytes(), make([]byte, 12)...))
+	if got := color.NRGBAModel.Convert(img.At(0, 0)); got != (color.NRGBA{G: 255, A: 255}) {
+		t.Fatalf("decoded padding as pixel: %v", got)
+	}
+}
