@@ -771,7 +771,9 @@ func (c *Client) Commands(ctx context.Context) ([]Command, error) {
 		Commands []Command `json:"commands"`
 	}
 	err := c.Call(ctx, "client.appCommands", nil, &r)
-	if err != nil {
+	if err != nil || len(r.Commands) == 0 {
+		// failed, or answered with no list (Slack's always has the core
+		// commands): commands.list
 		return c.commandsList(ctx)
 	}
 	out := make([]Command, 0, len(r.Commands))

@@ -26,10 +26,13 @@ func TestInlineCodeJoins(t *testing.T) {
 		}
 	}
 	if len(chips) != 2 {
-		t.Fatalf("%d code chip pieces, want 2 (the mention's and the text's): %+v", len(chips), chips)
+		t.Fatalf("%d code chip pieces, want 2 (around the mention, then the text's): %+v", len(chips), chips)
 	}
 	a, b := chips[0], chips[1]
-	if a.r.Max.X > b.r.Min.X+1 || b.r.Min.X-a.r.Max.X > 1 {
+	if a.r.Dx() <= 0 || b.r.Dx() <= 0 {
+		t.Fatalf("an empty chip: %v, %v", a.r, b.r)
+	}
+	if d := b.r.Min.X - a.r.Max.X; d < -1 || d > 1 {
 		t.Errorf("the chips don't touch: %v then %v", a.r, b.r)
 	}
 	if a.cut&cutEnd == 0 || b.cut&cutStart == 0 {

@@ -171,7 +171,9 @@ func TestSlickViewBetterTypingIndicatorThread(t *testing.T) {
 	if len(cols) < 3 {
 		t.Fatalf("ink runs in the bar %v: %v, want the avatar, the name and the phrase", bar, cols)
 	}
-	av, name, phrase := cols[0], cols[1], cols[2]
+	// the phrase is every run after the name ("is", "typing": a space
+	// can be 3px wide)
+	av, name, phrase := cols[0], cols[1], [2]int{cols[2][0], cols[len(cols)-1][1]}
 	bg := img.RGBAAt(bar.Max.X-4, bar.Min.Y+bar.Dy()/2)
 	at, ab, _ := inkRowsIn(img, av[0], av[1], bar, bg, 15)
 	nt, nb, _ := inkRowsIn(img, name[0], name[1], bar, bg, 90)

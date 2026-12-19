@@ -550,6 +550,10 @@ type deco struct {
 	// .c-mrkdwn__code--no_left_cap / --no_right_cap drop that side's
 	// border, radius and padding
 	noL, noR bool
+	// inCode: a mention pill in inline code (<code><MemberSlug/></code>):
+	// the code chip is drawn around the pill's box, its caps where noL and
+	// noR don't take them
+	inCode bool
 }
 
 type item struct {
@@ -587,9 +591,6 @@ type item struct {
 	// place: its deco's index+1 (the colour swatch, MissingText's bar), 0
 	// none. deco is then the element it is in (inline code's chip), -1 none
 	own int16
-	// under is a code chip under this item's pill (a mention in inline
-	// code: <code><MemberSlug/></code>): its deco's index+1, 0 none
-	under int16
 	// itSlot: which pseudo-element's place it is (0 ::before, 1 ::after)
 	slot uint8
 	comp int16
@@ -880,22 +881,24 @@ func (l *lay) addPseudoSlot(which uint8, w float32, box bool, dc int16, k faceKe
 	l.items = append(l.items, item{kind: itSlot, w: w, deco: dc, face: k, col: col, target: -1, part: l.curPart, slot: which, atom: box})
 }
 
-// codeDeco is inline code's chip (.c-mrkdwn__code: 3px sides, 2px over
-// and 1px under the text, a 1px border, 3px corners), without the caps
-// on a side where more code follows in the paragraph (codeL, codeR:
-// decorateInlineCode's no_left_cap / no_right_cap: no border, radius or
-// padding there), so a run of code elements is one chip.
-func (l *lay) codeDeco(tg int16, k faceKey, pt uint8) deco {
-	p := &l.st.Palette
-	d := deco{kind: 2, bg: p.CodeBg, see: p.raw.CodeBg, border: p.CodeBorder, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(2), padB: l.dpf(1),
-		radius: l.dp(3), target: tg, face: k, part: pt, noL: l.codeL, noR: l.codeR}
-	if d.noL {
-		d.padL = 0
+// uncap opens bx, a code chip's box on line, on a side joined to the
+// code beside it (dc.noL, dc.noR: no border or radius there).
+func (l *lay) uncap(bx *box, dc *deco, e decoSpan, line int) {
+	left, right := dc.noL && line == e.first, dc.noR && line == e.last
+	if !left && !right {
+		return
 	}
-	if d.noR {
-		d.padR = 0
+	if !bx.perCorner {
+		bx.perCorner, bx.corners = true, [4]int{bx.radius, bx.radius, bx.radius, bx.radius}
 	}
-	return d
+	if left {
+		bx.corners[0], bx.corners[3] = 0, 0
+		bx.cut |= cutStart
+	}
+	if right {
+		bx.corners[1], bx.corners[2] = 0, 0
+		bx.cut |= cutEnd
+	}
 }
 
 // addSpans converts spans into items.
@@ -1123,13 +1126,22 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 			tg = l.d.addTarget(target{kind: tDate}) // Quip's date control (tDate)
 		}
 	}
-	var under int16 = -1 // a mention's code chip (decorateInlineCode wraps it in <code>)
+	codeCap := float32(0) // a code mention's chip caps: their room beside the pill
 	if st&richtext.Code != 0 && !fs.pre && dc >= 0 && l.decos[dc].kind == 1 {
-		l.decos = append(l.decos, l.codeDeco(-1, k, pt))
-		under = int16(len(l.decos) - 1)
+		d := &l.decos[dc]
+		d.inCode, d.noL, d.noR = true, l.codeL, l.codeR
+		codeCap = l.dpf(3)
 	}
 	if st&richtext.Code != 0 && !fs.pre && dc < 0 {
-		l.decos = append(l.decos, l.codeDeco(tg, k, pt))
+		d := deco{kind: 2, bg: p.CodeBg, see: p.raw.CodeBg, border: p.CodeBorder, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(2), padB: l.dpf(1),
+			radius: l.dp(3), target: tg, face: k, part: pt, noL: l.codeL, noR: l.codeR}
+		if d.noL {
+			d.padL = 0
+		}
+		if d.noR {
+			d.padR = 0
+		}
+		l.decos = append(l.decos, d)
 		dc = int16(len(l.decos) - 1)
 	} else if st&richtext.FindHighlight != 0 && dc < 0 {
 		// over a keyword highlight: only the find span draws
@@ -1143,10 +1155,9 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 		l.decos = append(l.decos, deco{kind: 3, bg: p.Highlight, see: p.raw.Highlight, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(1), padB: l.dpf(1), radius: l.dp(3), face: k, target: -1, part: pt})
 		dc = int16(len(l.decos) - 1)
 	}
-	if under >= 0 && l.decos[under].padL > 0 {
-		l.addOpen(l.decos[under].padL, under, k)
+	if codeCap > 0 && !l.codeL {
+		l.addOpen(codeCap, -1, k) // the code chip's start cap, before the pill
 	}
-	nPill := len(l.items)
 	if pill && ps.edge[0] != 0 {
 		l.addOpen(ps.edge[0], -1, k) // a rule's margin and border before the pill's box
 	}
@@ -1193,15 +1204,8 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 	if pill && ps.edge[1] != 0 {
 		l.addClose(ps.edge[1], -1, k) // a rule's border and margin after it
 	}
-	if under >= 0 {
-		for i := nPill; i < len(l.items); i++ {
-			if l.items[i].deco == dc {
-				l.items[i].under = under + 1
-			}
-		}
-		if l.decos[under].padR > 0 {
-			l.addClose(l.decos[under].padR, under, k)
-		}
+	if codeCap > 0 && !l.codeR {
+		l.addClose(codeCap, -1, k) // the code chip's end cap
 	}
 	if cmp != 0 {
 		for i := n0; i < len(l.items); i++ {
@@ -1283,10 +1287,9 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 	}
 
 	// Pass: chunk items into unbreakable runs separated by spaces/breaks.
-	var decoRuns []placedRun  // only for items with deco >= 0
-	var slots []placedRun     // pseudo-element places (itSlot)
-	var atoms []placedRun     // atomic inlines drawn in their place (item.own)
-	var underRuns []placedRun // code chips under mention pills (item.under)
+	var decoRuns []placedRun // only for items with deco >= 0
+	var slots []placedRun    // pseudo-element places (itSlot)
+	var atoms []placedRun    // atomic inlines drawn in their place (item.own)
 	// kids is what a flow that may end in "…" placed, in order (words,
 	// spaces, pads, places, images), for ellipsize to find the last line's
 	// children
@@ -1496,9 +1499,6 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 			if it.kind == itPad || it.kind == itSlot {
 				if it.deco >= 0 {
 					decoRuns = append(decoRuns, placedRun{item: q, frag: -1, x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.deco})
-					if it.under > 0 {
-						underRuns = append(underRuns, placedRun{item: q, frag: -1, x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.under - 1})
-					}
 				}
 				if it.kind == itSlot {
 					slots = append(slots, placedRun{item: q, frag: -1, x: float32(x0) + x, w: it.w, line: len(d.lines)})
@@ -1528,9 +1528,6 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 					if sh.adv <= room {
 						if it.deco >= 0 {
 							decoRuns = append(decoRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: sh.adv, line: len(d.lines), decoI: it.deco})
-							if it.under > 0 {
-								underRuns = append(underRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: sh.adv, line: len(d.lines), decoI: it.under - 1})
-							}
 						}
 						note(q, len(d.frags), float32(x0)+x, sh.adv)
 						emit(it, sh, sh.adv, p0, it.p1)
@@ -1547,9 +1544,6 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 					head, tail, nb := l.st.split(it.face, sh, room)
 					if it.deco >= 0 {
 						decoRuns = append(decoRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: head.adv, line: len(d.lines), decoI: it.deco})
-						if it.under > 0 {
-							underRuns = append(underRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: head.adv, line: len(d.lines), decoI: it.under - 1})
-						}
 					}
 					p1 := min(p0+int32(nb), it.p1) // labels without plain text keep empty ranges
 					note(q, len(d.frags), float32(x0)+x, head.adv)
@@ -1568,9 +1562,6 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 			}
 			if it.deco >= 0 {
 				decoRuns = append(decoRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.deco})
-				if it.under > 0 {
-					underRuns = append(underRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.under - 1})
-				}
 			}
 			note(q, len(d.frags), float32(x0)+x, it.w)
 			emit(it, it.sh, it.w, it.p0, it.p1)
@@ -1601,7 +1592,7 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 	for len(dl) < len(l.decos) {
 		dl = append(dl, decoSpan{first: -1, last: -1})
 	}
-	for _, r := range append(underRuns, decoRuns...) {
+	for _, r := range decoRuns {
 		e := &dl[r.decoI]
 		if e.first < 0 || r.line < e.first {
 			e.first = r.line
@@ -1618,11 +1609,7 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 	l.decoLines = dl
 	b0 := len(d.boxes)
 
-	// Decoration rects: merge consecutive runs of the same deco on a line;
-	// the code chips under pills first, so the pills paint over them.
-	if len(underRuns) > 0 {
-		decoRuns = append(underRuns, decoRuns...)
-	}
+	// Decoration rects: merge consecutive runs of the same deco on a line.
 	for a := 0; a < len(decoRuns); {
 		r := decoRuns[a]
 		b := a + 1
@@ -1644,22 +1631,27 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 			case 2:
 				bx := box{kind: bBorder, r: rr, radius: dc.radius, fill: dc.bg, see: dc.see, stroke: dc.border, bw: l.dp(1), target: -1, part: dc.part, inline: true}
 				dl[r.decoI].slice(&bx, r.line, dc.radius)
-				if (dc.noL && r.line == dl[r.decoI].first) || (dc.noR && r.line == dl[r.decoI].last) {
-					// joined to the code beside it: no cap on that side
-					if !bx.perCorner {
-						bx.perCorner, bx.corners = true, [4]int{dc.radius, dc.radius, dc.radius, dc.radius}
-					}
-					if dc.noL && r.line == dl[r.decoI].first {
-						bx.corners[0], bx.corners[3] = 0, 0
-						bx.cut |= cutStart
-					}
-					if dc.noR && r.line == dl[r.decoI].last {
-						bx.corners[1], bx.corners[2] = 0, 0
-						bx.cut |= cutEnd
-					}
-				}
+				l.uncap(&bx, dc, dl[r.decoI], r.line)
 				d.boxes = append(d.boxes, bx)
 			default:
+				if dc.inCode {
+					// the code chip around the mention (<code><MemberSlug/>
+					// </code>, the slug's padding 0 in code): inline code's
+					// box at the pill's sides, plus its caps, under the pill
+					p := &l.st.Palette
+					capW := l.dp(3)
+					cr := image.Rect(rr.Min.X, int(bl-fm.asc-l.dpf(2)+0.5), rr.Max.X, int(bl+fm.desc+l.dpf(1)+0.5))
+					if !dc.noL && r.line == dl[r.decoI].first {
+						cr.Min.X -= capW
+					}
+					if !dc.noR && r.line == dl[r.decoI].last {
+						cr.Max.X += capW
+					}
+					cb := box{kind: bBorder, r: cr, radius: l.dp(3), fill: p.CodeBg, see: p.raw.CodeBg, stroke: p.CodeBorder, bw: l.dp(1), target: -1, inline: true}
+					dl[r.decoI].slice(&cb, r.line, l.dp(3))
+					l.uncap(&cb, dc, dl[r.decoI], r.line)
+					d.boxes = append(d.boxes, cb)
+				}
 				bx := box{kind: bFill, r: rr, radius: dc.radius, fill: dc.bg, see: dc.see, target: dc.target, comp: dc.comp, part: dc.part, inline: true}
 				if dc.kind == 1 && !dc.self && !l.d.cardOnly(dc.target) {
 					bx.hover, bx.seeHover, bx.hoverOver = l.st.Palette.MentionHoverBg, l.st.Palette.raw.MentionHoverBg, true
