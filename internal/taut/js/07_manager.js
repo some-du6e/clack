@@ -304,7 +304,10 @@ T.check = (id, key, value) => {
 T.start = async (id, config) => {
   const entry = plugins.get(id)
   if (!entry) return `Plugin ${id} is not loaded`
-  if (entry.instance) await T.stop(id)
+  if (entry.instance) {
+    await T.stop(id)
+    if (plugins.get(id) !== entry || entry.instance) return null
+  }
   const scope = createScope()
   let instance = null
   try {
@@ -349,8 +352,11 @@ T.stop = async (id) => {
 }
 
 T.unload = async (id) => {
+  const entry = plugins.get(id)
+  if (!entry) return
   await T.stop(id)
-  plugins.delete(id)
+  // A reload or restart can claim the id while the old stop hook runs.
+  if (plugins.get(id) === entry && !entry.instance) plugins.delete(id)
 }
 
 T.running = () => [...plugins].filter(([, p]) => p.instance).map(([id]) => id)

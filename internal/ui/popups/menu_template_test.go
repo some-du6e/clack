@@ -8,6 +8,36 @@ import (
 	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
+func TestMenuRefreshReplacesSubmenuActions(t *testing.T) {
+	var picked string
+	row := func(id string) MenuItem {
+		return MenuItem{Key: "actions", Sub: []MenuItem{{Label: "Open", Do: func() { picked = id }}}}
+	}
+	parent := row("old")
+	m := &Menu{items: []MenuItem{parent}}
+	m.openSub(0, true)
+	open := m.sub
+	m.setItems([]MenuItem{parent, {Label: "Extra"}})
+	if m.sub != open {
+		t.Fatal("appending an unrelated row closed the submenu")
+	}
+	parent = row("new")
+	m.setItems([]MenuItem{parent, {Label: "Extra"}})
+	if m.sub != nil || m.subIdx != -1 {
+		t.Fatal("old actions still reachable after parent replacement")
+	}
+	m.openSub(0, true)
+	m.sub.items[0].Do()
+	if picked != "new" {
+		t.Fatalf("reopened submenu ran %q action", picked)
+	}
+	parent.Disabled = true
+	m.setItems([]MenuItem{parent})
+	if m.sub != nil {
+		t.Fatal("disabled parent retained its submenu")
+	}
+}
+
 func TestMenuKeys(t *testing.T) {
 	items := []MenuItem{
 		{Label: "Copy member ID"},

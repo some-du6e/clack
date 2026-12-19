@@ -140,8 +140,10 @@ func TestSlackLink(t *testing.T) {
 	if !ok || ch != "C0123" || ts != "1700000000.123456" || thread != "" {
 		t.Errorf("got %q %q %q %v", ch, ts, thread, ok)
 	}
-	if _, _, _, ok := slackLink("https://example.com/archives/C1/p1"); ok {
-		t.Errorf("non-slack link accepted")
+	for _, origin := range []string{"https://example.com", "https://x.slack.com.example.com", "https://x.slack.com:8443", "https://x.slack.com:80", "http://x.slack.com:443"} {
+		if _, _, _, ok := slackLink(origin + "/archives/C1/p1"); ok {
+			t.Errorf("unexpected Slack origin accepted: %s", origin)
+		}
 	}
 	// without openPermalink a link never makes a message's own ts a
 	// thread's root: a reply's link without thread_ts opens the
@@ -150,6 +152,9 @@ func TestSlackLink(t *testing.T) {
 		{"https://hackclub.slack.com/archives/C0123/p1700000000123456", "c/C0123/m/1700000000.123456"},
 		{"https://hackclub.slack.com/archives/C0123/p1700000000123456?thread_ts=1700000000.000100&cid=C0123", "c/C0123/t/1700000000.000100"},
 		{"https://hackclub.slack.com/archives/C0123", "c/C0123"},
+		{"https://HACKCLUB.SLACK.COM/archives/C0123", "c/C0123"},
+		{"https://hackclub.Slack.com:443/archives/C0123/p1700000000123456", "c/C0123/m/1700000000.123456"},
+		{"http://hackclub.slack.com:80/archives/C0123", "c/C0123"},
 	} {
 		if got, ok := slackLinkRoute(c.link); !ok || got != c.want {
 			t.Errorf("slackLinkRoute(%s) = %q %v, want %q", c.link, got, ok, c.want)

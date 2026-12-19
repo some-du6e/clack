@@ -451,6 +451,7 @@ func sameMap(a, b slackc.Props) bool {
 }
 
 func (m *Menu) setItems(items []MenuItem) {
+	old := m.items
 	m.items = items
 	m.nExtra = 0
 	if len(m.clicks) != len(items) {
@@ -459,8 +460,15 @@ func (m *Menu) setItems(items []MenuItem) {
 	if m.sel >= len(items) {
 		m.sel = -1
 	}
-	if m.sub != nil && (m.subIdx >= len(items) || len(items[m.subIdx].Sub) == 0) {
-		m.closeSub()
+	if i := m.subIdx; m.sub != nil {
+		// Plugins can append rows every frame. Keep the open branch only
+		// while its parent still owns the same actions, even when labels match.
+		if i < 0 || i >= len(items) || i >= len(old) || !m.selectable(i) ||
+			menuKey(&old[i], i) != menuKey(&items[i], i) ||
+			len(items[i].Sub) == 0 || len(old[i].Sub) != len(items[i].Sub) ||
+			&old[i].Sub[0] != &items[i].Sub[0] {
+			m.closeSub()
+		}
 	}
 }
 

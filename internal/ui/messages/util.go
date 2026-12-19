@@ -192,7 +192,17 @@ func repliesLabel(n int) string {
 // conversation, the message's ts and the ?thread_ts= it names ("" none).
 func slackLink(raw string) (ch, ts, thread string, ok bool) {
 	u, err := url.Parse(raw)
-	if err != nil || !strings.HasSuffix(u.Host, ".slack.com") {
+	if err != nil {
+		return "", "", "", false
+	}
+	host := strings.ToLower(u.Host)
+	switch u.Scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	}
+	if !strings.HasSuffix(host, ".slack.com") {
 		return "", "", "", false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
