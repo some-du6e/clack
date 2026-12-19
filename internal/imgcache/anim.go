@@ -948,9 +948,17 @@ func (c *Cache) wakeLocked(t time.Time) { c.armLocked(&c.wake, t, c.fireWake) }
 // animation's next frame, a player's start or its retry.
 func (c *Cache) wakeAnimLocked(t time.Time) { c.armLocked(&c.animWake, t, c.fireAnimWake) }
 
+// wakeSlack is how late a frame may show to share a repaint with
+// another due just after it (a 240 Hz display's frame).
+const wakeSlack = 4 * time.Millisecond
+
 func (c *Cache) armLocked(w *waker, t time.Time, fire func()) {
 	now := time.Now()
-	if !w.at.IsZero() && w.at.After(now) && !t.Before(w.at) {
+	// a wake-up already set within wakeSlack after t covers it: several
+	// animations' frames due a few ms apart are one repaint, and the timer
+	// isn't reset for each (Reset wakes the netpoller: 9% of Clack's CPU
+	// with a channel of animated emoji on screen, Karim's Mac 2026-12-19)
+	if !w.at.IsZero() && w.at.After(now) && !t.Before(w.at.Add(-wakeSlack)) {
 		return
 	}
 	w.at = t
