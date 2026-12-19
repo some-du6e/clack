@@ -4,10 +4,57 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+type holdFirstGatewayLookup struct {
+	http.RoundTripper
+	started chan struct{}
+	held    atomic.Bool
+}
+
+func (h *holdFirstGatewayLookup) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Path == "/api/client.getWebSocketURL" && h.held.CompareAndSwap(false, true) {
+		close(h.started)
+		<-req.Context().Done()
+		return nil, req.Context().Err()
+	}
+	return h.RoundTripper.RoundTrip(req)
+}
+
+func TestRTMReconnectDuringGatewayLookup(t *testing.T) {
+	g, c := newFakeGateway(t)
+	h := &holdFirstGatewayLookup{RoundTripper: c.HTTP.Transport, started: make(chan struct{})}
+	c.HTTP.Transport = h
+	r := c.NewRTM()
+	stop, _ := runRTM(t, r)
+	select {
+	case <-h.started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no gateway lookup")
+	}
+	r.Reconnect("network changed during lookup")
+	gc := g.next(t)
+	gc.send(t, `{"type":"hello"}`)
+	gc.sync(t, r)
+	stop()
+	if r.fails != 0 {
+		t.Errorf("network change counted as %d failures", r.fails)
+	}
+}
+
+func TestRTMFastAuthRefusalDiscardsReplacementURL(t *testing.T) {
+	g, c := newFakeGateway(t)
+	r := c.NewRTM()
+	r.reconnectURL, r.reconnectAt = g.fastURL(), ReadClock()
+	err := r.errorFrame([]byte(`{"type":"error","error":{"msg":"invalid_auth"}}`), true)
+	if !errors.Is(err, errStaleURL) || r.takeReconnectURL() != "" || c.SignedOut() {
+		t.Fatalf("fast auth refusal did not force a fresh gateway lookup: %v", err)
+	}
+}
 
 func TestRTMHelloDeadlineReconnects(t *testing.T) {
 	fastBackoff(t)
@@ -68,4 +115,23 @@ func TestRTMRequestFailuresLeaveSocketUsable(t *testing.T) {
 	}
 	// The fake gateway closes on any application data from the client.
 	gc.sync(t, r)
+}
+
+func TestRTMRequestNeedsAcknowledgement(t *testing.T) {
+	for _, data := range []string{
+		`{"reply_to":1}`,
+		`{"reply_to":1,"ok":"false"}`,
+		`{"reply_to":1,"error":{"code":12}}`,
+	} {
+		if err := requestReplyError([]byte(data)); err == nil {
+			t.Errorf("accepted malformed acknowledgement %s", data)
+		}
+	}
+	var ge *GatewayError
+	if err := requestReplyError([]byte(`{"reply_to":1,"ok":false,"error":{"code":12}}`)); !errors.As(err, &ge) || ge.Code != 12 {
+		t.Errorf("lost gateway refusal: %v", err)
+	}
+	if err := requestReplyError([]byte(`{"reply_to":1,"ok":true}`)); err != nil {
+		t.Errorf("rejected success: %v", err)
+	}
 }

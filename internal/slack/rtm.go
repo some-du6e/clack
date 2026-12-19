@@ -49,6 +49,9 @@ type RTM struct {
 	fails        int
 	// kick cuts a backoff wait short (Reconnect)
 	kick chan struct{}
+	// cancelAttempt also interrupts URL discovery and the websocket dial,
+	// before there is a conn for Reconnect to close (r.mu).
+	cancelAttempt context.CancelFunc
 	// fast: the current connection came from the gateway's reconnect_url
 	// (Slack's FAST_RECONNECTING; any other connect is a slow one)
 	fast atomic.Bool
@@ -202,20 +205,29 @@ type session struct {
 // Run blocks until ctx is done or the session ended, reconnecting with
 // exponential backoff.
 //
-// A connect counts as failed only if it never got hello. Slack's socket
-// manager does the same: CONNECTED clears its error count and its backoff.
+// A connection that reaches hello and stays up for 15 seconds resets
+// the failure count. Repeated immediate drops still need backoff.
 // Run used to judge a connection by how long it lasted on Go's monotonic
 // clock, which stops while a Mac sleeps, so an hour-long connection that
 // slept through most of it counted as a failed connect, and after eight of
 // those Run gave up on live updates for good.
 func (r *RTM) Run(ctx context.Context) {
-	select { // a Reconnect from before this Run isn't for it
-	case <-r.kick:
-	default:
-	}
 	backoff := rtmBackoffBase
 	for ctx.Err() == nil && !r.c.SignedOut() {
-		s := r.connect(ctx)
+		attempt, cancel := context.WithCancel(ctx)
+		r.mu.Lock()
+		select { // coalesce changes that arrived before this attempt
+		case <-r.kick:
+			backoff, r.fails = rtmBackoffBase, 0
+		default:
+		}
+		r.cancelAttempt = cancel
+		r.mu.Unlock()
+		s := r.connect(attempt)
+		cancel()
+		r.mu.Lock()
+		r.cancelAttempt = nil
+		r.mu.Unlock()
 		if ctx.Err() != nil {
 			return
 		}
@@ -264,11 +276,11 @@ func (r *RTM) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-r.kick:
-			backoff = rtmBackoffBase
+			backoff, r.fails = rtmBackoffBase, 0
 			continue
 		case <-time.After(wait):
 		}
-		if stale {
+		if stale || r.fails == 0 {
 			continue
 		}
 		backoff *= 2
@@ -290,16 +302,18 @@ func (r *RTM) Run(ctx context.Context) {
 // Run isn't running.
 func (r *RTM) Reconnect(why string) {
 	r.mu.Lock()
-	conn := r.conn
+	cancel := r.cancelAttempt
 	r.reconnectURL = ""
-	r.mu.Unlock()
-	if conn != nil {
-		log.Printf("rtm: %s, reconnecting", why)
-		conn.CloseNow()
-	}
 	select {
 	case r.kick <- struct{}{}:
 	default:
+	}
+	if cancel != nil {
+		cancel()
+	}
+	r.mu.Unlock()
+	if cancel != nil {
+		log.Printf("rtm: %s, reconnecting", why)
 	}
 }
 
@@ -337,6 +351,10 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 	r.fast.Store(fast)
 	if u == "" {
 		u = r.c.WebSocketURL(ctx, r.fails%3 == 2) // every third failure, try the backup gateway
+	}
+	if ctx.Err() != nil {
+		s.err = ctx.Err()
+		return s
 	}
 	// The URL carries the token and the dial sends the cookie: it must be
 	// on slack.com, whatever client.getWebSocketURL or a reconnect_url said.
@@ -601,7 +619,9 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 			if r.c.gatewayURLOK(x.URL) { // it carries the token: Slack hosts only
 				at := ReadClock()
 				r.mu.Lock()
-				r.reconnectURL, r.reconnectAt = x.URL, at
+				if ctx.Err() == nil {
+					r.reconnectURL, r.reconnectAt = x.URL, at
+				}
 				r.mu.Unlock()
 			}
 			continue
@@ -700,6 +720,9 @@ func (r *RTM) errorFrame(data []byte, fast bool) error {
 		// Slack: "Got invalid_auth when trying to fast reconnect; clearing
 		// fast reconnect URL and trying slow reconnection instead". A
 		// session that really ended fails client.getWebSocketURL next.
+		r.mu.Lock()
+		r.reconnectURL = ""
+		r.mu.Unlock()
 		return errStaleURL
 	}
 	for code := range authCodes {
@@ -827,22 +850,30 @@ func (r *RTM) Request(ctx context.Context, v map[string]any) error {
 		if !ok {
 			return ErrNoReply
 		}
-		var rep struct {
-			OK    *bool `json:"ok"`
-			Error struct {
-				Code int    `json:"code"`
-				Msg  string `json:"msg"`
-			} `json:"error"`
-		}
-		_ = json.Unmarshal(data, &rep)
-		if rep.OK != nil && !*rep.OK {
-			return &GatewayError{Code: rep.Error.Code, Msg: rep.Error.Msg}
-		}
-		return nil
+		return requestReplyError(data)
 	case <-ctx.Done():
 		drop()
 		return ctx.Err()
 	}
+}
+
+// A malformed acknowledgement must not mark a member subscription active.
+func requestReplyError(data json.RawMessage) error {
+	var rep struct {
+		OK    *bool `json:"ok"`
+		Error struct {
+			Code int    `json:"code"`
+			Msg  string `json:"msg"`
+		} `json:"error"`
+	}
+	err := json.Unmarshal(data, &rep)
+	if rep.OK != nil && !*rep.OK {
+		return &GatewayError{Code: rep.Error.Code, Msg: rep.Error.Msg}
+	}
+	if err != nil || rep.OK == nil {
+		return errors.New("rtm: invalid request acknowledgement")
+	}
+	return nil
 }
 
 // deliverReply hands a reply to the Request waiting for it (true: it was
