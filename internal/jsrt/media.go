@@ -52,14 +52,20 @@ type MediaEvent struct {
 // element left behind (a newer src, a newer load) closes its own player
 // and never the one that took its place.
 type mediaPlayers struct {
-	mu  sync.Mutex
-	m   map[int]MediaPlayer
-	seq int
+	mu     sync.Mutex
+	m      map[int]MediaPlayer
+	seq    int
+	closed bool
 }
 
 // add keeps pl under a new handle.
 func (p *mediaPlayers) add(pl MediaPlayer) int {
 	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		pl.Close()
+		return 0
+	}
 	defer p.mu.Unlock()
 	p.seq++
 	p.m[p.seq] = pl
@@ -85,6 +91,7 @@ func (p *mediaPlayers) drop(id int) {
 
 func (p *mediaPlayers) closeAll() {
 	p.mu.Lock()
+	p.closed = true
 	all := p.m
 	p.m = map[int]MediaPlayer{}
 	p.mu.Unlock()
@@ -135,7 +142,9 @@ func (r *Runtime) installMedia(def func(name string, fn HostFunc)) {
 				return
 			default:
 			}
-			resolve(players.add(pl))
+			if id := players.add(pl); id != 0 {
+				resolve(id)
+			}
 		}()
 		return p, nil
 	})

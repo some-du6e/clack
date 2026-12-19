@@ -191,6 +191,7 @@ var (
 
 // session is how one connect went.
 type session struct {
+	ready time.Duration // time connected after hello
 	hello bool          // the gateway said hello: the connect worked
 	up    time.Duration // wall-clock time from the dial to the drop (0 if the dial failed)
 	err   error
@@ -201,6 +202,8 @@ type session struct {
 	// settle it)
 	quiet time.Duration
 }
+
+func (s session) stable() bool { return s.hello && s.ready >= 15*time.Second }
 
 // Run blocks until ctx is done or the session ended, reconnecting with
 // exponential backoff.
@@ -243,7 +246,7 @@ func (r *RTM) Run(ctx context.Context) {
 		switch {
 		case stale:
 			wait = 0 // not the network's fault: straight back with a fresh URL
-		case s.hello && s.up >= 15*time.Second:
+		case s.stable():
 			r.fails = 0
 			backoff = rtmBackoffBase
 			wait = backoff
@@ -384,6 +387,7 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 		return s
 	}
 	upAt := ReadClock()
+	var helloAt ClockReading
 	conn.SetReadLimit(64 << 20)
 	r.mu.Lock()
 	r.conn = conn
@@ -402,7 +406,11 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 		}
 		r.mu.Unlock()
 		conn.CloseNow()
-		s.up = ReadClock().WallSince(upAt)
+		end := ReadClock()
+		s.up = end.WallSince(upAt)
+		if s.hello {
+			s.ready = end.WallSince(helloAt)
+		}
 	}()
 
 	cctx, stop := context.WithCancel(ctx)
@@ -593,6 +601,7 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 			readCtx = cctx
 			endHandshake()
 			s.hello = true
+			helloAt = ReadClock()
 			log.Printf("rtm: connected in %s", time.Since(t0).Round(time.Millisecond))
 			if r.OnState != nil {
 				r.OnState(true)

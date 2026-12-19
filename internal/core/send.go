@@ -203,6 +203,9 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 	if m.ThreadTS == "" {
 		m.ThreadTS = o.ThreadTS
 	}
+	if o.Broadcast && o.ThreadTS != "" {
+		m.ReplyBroadcast = true
+	}
 	if m.User == "" {
 		m.User = local.User
 	}
@@ -353,8 +356,8 @@ func (a *App) postWithRateLimitRetry(ctx context.Context, done <-chan struct{}, 
 		if wait <= 0 {
 			wait = time.Duration(attempt+1) * 1500 * time.Millisecond
 		}
-		if wait > 30*time.Second {
-			wait = 30 * time.Second
+		if wait > slack.MaxRetryAfter {
+			return nil, err // leave longer waits to an explicit retry
 		}
 		log.Printf("core: Send %s transient error (%v, attempt %d/%d), retrying in %s", opts.Channel, err, attempt+1, maxRetries, wait)
 		t := time.NewTimer(wait)

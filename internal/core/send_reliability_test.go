@@ -87,3 +87,16 @@ func TestMissingPostTimestampKeepsFailedMessage(t *testing.T) {
 		t.Fatal("missing retry state")
 	}
 }
+
+func TestBroadcastSurvivesSparsePostResponse(t *testing.T) {
+	a, f := testApp(t)
+	a.S.SetLatest("C1", nil, false)
+	f.reply["chat.postMessage"] = `{"ok":true,"ts":"200.000002","message":{"ts":"200.000002","text":"hi","type":"message"}}`
+	_, err := a.Send(context.Background(), SendOpts{Channel: "C1", ThreadTS: "200.000001", Broadcast: true, Text: "hi"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, ok := a.S.Find("C1", "200.000002"); !ok || !m.ReplyBroadcast || m.ThreadTS != "200.000001" {
+		t.Fatalf("lost broadcast: %+v", m)
+	}
+}

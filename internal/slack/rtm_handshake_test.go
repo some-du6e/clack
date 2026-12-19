@@ -135,3 +135,14 @@ func TestRTMRequestNeedsAcknowledgement(t *testing.T) {
 		t.Errorf("rejected success: %v", err)
 	}
 }
+
+func TestHandshakeTimeDoesNotResetBackoff(t *testing.T) {
+	s := session{hello: true, up: 17 * time.Second, ready: time.Second}
+	if s.stable() {
+		t.Fatal("slow handshake counted as healthy uptime")
+	}
+	s.ready = 15 * time.Second
+	if !s.stable() {
+		t.Fatal("healthy session failed to reset backoff")
+	}
+}

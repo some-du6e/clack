@@ -285,3 +285,12 @@ globalThis.newSrc = async () => { a.src = slackSound + '?again'; return { paused
 		t.Errorf("without a media host: %s %v", got2, err)
 	}
 }
+
+func TestLateMediaOpenAfterShutdown(t *testing.T) {
+	var players mediaPlayers
+	players.closeAll()
+	p := &fakePlayer{done: make(chan struct{})}
+	if id := players.add(p); id != 0 || !p.closed || len(players.m) != 0 {
+		t.Fatal("late player survived shutdown")
+	}
+}
