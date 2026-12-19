@@ -174,7 +174,13 @@ func init() {
 	mkChannelMenu = func(a *App, anchor image.Point, ch string) Overlay {
 		return popups.NewChannelMenu(a, a.anchor(anchor), ch)
 	}
+	// chained: init order is file order, and idlerec.go's (and any other
+	// file before this one) set theirs first
+	prevHooks := installHooks
 	installHooks = func(a *App) {
+		if prevHooks != nil {
+			prevHooks(a)
+		}
 		popups.OpenFullProfile = func(uid string) { a.OpenUserProfile(uid) }
 		popups.OpenOwnProfile = func() { a.OpenUserProfile(a.model().SelfID) }
 		popups.OpenChannelDetails = func(ch string) { a.OpenDetails(ch) }

@@ -795,6 +795,7 @@ func (a *App) Run() error {
 				a.frameStats.addQuiet(time.Since(t0))
 				break
 			}
+			a.frameStats.noteWhy(a.quietWhy)
 			wd.next(&stageLayout)
 			wd.notePage(a.router.Current().Page())
 			gtx := a.newContext(&ops, e)
@@ -1549,8 +1550,9 @@ type frameStats struct {
 	layout time.Duration
 	max    time.Duration
 	last   time.Time
-	quiet  int           // of n: quiet frames (quiet.go)
-	qtotal time.Duration // their time
+	quiet  int            // of n: quiet frames (quiet.go)
+	why    map[string]int // full frames by why they weren't quiet (quietWhy)
+	qtotal time.Duration  // their time
 }
 
 // addQuiet counts a quiet frame (no layout) of d.
@@ -1558,6 +1560,17 @@ func (s *frameStats) addQuiet(d time.Duration) {
 	s.quiet++
 	s.qtotal += d
 	s.add(d, 0)
+}
+
+// noteWhy counts a full frame's reason (quietWhy) for the FRAMESTATS line.
+func (s *frameStats) noteWhy(why string) {
+	if why == "" {
+		return
+	}
+	if s.why == nil {
+		s.why = map[string]int{}
+	}
+	s.why[why]++
 }
 
 func (s *frameStats) add(d, layout time.Duration) {
@@ -1569,8 +1582,8 @@ func (s *frameStats) add(d, layout time.Duration) {
 	}
 	if envFlag("FRAMESTATS") && time.Since(s.last) > 5*time.Second && s.n > 0 {
 		n := time.Duration(s.n)
-		log.Printf("ui: %d frames, avg %v (layout %v), max %v; %d quiet (no layout, avg %v)", s.n, (s.total / n).Round(10*time.Microsecond), (s.layout / n).Round(10*time.Microsecond), s.max.Round(10*time.Microsecond),
-			s.quiet, (s.qtotal / time.Duration(max(s.quiet, 1))).Round(10*time.Microsecond))
+		log.Printf("ui: %d frames, avg %v (layout %v), max %v; %d quiet (no layout, avg %v); full: %v", s.n, (s.total / n).Round(10*time.Microsecond), (s.layout / n).Round(10*time.Microsecond), s.max.Round(10*time.Microsecond),
+			s.quiet, (s.qtotal / time.Duration(max(s.quiet, 1))).Round(10*time.Microsecond), s.why)
 		s.last = time.Now()
 		*s = frameStats{last: s.last}
 	}
