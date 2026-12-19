@@ -545,6 +545,11 @@ type deco struct {
 	self   bool
 	comp   int16
 	part   uint8
+	// noL, noR: inline code next to more code (Slack's decorateInlineCode:
+	// the element before or after is code too) joins it as one chip:
+	// .c-mrkdwn__code--no_left_cap / --no_right_cap drop that side's
+	// border, radius and padding
+	noL, noR bool
 }
 
 type item struct {
@@ -582,6 +587,9 @@ type item struct {
 	// place: its deco's index+1 (the colour swatch, MissingText's bar), 0
 	// none. deco is then the element it is in (inline code's chip), -1 none
 	own int16
+	// under is a code chip under this item's pill (a mention in inline
+	// code: <code><MemberSlug/></code>): its deco's index+1, 0 none
+	under int16
 	// itSlot: which pseudo-element's place it is (0 ::before, 1 ::after)
 	slot uint8
 	comp int16
@@ -628,6 +636,9 @@ type lay struct {
 	lazyW float32
 	items []item
 	decos []deco
+	// codeL, codeR: the span being added has inline code right before or
+	// after it in its paragraph (addSpans; decorateInlineCode)
+	codeL, codeR bool
 	// decoLines is each deco's lines in a flow (its fragments' ends,
 	// box-decoration-break: slice)
 	decoLines []decoSpan
@@ -869,17 +880,40 @@ func (l *lay) addPseudoSlot(which uint8, w float32, box bool, dc int16, k faceKe
 	l.items = append(l.items, item{kind: itSlot, w: w, deco: dc, face: k, col: col, target: -1, part: l.curPart, slot: which, atom: box})
 }
 
+// codeDeco is inline code's chip (.c-mrkdwn__code: 3px sides, 2px over
+// and 1px under the text, a 1px border, 3px corners), without the caps
+// on a side where more code follows in the paragraph (codeL, codeR:
+// decorateInlineCode's no_left_cap / no_right_cap: no border, radius or
+// padding there), so a run of code elements is one chip.
+func (l *lay) codeDeco(tg int16, k faceKey, pt uint8) deco {
+	p := &l.st.Palette
+	d := deco{kind: 2, bg: p.CodeBg, see: p.raw.CodeBg, border: p.CodeBorder, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(2), padB: l.dpf(1),
+		radius: l.dp(3), target: tg, face: k, part: pt, noL: l.codeL, noR: l.codeR}
+	if d.noL {
+		d.padL = 0
+	}
+	if d.noR {
+		d.padR = 0
+	}
+	return d
+}
+
 // addSpans converts spans into items.
 func (l *lay) addSpans(spans []richtext.Span, fs *flowStyle) {
 	ctrPart := l.curPart
 	if l.css != nil {
 		defer func() { l.curPart = ctrPart }()
 	}
+	isCode := func(j int) bool {
+		return j >= 0 && j < len(spans) && spans[j].Style&richtext.Code != 0 && spans[j].Kind != richtext.Break && !richtext.IsRaw(&spans[j])
+	}
 	for i := range spans {
 		if sp := &spans[i]; richtext.IsRaw(sp) {
 			l.addRaw(sp, fs) // a long text element kept whole (rawtext.go): its spans one by one
 		} else {
+			l.codeL, l.codeR = isCode(i-1) && isCode(i), isCode(i+1) && isCode(i)
 			l.addSpan(sp, fs)
+			l.codeL, l.codeR = false, false
 		}
 	}
 }
@@ -1089,8 +1123,13 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 			tg = l.d.addTarget(target{kind: tDate}) // Quip's date control (tDate)
 		}
 	}
+	var under int16 = -1 // a mention's code chip (decorateInlineCode wraps it in <code>)
+	if st&richtext.Code != 0 && !fs.pre && dc >= 0 && l.decos[dc].kind == 1 {
+		l.decos = append(l.decos, l.codeDeco(-1, k, pt))
+		under = int16(len(l.decos) - 1)
+	}
 	if st&richtext.Code != 0 && !fs.pre && dc < 0 {
-		l.decos = append(l.decos, deco{kind: 2, bg: p.CodeBg, see: p.raw.CodeBg, border: p.CodeBorder, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, part: pt})
+		l.decos = append(l.decos, l.codeDeco(tg, k, pt))
 		dc = int16(len(l.decos) - 1)
 	} else if st&richtext.FindHighlight != 0 && dc < 0 {
 		// over a keyword highlight: only the find span draws
@@ -1104,6 +1143,10 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 		l.decos = append(l.decos, deco{kind: 3, bg: p.Highlight, see: p.raw.Highlight, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(1), padB: l.dpf(1), radius: l.dp(3), face: k, target: -1, part: pt})
 		dc = int16(len(l.decos) - 1)
 	}
+	if under >= 0 && l.decos[under].padL > 0 {
+		l.addOpen(l.decos[under].padL, under, k)
+	}
+	nPill := len(l.items)
 	if pill && ps.edge[0] != 0 {
 		l.addOpen(ps.edge[0], -1, k) // a rule's margin and border before the pill's box
 	}
@@ -1149,6 +1192,16 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 	}
 	if pill && ps.edge[1] != 0 {
 		l.addClose(ps.edge[1], -1, k) // a rule's border and margin after it
+	}
+	if under >= 0 {
+		for i := nPill; i < len(l.items); i++ {
+			if l.items[i].deco == dc {
+				l.items[i].under = under + 1
+			}
+		}
+		if l.decos[under].padR > 0 {
+			l.addClose(l.decos[under].padR, under, k)
+		}
 	}
 	if cmp != 0 {
 		for i := n0; i < len(l.items); i++ {
@@ -1230,9 +1283,10 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 	}
 
 	// Pass: chunk items into unbreakable runs separated by spaces/breaks.
-	var decoRuns []placedRun // only for items with deco >= 0
-	var slots []placedRun    // pseudo-element places (itSlot)
-	var atoms []placedRun    // atomic inlines drawn in their place (item.own)
+	var decoRuns []placedRun  // only for items with deco >= 0
+	var slots []placedRun     // pseudo-element places (itSlot)
+	var atoms []placedRun     // atomic inlines drawn in their place (item.own)
+	var underRuns []placedRun // code chips under mention pills (item.under)
 	// kids is what a flow that may end in "…" placed, in order (words,
 	// spaces, pads, places, images), for ellipsize to find the last line's
 	// children
@@ -1442,6 +1496,9 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 			if it.kind == itPad || it.kind == itSlot {
 				if it.deco >= 0 {
 					decoRuns = append(decoRuns, placedRun{item: q, frag: -1, x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.deco})
+					if it.under > 0 {
+						underRuns = append(underRuns, placedRun{item: q, frag: -1, x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.under - 1})
+					}
 				}
 				if it.kind == itSlot {
 					slots = append(slots, placedRun{item: q, frag: -1, x: float32(x0) + x, w: it.w, line: len(d.lines)})
@@ -1471,6 +1528,9 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 					if sh.adv <= room {
 						if it.deco >= 0 {
 							decoRuns = append(decoRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: sh.adv, line: len(d.lines), decoI: it.deco})
+							if it.under > 0 {
+								underRuns = append(underRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: sh.adv, line: len(d.lines), decoI: it.under - 1})
+							}
 						}
 						note(q, len(d.frags), float32(x0)+x, sh.adv)
 						emit(it, sh, sh.adv, p0, it.p1)
@@ -1487,6 +1547,9 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 					head, tail, nb := l.st.split(it.face, sh, room)
 					if it.deco >= 0 {
 						decoRuns = append(decoRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: head.adv, line: len(d.lines), decoI: it.deco})
+						if it.under > 0 {
+							underRuns = append(underRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: head.adv, line: len(d.lines), decoI: it.under - 1})
+						}
 					}
 					p1 := min(p0+int32(nb), it.p1) // labels without plain text keep empty ranges
 					note(q, len(d.frags), float32(x0)+x, head.adv)
@@ -1505,6 +1568,9 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 			}
 			if it.deco >= 0 {
 				decoRuns = append(decoRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.deco})
+				if it.under > 0 {
+					underRuns = append(underRuns, placedRun{item: q, frag: len(d.frags), x: float32(x0) + x, w: it.w, line: len(d.lines), decoI: it.under - 1})
+				}
 			}
 			note(q, len(d.frags), float32(x0)+x, it.w)
 			emit(it, it.sh, it.w, it.p0, it.p1)
@@ -1535,7 +1601,7 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 	for len(dl) < len(l.decos) {
 		dl = append(dl, decoSpan{first: -1, last: -1})
 	}
-	for _, r := range decoRuns {
+	for _, r := range append(underRuns, decoRuns...) {
 		e := &dl[r.decoI]
 		if e.first < 0 || r.line < e.first {
 			e.first = r.line
@@ -1552,7 +1618,11 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 	l.decoLines = dl
 	b0 := len(d.boxes)
 
-	// Decoration rects: merge consecutive runs of the same deco on a line.
+	// Decoration rects: merge consecutive runs of the same deco on a line;
+	// the code chips under pills first, so the pills paint over them.
+	if len(underRuns) > 0 {
+		decoRuns = append(underRuns, decoRuns...)
+	}
 	for a := 0; a < len(decoRuns); {
 		r := decoRuns[a]
 		b := a + 1
@@ -1574,6 +1644,20 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 			case 2:
 				bx := box{kind: bBorder, r: rr, radius: dc.radius, fill: dc.bg, see: dc.see, stroke: dc.border, bw: l.dp(1), target: -1, part: dc.part, inline: true}
 				dl[r.decoI].slice(&bx, r.line, dc.radius)
+				if (dc.noL && r.line == dl[r.decoI].first) || (dc.noR && r.line == dl[r.decoI].last) {
+					// joined to the code beside it: no cap on that side
+					if !bx.perCorner {
+						bx.perCorner, bx.corners = true, [4]int{dc.radius, dc.radius, dc.radius, dc.radius}
+					}
+					if dc.noL && r.line == dl[r.decoI].first {
+						bx.corners[0], bx.corners[3] = 0, 0
+						bx.cut |= cutStart
+					}
+					if dc.noR && r.line == dl[r.decoI].last {
+						bx.corners[1], bx.corners[2] = 0, 0
+						bx.cut |= cutEnd
+					}
+				}
 				d.boxes = append(d.boxes, bx)
 			default:
 				bx := box{kind: bFill, r: rr, radius: dc.radius, fill: dc.bg, see: dc.see, target: dc.target, comp: dc.comp, part: dc.part, inline: true}
