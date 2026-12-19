@@ -236,7 +236,9 @@ jobs:
   # per binary, and the one ui.test reached 1,713 s (docs/CI-SPEED.md,
   # "internal/ui's two binaries").
   full-test:
-    if: ${{ (github.ref == 'refs/heads/ui' || github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (!inputs.only || startsWith('full-test', inputs.only)) }}
+    # dispatch only (gh workflow run ci.yml -f only=full-test): it reran every
+    # test linux-test's shards had just run, and was each push's long pole
+    if: ${{ github.event_name == 'workflow_dispatch' && (!inputs.only || startsWith('full-test', inputs.only)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 40 # budget, min (p95 32.0 over 40 runs before round 4's split, 14.5-15.0 after; its go test -timeout is 30m): docs/CI-SPEED.md
     concurrency:
