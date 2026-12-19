@@ -52,3 +52,38 @@ func TestLateStartDoesNotStopReplacement(t *testing.T) {
 		}
 	}
 }
+
+func TestLateStopKeepsSlickReplacement(t *testing.T) {
+	h := newHarness(t)
+	var got int
+	h.jsInto(`
+ const id = 'LateStop'
+ let count = 0
+ const load = () => S.load("globalThis.__slickPlugins.push(require => { const Base = require('$slick').SlickPlugin; return class extends Base {static id='LateStop'; static defaultConfig={enabled:false}; start(){globalThis.onStartLate()} stop(){return globalThis.onStopLate()} } })")
+ for (const reload of [false,true]) {
+   for (const unload of [false,true]) {
+     let release
+     const gate = new Promise(resolve => release = resolve)
+     let starts = 0, stops = 0
+     globalThis.onStartLate = () => starts++
+     globalThis.onStopLate = () => ++stops === 1 ? gate : null
+     const start = async () => { const err = await S.start(id, {}); if (err) throw Error(err) }
+     load()
+     await start()
+     const pending = unload ? S.unload(id) : start()
+     if (reload) load()
+     await start()
+     release()
+     await pending
+     await S.unload(id)
+     if (starts !== 2 || stops !== 2) throw Error('unexpected lifecycle ' + starts + '/' + stops)
+     count++
+   }
+ }
+ delete globalThis.onStartLate
+ delete globalThis.onStopLate
+ return count`, &got)
+	if got != 4 {
+		t.Fatalf("completed %d replacement cases", got)
+	}
+}

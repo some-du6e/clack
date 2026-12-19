@@ -175,7 +175,7 @@ func (s *HuddleScheduleModal) Pick(u core.User) {
 	}
 	s.picked = append(s.picked, u)
 	s.pickEd.SetText("")
-	s.query, s.results = "", nil
+	s.search("") // invalidate any outstanding invitee lookup
 	s.errMsg = ""
 }
 
@@ -300,18 +300,18 @@ func (s *HuddleScheduleModal) search(q string) {
 	s.query = q
 	s.gen++
 	gen := s.gen
+	s.results = nil // Enter must never accept a match for the previous query
 	if strings.TrimSpace(q) == "" {
-		s.results = nil
 		return
 	}
+	a := s.h.Core()
 	run(s.h, func(ctx context.Context) ([]core.User, error) {
-		a := s.h.Core()
 		if a == nil {
 			return nil, context.Canceled
 		}
 		return a.SearchUsers(ctx, q, 20)
 	}, func(us []core.User, err error) {
-		if gen != s.gen || err != nil {
+		if gen != s.gen || err != nil || s.Dismissed() || s.h.Core() != a {
 			return
 		}
 		out := us[:0:0]

@@ -162,6 +162,21 @@ func TestSlackLink(t *testing.T) {
 	}
 }
 
+func TestSlackLinkRejectsMalformedRoutes(t *testing.T) {
+	for _, path := range []string{
+		"/archives//p1700000000123456",
+		"/archives/C0123/p170000000012345x",
+		"/archives/C0123/p123",
+		"/archives/C0123/p1700000000123456/extra",
+		"/archives/C0123%3Fquery",
+		"/team/U0123",
+	} {
+		if route, ok := slackLinkRoute("https://hackclub.slack.com" + path); ok {
+			t.Errorf("unexpected internal route %q for %q", route, path)
+		}
+	}
+}
+
 func TestRawChannel(t *testing.T) {
 	bs := []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Kind: richtext.Channel, ID: "C0BJ6LTLAFJ", Text: "#C0BJ6LTLAFJ"}}}}
 	if !blocksNeedChan(bs) {

@@ -504,6 +504,12 @@ func TestDetailsDMAddPeopleHistoryFromToday(t *testing.T) {
 	if l := histBeginningLabel(a.histOldestTime(), now); l != "From the beginning (Today)" {
 		t.Errorf("label %q", l)
 	}
+	a.hx.fromToday = false
+	a.hist = cdHistNone
+	e.frame()
+	if !a.hx.fromToday || a.hist != cdHistNone {
+		t.Fatal("late history metadata expanded a no-history selection")
+	}
 }
 
 func TestHistoryBeginningLabel(t *testing.T) {

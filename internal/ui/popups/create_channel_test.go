@@ -19,6 +19,28 @@ import (
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
+func TestInviteePickersDiscardPreviousMatches(t *testing.T) {
+	h, _ := ccEnv(t)
+	add := NewAddPeopleModal(h, core.Conv{ID: "C1"})
+	schedule := NewHuddleScheduleModal(h, "C1")
+	old := core.User{ID: "UOLD"}
+	add.results, schedule.results = []core.User{old}, []core.User{old}
+	add.search("u")
+	schedule.search("u")
+	// The UI queue hasn't drained yet. An immediate Enter must not
+	// select a result belonging to the previous search.
+	if len(add.results) != 0 || len(schedule.results) != 0 {
+		t.Error("previous invitees still selectable during lookup")
+	}
+	picked := core.User{ID: "UPICKED"}
+	add.Pick(picked)
+	schedule.Pick(picked)
+	settleAsync(10 * time.Second)
+	if len(add.results) != 0 || len(schedule.results) != 0 {
+		t.Error("late lookup repopulated cleared invitee picker")
+	}
+}
+
 func ccEnv(t *testing.T) (*tzHost, *fakeslack.Server) {
 	t.Helper()
 	oldD, oldR := ccDebounce, ccRevealErr

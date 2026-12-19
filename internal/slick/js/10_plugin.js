@@ -154,9 +154,16 @@ S.load = (code) => {
 S.describe = (code) => describe(rendererClass(code))
 
 S.unload = async (id) => {
+  const entry = plugins.get(id)
+  if (!entry) return
+  const main = entry.main
+  const ctx = main?.ctx
+  const current = () => plugins.get(id) === entry && !entry.instance && entry.main === main
   await S.stop(id)
+  // A replacement can start during either asynchronous stop hook.
+  if (!current() || main?.ctx !== ctx) return
   await S.stopMain(id)
-  plugins.delete(id)
+  if (current() && !main?.ctx) plugins.delete(id)
 }
 
 // ---- scopes (Slick's: dispose aborts, then reverses registrations) ----
@@ -218,7 +225,10 @@ function withTimeout(id, phase, promise) {
 S.start = async (id, settings) => {
   const entry = plugins.get(id)
   if (!entry?.Class) return `${id} is not loaded`
-  if (entry.instance) await S.stop(id)
+  if (entry.instance) {
+    await S.stop(id)
+    if (plugins.get(id) !== entry || entry.instance) return null
+  }
   const scope = createScope()
   let instance
   try {

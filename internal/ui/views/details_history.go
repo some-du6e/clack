@@ -114,9 +114,9 @@ func (d *ChannelDetails) updateHistory(gtx C, a *cdAddPeople) {
 	// selected unless the org default (none) stands
 	if old := a.histOldestTime(); !old.IsZero() && sameDay(old, now) && !hx.fromToday {
 		hx.fromToday = true
-		c := d.h.Core()
-		def := c.Experiment("mpdm_default_exclude_history_clients_webapp") == "on" && c.EnterpriseOrgPrefTrue("mpdm_add_people_default_exclude_history")
-		if !(def && a.hist != cdHistToday && a.hist != cdHistCustom) {
+		// Only replace choices that have become unavailable. Never expand
+		// an explicit no-history selection when the metadata arrives.
+		if a.hist == cdHistToday || a.hist == cdHistCustom {
 			a.hist = cdHistAll
 		}
 	}

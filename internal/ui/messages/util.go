@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/openurl"
@@ -205,15 +206,12 @@ func slackLink(raw string) (ch, ts, thread string, ok bool) {
 	if !strings.HasSuffix(host, ".slack.com") {
 		return "", "", "", false
 	}
-	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
-	if len(parts) < 2 || parts[0] != "archives" {
+	// Use the same channel and timestamp validation as the main link handler.
+	pl, valid := core.ParsePermalink(raw)
+	if !valid || pl.ChannelID == "" {
 		return "", "", "", false
 	}
-	ch = parts[1]
-	if len(parts) >= 3 && strings.HasPrefix(parts[2], "p") && len(parts[2]) > 7 {
-		p := parts[2][1:]
-		ts = p[:len(p)-6] + "." + p[len(p)-6:]
-	}
+	ch, ts = pl.ChannelID, pl.TS
 	if thread = u.Query().Get("thread_ts"); !isMessageTS(thread) {
 		thread = "" // only a timestamp: a route takes it as it is
 	}
