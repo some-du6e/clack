@@ -154,4 +154,35 @@ func TestSlickViewBetterTypingIndicatorThread(t *testing.T) {
 	if top <= bar.Min.Y || bottom >= bar.Max.Y-1 {
 		t.Errorf("the thread's typing line (%d..%d) leaves the 24px bar %d..%d", top, bottom, bar.Min.Y, bar.Max.Y)
 	}
+	// the avatar centres on the name (.slick-typing-indicator__avatar
+	// align-self: center in MemberLink's flex box), not on its baseline:
+	// Karim saw it sit high in this test's own screenshot (2026-12-18)
+	ax, ok := firstInkCol(img, bar)
+	if !ok {
+		t.Fatal("no avatar ink in the bar")
+	}
+	at, ab, _ := inkRows(img, image.Rect(ax, bar.Min.Y, ax+16, bar.Max.Y))
+	tt, tb, ok := inkRows(img, image.Rect(ax+20, bar.Min.Y, ax+140, bar.Max.Y))
+	if !ok {
+		t.Fatal("no name ink after the avatar")
+	}
+	ac, tc := float64(at+ab)/2, float64(tt+tb)/2
+	t.Logf("avatar rows %d..%d (centre %.1f), text rows %d..%d (centre %.1f)", at, ab, ac, tt, tb, tc)
+	if d := ac - tc; d < -2.5 || d > 2.5 {
+		t.Errorf("the avatar's centre (%.1f) is %.1fpx off the name's (%.1f)", ac, d, tc)
+	}
+}
+
+// firstInkCol is the first column of r, past its left 4px, holding ink.
+func firstInkCol(img *image.RGBA, r image.Rectangle) (int, bool) {
+	r = r.Intersect(img.Bounds())
+	bg := img.RGBAAt(r.Max.X-4, r.Min.Y+r.Dy()/2)
+	for x := r.Min.X + 4; x < r.Max.X; x++ {
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			if colorDist(img.RGBAAt(x, y), bg) > 90 {
+				return x, true
+			}
+		}
+	}
+	return 0, false
 }

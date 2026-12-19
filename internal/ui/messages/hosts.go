@@ -12,6 +12,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/blockkit"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
+	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -24,6 +25,21 @@ func RegisterSlackHosts() {
 	slackc.RegisterHost(hostBlocks, "Blocks", "MessageBlocks")
 	slackc.RegisterHost(hostMrkdwn, "MrkdwnElement")
 	slackc.RegisterHost(hostMemberLink, "MemberLink")
+	// Slack's MemberLink is <button class="c-link--button c-member_link
+	// display_flex">, a flex box: a plugin's children are its flex items,
+	// so Better Typing Indicator's avatar (align-self: center) centres on
+	// the name instead of sitting on its baseline. It is inline-flex here,
+	// without display_flex (Clack loads no utility sheet), so the names
+	// keep to one line as in Slack's typing line.
+	slackc.RegisterHostElement(slackc.HostElement{
+		Tag:     "button",
+		Classes: func(slackc.Props) []string { return []string{"c-link--button", "c-member_link"} },
+		Style: func(_ slackc.Props, st *css.Style, has func(string) bool) {
+			if !has("display") {
+				st.Display = css.DisplayInlineFlex
+			}
+		},
+	}, "MemberLink")
 	slackc.RegisterHost(hostChannel, "BaseMrkdwnChannel")
 }
 
