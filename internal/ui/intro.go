@@ -28,7 +28,7 @@ import (
 // (over the signed-in app, ending on "You're all set").
 //
 // It is a short sequence of beats, one idea each: the mark, native and
-// fast, your Slack 1:1, plugins unmodified, workspace, then the sign-in
+// fast, your Slack 1:1, plugins, then the sign-in
 // card (first launch) or "You're all set" (replay). Each beat comes in
 // on springs with its pieces staggered, and its illustration is drawn
 // from Clack's own UI (intro_beats.go); "your Slack, 1:1" shows the real
@@ -53,18 +53,16 @@ const (
 	beatNative
 	beatSlack
 	beatPlugins
-	beatWorkspace
 	beatFinal // the sign-in card (first launch) or "You're all set" (replay)
 	introBeats
 )
 
 // introDwell is how long each beat stays before the next comes in.
 var introDwell = [introBeats]time.Duration{
-	beatLogo:      3300 * time.Millisecond,
-	beatNative:    4700 * time.Millisecond,
-	beatSlack:     5600 * time.Millisecond,
-	beatPlugins:   5200 * time.Millisecond,
-	beatWorkspace: 4300 * time.Millisecond,
+	beatLogo:    3300 * time.Millisecond,
+	beatNative:  4700 * time.Millisecond,
+	beatSlack:   5600 * time.Millisecond,
+	beatPlugins: 5200 * time.Millisecond,
 }
 
 // introEnterDelay is how long a beat waits for the one leaving to clear
@@ -552,21 +550,19 @@ var introWordmark = []rune("Clack")
 
 // introCopy is each beat's words: a small label, the line, one sentence.
 var introCopy = [introBeats]struct{ eyebrow, title, sub string }{
-	beatLogo:      {"", "", "A native Slack client for your desktop."},
-	beatNative:    {"NATIVE", "Native, and fast.", "Written in Go and drawn by your GPU. No Electron, no browser tab, no waiting."},
-	beatSlack:     {"YOUR SLACK", "It’s your Slack, 1:1.", "The same sidebar, threads and shortcuts, signed in to your own workspace."},
-	beatPlugins:   {"PLUGINS", "Your plugins, unmodified.", "Taut and Slick plugins and themes load as they are: the same JavaScript, the same components."},
-	beatWorkspace: {"WORKSPACE", "Your workspace.", "Sign in with Slack to pick up where you left off in channels, threads and DMs."},
-	beatFinal:     {"", "You’re all set.", "That’s Clack. Your workspace is right where you left it."},
+	beatLogo:    {"", "", "A native Slack client for your desktop."},
+	beatNative:  {"NATIVE", "Clack for desktop", "Clack draws channels and messages directly on your GPU."},
+	beatSlack:   {"YOUR SLACK", "Channels and threads", "Open a thread beside the channel to keep both conversations in view."},
+	beatPlugins: {"PLUGINS", "Plugins and themes", "Manage Slick and Taut plugins in Preferences."},
+	beatFinal:   {"", "You’re all set.", "Close this tour to return to your workspace."},
 }
 
 // introAccent is each beat's label colour.
 var introAccent = [introBeats]color.NRGBA{
-	beatNative:    hexc(0x9d8cff),
-	beatSlack:     hexc(0xe39be8),
-	beatPlugins:   hexc(0xffc56b),
-	beatWorkspace: hexc(0xff6b7f),
-	beatFinal:     hexc(0x9d8cff),
+	beatNative:  hexc(0x9d8cff),
+	beatSlack:   hexc(0xe39be8),
+	beatPlugins: hexc(0xffc56b),
+	beatFinal:   hexc(0x9d8cff),
 }
 
 func splitWords(s string) []string {
@@ -1149,7 +1145,7 @@ func (in *intro) drawBar(f *introFrame) {
 		if (in.signIn || in.cur == beatFinal) && in.prev >= 0 {
 			lb = in.prev
 		}
-		if lb == beatWorkspace {
+		if lb == beatPlugins {
 			label = "Sign in"
 			if in.mode == introReplay {
 				label = "Finish"

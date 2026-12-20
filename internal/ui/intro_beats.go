@@ -16,12 +16,12 @@ import (
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
-// The beats' illustrations. "Your Slack, 1:1" is the app itself over the
+// The beats' illustrations. The workspace preview is the app itself over the
 // demo workspace, one frame rendered by it in its own process
 // (intro_preview.go); the others are drawn from
 // Clack's own pieces at a smaller scale: the aubergine window with its
 // rail, sidebar and message pane, Preferences' plugin rows and their
-// switches, a workspace tile and channel names. Every piece comes in on
+// switches. Every piece comes in on
 // its own spring, staggered, and multiplies the stage's look (its slide
 // and fade).
 
@@ -148,8 +148,6 @@ func (in *intro) drawStage(f *introFrame, b int, g introGeom, start time.Time, s
 		} else {
 			in.drawPluginsStage(f, g, start, stage)
 		}
-	case beatWorkspace:
-		in.drawWorkspaceStage(f, g, start, stage)
 	}
 }
 
@@ -596,102 +594,6 @@ func (in *intro) drawSwitch(f *introFrame, r image.Rectangle, flip time.Time) {
 	kr := image.Rect(int(c.X-float32(kd)/2-stretch/2), int(c.Y)-kd/2, int(c.X+float32(kd)/2+stretch/2), int(c.Y)-kd/2+kd)
 	theme.RRect(f.gtx, kr.Add(image.Pt(0, max(1, f.d(0.7)))), kd/2, alphaMul(introBlack, 0.12))
 	theme.RRect(f.gtx, kr, kd/2, introWhite)
-}
-
-// ---- the workspace, a burst, its channels ----
-
-var workspaceChips = []struct {
-	name string
-	x, y float32 // from the stage's centre, units
-	dot  bool
-}{
-	{"#product", -238, -92, true}, {"#design", -262, 22, false}, {"#dev", -150, 112, false},
-	{"#coffee", 200, -104, false}, {"#team", 262, 4, true}, {"#support", 176, 108, false}, {"#news", -8, -146, false},
-}
-
-var workspaceConfetti = []color.NRGBA{hexc(0xec3750), hexc(0xff8c37), hexc(0xf1c40f), hexc(0x33d6a6), hexc(0x5bc0de), hexc(0x338eda), hexc(0xa633d6)}
-
-func (in *intro) drawWorkspaceStage(f *introFrame, g introGeom, start time.Time, stage fx) {
-	k := f.kit(g)
-	c := k.fpt(k.w/2, k.h/2-8)
-	ts := f.df(96)
-	tile := image.Rect(int(c.X-ts/2), int(c.Y-ts/2), int(c.X+ts/2), int(c.Y+ts/2))
-	pop := f.transform(fx{dx: stage.dx, dy: stage.dy, s: 1}, c)
-	defer pop()
-	A := stage.a
-	// the burst, behind the tile, kept to the stage (it never rains on
-	// the line under it)
-	burstAt := start.Add(msec(220))
-	if bt := f.now.Sub(burstAt).Seconds(); bt > 0 && bt < 1.4 && !f.reduced {
-		f.mc.moving = true
-		cl := clip.Rect(image.Rect(g.stage.Min.X-f.d(60), g.stage.Min.Y-f.d(40), g.stage.Max.X+f.d(60), g.stage.Max.Y+f.d(6))).Push(f.gtx.Ops)
-		for i := 0; i < 46; i++ {
-			h := uint32(i*2654435761 + 12345)
-			ang := float64(h%6283) / 1000
-			spd := 360 + float64((h>>13)%300)
-			vx, vy := math.Cos(ang)*spd, math.Sin(ang)*spd*0.8-140
-			const drag, grav = 2.3, 540.0
-			e := (1 - math.Exp(-drag*bt)) / drag
-			x := vx * e
-			y := vy*e + grav/drag*(bt-e)
-			life := 1 - clamp01((bt-0.75)/0.6)
-			if life <= 0.004 {
-				continue
-			}
-			rot := float32(ang*3 + bt*float64(4+int(h%5)))
-			p := c.Add(f32.Pt(f.df(float32(x)/1.5), f.df(float32(y)/1.5)))
-			w, hh := f.df(9), f.df(4.6)
-			col := workspaceConfetti[i%len(workspaceConfetti)]
-			func() {
-				t := op.Affine(f32.Affine2D{}.Rotate(f32.Point{}, rot).Offset(p)).Push(f.gtx.Ops)
-				defer t.Pop()
-				r := image.Rect(int(-w/2), int(-hh/2), int(w/2), int(hh/2))
-				theme.RRect(f.gtx, r, max(1, int(hh/3)), alphaMul(col, float32(life)*A))
-			}()
-		}
-		cl.Pop()
-	}
-	// the workspace tile
-	te := f.pop(start.Add(msec(40)), 0.4, springPop).fade(A)
-	f.with("hc-tile", te, c, func() {
-		theme.Shadow(f.gtx, tile.Add(image.Pt(0, f.d(10))), f.d(26), f.d(30), alphaMul(hexc(0xec3750), 0.35))
-		theme.RRect(f.gtx, tile, f.d(26), hexc(0xec3750))
-		tw := f.measure(62, theme.Black, "A")
-		f.label(image.Pt(tile.Min.X+(tile.Dx()-tw)/2, tile.Min.Y+(tile.Dy()-f.d(62*1.25))/2-f.d(3)), 62, theme.Black, introWhite, "A")
-	})
-	de := f.enter(start.Add(msec(300)), f.df(8), springSmooth, false).fade(A)
-	f.with("hc-domain", de, f32.Point{}, func() {
-		s := "acme.slack.com"
-		w := f.measure(13, theme.Bold, s)
-		f.label(image.Pt(int(c.X)-w/2, tile.Max.Y+f.d(18)), 13, theme.Bold, alphaMul(introWhite, 0.5), s)
-	})
-	// its channels, popping in around it, drifting
-	for i, ch := range workspaceChips {
-		when := start.Add(msec(360 + 50*float64(i)))
-		e := f.pop(when, 0.6, springPop).fade(A)
-		if !f.reduced {
-			ph := f.now.Sub(start).Seconds()*1.15 + float64(i)*1.3
-			e.dy = f.df(3.2) * float32(math.Sin(ph))
-			f.mc.moving = true
-		}
-		tw := f.measure(13.5, theme.Bold, ch.name)
-		pad := f.d(14)
-		dotW := 0
-		if ch.dot {
-			dotW = f.d(14)
-		}
-		w, h := tw+2*pad+dotW, f.d(32)
-		p := c.Add(f32.Pt(f.df(ch.x), f.df(ch.y)))
-		r := image.Rect(int(p.X)-w/2, int(p.Y)-h/2, int(p.X)-w/2+w, int(p.Y)-h/2+h)
-		f.with("hc-chip", e, p, func() {
-			theme.RRect(f.gtx, r, h/2, alphaMul(introWhite, 0.075))
-			theme.Border(f.gtx, r, h/2, max(1, f.d(1)), alphaMul(introWhite, 0.16))
-			f.label(image.Pt(r.Min.X+pad, r.Min.Y+(h-f.d(13.5*1.25))/2), 13.5, theme.Bold, alphaMul(introWhite, 0.88), ch.name)
-			if ch.dot {
-				theme.Circle(f.gtx, image.Pt(r.Max.X-pad-f.d(3), r.Min.Y+h/2), f.d(7), hexc(0xff6b7f))
-			}
-		})
-	}
 }
 
 // drawDoneBadge is the last beat's badge at c (diameter d): it pops in,
