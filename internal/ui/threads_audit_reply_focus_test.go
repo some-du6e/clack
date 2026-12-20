@@ -529,3 +529,86 @@ func TestThreadsAuditReplyFocusSplitReplyBarNot(t *testing.T) {
 	x.settle(300 * time.Millisecond)
 	x.wantNoThreadFocus("the side pane's thread after the split view's reply bar and Back")
 }
+
+// One click on the reply bar opens the thread, the way a real mouse
+// clicks it: the pointer comes onto the row from the list (the hover
+// toolbar draws, the bar's hover swaps "N replies"' text for "View
+// thread"), a frame or more passes, then the press and, a frame later,
+// the release. Karim, 2026-12-19: "i had to click 2 times to do shit
+// ... i think it was clicking the view thread replies thing". The
+// existing test (TestThreadsAuditReplyFocusReplyBar) queues move, press
+// and release in one frame, which never draws the hover in between.
+func TestReplyBarOneClickWithHover(t *testing.T) {
+	x := newRFEnv(t, true, false)
+	p := x.replyBar()
+	r, _ := x.row(x.root)
+	// in from the row's text, as the pointer comes down the message
+	from := image.Pt(p.X, r.Min.Y+8)
+	x.move(f32.Pt(float32(from.X), float32(from.Y)))
+	x.settle(100 * time.Millisecond)
+	for i := 1; i <= 4; i++ { // down onto the bar over a few frames
+		q := from.Add(p.Sub(from).Mul(i).Div(4))
+		x.move(f32.Pt(float32(q.X), float32(q.Y)))
+	}
+	x.settle(150 * time.Millisecond)
+	pt := f32.Pt(float32(p.X), float32(p.Y))
+	at := x.tick()
+	x.r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: pt, Time: at})
+	x.frame()
+	x.r.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: pt, Time: at + 90*time.Millisecond})
+	x.frame()
+	x.frame()
+	opened := false
+	for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); {
+		if s := x.a.secondary; s.kind == secThread && !s.hidden && s.channel == x.ch && s.ts == x.root {
+			opened = true
+			break
+		}
+		x.frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !opened {
+		t.Fatal("one click on the reply bar (pointer onto it, press, release a frame later) didn't open the thread")
+	}
+}
+
+// The same with the window drawing quiet frames in between (an animated
+// emoji on screen: quiet.go's tryQuietFrame shows the last frame's ops
+// again), as on Karim's Mac since alpha.185: a press or release that
+// lands in a quiet frame must still reach the bar.
+func TestReplyBarOneClickBetweenQuietFrames(t *testing.T) {
+	x := newRFEnv(t, true, false)
+	p := x.replyBar()
+	x.move(f32.Pt(float32(p.X), float32(p.Y)))
+	x.settle(150 * time.Millisecond)
+	quiet := func() {
+		// what the window's loop does when only an animation asked: the
+		// quiet path if it allows, else a full frame
+		x.a.animDue.Store(true)
+		askedAt, asked := x.r.WakeupTime()
+		x.quietFrame(asked, askedAt)
+	}
+	x.frame()
+	quiet()
+	pt := f32.Pt(float32(p.X), float32(p.Y))
+	at := x.tick()
+	x.r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: pt, Time: at})
+	quiet()
+	quiet()
+	x.r.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: pt, Time: at + 90*time.Millisecond})
+	quiet()
+	quiet()
+	x.frame()
+	opened := false
+	for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); {
+		if s := x.a.secondary; s.kind == secThread && !s.hidden && s.channel == x.ch && s.ts == x.root {
+			opened = true
+			break
+		}
+		x.frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !opened {
+		t.Fatal("a reply bar click whose press and release came between quiet frames didn't open the thread")
+	}
+}
