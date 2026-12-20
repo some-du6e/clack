@@ -243,7 +243,7 @@ class ParityTests(unittest.TestCase):
             text = '\n'.join(parity.blunt(r))
             md = parity.markdown(r, parity.slack_named_unregistered(repo.reg, repo.root))
             self.assertIn('1 of 1 dimensions the same as Slack', text)
-            self.assertIn('1 of the 2 areas of Slack\'s client have no check at all', text)
+            self.assertIn('1 of the 2 areas of Slack\'s client have no direct Slack comparison', text)
             self.assertIn('not a parity percentage', text)
             self.assertIn('not covered: Area B', text)
             self.assertIn('## Not covered', md)
@@ -253,6 +253,15 @@ class ParityTests(unittest.TestCase):
             self.assertIsNone(re.search(r'\d\s*%', text + md), 'a percentage crept into the report')
         finally:
             repo.close()
+
+    def test_every_area_has_a_comparison_or_regression(self):
+        reg = parity.load_registry()
+        r = parity.report(reg, parity.collect([]), parity.module_path(), {'what': 'nothing', 'events': 0})
+        self.assertFalse(set(r['uncovered_areas']) - {c['area'] for c in r['regressions']})
+        for c in r['regressions']:
+            self.assertEqual(c['status'], 'not-run')
+            self.assertTrue(parity.has_test_func(parity.ROOT, c['package'], c['test']), c)
+        self.assertIn('## Regression checks', parity.markdown(r))
 
     def test_real_report_has_no_percentage(self):
         reg = parity.load_registry()

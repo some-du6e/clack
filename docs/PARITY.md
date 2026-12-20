@@ -1,5 +1,9 @@
 # Slack parity checks
 
+Full runs also execute the registry's `regressions` tests. These exercise Clack without a Slack snapshot and appear separately in the report. A failed, skipped or missing regression makes the full runner exit unsuccessfully. A registry test checks that each area has a direct comparison or a regression. One check only covers the behavior it exercises.
+
+CI compares 3kh0's Slack API method list with the pinned revision in the parity job. Review additions and removals in `api-methods.diff` before updating the pin. This is a signal to investigate upstream changes, separate from behavior comparisons.
+
 `tools/parity.py` answers one question per dimension: does Clack still do what Slack does? A dimension is a group of Go tests whose expected values are Slack's own output, either Slack's JavaScript run in node or answers captured from live Slack. The answer is `same` or a description of how Clack differs. Every run also says which parts of Slack no check covers, so the totals can't be read as "Clack matches Slack".
 
 The idea comes from horizon's `tools/parity.py`, which runs differential harnesses against vanilla Minecraft. Horizon's README carries a "vanilla parity 100%" badge, and Karim's verdict on it was that it isn't true: some things are missing. This report has no percentage on purpose, and a test (`test_the_report_never_claims_more_than_it_measured`) fails if one appears.

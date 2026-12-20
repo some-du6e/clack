@@ -488,6 +488,9 @@ def report(reg, results, module, source, commit=None, root=ROOT, dims=None):
             'areas_covered': len(covered),
         },
         'dimensions': out_dims,
+        'regressions': [] if dims else [
+            {**c, 'status': results.tests.get((module + '/' + c['package'], c['test']), {}).get('status') or 'not-run'}
+            for c in reg.get('regressions', [])],
         'uncovered_areas': [a for a in areas if a not in covered],
         'areas': reg['areas'],
         'deliberate': reg['deliberate'],
@@ -498,6 +501,7 @@ def report(reg, results, module, source, commit=None, root=ROOT, dims=None):
 def slack_named_unregistered(reg, root=ROOT):
     """Tests in the tree with Slack or Oracle in their names that aren't registered."""
     registered = {(c['package'], c['test']) for _, c in checks_of(reg)}
+    registered.update((c["package"], c["test"]) for c in reg.get("regressions", []))
     found = []
     for d, dirs, names in os.walk(root):
         dirs[:] = sorted(x for x in dirs if not x.startswith('.') and x not in ('third_party', 'node_modules', 'testdata'))
@@ -576,7 +580,7 @@ def blunt(r, limit=5):
                  + (f' ({", ".join(parts)})' if parts else '')
                  + f'; {t["checks_match"]} of {t["checks"]} checks, {t["cases_match"]} of {t["cases"]} itemised cases.')
     lines.append(f'  Only what these checks compare: {t["areas"] - t["areas_covered"]} of the {t["areas"]} areas of '
-                 'Slack\'s client have no check at all. This is not a parity percentage.')
+                 'Slack\'s client have no direct Slack comparison. This is not a parity percentage.')
     for d in r['dimensions']:
         ok = sum(c['status'] == 'match' for c in d['checks'])
         tag = '' if d['tier'] == 'product' else '  [fake server, not counted]'
@@ -647,7 +651,7 @@ def markdown(r, unregistered=None):
             f'(cases are counted in the {t["itemised_checks"]} checks that run one subtest per input).', '',
             f'These checks touch {t["areas_covered"]} of the {t["areas"]} areas of Slack\'s client that Clack '
             f'implements, each only in the way its row says. **{t["areas"] - t["areas_covered"]} areas have no '
-            'check at all.** So this is not "how much of Clack matches Slack": it counts comparisons with Slack\'s '
+            'direct Slack comparison.** So this is not "how much of Clack matches Slack": it counts comparisons with Slack\'s '
             'own output that ran here. Slack\'s side is frozen. Each check holds what the Slack build in its row '
             'did on its inputs, captured on the date shown, and `--refresh` reruns the oracles that are wired up.', '']
 
@@ -702,6 +706,12 @@ def markdown(r, unregistered=None):
         if a.get('gaps'):
             out += [f'Not compared in this area: {a["gaps"]}', '']
 
+    if r.get('regressions'):
+        out += ['## Regression checks', '', 'These tests check Clack rules without a Slack reference. '
+                'They contribute nothing to the Slack comparison totals.', '']
+        for c in r['regressions']:
+            out.append(f"- {areas[c['area']]['name']} — {c['status']} (`{c['package']} {c['test']}`)")
+        out.append('')
     out += ['## Not covered', '',
             f'{t["areas"] - t["areas_covered"]} of the {t["areas"]} areas have no check that compares Clack with '
             'Slack\'s own output. Their tests and audits may say a lot, but nothing here measures them.', '']
@@ -737,6 +747,8 @@ def markdown(r, unregistered=None):
 def run_go(reg, dims, fresh=False):
     """go test -json over the selected dimensions' tests; returns its events."""
     checks = [c for d, c in checks_of(reg) if not dims or d['id'] in dims]
+    if not dims:
+        checks.extend(reg.get('regressions', []))
     pkgs = sorted({c['package'] for c in checks})
     pattern = '^(' + '|'.join(sorted({c['test'] for c in checks})) + ')$'
     cmd = ['go', 'test', '-json', *(['-count=1'] if fresh else []), '-run', pattern, *('./' + p for p in pkgs)]
@@ -769,7 +781,7 @@ def annotate(r):
                       f'{WORD[c["status"]].lower()}: {c["why"]}')
     t = r['totals']
     print(f'::notice title=parity::{t["dimensions_match"]} of {t["dimensions"]} dimensions the same as Slack; '
-          f'{t["areas"] - t["areas_covered"]} of {t["areas"]} areas have no check (docs/PARITY.md)')
+          f'{t["areas"] - t["areas_covered"]} of {t["areas"]} areas have no direct Slack comparison (docs/PARITY.md)')
 
 
 # --refresh: Slack's side again
@@ -1016,6 +1028,8 @@ def main(argv=None):
     results = collect(events)
     r = report(reg, results, module, {'what': what, 'events': results.events}, current_commit(), dims=dims)
     print('\n'.join(blunt(r)))
+    for c in r['regressions']:
+        print(f"regression {c['area']}: {c['status']} {c['test']}")
     if args.out or os.environ.get('GITHUB_STEP_SUMMARY'):
         md = markdown(r, slack_named_unregistered(reg))
         if args.out:
@@ -1031,6 +1045,8 @@ def main(argv=None):
     if os.environ.get('GITHUB_ACTIONS') == 'true':
         annotate(r)
     print(f'({time.monotonic() - started:.1f}s)')
+    if not args.inputs and any(c['status'] != 'pass' for c in r['regressions']):
+        return 1
     if args.strict and any(d['status'] != 'match' for d in r['dimensions']):
         return 1
     return 0

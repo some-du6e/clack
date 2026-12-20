@@ -316,6 +316,21 @@ jobs:
       - name: parity
         if: ${{ !cancelled() }}
         run: python3 -I tools/parity.py --out "$RUNNER_TEMP/parity"
+      - name: Compare Slack API methods with the reviewed datamine
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          base=394372c27aef90c68909d7caab655e5166600e8f
+          for ref in "$base" master; do
+            curl -fsSL --max-time 30 --retry 2 "https://raw.githubusercontent.com/3kh0/slack-datamine/$ref/build/api-methods.txt" -o "$RUNNER_TEMP/$ref.txt"
+            test -s "$RUNNER_TEMP/$ref.txt"
+            LC_ALL=C sort -u "$RUNNER_TEMP/$ref.txt" -o "$RUNNER_TEMP/$ref.txt"
+          done
+          mkdir -p "$RUNNER_TEMP/parity"
+          diff -U0 --label reviewed --label upstream "$RUNNER_TEMP/$base.txt" "$RUNNER_TEMP/master.txt" > "$RUNNER_TEMP/parity/api-methods.diff" || test $? = 1
+          if test -s "$RUNNER_TEMP/parity/api-methods.diff"; then
+            echo 'Slack API methods changed. Review api-methods.diff in the parity artifact.' >> "$GITHUB_STEP_SUMMARY"
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
