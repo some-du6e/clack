@@ -33,12 +33,11 @@ func TestSlickViewPrivateChannelMapperNamesHidden(t *testing.T) {
 	})
 	e.install("PrivateChannelMapper", map[string]any{"flaron": false})
 	e.until(5*time.Second, "BaseMrkdwnChannel patched", func() bool { return slackc.Patched("BaseMrkdwnChannel") })
+	// the plugin's own pill takes the chip's place: its span with the lock
+	// and the name, drawn over the mention as the component's tree
 	e.until(15*time.Second, "the mention named by the plugin", func() bool {
-		return strings.Contains(e.rowWords(ts), local)
+		return e.tree(`"data-slick-pcm-id":"`+hidden+`"`, `"v":"`+local+`"`) != ""
 	})
-	if w := e.rowWords(ts); strings.Contains(w, richtext.PrivateChannelLabel) {
-		t.Errorf("the row still reads %q", w)
-	}
 }
 
 // rowWords is what #general's row ts painted.
