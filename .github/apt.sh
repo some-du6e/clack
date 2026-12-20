@@ -21,6 +21,10 @@
 set -u
 export DEBIAN_FRONTEND=noninteractive
 opts='-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30'
+# Runner dependencies come from Ubuntu. Unrelated third-party feeds can fail independently.
+if [ -s /etc/apt/sources.list.d/ubuntu.sources ]; then
+	opts="$opts -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-"
+fi
 st=$(mktemp)
 trap 'rm -f "$st"' EXIT
 
