@@ -87,4 +87,3 @@ func ellipsize(face font.Face, s string, w int) string {
 // qrModule is the code's module in px for the panel's u px per dp: big
 // enough for a phone or zbarimg to read off a screenshot of the paste.
 func qrModule(u float32) int { return max(int(math.Round(float64(2.5*u))), 3) }
-
