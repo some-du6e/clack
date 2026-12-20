@@ -17,6 +17,7 @@ import (
 	"golang.org/x/text/unicode/norm"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 )
 
@@ -963,6 +964,15 @@ func (m *mirror) get(slice, key string) any {
 		c, ok := a.S.Conv(key)
 		if !ok {
 			if c, ok = a.S.ExtConv(key); !ok {
+				// a channel edge channels/info named in failed_ids (a
+				// mention of one the viewer can't see): Slack's store
+				// keeps makeDefaultNonExistentObject's {id, isNonExistent}
+				// for it (mv 4TJz), which PrivateChannelMapper names from
+				// its index; one not looked up yet is absent, as in Slack
+				m.watch("channels", key, m.channelFP(key))
+				if a.S.ChannelAccess(key) == richtext.ChannelHidden {
+					return map[string]any{"id": key, "isNonExistent": true}
+				}
 				return nil
 			}
 		}
@@ -2025,6 +2035,9 @@ func (m *mirror) channelFP(id string) uint64 {
 	c, ok := m.t.app.S.Conv(id)
 	if !ok {
 		if c, ok = m.t.app.S.ExtConv(id); !ok {
+			if m.t.app.S.ChannelAccess(id) == richtext.ChannelHidden {
+				return 1 // the non-existent stub (get)
+			}
 			return 0
 		}
 	}
