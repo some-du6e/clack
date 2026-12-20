@@ -43,7 +43,7 @@ var (
 // avatar colours for the illustration's people
 var introPeople = map[string]color.NRGBA{
 	"Ava": hexc(0xe8912d), "Leo": hexc(0x2bac76), "Zara": hexc(0x1d9bd1),
-	"Orpheus": hexc(0xe01e5a), "Malik": hexc(0x9b59b6), "You": hexc(0x7b5cff), "orphie": hexc(0xe01e5a),
+	"Samira": hexc(0xe01e5a), "Malik": hexc(0x9b59b6), "You": hexc(0x7b5cff), "Sam": hexc(0xe01e5a),
 }
 
 // stageKit places illustration pieces in stage units (dp at the window's
@@ -122,9 +122,6 @@ func (f *introFrame) avatar(r image.Rectangle, name string) {
 	theme.RRect(f.gtx, r, r.Dx()/4, c)
 	s := float32(r.Dy()) / f.u * 0.5
 	ch := string([]rune(name)[0])
-	if name == "orphie" {
-		ch = "O"
-	}
 	tw := f.measure(s, theme.Black, ch)
 	f.label(image.Pt(r.Min.X+(r.Dx()-tw)/2, r.Min.Y+(r.Dy()-f.d(s*1.25))/2), s, theme.Black, introWhite, ch)
 }
@@ -158,12 +155,12 @@ func (in *intro) drawStage(f *introFrame, b int, g introGeom, start time.Time, s
 
 // ---- native and fast: Clack's window assembling, switching instantly ----
 
-var nativeChannels = []string{"announcements", "ship", "lounge", "code", "scrapbook", "hq"}
+var nativeChannels = []string{"news", "product", "coffee", "dev", "design", "team"}
 
 var nativeMessages = [3][3][3]string{
-	{{"Zara", "2:41 PM", "shipped the arcade leaderboard!"}, {"Orpheus", "2:43 PM", "reviewing it now"}, {"Malik", "2:44 PM", "it loads before I can blink"}},
+	{{"Zara", "2:41 PM", "the new dashboard is live!"}, {"Samira", "2:43 PM", "reviewing it now"}, {"Malik", "2:44 PM", "it loads before I can blink"}},
 	{{"Ava", "3:02 PM", "who's around for a call later?"}, {"Leo", "3:05 PM", "me, after dinner"}, {"Zara", "3:06 PM", "count me in"}},
-	{{"Malik", "4:10 PM", "anyone tried the new Gio release?"}, {"Orpheus", "4:12 PM", "text shaping got a lot faster"}, {"Leo", "4:15 PM", "and the window resizes smoothly"}},
+	{{"Malik", "4:10 PM", "anyone tried the new Gio release?"}, {"Samira", "4:12 PM", "text shaping got a lot faster"}, {"Leo", "4:15 PM", "and the window resizes smoothly"}},
 }
 
 func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, stage fx) {
@@ -223,7 +220,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 			return icons.Get("chevron-down")(gtx, f.idp(11), alphaMul(introWhite, 0.8))
 		})
 	})
-	// which channel is open: #ship, then #lounge, then #code
+	// which channel is open: #product, then #coffee, then #dev
 	t1, t2 := start.Add(msec(1750)), start.Add(msec(3050))
 	pos := 1 + f.mc.spring(springBouncy, t1) + f.mc.spring(springBouncy, t2)
 	rowY := func(i float64) float32 { return wy + 72 + float32(i)*24 }
@@ -265,7 +262,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 				return icons.Get("hash")(gtx, f.idp(12), c)
 			})
 			f.label(k.pt(sx+31, y), 12.5, w, c, ch)
-			if ch == "scrapbook" {
+			if ch == "design" {
 				br := k.rect(sx+126, y+0.5, 20, 15)
 				theme.RRect(f.gtx, br, br.Dy()/2, hexc(0xeabdfb))
 				tw := f.measure(10, theme.Black, "2")
@@ -309,7 +306,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 			})
 		}
 	}
-	// a pointer clicks #lounge, then #code
+	// a pointer clicks #coffee, then #dev
 	if !f.reduced {
 		appear := start.Add(msec(1150))
 		ca := float32(clamp01(f.mc.spring(springSmooth, appear))) * A
@@ -472,7 +469,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 	A := ce.a
 	f.with("plugins-conv", fx{a: A, s: 1}, f32.Point{}, func() {
 		f.card(conv, f.d(14), introWhite)
-		f.label(k.pt(rx+20, 18), 16, theme.Black, miniFg, "# lounge")
+		f.label(k.pt(rx+20, 18), 16, theme.Black, miniFg, "# coffee")
 		theme.Fill(f.gtx, k.rect(rx, 50, pw, 0.7), miniBorder)
 	})
 	// ChatTabs: a tab bar slides in under the header, the messages make room
@@ -484,7 +481,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 	if !f.reduced {
 		shift = f.df(36) * float32(tabsOn)
 	}
-	for i, t := range []string{"lounge", "ship", "code"} {
+	for i, t := range []string{"coffee", "product", "dev"} {
 		e := f.enter(flips[0].Add(msec(160+60*float64(i))), -f.df(10), springBouncy, false).fade(A)
 		x := rx + 14 + float32(i)*92
 		r := k.rect(x, 58, 86, 28)
@@ -507,22 +504,22 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 	me.dy += shift
 	f.with("plugins-message", me, f32.Point{}, func() {
 		y := float32(64)
-		f.avatar(k.rect(rx+20, y, 30, 30), "Orpheus")
+		f.avatar(k.rect(rx+20, y, 30, 30), "Samira")
 		np := k.pt(rx+60, y-1)
-		// Nicknames: Orpheus becomes orphie
+		// Nicknames: Samira becomes Sam
 		if 1-nick > 0.004 {
-			f.label(image.Pt(np.X, np.Y-f.d(6*nick)), 13.5, theme.Black, alphaMul(miniFg, 1-nick), "Orpheus")
+			f.label(image.Pt(np.X, np.Y-f.d(6*nick)), 13.5, theme.Black, alphaMul(miniFg, 1-nick), "Samira")
 		}
 		if nick > 0.004 {
-			hl := image.Rect(np.X-f.d(3), np.Y-f.d(1), np.X+f.measure(13.5, theme.Black, "orphie")+f.d(3), np.Y+f.d(18))
+			hl := image.Rect(np.X-f.d(3), np.Y-f.d(1), np.X+f.measure(13.5, theme.Black, "Sam")+f.d(3), np.Y+f.d(18))
 			glow := float32(math.Max(0, 1-math.Abs(float64(f.now.Sub(flips[1].Add(msec(500))).Seconds()))*1.6))
 			if glow > 0.004 {
 				theme.RRect(f.gtx, hl, f.d(4), alphaMul(hexc(0xffe9a8), glow))
 				f.mc.moving = true
 			}
-			f.label(image.Pt(np.X, np.Y+f.d(6*(1-nick))), 13.5, theme.Black, alphaMul(miniFg, nick), "orphie")
+			f.label(image.Pt(np.X, np.Y+f.d(6*(1-nick))), 13.5, theme.Black, alphaMul(miniFg, nick), "Sam")
 		}
-		f.label(k.pt(rx+60, y+17), 13, theme.Regular, miniFg, "the arcade build is live")
+		f.label(k.pt(rx+60, y+17), 13, theme.Regular, miniFg, "the dashboard is live")
 	})
 	m2 := f.enter(start.Add(msec(220)), f.df(12), springBouncy, false).fade(A)
 	m2.dy += shift
@@ -531,7 +528,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 		k.msgRow(rx+20, y, "Ava", "5:20 PM", "release notes:", 1)
 		// ClearURLs: the tracking part turns red and is gone
 		lp := k.pt(rx+60, y+36)
-		host := "example.com/arcade"
+		host := "example.com/updates"
 		tail := "?utm_source=slack"
 		hw := f.label(lp, 13, theme.Regular, miniLink, host)
 		redden := float32(clamp01(f.mc.spring(springSnappy, flips[2].Add(msec(160)))))
@@ -603,16 +600,16 @@ func (in *intro) drawSwitch(f *introFrame, r image.Rectangle, flip time.Time) {
 
 // ---- the workspace, a burst, its channels ----
 
-var hcChips = []struct {
+var workspaceChips = []struct {
 	name string
 	x, y float32 // from the stage's centre, units
 	dot  bool
 }{
-	{"#ship", -238, -92, true}, {"#scrapbook", -262, 22, false}, {"#code", -150, 112, false},
-	{"#lounge", 200, -104, false}, {"#hq", 262, 4, true}, {"#arcade", 176, 108, false}, {"#announcements", -8, -146, false},
+	{"#product", -238, -92, true}, {"#design", -262, 22, false}, {"#dev", -150, 112, false},
+	{"#coffee", 200, -104, false}, {"#team", 262, 4, true}, {"#support", 176, 108, false}, {"#news", -8, -146, false},
 }
 
-var hcConfetti = []color.NRGBA{hexc(0xec3750), hexc(0xff8c37), hexc(0xf1c40f), hexc(0x33d6a6), hexc(0x5bc0de), hexc(0x338eda), hexc(0xa633d6)}
+var workspaceConfetti = []color.NRGBA{hexc(0xec3750), hexc(0xff8c37), hexc(0xf1c40f), hexc(0x33d6a6), hexc(0x5bc0de), hexc(0x338eda), hexc(0xa633d6)}
 
 func (in *intro) drawWorkspaceStage(f *introFrame, g introGeom, start time.Time, stage fx) {
 	k := f.kit(g)
@@ -644,7 +641,7 @@ func (in *intro) drawWorkspaceStage(f *introFrame, g introGeom, start time.Time,
 			rot := float32(ang*3 + bt*float64(4+int(h%5)))
 			p := c.Add(f32.Pt(f.df(float32(x)/1.5), f.df(float32(y)/1.5)))
 			w, hh := f.df(9), f.df(4.6)
-			col := hcConfetti[i%len(hcConfetti)]
+			col := workspaceConfetti[i%len(workspaceConfetti)]
 			func() {
 				t := op.Affine(f32.Affine2D{}.Rotate(f32.Point{}, rot).Offset(p)).Push(f.gtx.Ops)
 				defer t.Pop()
@@ -669,7 +666,7 @@ func (in *intro) drawWorkspaceStage(f *introFrame, g introGeom, start time.Time,
 		f.label(image.Pt(int(c.X)-w/2, tile.Max.Y+f.d(18)), 13, theme.Bold, alphaMul(introWhite, 0.5), s)
 	})
 	// its channels, popping in around it, drifting
-	for i, ch := range hcChips {
+	for i, ch := range workspaceChips {
 		when := start.Add(msec(360 + 50*float64(i)))
 		e := f.pop(when, 0.6, springPop).fade(A)
 		if !f.reduced {
