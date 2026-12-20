@@ -422,7 +422,7 @@ func maRecvType(e ast.Expr) string {
 // addToLaterTodos, whose id stays add_to_later_todos as "Complete
 // to-do"); with later_todos off the to-do slot offers Slack's later
 // ("Save for later", popups.SaveInTodoSlot), whose id maToolbar picks.
-var maButtonIDs = [tbCount]string{"add_reaction", "comment", "share_message", "add_to_later_todos", "add_to_list", "more"}
+var maButtonIDs = [tbCount]string{"add_reaction", "jump", "comment", "share_message", "add_to_later_todos", "add_to_list", "more"}
 
 // maToolbar is the hover toolbar list.go draws for m (listState.toolbar):
 // none when ToolbarShown says so, else the quick reactions when

@@ -359,8 +359,16 @@ func actFollowItem(h Host, m core.Message, conv core.Conv, root string) (MenuIte
 	}
 	// QdFb: a viewer who isn't a member and doesn't follow the thread gets
 	// no row (message_actions_non_member_hints' disabled row aside)
-	if conv.ID != "" && !conv.Member && !subscribed {
-		return MenuItem{}, false
+	if !subscribed && conv.ID != "" {
+		// A cached channel can outlive membership. QdFb uses is_member.
+		if !conv.Member {
+			return MenuItem{}, false
+		}
+		if a := h.Core(); a != nil {
+			if c, ok := a.S.Conv(ch); ok && !c.IsIM && !c.IsMPIM && !c.IsMember {
+				return MenuItem{}, false
+			}
+		}
 	}
 	if !canFollow(h.Core(), &rootMsg, subscribed && conv.IsArchived) {
 		// QdFb: canStartOrOpenThread on the thread's root (threadTs ||

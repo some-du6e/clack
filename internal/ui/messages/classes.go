@@ -86,7 +86,7 @@ var (
 )
 
 // tbQA are the toolbar buttons' data-qa values (live client).
-var tbQA = [tbCount]string{"add_reaction", "start_thread", "share_message", "save_message", "add_to_list", "more_message_actions"}
+var tbQA = [tbCount]string{"add_reaction", "jump", "start_thread", "share_message", "save_message", "add_to_list", "more_message_actions"}
 
 var colorNone color.NRGBA
 

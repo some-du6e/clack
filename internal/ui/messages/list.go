@@ -72,6 +72,7 @@ type item struct {
 // toolbar buttons, in the real 2026 order for this account.
 const (
 	tbAddReact = iota
+	tbJump
 	tbReply
 	tbForward
 	tbTodo
@@ -80,9 +81,9 @@ const (
 	tbCount
 )
 
-var tbTips = [tbCount]string{"Add reaction…", "Reply in thread", "Forward message…", "Add to-do", "Add to list…", "More actions"} // aria-labels of the live 2026 client
+var tbTips = [tbCount]string{"Add reaction…", "Open in channel", "Reply in thread", "Forward message…", "Add to-do", "Add to list…", "More actions"} // aria-labels of the live 2026 client
 
-var tbIcons = [tbCount]string{"add-reaction", "comment-lines", "forward-msg", "todo-add", "list-add", "kebab"}
+var tbIcons = [tbCount]string{"add-reaction", "arrow-right", "comment-lines", "forward-msg", "todo-add", "list-add", "kebab"}
 
 // listState is the per-conversation UI state shared by channel and thread
 // views. It is cached across view instances (UI goroutine only), so
@@ -2526,6 +2527,10 @@ func toolbarButtons(app *core.App, m *core.Message, thread bool, btns []int) (_ 
 	label, qa = tbTips, tbQA
 	for i := 0; i < tbCount; i++ {
 		switch i {
+		case tbJump:
+			if !thread || m.TS == "" || threadRoot(m) != m.TS || m.Ephemeral || m.Pending || m.Failed {
+				continue
+			}
 		case tbReply:
 			l := replyLabel(app, m, thread)
 			if l == "" {
@@ -2652,6 +2657,8 @@ func (s *listState) toolbarButton(gtx layout.Context, i int) layout.Dimensions {
 			o := popups.NewReactionPicker(h, anchor, m.Channel, m.TS, m.ThreadTS, nil)
 			holdHover(s, o)
 			h.ShowOverlay(o)
+		case tbJump:
+			h.Navigate("c/" + m.Channel + "/m/" + m.TS)
 		case tbReply:
 			// RwAt.onComment: the comment thunk with threadTs =
 			// msg.thread_ts, so the key is the thread's even for a
