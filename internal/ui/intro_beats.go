@@ -151,8 +151,8 @@ func (in *intro) drawStage(f *introFrame, b int, g introGeom, start time.Time, s
 		} else {
 			in.drawPluginsStage(f, g, start, stage)
 		}
-	case beatHackClub:
-		in.drawHackClubStage(f, g, start, stage)
+	case beatWorkspace:
+		in.drawWorkspaceStage(f, g, start, stage)
 	}
 }
 
@@ -190,7 +190,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 		at(f.gtx, k.pt(wx+ww*0.3+8, wy+10.5), image.Pt(f.d(12), f.d(12)), func(gtx layout.Context) layout.Dimensions {
 			return icons.Get("search")(gtx, f.idp(12), alphaMul(introWhite, 0.8))
 		})
-		f.label(k.pt(wx+ww*0.3+25, wy+10), 10.5, theme.Regular, alphaMul(introWhite, 0.75), "Search Hack Club")
+		f.label(k.pt(wx+ww*0.3+25, wy+10), 10.5, theme.Regular, alphaMul(introWhite, 0.75), "Search Acme")
 	})
 	// the rail: the workspace, then Home, DMs, Activity
 	for i, name := range []string{"", "home", "dms", "bell"} {
@@ -199,8 +199,8 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 		f.with("native-rail", e, center(r), func() {
 			if i == 0 {
 				theme.RRect(f.gtx, r, f.d(7), hexc(0xec3750))
-				tw := f.measure(15, theme.Black, "h")
-				f.label(image.Pt(r.Min.X+(r.Dx()-tw)/2, r.Min.Y+(r.Dy()-f.d(15*1.25))/2-f.d(1)), 15, theme.Black, introWhite, "h")
+				tw := f.measure(15, theme.Black, "A")
+				f.label(image.Pt(r.Min.X+(r.Dx()-tw)/2, r.Min.Y+(r.Dy()-f.d(15*1.25))/2-f.d(1)), 15, theme.Black, introWhite, "A")
 				return
 			}
 			if i == 1 {
@@ -218,7 +218,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 	se := f.slideX(start.Add(msec(90)), -f.df(30)).fade(A)
 	f.with("native-sidebar", se, f32.Point{}, func() {
 		theme.RRect(f.gtx, sb, f.d(8), alphaMul(miniActive, 0.07))
-		f.label(k.pt(sx+12, wy+42), 13.5, theme.Black, introWhite, "Hack Club")
+		f.label(k.pt(sx+12, wy+42), 13.5, theme.Black, introWhite, "Acme")
 		at(f.gtx, k.pt(sx+86, wy+44), image.Pt(f.d(12), f.d(12)), func(gtx layout.Context) layout.Dimensions {
 			return icons.Get("chevron-down")(gtx, f.idp(11), alphaMul(introWhite, 0.8))
 		})
@@ -531,7 +531,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 		k.msgRow(rx+20, y, "Ava", "5:20 PM", "release notes:", 1)
 		// ClearURLs: the tracking part turns red and is gone
 		lp := k.pt(rx+60, y+36)
-		host := "hackclub.com/arcade"
+		host := "example.com/arcade"
 		tail := "?utm_source=slack"
 		hw := f.label(lp, 13, theme.Regular, miniLink, host)
 		redden := float32(clamp01(f.mc.spring(springSnappy, flips[2].Add(msec(160)))))
@@ -601,7 +601,7 @@ func (in *intro) drawSwitch(f *introFrame, r image.Rectangle, flip time.Time) {
 	theme.RRect(f.gtx, kr, kd/2, introWhite)
 }
 
-// ---- made for Hack Club: the workspace, a burst, its channels ----
+// ---- the workspace, a burst, its channels ----
 
 var hcChips = []struct {
 	name string
@@ -614,7 +614,7 @@ var hcChips = []struct {
 
 var hcConfetti = []color.NRGBA{hexc(0xec3750), hexc(0xff8c37), hexc(0xf1c40f), hexc(0x33d6a6), hexc(0x5bc0de), hexc(0x338eda), hexc(0xa633d6)}
 
-func (in *intro) drawHackClubStage(f *introFrame, g introGeom, start time.Time, stage fx) {
+func (in *intro) drawWorkspaceStage(f *introFrame, g introGeom, start time.Time, stage fx) {
 	k := f.kit(g)
 	c := k.fpt(k.w/2, k.h/2-8)
 	ts := f.df(96)
@@ -659,12 +659,12 @@ func (in *intro) drawHackClubStage(f *introFrame, g introGeom, start time.Time, 
 	f.with("hc-tile", te, c, func() {
 		theme.Shadow(f.gtx, tile.Add(image.Pt(0, f.d(10))), f.d(26), f.d(30), alphaMul(hexc(0xec3750), 0.35))
 		theme.RRect(f.gtx, tile, f.d(26), hexc(0xec3750))
-		tw := f.measure(62, theme.Black, "h")
-		f.label(image.Pt(tile.Min.X+(tile.Dx()-tw)/2, tile.Min.Y+(tile.Dy()-f.d(62*1.25))/2-f.d(3)), 62, theme.Black, introWhite, "h")
+		tw := f.measure(62, theme.Black, "A")
+		f.label(image.Pt(tile.Min.X+(tile.Dx()-tw)/2, tile.Min.Y+(tile.Dy()-f.d(62*1.25))/2-f.d(3)), 62, theme.Black, introWhite, "A")
 	})
 	de := f.enter(start.Add(msec(300)), f.df(8), springSmooth, false).fade(A)
 	f.with("hc-domain", de, f32.Point{}, func() {
-		s := "hackclub.slack.com"
+		s := "acme.slack.com"
 		w := f.measure(13, theme.Bold, s)
 		f.label(image.Pt(int(c.X)-w/2, tile.Max.Y+f.d(18)), 13, theme.Bold, alphaMul(introWhite, 0.5), s)
 	})

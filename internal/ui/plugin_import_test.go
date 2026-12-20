@@ -391,7 +391,7 @@ func TestIntroOffersPluginImport(t *testing.T) {
 	}
 	in.nextBtn.Click()
 	e.frame(time.Second / 60)
-	if in.cur != beatHackClub {
+	if in.cur != beatWorkspace {
 		t.Errorf("Bring them over went to beat %d", in.cur)
 	}
 	b, err := os.ReadFile(a.pendingImportPath())
