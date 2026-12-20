@@ -1,6 +1,15 @@
 package inspect
 
 import (
+	"bytes"
+	"compress/zlib"
+	"fmt"
+	"io"
+	"strings"
+
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/opentype"
+
 	"image"
 	"image/color"
 	"image/draw"
@@ -304,5 +313,92 @@ func TestComposeRegionAsIs(t *testing.T) {
 				t.Fatalf("at %d,%d the region's image differs from its shot", x, y)
 			}
 		}
+	}
+}
+
+// The panel's QR code holds the whole report: the payload is QRMagic and
+// the report's text zlib-compressed, the code is drawn (dark modules on
+// a white square right of the rows), and the rows beside it are one line
+// each, so the panel is shorter than the wrapped rows were.
+func TestComposeQRHoldsTheReport(t *testing.T) {
+	r := testReport()
+	r.Exps = nil
+	for i := 0; i < 18; i++ {
+		r.Exps = append(r.Exps, fmt.Sprintf("some_long_experiment_name_%02d=on (around it)", i))
+		r.Patches = append(r.Patches, fmt.Sprintf("SomePatchedComponent%02d", i))
+	}
+	lines := r.Lines()
+	p := QRPayload(lines)
+	if !bytes.HasPrefix(p, []byte(QRMagic)) {
+		t.Fatalf("payload starts %q", p[:min(8, len(p))])
+	}
+	zr, err := zlib.NewReader(bytes.NewReader(p[len(QRMagic):]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != r.Text() {
+		t.Errorf("the code holds:\n%s\nwant the report's text:\n%s", got, r.Text())
+	}
+	code := reportQR(lines)
+	if code == nil {
+		t.Fatal("no code for the report")
+	}
+	shot := image.NewRGBA(image.Rect(0, 0, 640, 120))
+	draw.Draw(shot, shot.Bounds(), image.NewUniform(color.White), image.Point{}, draw.Src)
+	img, err := Compose(shot, image.Rect(100, 30, 200, 80), 1, lines)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := img.Bounds()
+	mod := qrModule(1)
+	side := (code.Size + 2*qrQuiet) * mod
+	at := image.Pt(b.Dx()-side-8, 120+3+8)
+	if c := img.RGBAAt(at.X+1, at.Y+1); c != (color.RGBA{0xff, 0xff, 0xff, 0xff}) {
+		t.Errorf("the code's quiet zone at %v is %v, want white", at, c)
+	}
+	// the finder pattern's top-left module is dark
+	if c := img.RGBAAt(at.X+qrQuiet*mod+1, at.Y+qrQuiet*mod+1); c != (color.RGBA{0, 0, 0, 0xff}) {
+		t.Errorf("the code's first module is %v, want black", c)
+	}
+	if max(len(lines)*18, side) > b.Dy()-120 {
+		t.Errorf("the panel is %d px, shorter than its %d rows or its %d px code", b.Dy()-120, len(lines), side)
+	}
+	wrapped := 0
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := opentype.NewFace(fonts.reg, &opentype.FaceOptions{Size: 12, DPI: 72})
+	for _, l := range lines {
+		wrapped += len(wrap(reg, l.Value, 640-140))
+	}
+	if h := b.Dy() - 120; h >= 32+wrapped*18 {
+		t.Errorf("the panel is %d px, no shorter than the %d wrapped lines were", h, wrapped)
+	}
+	if dir := os.Getenv("INSPECT_SHOTS_DIR"); dir != "" {
+		f, err := os.Create(filepath.Join(dir, "compose-qr.png"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		png.Encode(f, img)
+	}
+}
+
+func TestEllipsize(t *testing.T) {
+	if err := loadFonts(); err != nil {
+		t.Fatal(err)
+	}
+	reg, _ := opentype.NewFace(fonts.reg, &opentype.FaceOptions{Size: 12, DPI: 72})
+	long := strings.Repeat("ActivityItem · ", 30)
+	got := ellipsize(reg, long, 200)
+	if !strings.HasSuffix(got, "…") || font.MeasureString(reg, got).Ceil() > 200 {
+		t.Errorf("ellipsize to 200 px: %q (%d px)", got, font.MeasureString(reg, got).Ceil())
+	}
+	if got := ellipsize(reg, "short", 200); got != "short" {
+		t.Errorf("a short value changed: %q", got)
 	}
 }

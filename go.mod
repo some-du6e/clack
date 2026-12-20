@@ -22,6 +22,8 @@ require (
 	golang.org/x/sys v0.41.0
 )
 
+require rsc.io/qr v0.2.0
+
 require (
 	github.com/andybalholm/brotli v1.0.6
 	github.com/google/uuid v1.6.0 // indirect

@@ -105,8 +105,16 @@ func compose(shot *image.RGBA, elem image.Rectangle, scale float32, lines []Line
 	for _, l := range lines {
 		keyW = max(keyW, font.MeasureString(bold, l.Key).Ceil())
 	}
+	// the whole report, compressed, in a QR code right of the rows; the
+	// rows then one line each, cut short (the code has them whole)
+	code := reportQR(lines)
+	qrW, mod := 0, 0
+	if code != nil {
+		mod = qrModule(u)
+		qrW = (code.Size + 2*qrQuiet) * mod
+	}
 	valX := pad + keyW + gap
-	valW := max(W-valX-pad, 8*int(px))
+	valW := max(W-valX-pad-qrW-gap*min(qrW, 1), 8*int(px))
 	type row struct {
 		key   string
 		parts []string
@@ -114,11 +122,16 @@ func compose(shot *image.RGBA, elem image.Rectangle, scale float32, lines []Line
 	rows := make([]row, 0, len(lines))
 	n := 0
 	for _, l := range lines {
-		parts := wrap(reg, l.Value, valW)
+		var parts []string
+		if code != nil {
+			parts = []string{ellipsize(reg, l.Value, valW)}
+		} else {
+			parts = wrap(reg, l.Value, valW)
+		}
 		rows = append(rows, row{l.Key, parts})
 		n += len(parts)
 	}
-	panelH := 2*pad + n*lh
+	panelH := 2*pad + max(n*lh, qrW-pad)
 	band := max(int(3*scale), 2)
 
 	out := image.NewRGBA(image.Rect(0, 0, W, sb.Dy()+band+panelH))
@@ -145,6 +158,9 @@ func compose(shot *image.RGBA, elem image.Rectangle, scale float32, lines []Line
 			(&font.Drawer{Dst: out, Src: image.NewUniform(panelText), Face: reg, Dot: fixed.P(valX, y)}).DrawString(p)
 			y += lh
 		}
+	}
+	if code != nil {
+		drawQR(out, image.Pt(W-qrW-pad/2, top+pad/2), code, mod)
 	}
 	return out, nil
 }
