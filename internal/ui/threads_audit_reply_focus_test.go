@@ -612,3 +612,41 @@ func TestReplyBarOneClickBetweenQuietFrames(t *testing.T) {
 		t.Fatal("a reply bar click whose press and release came between quiet frames didn't open the thread")
 	}
 }
+
+// Karim's report of 2026-12-20 (alpha.186): a thread open in the side
+// pane, its reply box focused, a click on another message's reply bar
+// had to be made twice. One click (the pointer moved onto the bar over
+// a few frames, press, release a frame later) switches the pane to the
+// other thread.
+func TestReplyBarOneClickSwitchesOpenThread(t *testing.T) {
+	x := openTopEnv(t)
+	x.openAt(fakeslack.ThreadOpenRead)
+	x.settle(500 * time.Millisecond)
+	x.root = fakeslack.ThreadOpenUnread
+	x.wheelTo(x.root)
+	p := x.replyBar()
+	r, _ := x.row(x.root)
+	from := image.Pt(p.X, r.Min.Y+8)
+	x.move(f32.Pt(float32(from.X), float32(from.Y)))
+	x.settle(100 * time.Millisecond)
+	for i := 1; i <= 4; i++ {
+		q := from.Add(p.Sub(from).Mul(i).Div(4))
+		x.move(f32.Pt(float32(q.X), float32(q.Y)))
+	}
+	x.settle(150 * time.Millisecond)
+	pt := f32.Pt(float32(p.X), float32(p.Y))
+	at := x.tick()
+	x.r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Position: pt, Time: at})
+	x.frame()
+	x.r.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: pt, Time: at + 90*time.Millisecond})
+	x.frame()
+	for dl := time.Now().Add(5 * time.Second); time.Now().Before(dl); {
+		if s := x.a.secondary; s.kind == secThread && !s.hidden && s.ts == x.root {
+			return
+		}
+		x.frame()
+		time.Sleep(20 * time.Millisecond)
+	}
+	s := x.a.secondary
+	t.Fatalf("one click on another message's reply bar with a thread open left the pane on %s (kind %v hidden %v), want %s", s.ts, s.kind, s.hidden, x.root)
+}
