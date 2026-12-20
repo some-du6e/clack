@@ -412,17 +412,18 @@ type NestedBridge interface {
 }
 
 type inst struct {
-	root  uint64
-	name  string
-	key   instKey
-	sent  uint64    // hash of the props last sent to JS
-	draws []drawRec // each window's latest draw (frame.go)
-	slots map[string]int64
-	view  *View
-	tree  atomic.Pointer[[]*Node]
-	raw   []byte // the last tree delivered, as JS sent it (rootsMu)
-	fn    bool   // a RenderFn root
-	sub   *Sub
+	root       uint64
+	name       string
+	key        instKey
+	rowRetried bool      // one retry per mounted row, even if a plugin deliberately hides it
+	sent       uint64    // hash of the props last sent to JS
+	draws      []drawRec // each window's latest draw (frame.go)
+	slots      map[string]int64
+	view       *View
+	tree       atomic.Pointer[[]*Node]
+	raw        []byte // the last tree delivered, as JS sent it (rootsMu)
+	fn         bool   // a RenderFn root
+	sub        *Sub
 
 	// what an unchanged frame skips (UI goroutine): every path leading to
 	// a Go func slot (refreshSlots), and the hash of the props' "msg" term
@@ -516,7 +517,12 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		in.sent = h ^ 1 // the first frame always renders
 	}
 	in.drawn(t)
-	if h != in.sent {
+	nodes := in.tree.Load()
+	retry := nodes != nil && len(*nodes) == 0 && !in.rowRetried && watchedRow(name)
+	if retry {
+		in.rowRetried = true
+	}
+	if h != in.sent || retry {
 		in.sent = h
 		if nb, ok := b.(NestedBridge); ok && k.parent != 0 {
 			nb.RenderIn(in.root, k.parent, k.parentK, name, encodeProps(props, in.slots))
@@ -526,7 +532,7 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	} else if len(in.slots) > 0 {
 		in.refreshSlots(props)
 	}
-	nodes := in.tree.Load()
+	nodes = in.tree.Load()
 	if nodes == nil {
 		if ins, ok := reservedFor(name); ok { // its slot stays free until the tree arrives (reserve.go)
 			noteExpected(name, reserveCovers(gtx)) // expect.go
@@ -540,6 +546,9 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	unreserve(name)
 	learn := in.view.learnPending
 	d := in.view.Layout(gtx, *nodes, name, props, native)
+	if (retry || len(*nodes) == 0 || d.Size.X == 0 || d.Size.Y == 0) && watchedRow(name) && gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.Y > 0 {
+		noteBlankRow(t, in, d, retry)
+	}
 	if learn {
 		in.view.learnPending = false
 		in.view.learnOriginal(name, d.Size, gtx.Metric.PxPerDp)

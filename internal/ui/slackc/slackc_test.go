@@ -247,3 +247,33 @@ func TestNestedRootsKnowTheirParent(t *testing.T) {
 		t.Error("render context leaked past the parent's layout")
 	}
 }
+
+func TestEmptyRowRetriesOnce(t *testing.T) {
+	for _, name := range []string{"Message", "ConnectedChannel", "ActivityItem", "Reaction"} {
+		t.Run(name, func(t *testing.T) {
+			b := &nestBridge{}
+			SetBridge(b)
+			SetPatched([]string{name})
+			t.Cleanup(func() { Reset(); SetBridge(nil); delete(blankRows, name) })
+			g := ctx()
+			g.Constraints.Max = image.Pt(400, 400)
+			draw := func() { Render(g, name, Props{"$key": "row"}, nativeFn) }
+			draw()
+			for _, in := range insts {
+				if err := Deliver(in.root, []byte("[]")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for i := 0; i < 5; i++ {
+				draw()
+			}
+			want := 2
+			if name == "Reaction" {
+				want = 1
+			}
+			if len(b.rendered) != want {
+				t.Fatalf("rendered %v, want %d calls", b.rendered, want)
+			}
+		})
+	}
+}
