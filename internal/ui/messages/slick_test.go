@@ -241,6 +241,8 @@ func TestSlickViewDeArrow(t *testing.T) {
 	})
 	e.fetches["https://sponsor.ajay.app/api/branding?videoID="+vid] =
 		`{"titles":[{"title":"A calm synthetic cat sits still","original":false,"votes":3}],"thumbnails":[{"timestamp":42.5,"original":false,"votes":2}]}`
+	// DeArrow checks the candidate with HEAD before replacing the thumbnail.
+	e.fetches["https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID="+vid+"&time=42.5"] = ""
 	e.install(t, "DeArrow", nil)
 	patched(t, "MessageAttachmentYouTube", "AttachmentTitle")
 	v := NewChannelView(e.h, ch)
