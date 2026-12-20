@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/io/key"
+
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/slack"
 )
@@ -101,7 +103,14 @@ func TestRenameChannelModal(t *testing.T) {
 		}
 	}
 	e.answer("conversations.rename", map[string]any{"ok": true, "channel": map[string]any{"id": "C0PLANS001", "name": "big-plans-2", "is_channel": true}})
-	m.Save()
+	m = NewRenameChannelModal(e.h, "C0PLANS001", "big-plans-2")
+	keys := newMdEnv(t, e.h)
+	e.h.ShowOverlay(m)
+	keys.settle()
+	keys.press(key.NameReturn, 0)
+	if m.Name() != "big-plans-2" {
+		t.Fatalf("Enter changed the name to %q", m.Name())
+	}
 	ccUntil(t, m, "the rename", m.Dismissed)
 	p := e.rec.wait(t, "conversations.rename", map[string]string{"channel": "C0PLANS001", "name": "big-plans-2"}, time.Second)
 	if p.Get("validate") != "true" {

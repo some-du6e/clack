@@ -94,6 +94,7 @@ func NewRenameChannelModal(h Host, ch, name string) *RenameChannelModal {
 	}
 	m.name, m.changed, m.last = name, name != m.current, name
 	m.ed.SingleLine = true
+	m.ed.Submit = true
 	m.ed.SetText(name)
 	n := utf8.RuneCountInString(name)
 	m.ed.SetCaret(n, n)
@@ -215,6 +216,9 @@ func (m *RenameChannelModal) layout(gtx layout.Context) layout.Dimensions {
 		e, ok := m.ed.Update(gtx)
 		if !ok {
 			break
+		}
+		if _, ok := e.(widget.SubmitEvent); ok && m.CanSave() && m.Save() {
+			m.Dismiss()
 		}
 		if _, ok := e.(widget.ChangeEvent); ok && m.ed.Text() != m.last {
 			m.onEdit() // the editor reports SetText too: only a new text is an edit

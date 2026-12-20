@@ -106,6 +106,11 @@ func (a *App) grant(ch, perm string) bool {
 	return e.allowed[perm]
 }
 
+// CanRenameChannel checks the same permission as /rename off the UI thread.
+func (a *App) CanRenameChannel(ctx context.Context, ch string) bool {
+	return a.channelGrantNow(ctx, ch, PermRenameChannel)
+}
+
 // channelGrantNow is ChannelGrant for a command: when the store has no
 // answer for ch (or an hour-old one) it asks permissions/info, or waits
 // for the ask in flight, before answering, for as long as ctx allows.

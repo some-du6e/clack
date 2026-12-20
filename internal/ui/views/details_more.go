@@ -268,7 +268,11 @@ func (d *ChannelDetails) loadSettings(inf core.ChannelDetails) {
 	if cdGroup(d.kind) == "channel" {
 		if !d.x.perms.started() {
 			d.x.perms.load(d.h, false, func(ctx context.Context) (map[string]bool, error) {
-				return c.ChannelPermissions(ctx, id, cdSettingsPerms...)
+				perms, err := c.ChannelPermissions(ctx, id, cdSettingsPerms...)
+				if !perms[core.PermRenameChannel] && c.CanRenameChannel(ctx, id) {
+					perms[core.PermRenameChannel] = true
+				}
+				return perms, err
 			})
 		}
 		if !d.x.teamPerms.started() { // 2v1U Rt: the team's CREATE_PRIVATE_CHANNEL
