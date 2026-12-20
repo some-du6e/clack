@@ -620,9 +620,11 @@ func TestReplyBarOneClickBetweenQuietFrames(t *testing.T) {
 // other thread.
 func TestReplyBarOneClickSwitchesOpenThread(t *testing.T) {
 	x := openTopEnv(t)
-	x.openAt(fakeslack.ThreadOpenRead)
+	// the newer thread open, then up to the older one (wheelTo scrolls
+	// up to find a row)
+	x.openAt(fakeslack.ThreadOpenUnread)
 	x.settle(500 * time.Millisecond)
-	x.root = fakeslack.ThreadOpenUnread
+	x.root = fakeslack.ThreadOpenRead
 	x.wheelTo(x.root)
 	p := x.replyBar()
 	r, _ := x.row(x.root)
