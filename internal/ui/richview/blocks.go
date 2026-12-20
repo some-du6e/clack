@@ -1288,7 +1288,17 @@ func (l *lay) cellWidth(cell []richtext.Span, k faceKey, comp0 int, next *int) f
 		case richtext.Channel:
 			ex += 2 * pad
 			if sp.Off && sp.Lock {
-				break // BaseMissingChannel's chip
+				// BaseMissingChannel's chip: a component (flow.go) whose
+				// plugin's name it shows
+				if pills {
+					if c := comp0 + *next; l.cs != nil && c < len(*l.cs) {
+						if n := (*l.cs)[c].name; n != "" {
+							txt = n
+						}
+					}
+					*next++
+				}
+				break
 			}
 			if sp.Lock {
 				ex += float32(int(k.size>>6) + 2*l.dp(1)) // lock-filled before the name

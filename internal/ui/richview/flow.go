@@ -1060,7 +1060,22 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 			break
 		}
 		if sp.Kind == richtext.Channel && sp.Off && sp.Lock {
-			// BaseMissingChannel's Nonexistent chip (richtext channel.go)
+			// BaseMissingChannel's Nonexistent chip (richtext channel.go),
+			// unless a plugin's BaseMrkdwnChannel named the channel
+			// (PrivateChannelMapper): then its name, with the lock
+			if l.mode&modePills != 0 && !l.inAtt {
+				cmp := l.addComp(compBox{kind: compChannel, span: *sp, em: float32(k.size) / 64})
+				shown := *sp
+				if n := l.compState(cmp).name; n != "" {
+					shown.Text = n
+				}
+				n0 := len(l.items)
+				l.privateChannel(&shown, fs, k, pt)
+				for i := n0; i < len(l.items); i++ {
+					l.items[i].comp = cmp
+				}
+				return
+			}
 			l.privateChannel(sp, fs, k, pt)
 			return
 		}

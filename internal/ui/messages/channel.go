@@ -7,6 +7,7 @@ import (
 	"gioui.org/layout"
 
 	"github.com/some-du6e/clack/internal/ui/composer"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
@@ -307,6 +308,19 @@ func (v *ChannelView) RowText(ts string) string {
 		return ""
 	}
 	return r.rv.TextRange(0, r.rv.PlainLen())
+}
+
+// RowWords is the words message ts's row painted in its last layout, a
+// plugin's names in its pills included (RowText is the message's own
+// text): nil with no row.
+func (v *ChannelView) RowWords(ts string) []string {
+	r := v.s.rows[ts]
+	if r == nil || r.rv == nil {
+		return nil
+	}
+	var out []string
+	r.rv.Runs(func(run richview.Run) { out = append(out, run.Text) })
+	return out
 }
 
 // VisibleRows lists the items on screen in the last layout, top to bottom
