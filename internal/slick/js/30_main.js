@@ -139,6 +139,13 @@ const osShim = {
 }
 let badgeCount = 0
 let dockBadge = ''
+// a main half cleared the badge (SelfCare's break): Clack's is hidden
+let badgeSilenced = false
+const setBadgeSilenced = (on) => {
+  if (badgeSilenced === on) return
+  badgeSilenced = on
+  go('attention', 'badge', on)
+}
 const electronShim = {
   app: {
     isReady: () => true,
@@ -148,11 +155,15 @@ const electronShim = {
     // Clack runs as a packaged app: Slick's dev-build fallbacks (its dev
     // tile for the Dock) don't apply
     isPackaged: true,
-    // the app badge is Clack's own (dock.go): a main half's count is
-    // accepted and kept, never drawn (SelfCare clears it during a break)
+    // the app badge is Clack's own (dock.go), drawn from the unreads; a
+    // main half's count is kept, and a count set to 0 while it had one
+    // (SelfCare's break) hides Clack's badge until a count comes back
     getBadgeCount: () => badgeCount,
     setBadgeCount: (n) => {
+      const was = badgeCount
       badgeCount = Number.isFinite(+n) && +n > 0 ? Math.floor(+n) : 0
+      if (badgeCount === 0 && (was > 0 || badgeSilenced)) setBadgeSilenced(true)
+      else if (badgeCount > 0) setBadgeSilenced(false)
       return true
     },
     // the app's events (appEvents): 'browser-window-focus' as Clack's
@@ -172,7 +183,12 @@ const electronShim = {
       return (dockShim ??= {
         setIcon: (image) => void go('appIcon', imagePNG(image)),
         getBadge: () => dockBadge,
-        setBadge: (text) => void (dockBadge = String(text ?? '')),
+        setBadge: (text) => {
+          const was = dockBadge
+          dockBadge = String(text ?? '')
+          if (dockBadge === '' && (was !== '' || badgeSilenced)) setBadgeSilenced(true)
+          else if (dockBadge !== '') setBadgeSilenced(false)
+        },
         bounce: () => 0,
         cancelBounce() {},
         isVisible: () => true,
@@ -710,14 +726,15 @@ class WebContents extends EventEmitter {
   isLoading() {
     return false
   }
-  // Clack plays its own sounds natively: a main half's mute is kept, and
-  // changes nothing (SelfCare mutes the window during a break)
+  // Clack plays its own sounds natively: a main half's mute holds its
+  // message sounds back (SelfCare mutes the window during a break)
   #muted = false
   isAudioMuted() {
     return this.#muted
   }
   setAudioMuted(muted) {
     this.#muted = !!muted
+    go('attention', 'muted', this.#muted)
   }
   send() {}
   async executeJavaScript(code) {

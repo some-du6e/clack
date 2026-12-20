@@ -666,7 +666,8 @@ func (b *backend) buildSlick(a *App, t *taut.Taut, dark bool, team, channel stri
 	}
 	s, err := slick.New(slick.Options{Dir: a.inertPluginDir("slick"), Taut: t, OpenURL: openURL, OpenFile: a.openFilePath,
 		SlackCSS: slackc.NativeTransitionsCSS, SlackCSSHref: slackc.SlackCSSHref, SpellChecker: a.setSessionSpellChecker,
-		DeferStart: deferJS, Dark: dark, SetAppIcon: setIcon, UserDefault: a.opts.UserDefault})
+		DeferStart: deferJS, Dark: dark, SetAppIcon: setIcon, UserDefault: a.opts.UserDefault,
+		Attention: func() { a.Post(a.updateDock) }}) // the badge follows a main half's (desktopUnreads)
 	if err != nil {
 		log.Printf("slick: %v", err)
 		return nil

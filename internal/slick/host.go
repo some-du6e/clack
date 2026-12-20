@@ -341,6 +341,25 @@ func (s *Slick) installHost(rt *jsrt.Runtime) {
 		s.opts.SetAppIcon(icon)
 		return nil, nil
 	})
+	// app.setBadgeCount / dock.setBadge and webContents.setAudioMuted:
+	// ["badge", silenced] or ["muted", on] (BadgeSilenced, AudioMuted)
+	sync("attention", func(a []json.RawMessage) (any, error) {
+		var on bool
+		if len(a) > 1 {
+			_ = json.Unmarshal(a[1], &on)
+		}
+		var changed bool
+		switch strArg(a, 0) {
+		case "badge":
+			changed = s.badgeOff.Swap(on) != on
+		case "muted":
+			changed = s.audioMuted.Swap(on) != on
+		}
+		if changed && s.opts.Attention != nil {
+			s.opts.Attention()
+		}
+		return nil, nil
+	})
 	// nativeTheme.shouldUseDarkColors, a window's isFocused, and
 	// systemPreferences.getUserDefault
 	sync("nativeTheme", func(a []json.RawMessage) (any, error) { return s.dark.Load(), nil })

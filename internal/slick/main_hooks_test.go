@@ -35,6 +35,12 @@ func TestMainHalfBreakHooks(t *testing.T) {
       c.setAudioMuted(true);
       return { count, cleared: app.getBadgeCount(), was, muted: c.isAudioMuted() };
     },
+    end() {
+      const { app } = require("electron");
+      app.setBadgeCount(3);
+      globalThis.__breakWindow.setAudioMuted(false);
+      return true;
+    },
   }`))
 	enable := func(on bool) {
 		t.Helper()
@@ -83,6 +89,14 @@ func TestMainHalfBreakHooks(t *testing.T) {
 	h.jsInto(`return await S.callMain("BreakProbe", "begin", [])`, &r)
 	if r.Count != 5 || r.Cleared != 0 || r.Was || !r.Muted {
 		t.Errorf("break %+v: want the count kept and cleared, the window muted", r)
+	}
+	// and Clack follows them: its own badge hidden, its sounds held back
+	if !h.s.BadgeSilenced() || !h.s.AudioMuted() {
+		t.Errorf("during the break Clack's badge silenced %v, audio muted %v: want both", h.s.BadgeSilenced(), h.s.AudioMuted())
+	}
+	h.jsString(`await S.callMain("BreakProbe", "end", []); return ""`)
+	if h.s.BadgeSilenced() || h.s.AudioMuted() {
+		t.Errorf("after the break Clack's badge silenced %v, audio muted %v: want neither", h.s.BadgeSilenced(), h.s.AudioMuted())
 	}
 	enable(false)
 	if st := h.state(); st.NotifyFilters != 0 {

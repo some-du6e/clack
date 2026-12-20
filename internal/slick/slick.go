@@ -109,6 +109,9 @@ type Options struct {
 	// Dock or window icon becomes png, a PNG; nil puts Clack's own back.
 	// nil: main halves' calls change nothing.
 	SetAppIcon func(png []byte)
+	// Attention is called when a main half's badge or mute changes
+	// (BadgeSilenced, AudioMuted), so the app redraws its badge.
+	Attention func()
 	// UserDefault is Electron's systemPreferences.getUserDefault (macOS):
 	// key's value in the user's defaults as typ ("string", "boolean",
 	// "integer", "float", "double", "url", "array", "dictionary"), nil
@@ -152,6 +155,10 @@ type Slick struct {
 	spellOff  atomic.Bool // a main half turned the session's spellchecker off
 
 	focused atomic.Bool // Clack's window has the focus (SetFocused)
+	// what main halves set through Electron's app badge and the window's
+	// audio mute (attention): a badge set to nothing (SelfCare's break)
+	// hides Clack's own, a muted window plays no message sounds
+	badgeOff, audioMuted atomic.Bool
 	// pickedMu guards picked: the files the user picked through each main
 	// half's dialog.openFile, which its nativeImage may read (imageFile)
 	pickedMu  sync.Mutex
@@ -489,6 +496,15 @@ func (s *Slick) SetFocused(on bool) {
 		s.mainEvent("focus")
 	}
 }
+
+// BadgeSilenced reports whether a main half set the app badge to nothing
+// (app.setBadgeCount(0) and the Dock's badge "" after having set one, as
+// SelfCare's break does): Clack's own badge is hidden meanwhile.
+func (s *Slick) BadgeSilenced() bool { return s != nil && s.badgeOff.Load() }
+
+// AudioMuted reports whether a main half muted Clack's window
+// (webContents.setAudioMuted(true)): no message sounds meanwhile.
+func (s *Slick) AudioMuted() bool { return s != nil && s.audioMuted.Load() }
 
 // mainEvent posts one of the app's events to the main halves (S.mainEvent:
 // "theme", "focus"), when a runtime is up.

@@ -536,6 +536,11 @@ func (a *App) desktopUnreads() core.DesktopUnreads {
 	if bgUnread {
 		du.HasUnreads = true
 	}
+	if a.data != nil && a.data.slick.BadgeSilenced() {
+		// a Slick main half set Electron's app badge to nothing (SelfCare's
+		// break): the Dock, taskbar and tray show none until it sets one
+		du.Count, du.HasUnreads = 0, false
+	}
 	return du
 }
 

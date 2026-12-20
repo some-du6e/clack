@@ -75,6 +75,9 @@ func (a *App) notifyMessage(title, body string, n *desktopNote) bool {
 	if c == nil || c.PrefBool("mute_sounds", false) {
 		return true
 	}
+	if a.data != nil && a.data.slick.AudioMuted() {
+		return true // a Slick main half muted the window (SelfCare's break)
+	}
 	// getNewMsgSoundPath: a VIP's message plays priority_desktop_sound
 	// (Mvkl Tk); canPlaySound: one that came through Do Not Disturb plays
 	// through it too (shouldOverrideDndForMessage)

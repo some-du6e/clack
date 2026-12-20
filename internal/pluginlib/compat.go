@@ -41,7 +41,6 @@ var compat = map[string]Compat{
 	Slick + "/LetMeSee":             partial("Hide drawings does nothing"),
 	Slick + "/PrivateChannelMapper": partial("the missing-channel pill never shows"),
 	Slick + "/QuietSpotify":         broken("Clack has no Spotify players to quiet"),
-	Slick + "/SelfCare":             partial("a break pauses notifications, not the app badge"),
 	Slick + "/ShowRealUser":         partial("forwarded copies aren't matched"),
 	Slick + "/SlickMCP":             broken("its MCP server needs Node's http module"),
 	// docs/PLUGINS-live-taut.md

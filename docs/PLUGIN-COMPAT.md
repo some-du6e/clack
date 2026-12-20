@@ -4,8 +4,8 @@ Clack runs Taut's and Slick's plugins natively, from the published plugin Librar
 
 | | Plugins |
 |---|---:|
-| ✅ Works fully | 77 |
-| ⚠️ Partly works | 14 |
+| ✅ Works fully | 78 |
+| ⚠️ Partly works | 13 |
 | ❌ Doesn't work yet | 7 |
 
 A plugin both systems ship (under the same name or not) is one row in Preferences › Plugins › Browse; here each version has its own line.
@@ -37,7 +37,6 @@ Compatibility follows the newest Clack release. Each row comes from `internal/pl
 | Let Me See | Slick | Adds a Hide drawings button to the floating huddle bar shown during a screenshare | Hide drawings does nothing |
 | Private Channel | Taut | Lets you see and mention private channels you aren't in (uses the <https://flaron.halceon.dev\|flaron> index) | unknown channel mentions aren't looked up |
 | Private Channel Mapper | Slick | Name the private channels you can’t see, and mention the ones you are not in | the missing-channel pill never shows |
-| Self Care | Slick | Take a break from Slack and pause notifications for a while. | a break pauses notifications, not the app badge |
 | Show Real User | Slick | Show who actually sent a message when a relay bot posts on their behalf | forwarded copies aren't matched |
 | Slack Fixes | Taut | Fixes small bugs in Slack's UI | two of its fixes have nothing to fix in Clack |
 | Streamer Mode | Taut | Blurs private information while others may be able to see your screen | doesn't hide VIP badges or screen shares |
@@ -106,6 +105,7 @@ Compatibility follows the newest Clack release. Each row comes from `internal/pl
 | Real Markdown | Taut | Formats standard Markdown as you type, instead of Slack's markup |
 | Restricted Channel Warning | Slick | Warn before posting in channels where only admins can post |
 | Restricted Channel Warning | Taut | Shows admins the "Only certain people can post" box where only admins can post |
+| Self Care | Slick | Take a break from Slack and pause notifications for a while. |
 | Shinigami Eyes | Taut | Displays Hackatime trust level indicators next to user names in Slack |
 | Show Real User | Taut | Shows the user who sent a message via a bot like at-channel |
 | Show Sending Bot | Slick | Show which bot or app sent a message |
