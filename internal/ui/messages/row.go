@@ -9,6 +9,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"image"
 	"image/color"
+	"log"
 	"math"
 	"slices"
 	"sort"
@@ -25,6 +26,7 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/expandable"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
@@ -142,6 +144,7 @@ type row struct {
 	nameHov, avatarHov hovercard.Trigger // Slack's ProfileHoverTrigger on both
 	nameCtx, avatarCtx ctxTag            // right-click → the member context menu
 	threadBtn          widget.Clickable
+	barCancelAt        time.Time // the last cancelled reply bar press logged (logBarCancels)
 	broadcastBtn       widget.Clickable
 	newerBtn           widget.Clickable // ThreadBroadcastFooter's "View newer replies" (broadcast_footer.go)
 	newerRect          image.Rectangle  // its box (row-local), empty when not drawn
@@ -4038,6 +4041,7 @@ func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, user
 			popups.SetThreadFocusInput(rc.h, m.Channel, m.TS)
 		}
 	}
+	r.logBarCancels(m.Channel, m.TS)
 	bs := replyBarClass.Enter(gtx, btnState(gtx, &r.threadBtn), 0)
 	defer bs.Leave()
 	if bs.Hidden() {
@@ -4448,4 +4452,19 @@ func statusBorder(gtx layout.Context, c *colors, r image.Rectangle) int {
 	b := image.Rect(r.Min.X, r.Min.Y-dp(gtx, 2), r.Max.X+2*in, r.Max.Y+dp(gtx, 2))
 	border(gtx.Ops, b, dp(gtx, 5), max(dp(gtx, 1), 1), c.HeaderBorder)
 	return in
+}
+
+// logBarCancels logs a reply bar press that ended without a click: the
+// release came off the bar, or Gio cancelled the press (a grab, the
+// window losing the pointer). Karim had to click the bar twice
+// (2026-12-19) and no test reproduced it; the log says which it was.
+func (r *row) logBarCancels(ch, ts string) {
+	for _, p := range r.threadBtn.History() {
+		if !p.Cancelled || !p.Start.After(r.barCancelAt) {
+			continue
+		}
+		r.barCancelAt = p.Start
+		log.Printf("ui: reply bar press on %s %s ended without a click after %v (hovered %v at the end)",
+			logtag.ID(ch), logtag.ID(ts), p.End.Sub(p.Start).Round(time.Millisecond), r.threadBtn.Hovered())
+	}
 }
