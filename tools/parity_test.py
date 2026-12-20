@@ -213,6 +213,8 @@ class ParityTests(unittest.TestCase):
             self.assertEqual((case['why'], case['recorded']), ('why', ['y']))
             events[0] = ev('output', 'TestSnap/k', output='    p.go:1: parity: no Slack output for this case yet\n')
             self.assertEqual(repo.report(events)['dimensions'][0]['status'], 'not-run')
+            events[0] = ev('output', 'TestSnap/k', output='fixture unavailable\n')
+            self.assertEqual(repo.report(events)['dimensions'][0]['status'], 'not-run')
         finally:
             repo.close()
 

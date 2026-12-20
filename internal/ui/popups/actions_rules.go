@@ -95,7 +95,9 @@ func canReplyOrComment(app *core.App, m *core.Message, ignoreMembership bool) bo
 	if app.IsTempMsg(m) || app.IsEphemeral(m) {
 		return false
 	}
-	if !app.PostingIn(m.Channel).CanReply() { // canThread: is_non_threadable or read-only
+	// Opening the thread is separate from posting a reply. The composer
+	// enforces posting restrictions once the thread is open.
+	if app.PostingIn(m.Channel).NoThreads {
 		return false
 	}
 	conv, ok := app.S.Conv(m.Channel)
@@ -582,8 +584,10 @@ func canUserPostIn(app *core.App, conv *slack.Conversation) bool {
 			return false
 		}
 	}
-	p := app.PostingFor(conv)
-	return !p.ReadOnly && !p.ThreadOnly
+	// Slack's action selectors read the server flags directly. The
+	// composer's fallback from posting_restricted_to is stricter.
+	return (conv.IsReadOnly == nil || !*conv.IsReadOnly) &&
+		(conv.IsThreadOnly == nil || !*conv.IsThreadOnly)
 }
 
 // canThreadIn is pS2E canThread for conv: replies may be posted there.

@@ -437,17 +437,15 @@ def judge(check, results, module, root=ROOT):
     elif t['status'] is None:
         out['status'] = 'not-run'
         out['why'] = 'no result for the test'
-    elif 'not-run' in statuses or 'pending' in statuses:
+    elif 'not-run' in statuses or 'pending' in statuses or 'skip' in statuses:
         out['status'] = 'not-run'
-        n = statuses.count('not-run') + statuses.count('pending')
-        out['why'] = f'{n} of {len(statuses)} cases have no result or no Slack output yet'
+        n = sum(statuses.count(s) for s in ('not-run', 'pending', 'skip'))
+        out['why'] = f'{n} of {len(statuses)} cases skipped or missing results'
     elif 'known' in statuses:
         out['status'] = 'known'
         out['why'] = f'{statuses.count("known")} of {len(statuses)} cases are known differences'
     else:
         out['status'] = 'match'
-        if 'skip' in statuses:
-            out['why'] = f'{statuses.count("skip")} of {len(statuses)} cases skipped, not compared'
     return out
 
 
