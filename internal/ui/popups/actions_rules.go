@@ -95,14 +95,17 @@ func canReplyOrComment(app *core.App, m *core.Message, ignoreMembership bool) bo
 	if app.IsTempMsg(m) || app.IsEphemeral(m) {
 		return false
 	}
-	// Opening the thread is separate from posting a reply. The composer
-	// enforces posting restrictions once the thread is open.
-	if app.PostingIn(m.Channel).NoThreads {
-		return false
-	}
 	conv, ok := app.S.Conv(m.Channel)
 	if !ok {
-		return true
+		conv, ok = app.S.ExtConv(m.Channel)
+		if !ok {
+			return true
+		}
+	}
+	// Only explicit server flags change the action. The composer also
+	// enforces restrictions inferred from workspace preferences.
+	if conv.IsNonThreadable || (conv.IsReadOnly != nil && *conv.IsReadOnly) {
+		return false
 	}
 	if hasBarrier(conv.Properties) {
 		return false

@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -315,7 +316,7 @@ func TestToolbarHoverLikeSlack(t *testing.T) {
 	now = e.now.Add(100 * time.Millisecond)
 	e.moveTo(toolbarButtonAt(t, s, tbReply), now)
 	rep := &s.tilt.tb[tbReply]
-	if add.move.to != 0 || add.move.dur != tiltDur || rep.move.to != 1 || s.tilt.tipKey != "b1" {
+	if add.move.to != 0 || add.move.dur != tiltDur || rep.move.to != 1 || s.tilt.tipKey != "b"+strconv.Itoa(tbReply) {
 		t.Errorf("onto Reply: add %+v reply %+v tip %q", add.move, rep.move, s.tilt.tipKey)
 	}
 
