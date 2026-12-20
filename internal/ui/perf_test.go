@@ -77,14 +77,18 @@ func perfServer(tb testing.TB) *fakeslack.Server {
 
 type perfEnv struct {
 	stopped bool // shutdown ran
-	tb      testing.TB
-	fs      *fakeslack.Server
-	a       *App
-	home    string
-	r       input.Router
-	ops     op.Ops
-	size    image.Point
-	gpu     *headless.Window
+	// first is the session the env started; a test that signs out or
+	// switches accounts drops it from a.data while its stop still writes
+	// the cache, which shutdown waits for (TempDir's "directory not empty")
+	first any
+	tb    testing.TB
+	fs    *fakeslack.Server
+	a     *App
+	home  string
+	r     input.Router
+	ops   op.Ops
+	size  image.Point
+	gpu   *headless.Window
 	// raster: how long the last frame's GPU renderer (llvmpipe on CI's
 	// runners) took to draw its ops, the rest of the frame being the app's
 	raster time.Duration
@@ -231,6 +235,7 @@ func startEnvCreds(tb testing.TB, fs *fakeslack.Server, home string, creds slack
 		installHooks(e.a)
 	}
 	e.a.data.start(e.a)
+	e.first = e.a.data
 	if os.Getenv("CLACK_BENCH_GPU") != "" {
 		w, err := pixeltest.NewWindow(e.size.X, e.size.Y)
 		if err != nil {
@@ -282,6 +287,15 @@ func (e *perfEnv) shutdown() {
 			case <-time.After(20 * time.Second):
 				e.tb.Logf("the session's stop didn't finish within 20 s")
 			}
+		}
+	}
+	if b, ok := e.first.(interface{ stop() <-chan struct{} }); ok && any(e.a.data) != e.first {
+		// the env's own session, ended by the test (stop runs once: this
+		// is the channel its first stop made)
+		select {
+		case <-b.stop():
+		case <-time.After(20 * time.Second):
+			e.tb.Logf("the first session's stop didn't finish within 20 s")
 		}
 	}
 	if r, ok := any(e.a).(interface{ release() }); ok { // absent in the baseline tree
