@@ -197,13 +197,18 @@ func TestToolbarThreadAndShareLikeSlack(t *testing.T) {
 		}
 		app.ClearExperimentGroup("system_messages_redesign_m1")
 
-		// the thread pane has no thread button
+		// Only the root offers Open in channel. Neither row opens another thread.
 		tv := NewThreadView(h, tExp, expTS["root"])
 		tf := expFrame(tv, 500)
 		until(t, 5*time.Second, "the thread", tf, func() bool { return tv.s.rows[expTS["r1"]] != nil && tv.s.rows[expTS["root"]] != nil })
 		for _, key := range []string{"root", "r1"} {
-			if got, _ := toolbarFor(t, tv.s, app, expTS[key]); got != "Add reaction…|"+msg+"|Add to-do|Add to list…|More actions" {
-				t.Errorf("thread pane, %s: %q", key, got)
+			want := "Add reaction…|"
+			if key == "root" {
+				want += "Open in channel|"
+			}
+			want += msg + "|Add to-do|Add to list…|More actions"
+			if got, _ := toolbarFor(t, tv.s, app, expTS[key]); got != want {
+				t.Errorf("thread pane, %s: %q, want %q", key, got, want)
 			}
 		}
 	}
