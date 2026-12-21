@@ -317,8 +317,9 @@ func (pp *pluginsPage) hackClub() bool {
 }
 
 // openPlugin shows a plugin's own page: Taut's, or Slick's detail.
+// Keeps pp.mode as-is so clicking Back returns to Installed or Browse
+// (Plugin Library), whichever the user came from.
 func (pp *pluginsPage) openPlugin(system, id string) {
-	pp.mode = "installed"
 	if system == pluginlib.Taut {
 		pp.s.open = ""
 		pp.taut.go_("plugin", id)
