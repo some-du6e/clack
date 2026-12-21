@@ -57,9 +57,8 @@ func (a *App) Edit(ctx context.Context, ch, ts, text string, blocks json.RawMess
 			}
 			if len(blocks) > 0 {
 				x.Blocks = blocks
-			} else {
-				x.Text = text
 			}
+			x.Text = text
 			x.Edited = nil
 		}); ok {
 			optimistic = upd
