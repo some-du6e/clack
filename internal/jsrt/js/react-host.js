@@ -243,8 +243,13 @@
   // transitions, fragment refs …) is disabled above; default to no-ops.
   const noop = () => {};
   const config = new Proxy(cfg, { get: (t, k) => (k in t ? t[k] : typeof k === 'string' && /^(supports|is[A-Z])/.test(k) ? false : noop) });
-  const R = createReconciler(config);
+  let R = createReconciler(config);
   jr.reconciler = R;
+  let inReconciler = 0;
+  const withR = (fn) => {
+    inReconciler++;
+    try { return fn(); } finally { inReconciler--; }
+  };
 
   const onUncaught = (error, info) => jr.reportError(error);
   const onCaught = (error, info) => { console.error('React caught an error:', error); };
@@ -255,7 +260,7 @@
   __clack.dispatch = (k, e) => {
     const prev = curEvent;
     curEvent = { type: e.type, timeStamp: performance.now() };
-    try { return dispatch(k, e); } finally { curEvent = prev; R.flushSyncWork(); }
+    try { return dispatch(k, e); } finally { curEvent = prev; withR(() => R.flushSyncWork()); }
   };
   // also when plugins or the DOM dispatch events themselves
   const jrDispatch = jr.dispatch;
@@ -276,22 +281,30 @@
       const fiberRoot = R.createContainer(container, K.ConcurrentRoot, null, false, null, 'c' + id + '-', onUncaught, onCaught, onRecoverable, null);
       r = { container, fiberRoot };
       rootsById.set(id, r);
+    } else if (!r.fiberRoot) {
+      r.fiberRoot = R.createContainer(r.container, K.ConcurrentRoot, null, false, null, 'c' + id + '-', onUncaught, onCaught, onRecoverable, null);
     }
     return r;
   };
   __clack.createRoot = () => { jsRootN++; return JS_ROOT + jsRootN; };
   __clack.render = (id, element) => {
     const r = ensureRoot(id);
-    R.updateContainerSync(element === undefined ? null : element, r.fiberRoot, null, null);
-    R.flushSyncWork();
+    withR(() => {
+      R.updateContainerSync(element === undefined ? null : element, r.fiberRoot, null, null);
+      R.flushSyncWork();
+    });
     jr.markDirty(r.container); // it answers with the root's tree, an empty one too (Go drops one it has)
   };
   __clack.unmount = (id) => {
     if (portalRootK.has(id)) { removePortal(id); return; }
     const r = rootsById.get(id);
     if (!r) return;
-    R.updateContainerSync(null, r.fiberRoot, null, null);
-    R.flushSyncWork();
+    if (r.fiberRoot) {
+      withR(() => {
+        R.updateContainerSync(null, r.fiberRoot, null, null);
+        R.flushSyncWork();
+      });
+    }
     rootsById.delete(id);
     jr.dropContainer(id);
   };
@@ -331,7 +344,7 @@
     m.set(id, element === undefined ? null : element);
     portalRootK.set(id, k);
     notifyPortal(k);
-    R.flushSyncWork();
+    withR(() => R.flushSyncWork());
     // it answers with the portal's tree, an empty one too: now if the
     // native it goes into is mounted, else once it mounts (its layout effect)
     if (portalSubs.has(k)) jr.markDirty(portalBoxes.get(id));
@@ -387,15 +400,15 @@
   };
 
   // ---- ReactDOM ----
-  const domRoots = new WeakMap();
+  let domRoots = new WeakMap();
   const domRoot = (container, opts = {}) => {
     let r = domRoots.get(container);
     if (r) return r;
     const fiberRoot = R.createContainer(container, K.ConcurrentRoot, null, !!opts.unstable_strictMode, null, opts.identifierPrefix || '', opts.onUncaughtError || onUncaught, opts.onCaughtError || onCaught, opts.onRecoverableError || onRecoverable, null);
     r = {
       _root: fiberRoot,
-      render(children) { R.updateContainer(children, fiberRoot, null, null); },
-      unmount() { R.updateContainerSync(null, fiberRoot, null, null); R.flushSyncWork(); domRoots.delete(container); },
+      render(children) { withR(() => R.updateContainer(children, fiberRoot, null, null)); },
+      unmount() { withR(() => { R.updateContainerSync(null, fiberRoot, null, null); R.flushSyncWork(); }); domRoots.delete(container); },
     };
     domRoots.set(container, r);
     return r;
@@ -407,7 +420,7 @@
       return fn ? fn() : undefined;
     } finally {
       updatePriority = prev;
-      R.flushSyncWork();
+      withR(() => R.flushSyncWork());
     }
   };
   const ReactDOM = {
@@ -416,11 +429,13 @@
     createRoot: (container, opts) => domRoot(container, opts),
     hydrateRoot: (container, children, opts) => { const r = domRoot(container, opts); r.render(children); return r; },
     flushSync,
-    unstable_batchedUpdates: (fn, a) => R.batchedUpdates(fn, a),
+    unstable_batchedUpdates: (fn, a) => withR(() => R.batchedUpdates(fn, a)),
     render(element, container, cb) {
       const r = domRoot(container);
-      R.updateContainerSync(element, r._root, null, cb || null);
-      R.flushSyncWork();
+      withR(() => {
+        R.updateContainerSync(element, r._root, null, cb || null);
+        R.flushSyncWork();
+      });
       return R.getPublicRootInstance(r._root);
     },
     unmountComponentAtNode(container) { const r = domRoots.get(container); if (!r) return false; r.unmount(); return true; },
@@ -430,6 +445,33 @@
     useFormStatus: () => ({ pending: false, data: null, method: null, action: null }),
     useFormState: (action, init) => React.useActionState(action, init),
   };
+  // QuickJS's timeout interrupt is uncatchable and unwinds past finally
+  // blocks, leaving react-reconciler's internal executionContext /
+  // isFlushingWork flags permanently stuck. When Go reports an interrupt
+  // after a task, recreate the reconciler if it was interrupted mid-work so
+  // subsequent renders recover instead of silently committing empty trees.
+  __clack.recoverReconciler = () => {
+    if (inReconciler <= 0) return false;
+    inReconciler = 0;
+    updatePriority = K.NoEventPriority;
+    curEvent = null;
+    const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
+    if (internals) {
+      internals.H = null;
+      internals.T = null;
+    }
+    R = createReconciler(config);
+    jr.reconciler = R;
+    for (const r of rootsById.values()) {
+      r.container._removeAll();
+      r.fiberRoot = null;
+    }
+    portalSubs.clear();
+    domRoots = new WeakMap();
+    console.warn('react-host: recovered reconciler after JS interrupt');
+    return true;
+  };
+
   ReactDOM.default = ReactDOM;
   def(G, 'ReactDOM', ReactDOM);
   jr.define('react-dom', (m) => { m.exports = ReactDOM; });

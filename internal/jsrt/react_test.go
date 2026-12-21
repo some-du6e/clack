@@ -637,3 +637,76 @@ React.createElement(globalThis.PortalText, { label: '`+label+`' })`)
 		t.Errorf("portals after Unmount: %s", got)
 	}
 }
+
+func TestReconcilerRecoversAfterInterrupt(t *testing.T) {
+	r, err := New(Options{Timeout: 80 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+
+	// Define a component that hangs until QuickJS interrupts it mid-render,
+	// and a healthy component to render afterward.
+	err = r.Do(func(js *Ctx) error {
+		_, err := js.Eval(`
+			globalThis.HangComp = function HangComp() {
+				while (true) {}
+			};
+			globalThis.GoodComp = function GoodComp(props) {
+				const [n] = React.useState(props.n);
+				return React.createElement('div', null, 'ok:' + n);
+			};
+		`, "test.js")
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hangRec := newRecv()
+	hangRoot := r.NewRoot(hangRec.cb(t))
+	err = r.Do(func(js *Ctx) error {
+		el, err := js.Eval(`React.createElement(globalThis.HangComp)`, "hang.js")
+		if err != nil {
+			return err
+		}
+		return hangRoot.Render(js, el)
+	})
+	if err == nil {
+		t.Fatal("expected interrupt error from hanging render, got nil")
+	}
+
+	// Subsequent renders on a new root and on the interrupted root must both
+	// commit non-empty trees instead of getting stuck returning [].
+	goodRec := newRecv()
+	goodRoot := r.NewRoot(goodRec.cb(t))
+	err = r.Do(func(js *Ctx) error {
+		el, err := js.Eval(`React.createElement(globalThis.GoodComp, { n: 1 })`, "good1.js")
+		if err != nil {
+			return err
+		}
+		return goodRoot.Render(js, el)
+	})
+	if err != nil {
+		t.Fatalf("new root render after interrupt failed: %v", err)
+	}
+	goodRec.waitFor(t, "new root renders after interrupt", func(ns []node) bool {
+		d := find(ns, func(n node) bool { return n.T == "div" })
+		return d != nil && d.text() == "ok:1"
+	})
+
+	err = r.Do(func(js *Ctx) error {
+		el, err := js.Eval(`React.createElement(globalThis.GoodComp, { n: 2 })`, "good2.js")
+		if err != nil {
+			return err
+		}
+		return hangRoot.Render(js, el)
+	})
+	if err != nil {
+		t.Fatalf("existing root render after interrupt failed: %v", err)
+	}
+	hangRec.waitFor(t, "existing root renders after interrupt", func(ns []node) bool {
+		d := find(ns, func(n node) bool { return n.T == "div" })
+		return d != nil && d.text() == "ok:2"
+	})
+}

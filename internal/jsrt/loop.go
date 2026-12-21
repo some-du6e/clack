@@ -911,12 +911,16 @@ func (r *Runtime) loop() {
 // runTask runs one macrotask with a deadline, then the microtask checkpoint
 // and the render flush.
 func (r *Runtime) runTask(t task) {
+	wasInt := r.interrupts.Load()
 	defer func() {
 		r.deadline.Store(0)
 		r.taskStart.Store(0)
 		r.running.Store(nil)
 		if p := recover(); p != nil {
 			r.afterPanic(p)
+		}
+		if !r.closed.Load() && r.interrupts.Load() != wasInt {
+			r.recoverReconciler()
 		}
 		r.logSlowGC()
 	}()
@@ -929,6 +933,10 @@ func (r *Runtime) runTask(t task) {
 	r.taskStart.Store(start)
 	r.deadline.Store(start + int64(r.opts.Timeout))
 	t.f()
+	if !r.closed.Load() && r.interrupts.Load() != wasInt {
+		r.recoverReconciler()
+		wasInt = r.interrupts.Load()
+	}
 	r.checkpoint()
 	if t.hold && t.kind == "Call" && monoNow()-t.root <= int64(userChain) {
 		r.armHold(t.root) // a send's call answers Go, which goes on with the chain
@@ -1082,6 +1090,26 @@ func (r *Runtime) checkpoint() {
 	if r.eng != nil && r.eng.fns["jr_heap"] != nil && r.eng.mod != nil {
 		r.heap.Store(r.eng.call("jr_heap"))
 	}
+}
+
+// recoverReconciler resets the React reconciler if a QuickJS timeout
+// interrupt unwound past its finally blocks and left its internal render
+// flags stuck.
+func (r *Runtime) recoverReconciler() {
+	if r.eng == nil || r.js == nil {
+		return
+	}
+	prev := r.deadline.Swap(0)
+	defer r.deadline.Store(prev)
+	clack := r.js.Global().Get("__clack")
+	if clack.IsUndefined() || clack.IsNull() {
+		return
+	}
+	fn := clack.Get("recoverReconciler")
+	if !fn.IsFunction() {
+		return
+	}
+	_, _ = fn.Call()
 }
 
 // watchdog backs up the interrupt handler. QuickJS polls it in JS code,
