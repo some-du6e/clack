@@ -175,8 +175,9 @@ func (a *App) perform(act system.Action) {
 
 // UpdateInfo describes a newer Clack release.
 type UpdateInfo struct {
-	Tag string // e.g. v0.3.1
-	URL string // its GitHub release page
+	Tag   string // e.g. v0.3.1
+	URL   string // its GitHub release page
+	Notes string // GitHub release body (plain/markdown release notes)
 	// Release is the shell's own description of it (cmd/clack: the
 	// desktop.Release), handed back to DownloadUpdate.
 	Release any

@@ -358,9 +358,24 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 		m := op.Record(gtx.Ops)
 		padX, padY := gtx.Dp(12), gtx.Dp(8)
 		tw := max(a.th.Measure(gtx, 13, theme.Bold, title), a.th.Measure(gtx, 12, theme.Regular, sub))
+		notes := formatUpdateNotes(u.info.Notes)
+		if notes != "" {
+			tw = max(tw, gtx.Dp(320))
+		}
 		cw := tw + padX*2
 		lh1, lh2 := gtx.Sp(13)+gtx.Dp(5), gtx.Sp(12)+gtx.Dp(4)
-		ch := padY*2 + lh1 + lh2 + gtx.Dp(2)
+		headerH := padY + lh1 + gtx.Dp(2) + lh2
+		notesH := 0
+		var notesCall op.CallOp
+		if notes != "" {
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(tw, gtx.Dp(320))}
+			nr := op.Record(ng.Ops)
+			nd := a.th.Layout(ng, theme.TextStyle{Size: 12, LineHeight: 17, Color: color.NRGBA{R: 0xd1, G: 0xd2, B: 0xd3, A: 0xff}, MaxLines: 18}, notes)
+			notesCall = nr.Stop()
+			notesH = gtx.Dp(10) + nd.Size.Y
+		}
+		ch := headerH + notesH + padY
 		cx := max(gtx.Dp(8), x+sz-cw)
 		cy := h + gtx.Dp(4)
 		crect := image.Rect(cx, cy, cx+cw, cy+ch)
@@ -373,6 +388,13 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 		at(gtx, image.Pt(cx+padX, cy+padY+lh1+gtx.Dp(2)), image.Pt(tw, lh2), func(gtx layout.Context) layout.Dimensions {
 			return a.th.Label(gtx, 12, theme.Regular, color.NRGBA{R: 0xab, G: 0xab, B: 0xad, A: 0xff}, sub)
 		})
+		if notes != "" {
+			dy := cy + headerH + gtx.Dp(5)
+			paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.Rect{Min: image.Pt(cx+padX, dy), Max: image.Pt(cx+cw-padX, dy+max(1, gtx.Dp(1)))}.Op())
+			st := op.Offset(image.Pt(cx+padX, cy+headerH+gtx.Dp(10))).Push(gtx.Ops)
+			notesCall.Add(gtx.Ops)
+			st.Pop()
+		}
 		op.Defer(gtx.Ops, m.Stop())
 	}
 	if clicked(btn) {
@@ -962,4 +984,32 @@ func railCountText(n int) string {
 		return "99+"
 	}
 	return itoa(n)
+}
+
+// formatUpdateNotes turns a GitHub release markdown body into compact plain
+// text bullets for the update button hover card.
+func formatUpdateNotes(raw string) string {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if raw == "" {
+		return ""
+	}
+	var lines []string
+	for _, ln := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(ln)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "#") {
+			s = strings.TrimSpace(strings.TrimLeft(s, "#"))
+			if s == "" {
+				continue
+			}
+		} else if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") {
+			s = "• " + strings.TrimSpace(s[2:])
+		}
+		s = strings.ReplaceAll(s, "**", "")
+		s = strings.ReplaceAll(s, "`", "")
+		lines = append(lines, s)
+	}
+	return strings.Join(lines, "\n")
 }

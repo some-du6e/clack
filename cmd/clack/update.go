@@ -68,7 +68,7 @@ func (u *updates) checkAt(ctx context.Context, now time.Time) (ui.UpdateInfo, bo
 	if err != nil {
 		return ui.UpdateInfo{}, false, err
 	}
-	info := ui.UpdateInfo{Tag: r.Tag, URL: r.URL, Release: r}
+	info := ui.UpdateInfo{Tag: r.Tag, URL: r.URL, Notes: r.Body, Release: r}
 	if !desktop.Newer(r.Tag, cur) {
 		return info, false, nil
 	}
