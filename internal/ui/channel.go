@@ -533,12 +533,13 @@ func (a *App) layoutHeaderTopic(gtx layout.Context, ch string, conv *convInfo, r
 					if showCard { // the line becomes the card (layoutTopicCard)
 						return layout.Dimensions{Size: image.Pt(tw, h)}
 					}
-					if len(conv.TopicSpans) == 0 {
+					spans := a.topicSpans(conv)
+					if len(spans) == 0 {
 						return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
 							return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: c.FgMuted, MaxLines: 1}, oneLine(conv.Topic))
 						})
 					}
-					return a.inlineSpans(gtx, conv.TopicSpans, 13, c.FgMuted, h)
+					return a.inlineSpans(gtx, spans, 13, c.FgMuted, h)
 				}
 				if !editable { // a read-only topic is still the hover card's button
 					return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -586,14 +587,30 @@ var (
 	hdrTopicCardShown bool
 )
 
+// topicSpans returns conv's parsed topic spans, re-parsing once when
+// custom emojis finish loading so :custom: shortcodes resolve to images.
+func (a *App) topicSpans(conv *convInfo) []richtext.Span {
+	if conv == nil {
+		return nil
+	}
+	if c := a.Core(); c != nil && strings.Contains(conv.Topic, ":") {
+		if n := c.S.CustomEmoji.Len(); n != conv.topicEmojiN {
+			conv.topicEmojiN = n
+			conv.TopicSpans = firstSpans(c.Mrkdwn(conv.Topic))
+		}
+	}
+	return conv.TopicSpans
+}
+
 // headerTopicWidth is the topic line's natural width.
 func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
-	if len(conv.TopicSpans) == 0 {
+	spans := a.topicSpans(conv)
+	if len(spans) == 0 {
 		return a.th.Measure(gtx, 13, theme.Regular, oneLine(conv.Topic))
 	}
 	w := 0
 	es := gtx.Sp(13 * 18 / 13)
-	for _, s := range conv.TopicSpans {
+	for _, s := range spans {
 		if s.Kind == richtext.Break {
 			break
 		}

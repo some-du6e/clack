@@ -68,6 +68,7 @@ type sbSection struct {
 
 type convInfo struct {
 	TopicSpans     []richtext.Span // first line of the parsed topic
+	topicEmojiN    int             // CustomEmoji.Len() when TopicSpans was last parsed
 	ID, Name, Kind string          // channel | private | im | mpim | app
 	User           string          // im partner
 	Avatar         string
