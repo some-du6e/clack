@@ -3767,6 +3767,13 @@ func (r *row) systemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 		// "Hide message" under the system message
 		y += r.systemHideLink(gtx, cx, y)
 	}
+	if !rc.thread && (m.ThreadTS == "" || m.ThreadTS == m.TS) && r.replyBarWanted(m.ReplyCount) {
+		d := at(gtx, cx, y, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(cw, 1<<20)}
+			return slackc.Component(gtx, "ThreadReplies", r, (*row).repliesProps, (*row).layoutThreadReplies)
+		})
+		y += d.Size.Y
+	}
 	content := rec.Stop()
 	h := y + dp(gtx, 8)
 	r.paintRowFill(gtx, image.Pt(w, h), sysBg) // MessageBackground's: the hover, the jump highlight

@@ -32,4 +32,6 @@ func (a *App) PreviewDoc(m *Message) (richtext.Doc, bool) {
 // finished, shows none; a canvas document comment would need to be
 // archived too). Every view that draws a message's label follows it;
 // Activity's previews (SimpleMessagePreview) draw no label at all.
-func (m *Message) DisplaysEdited() bool { return m.Edited && m.BotID == "" }
+func (m *Message) DisplaysEdited() bool {
+	return m.Edited && m.BotID == "" && m.Subtype != "huddle_thread" && m.Subtype != "huddle_message"
+}
