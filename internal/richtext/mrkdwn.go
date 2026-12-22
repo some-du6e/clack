@@ -278,12 +278,40 @@ func isEmojiNameByte(c byte) bool {
 	return c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '+' || c == '-' || c == '\''
 }
 
+// isEmojiNameRune is the rest of the name characters Slack's emoji code
+// pattern takes (pH4l: a localized workspace's names): accented Latin,
+// Hangul, kana, CJK and the full-width forms.
+func isEmojiNameRune(r rune) bool {
+	switch {
+	case r >= 0xc0 && r <= 0xff:
+		return r != 0xd7 && r != 0xf7
+	case r == 0x152, r == 0x153, r == 0x178, r == 0x30fc, r == 0x3005:
+		return true
+	}
+	for _, x := range [...][2]rune{{0x1100, 0x11ff}, {0x2e80, 0x2fd5}, {0x3041, 0x3096}, {0x30a0, 0x30ff}, {0x3139, 0x318f},
+		{0x3400, 0x4db5}, {0x4e00, 0x9fcb}, {0xa960, 0xa97f}, {0xac00, 0xd7a3}, {0xd7b0, 0xd7ff}, {0xf900, 0xfa6a},
+		{0xff10, 0xff19}, {0xff41, 0xff5a}, {0xff61, 0xff9f}} {
+		if r >= x[0] && r <= x[1] {
+			return true
+		}
+	}
+	return r == 0xff3f || r == 0xff0b
+}
+
 // emojiAt matches :name: or :name::skin-tone-N: at s[i]; it returns the name
 // (with the skin tone suffix) and the length of the match.
 func emojiAt(s string, i int) (string, int) {
 	j := i + 1
-	for j < len(s) && isEmojiNameByte(s[j]) {
-		j++
+	for j < len(s) {
+		if isEmojiNameByte(s[j]) {
+			j++
+			continue
+		}
+		r, n := utf8.DecodeRuneInString(s[j:])
+		if n < 2 || !isEmojiNameRune(r) {
+			break
+		}
+		j += n
 	}
 	if j == i+1 || j >= len(s) || s[j] != ':' {
 		return "", 0

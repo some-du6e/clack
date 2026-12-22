@@ -26,6 +26,8 @@ var (
 		"wave::skin-tone-3": {"https://e.test/wave-3.png", "👋🏼"},
 		"+1":                {"https://e.test/+1.png", "👍"},
 		"white_check_mark":  {"https://e.test/check.png", "✅"},
+		"ça_marche":         {"https://e.test/ca.png", ""},
+		"寿司":                {"https://e.test/sushi.png", ""},
 		"parrot":            {"https://e.test/parrot.gif", ""},
 	}
 )
@@ -188,6 +190,7 @@ func TestFromMrkdwn(t *testing.T) {
 		{"emoji underscore not italic", "_:white_check_mark: done_", []Block{para(with(em("white_check_mark"), Italic), st(" done", Italic))}},
 		{"custom emoji", "hi :parrot:", []Block{para(tx("hi "), em("parrot"))}},
 		{"unknown emoji", ":nope: :smile:", []Block{para(tx(":nope: "), em("smile"))}},
+		{"localized emoji", "a :ça_marche: b :寿司:", []Block{para(tx("a "), em("ça_marche"), tx(" b "), em("寿司"))}},
 		{"time not emoji", "at 10:30:00", []Block{para(tx("at 10:30:00"))}},
 		{"lines", "line1\nline2\n\nline4", []Block{para(tx("line1"), br(), tx("line2"), br(), br(), tx("line4"))}},
 		{"style per line", "*a\nb*", []Block{para(tx("*a"), br(), tx("b*"))}},
