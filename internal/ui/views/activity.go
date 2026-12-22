@@ -3243,6 +3243,7 @@ func (v *Activity) detailedContent(gtx C, r *actRow) D {
 		return row(gtx, layout.Start,
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Top: 6}.Layout(gtx, func(gtx C) D {
+					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(r.avSize()))
 					return slackc.Component(gtx, "ActivityRowContentSenderAvatarLayout", r, (*actRow).avatarProps, (*actRow).layoutAvatar)
 				})
 			}),
@@ -3536,6 +3537,7 @@ func (v *Activity) denseLeading(gtx C, r *actRow) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			return row(gtx, layout.Middle,
 				layout.Rigid(func(gtx C) D {
+					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(r.avSize()))
 					return slackc.Component(gtx, "ActivityRowContentSenderAvatarLayout", r, (*actRow).avatarProps, (*actRow).layoutAvatar)
 				}),
 				hgap(8),
