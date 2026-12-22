@@ -822,12 +822,12 @@ func (s *listState) sync(h Host, now time.Time) {
 	// page lands under the reader; kept there, the list read page after
 	// page on its own
 	s.list.ScrollToEnd = !s.snap.newestMissing && (!s.thread || s.snap.th.reachedEnd)
+	if changed && len(s.inj.msgs) > 0 {
+		s.mergeInjected()
+	}
 	if changed {
 		s.sysUsers, s.sysHidden = s.hb.usersRev(), hk
 		s.sysMissing = s.adjustSystem(h, sysOn)
-	}
-	if changed && len(s.inj.msgs) > 0 {
-		s.mergeInjected()
 	}
 	if changed && s.hid.Len() > 0 {
 		s.dropHidden()
