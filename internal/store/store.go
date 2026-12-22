@@ -3091,13 +3091,38 @@ func (s *Store) SetEmojiList(m map[string]string) {
 
 // SetEmojiPacked installs a fresh emoji.list result already packed as
 // "name\nvalue\n" pairs (slack.PackEmojiJSON): the map's keys and values
-// share the one string.
-func (s *Store) SetEmojiPacked(p string) {
-	s.CustomEmoji.Set(unpackEmoji(p))
+// share the one string. before is the map when the request went out: an
+// emoji the socket added, changed or removed since stays as the socket
+// left it.
+func (s *Store) SetEmojiPacked(p string, before map[string]string) {
+	cur := s.CustomEmoji.Snapshot()
+	m := unpackEmoji(p)
+	// cur empty: nothing came, or the map was let go (TrimForBackground);
+	// partial over an empty before: the boot data's few, older than the answer
+	if len(cur) > 0 && !(len(before) == 0 && s.emojiPartial.Load()) {
+		for k, v := range cur {
+			if old, ok := before[k]; !ok || old != v {
+				m[k] = v
+			}
+		}
+		for k := range before {
+			if _, ok := cur[k]; !ok {
+				delete(m, k)
+			}
+		}
+	}
+	s.CustomEmoji.Set(m)
 	s.emojiPartial.Store(false)
 	s.emojiAtMu.Lock()
 	s.emojiAt = time.Now()
 	s.emojiAtMu.Unlock()
+}
+
+// UsergroupHandles is a copy of the user groups' handles by id.
+func (s *Store) UsergroupHandles() map[string]string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return maps.Clone(s.Usergroups)
 }
 
 // EmojiAge is how old the custom emoji map is (a large value when unknown).

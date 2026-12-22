@@ -3,6 +3,7 @@ package messages
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -1168,17 +1169,18 @@ func (m *model) notePlace(msg core.Message, seq uint64) {
 	m.livePlace[msg.TS] = liveUpdate{m: msg, seq: seq}
 }
 
-// noteReact records a reaction change to ts (rs, its reactions now; seq,
+// noteReact records a reaction change (msg: its reactions now; seq,
 // the update's EmitSeq) while a load is out, whether or not the model
 // holds the message (callers hold m.mu).
-func (m *model) noteReact(ts string, rs []core.Reaction, seq uint64) {
+func (m *model) noteReact(msg *core.Message, seq uint64) {
+	ts := msg.TS
 	if !m.recording() || ts == "" {
 		return
 	}
 	if m.liveReact == nil {
 		m.liveReact = map[string]liveUpdate{}
 	}
-	m.liveReact[ts] = liveUpdate{m: core.Message{TS: ts, Reactions: rs}, seq: seq}
+	m.liveReact[ts] = liveUpdate{m: core.Message{TS: ts, Reactions: msg.Reactions, Refs: msg.Refs}, seq: seq}
 }
 
 // liveUpdate is an update an event made while a load was out, with the
@@ -1275,7 +1277,7 @@ func (m *model) keepLive(live liveChanges) {
 		}
 		if i := m.find(ts); i >= 0 && !reflect.DeepEqual(m.msgs[i].m.Reactions, r.m.Reactions) {
 			msg := m.msgs[i].m
-			msg.Reactions = r.m.Reactions
+			msg.Reactions, msg.Refs.Emoji = r.m.Reactions, mergeEmojiRefs(msg.Refs.Emoji, r.m.Refs.Emoji)
 			m.msgs[i] = entry{m: msg, rev: m.bump(), seq: max(m.msgs[i].seq, r.seq)}
 		}
 	}
@@ -1591,11 +1593,19 @@ func (hb *hub) apply(ev core.Event) bool {
 		// new, many times a second on a busy workspace's socket (Karim
 		// 2026-11-14)
 		return false
-	case "emoji_changed", "canvas", "list", "list_record_info", "experiments":
-		// an emoji added or removed, a canvas's or a list's content, the
+	case "emoji_changed":
+		// and the statuses beside the senders' names, resolved with the
+		// rows' senders: read again when the rows next draw. A whole map
+		// (emoji.list: no names) draws them now; one new emoji, which a
+		// busy workspace adds all day, redraws only a list it changed
+		hb.mu.Lock()
+		hb.userRv++
+		hb.mu.Unlock()
+		return hb.reconvert(ev) || ev.Name == "" && len(ev.Users) == 0
+	case "canvas", "list", "list_record_info", "experiments":
+		// a canvas's or a list's content, the
 		// experiment groups (a huddle's sentence, the emoji set): the
-		// messages whose Doc read it are converted again (reconvert;
-		// Message.Refs records the emoji a message used, known or not),
+		// messages whose Doc read it are converted again (reconvert),
 		// and only a list that changed redraws
 		return hb.reconvert(ev)
 	case "user", "prefs", "names", "members_evicted":
@@ -1818,10 +1828,23 @@ func takeConverted(msg, f *core.Message) bool {
 	return changed
 }
 
+// mergeEmojiRefs is a and b's names together, in a slice of its own: a
+// reaction's emoji joins what the message read, so a change to it (an
+// alias's target added, its picture replaced) reaches the pill.
+func mergeEmojiRefs(a, b []string) []string {
+	out := append([]string(nil), a...)
+	for _, n := range b {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // mergeRefChange is a and b together.
 func mergeRefChange(a, b core.RefChange) core.RefChange {
 	return core.RefChange{Members: append(a.Members, b.Members...), Channels: append(a.Channels, b.Channels...),
-		Files: append(a.Files, b.Files...), Bots: append(a.Bots, b.Bots...), Emoji: append(a.Emoji, b.Emoji...),
+		Files: append(a.Files, b.Files...), Bots: append(a.Bots, b.Bots...), Emoji: append(a.Emoji, b.Emoji...), Groups: append(a.Groups, b.Groups...),
 		Messages: append(a.Messages, b.Messages...), AnyMember: a.AnyMember || b.AnyMember, All: a.All || b.All}
 }
 
@@ -1848,14 +1871,14 @@ func (hb *hub) applyReactions(ev core.Event) bool {
 		m.mu.Lock()
 		if i := m.find(ts); i >= 0 {
 			msg := m.msgs[i].m
-			msg.Reactions = ev.Msg.Reactions
+			msg.Reactions, msg.Refs.Emoji = ev.Msg.Reactions, mergeEmojiRefs(msg.Refs.Emoji, ev.Msg.Refs.Emoji)
 			m.msgs[i] = entry{m: msg, rev: m.bump(), seq: ev.EmitSeq}
 			m.rev++
 			changed = true
 		}
 		// a load out: its answer takes the reactions over its own copy
 		// (keepLive), held here or not
-		m.noteReact(ts, ev.Msg.Reactions, ev.EmitSeq)
+		m.noteReact(ev.Msg, ev.EmitSeq)
 		m.mu.Unlock()
 	}
 	return changed

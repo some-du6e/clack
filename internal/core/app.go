@@ -91,8 +91,8 @@ type App struct {
 	prefsMu sync.Mutex
 
 	presSeen     map[string]time.Time
-	lastPresSent []string                    // last presence_sub IDs sent on the current connection
-	mrkdwnCache  map[string][]richtext.Block // cached TopicDoc/PurposeDoc by raw text (avoids re-parsing 2000+ convs on resnapshot)
+	lastPresSent []string    // last presence_sub IDs sent on the current connection
+	mrkdwn       mrkdwnCache // TopicDoc/PurposeDoc by raw text (mrkdwn_cache.go)
 	presWaiters  []chan struct{}
 	presSubs     map[string]int // Slack's presence manager's counts (presence_subs.go)
 	mfresh       memberFresh    // the members' freshness and user_change subscriptions (member_fresh.go)
@@ -723,6 +723,7 @@ func (a *App) emit(ev Event) Event {
 // event the mirror handles could meet.
 func (a *App) emitIf(ev Event, ok func() bool) (Event, bool) {
 	a.noteDocChange(&ev) // what ev changed of what message Docs read (msg_refs.go)
+	a.mrkdwn.drop(RefsChanged(ev))
 	if !snapshotQuietEvents[ev.Type] {
 		a.InvalidateSnapshot() // snapshot_recent.go
 	}
@@ -832,7 +833,12 @@ func (a *App) boot(ctx context.Context) error {
 		// them (the emoji step) go on
 		if rest != nil {
 			a.waitCacheRest(ctx)
+			emo, groups := a.S.CustomEmoji.Snapshot(), a.S.UsergroupHandles()
 			rest()
+			// what was converted before (the restored conversation, the
+			// topics) read only the boot data's few emoji and no groups
+			a.announceEmoji(emo)
+			a.announceGroups(groups)
 		}
 		close(cacheDone)
 	}()
@@ -1219,15 +1225,18 @@ func (a *App) Close() error {
 
 func (a *App) loadEmoji(ctx context.Context) error {
 	t0 := time.Now()
+	before := a.S.CustomEmoji.Snapshot()
 	p, n, err := a.C.EmojiListPacked(ctx)
 	if err != nil {
 		log.Printf("emoji.list: %v", err)
 		return err
 	}
 	tf := time.Since(t0)
-	a.S.SetEmojiPacked(p)
+	cur := a.S.CustomEmoji.Snapshot()
+	a.S.SetEmojiPacked(p, before)
 	applog.Debugf("emoji.list: %d emoji, fetched+scanned in %s, installed in %s", n,
 		tf.Round(time.Millisecond), (time.Since(t0) - tf).Round(time.Millisecond))
+	a.announceEmoji(cur)
 	a.saves.Add(1) // Shutdown waits for it (a test's temp dir, sign-out)
 	go func() {    // 7 MB to disk: not on boot's path
 		defer a.saves.Done()
@@ -1274,6 +1283,7 @@ func (a *App) loadUsergroups(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	handles := a.S.UsergroupHandles()
 	if a.S.SetUsergroups(gs) {
 		// meta.json keeps them now, as loadEmoji's list: they load 5 s
 		// after boot, and only the 5 minute save or Quit's would write
@@ -1292,6 +1302,8 @@ func (a *App) loadUsergroups(ctx context.Context) error {
 		// again, and with no groups every Usergroups call (the composer's
 		// first "@", a directory search) loaded them again
 		a.emit(Event{Type: "names"})
+	} else {
+		a.announceGroups(handles) // the mentions drawn as "@S…" until now
 	}
 	return nil
 }
@@ -1619,8 +1631,19 @@ func avatarURL(u *slack.User, size int, viewerTeam string) string {
 	return store.AvatarURL(u, size, viewerTeam)
 }
 
+// viewerTeam is the viewer's workspace: the session's, else team.info's,
+// which boot writes under the store's lock.
+func (a *App) viewerTeam() string {
+	if t := a.C.Creds.Team; t != "" {
+		return t
+	}
+	a.S.RLock()
+	defer a.S.RUnlock()
+	return a.S.TeamID
+}
+
 func (a *App) userOf(u *slack.User) User {
-	viewer := firstNonEmpty(a.C.Creds.Team, a.S.TeamID)
+	viewer := a.viewerTeam()
 	v := User{
 		ID: u.ID, Name: store.DisplayName(u), RealName: memberRealName(u), Handle: u.Name,
 		DisplaySet: strings.TrimSpace(u.Profile.DisplayName) != "",
@@ -1668,7 +1691,7 @@ func (a *App) userOf(u *slack.User) User {
 // member is external: on neither the viewer's team (team_id or
 // enterprise_user.teams) nor its org.
 func (a *App) locality(u *slack.User) (team string, external bool) {
-	cur := firstNonEmpty(a.C.Creds.Team, a.S.TeamID)
+	cur := a.viewerTeam()
 	org := a.C.Creds.EnterpriseID
 	eu := u.EnterpriseUser
 	switch {
@@ -1723,7 +1746,7 @@ func (a *App) MemberAvatar(id string, size int) string {
 	if !ok {
 		return ""
 	}
-	return avatarURL(u, size, firstNonEmpty(a.C.Creds.Team, a.S.TeamID))
+	return avatarURL(u, size, a.viewerTeam())
 }
 
 // AvatarAt is store.AvatarAt: the picture for a member's 72px avatar url
@@ -1809,27 +1832,6 @@ func (a *App) convOf(c *slack.Conversation, lookup bool) Conv {
 	}
 	a.fileChannelConv(c, &v) // a canvas's or list's conversation (sidebar_docs.go)
 	return v
-}
-
-// cachedMrkdwn caches parsed topic/purpose richtext blocks by raw string so
-// snapshotNow doesn't re-parse thousands of unchanged topics on every resnapshot.
-func (a *App) cachedMrkdwn(raw string) []richtext.Block {
-	a.mu.Lock()
-	if d, ok := a.mrkdwnCache[raw]; ok {
-		a.mu.Unlock()
-		return d
-	}
-	a.mu.Unlock()
-	d := richtext.FromMrkdwn(a.S, raw)
-	a.mu.Lock()
-	if a.mrkdwnCache == nil {
-		a.mrkdwnCache = make(map[string][]richtext.Block, 256)
-	} else if len(a.mrkdwnCache) >= 4096 {
-		clear(a.mrkdwnCache)
-	}
-	a.mrkdwnCache[raw] = d
-	a.mu.Unlock()
-	return d
 }
 
 // Conv returns a known conversation: the sidebar's, or one resolved
@@ -1980,8 +1982,19 @@ func (a *App) messageWith(ch string, m *slack.Message, peek bool) Message {
 	if m.User == "" && m.BotID != "" {
 		addRef(&v.Refs.Bots, m.BotID)
 	}
+	if m.User == "" { // botAvatar: an icon_emoji is the sender's picture
+		if v.Icons != nil && v.Icons.Emoji != "" {
+			v.Refs.addEmoji(a.S, v.Icons.Emoji)
+		}
+		if v.BotProfile != nil && v.BotProfile.Icons.Emoji != "" {
+			v.Refs.addEmoji(a.S, v.BotProfile.Icons.Emoji)
+		}
+	}
 	for _, re := range m.Reactions {
-		addRef(&v.Refs.Emoji, re.Name)
+		v.Refs.addEmoji(a.S, re.Name)
+	}
+	for _, re := range v.Reactions { // the viewer's own still on its way (overlayReactions)
+		v.Refs.addEmoji(a.S, re.Name)
 	}
 	return v
 }

@@ -206,11 +206,25 @@ func (a *App) handle(ev slack.Event) {
 			Name    string   `json:"name"`
 			Names   []string `json:"names"`
 			Value   string   `json:"value"`
+			OldName string   `json:"old_name"`
+			NewName string   `json:"new_name"`
 		}
 		_ = json.Unmarshal(ev.Raw, &e)
 		switch e.Subtype {
 		case "add":
-			a.S.CustomEmoji.Put(e.Name, e.Value)
+			if e.Name != "" {
+				a.S.CustomEmoji.Put(e.Name, e.Value)
+			}
+		case "rename":
+			if e.OldName == "" || e.NewName == "" {
+				break
+			}
+			v := firstNonEmpty(e.Value, a.S.CustomEmoji.Snapshot()[e.OldName])
+			a.S.CustomEmoji.Remove(e.OldName)
+			if v != "" {
+				a.S.CustomEmoji.Put(e.NewName, v)
+			}
+			e.Name, e.Names = e.NewName, []string{e.OldName}
 		case "remove":
 			a.S.CustomEmoji.Remove(e.Names...)
 		}

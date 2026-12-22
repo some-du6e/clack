@@ -63,6 +63,9 @@ type PinsTabItem struct {
 	CreatedBy string // who pinned it
 	Msg       *Message
 	File      *File
+	// raw is pins.list's copy, converted at each read while the store holds
+	// none (PinsTab); nil once an update brought Msg
+	raw *slack.Message
 }
 
 // Key is the row's key (usePinsV2: id ?? ts ?? fileId).
@@ -134,6 +137,9 @@ func (a *App) PinsTab(ch string) (items []PinsTabItem, loaded bool) {
 		if items[i].Type == "message" {
 			if m, ok := a.liveMessage(items[i].Channel, items[i].TS); ok {
 				items[i].Msg = m
+			} else if raw := items[i].raw; raw != nil {
+				// the names and emoji it draws as they are now
+				items[i].Msg = a.messagePtr(items[i].Channel, raw)
 			}
 		}
 	}
@@ -231,7 +237,7 @@ func (a *App) pinsTabItemOf(ch string, it pinsListItem) (PinsTabItem, bool) {
 		}
 		c := firstNonEmpty(it.Channel, ch)
 		return PinsTabItem{Type: "message", Channel: c, TS: it.Message.TS, Created: it.Created, CreatedBy: it.CreatedBy,
-			Msg: a.messagePtr(c, it.Message)}, true
+			Msg: a.messagePtr(c, it.Message), raw: it.Message}, true
 	case "file":
 		if it.File == nil || it.File.ID == "" {
 			return PinsTabItem{}, false
@@ -384,7 +390,7 @@ func (a *App) pinsTabSee(ev Event) {
 		c.items = slices.Delete(c.items, i, i+1)
 	} else if ev.Msg != nil {
 		m := *ev.Msg
-		c.items[i].Msg = &m
+		c.items[i].Msg, c.items[i].raw = &m, nil
 	}
 	st.mu.Unlock()
 	if ev.Type == "delete" {

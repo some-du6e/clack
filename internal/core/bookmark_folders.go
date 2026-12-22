@@ -109,6 +109,11 @@ func (a *App) ChannelBookmarks(ch string) (all []Bookmark, loaded bool) {
 		all = append(all, b)
 	}
 	st.mu.Unlock()
+	for i := range all { // as the emoji map has it now, not when the list answered
+		if e := all[i].Emoji; e != "" {
+			all[i].EmojiURL, _, _ = a.S.Emoji(strings.Trim(e, ":"))
+		}
+	}
 	sortBookmarks(all)
 	return all, true
 }

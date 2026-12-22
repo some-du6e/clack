@@ -405,7 +405,7 @@ func (a *App) fetchAppCard(ctx context.Context, botID, appID, home string) (AppC
 // as the workspace's install, and an external Slack Connect bot as its
 // own team's.
 func (a *App) botHomeTeam(botID, userID string) string {
-	cur := firstNonEmpty(a.C.Creds.Team, a.S.TeamID)
+	cur := a.viewerTeam()
 	if botID != "" {
 		if b, ok := a.S.Bot(botID); ok && looksLikeTeamID(b.TeamID) {
 			return b.TeamID

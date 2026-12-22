@@ -36,6 +36,7 @@ import (
 // message slugs link to, as "channel/ts" (MsgKey.String: msg_slug.go).
 type MsgRefs struct {
 	Members, Channels, Files, Bots, Emoji []string
+	Groups                                []string // user groups mentioned by id alone (UsergroupName)
 	Messages                              []string
 }
 
@@ -43,6 +44,7 @@ type MsgRefs struct {
 // (RefsChanged).
 type RefChange struct {
 	Members, Channels, Files, Bots, Emoji []string
+	Groups                                []string
 	Messages                              []string // as "channel/ts"
 	// AnyMember: how messages name every member changed (the
 	// display_real_names or hidden_users pref)
@@ -54,25 +56,29 @@ type RefChange struct {
 
 // Empty reports whether c changes nothing a conversion read.
 func (c RefChange) Empty() bool {
-	return !c.All && !c.AnyMember && len(c.Members)+len(c.Channels)+len(c.Files)+len(c.Bots)+len(c.Emoji)+len(c.Messages) == 0
+	return !c.All && !c.AnyMember && len(c.Members)+len(c.Channels)+len(c.Files)+len(c.Bots)+len(c.Emoji)+len(c.Groups)+len(c.Messages) == 0
 }
 
 // IDs are c's ids, every kind together (they never collide: U…/W…,
-// C…/G…/D…, F…, B…; an emoji's name as ":name"; a message as
+// C…/G…/D…, F…, B…, S…; an emoji's name as ":name"; a message as
 // "channel/ts"), as RefIDs gives a conversion's.
 func (c RefChange) IDs() []string {
-	return refIDs(c.Members, c.Channels, c.Files, c.Bots, c.Emoji, c.Messages)
+	return refIDs(c.Emoji, c.Members, c.Channels, c.Files, c.Bots, c.Groups, c.Messages)
 }
 
 // RefIDs are r's ids, every kind together, as RefChange.IDs gives a
 // change's.
 func (r *MsgRefs) RefIDs() []string {
-	return refIDs(r.Members, r.Channels, r.Files, r.Bots, r.Emoji, r.Messages)
+	return refIDs(r.Emoji, r.Members, r.Channels, r.Files, r.Bots, r.Groups, r.Messages)
 }
 
-func refIDs(members, channels, files, bots, emoji, msgs []string) []string {
-	out := make([]string, 0, len(members)+len(channels)+len(files)+len(bots)+len(emoji)+len(msgs))
-	for _, l := range [][]string{members, channels, files, bots, msgs} {
+func refIDs(emoji []string, ids ...[]string) []string {
+	n := len(emoji)
+	for _, l := range ids {
+		n += len(l)
+	}
+	out := make([]string, 0, n)
+	for _, l := range ids {
 		for _, id := range l {
 			if !slices.Contains(out, id) {
 				out = append(out, id)
@@ -93,7 +99,7 @@ func (r *MsgRefs) Reads(c RefChange) bool {
 		return true
 	}
 	for _, p := range [...]struct{ read, changed []string }{{r.Members, c.Members}, {r.Channels, c.Channels},
-		{r.Files, c.Files}, {r.Bots, c.Bots}, {r.Emoji, c.Emoji}, {r.Messages, c.Messages}} {
+		{r.Files, c.Files}, {r.Bots, c.Bots}, {r.Emoji, c.Emoji}, {r.Groups, c.Groups}, {r.Messages, c.Messages}} {
 		for _, id := range p.changed {
 			if slices.Contains(p.read, id) {
 				return true
@@ -138,7 +144,7 @@ func RefsChanged(ev Event) RefChange {
 		if len(ev.Users) == 0 {
 			return RefChange{All: true}
 		}
-		return RefChange{Members: ev.Users, Channels: ev.Users, Files: ev.Users, Bots: ev.Users, Messages: ev.Users}
+		return RefChange{Members: ev.Users, Channels: ev.Users, Files: ev.Users, Bots: ev.Users, Groups: ev.Users, Messages: ev.Users}
 	case "delete":
 		if ev.Channel != "" && ev.TS != "" {
 			return RefChange{Messages: []string{MsgKey{ev.Channel, ev.TS}.String()}}
@@ -210,13 +216,25 @@ func (r *refNames) BotName(id string) string {
 // alias resolves through: a change to its target (removed, its picture
 // replaced) draws in them too.
 func (r *refNames) Emoji(name string) (string, string, bool) {
-	addRef(&r.refs.Emoji, name)
-	if r.app != nil && r.app.S != nil {
-		for _, n := range r.app.S.CustomEmoji.AliasChain(name) {
-			addRef(&r.refs.Emoji, n)
-		}
-	}
+	r.refs.addEmoji(r.Store, name)
 	return r.msgNames.Emoji(name)
+}
+
+// addEmoji records emoji name (":name:" or "name") and, for an alias, the
+// names it resolves through.
+func (r *MsgRefs) addEmoji(s *store.Store, name string) {
+	name = strings.Trim(name, ":")
+	addRef(&r.Emoji, name)
+	for _, n := range s.CustomEmoji.AliasChain(name) {
+		addRef(&r.Emoji, n)
+	}
+}
+
+// UsergroupName records the group: until usergroups.list has it the name
+// is its raw id.
+func (r *refNames) UsergroupName(id string) string {
+	addRef(&r.refs.Groups, id)
+	return r.msgNames.UsergroupName(id)
 }
 
 // channel records conversation id, and for a DM its partner, whose name

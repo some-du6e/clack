@@ -275,6 +275,12 @@ func (a *App) DraftsFor(ch, threadTS string) []Draft {
 		out = append(out, d)
 	}
 	a.mu.Unlock()
+	for i := range out { // the names and emoji as they are now, not when drafts.list answered
+		if d := &out[i]; len(d.Blocks) > 0 {
+			d.Doc = richtext.FromMessage(a.S, &slack.Message{Blocks: d.Blocks})
+			d.Text = richtext.PlainText(d.Doc)
+		}
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].LastUpdated != out[j].LastUpdated || out[i].DateCreated != out[j].DateCreated {
 			return draftNewer(out[i], out[j])

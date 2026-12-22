@@ -632,6 +632,9 @@ func (a *App) noteUsergroupEvent(raw json.RawMessage, created bool) {
 	if p := e.Subteam.Prefs; p != nil {
 		a.S.SetGroupChannels(e.Subteam.ID, append(append([]string{}, p.Channels...), p.Groups...))
 	}
+	// the mentions that name it (MsgRefs.Groups); also when the store has
+	// the handle already (the viewer's own edit put it there)
+	a.emit(Event{Type: "names", Users: []string{e.Subteam.ID}})
 }
 
 // The experiment the update reads (TestExperimentReadsListed).
