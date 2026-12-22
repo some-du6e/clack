@@ -150,7 +150,7 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 		return Message{}, errors.New("core: client_msg_id already in use")
 	}
 	local := slack.Message{Type: "message", TS: p.ts, User: a.S.SelfID(), Text: o.Text, ThreadTS: o.ThreadTS,
-		ClientMsgID: cid, Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != ""}
+		ClientMsgID: cid, Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != "", IsPending: true}
 	a.putLocal(o.Channel, local)
 	v := a.message(o.Channel, &local)
 	a.emit(Event{Type: "message", Channel: o.Channel, TS: p.ts, ThreadTS: o.ThreadTS, UserID: local.User, Msg: &v,

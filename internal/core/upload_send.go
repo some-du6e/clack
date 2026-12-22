@@ -521,7 +521,7 @@ func (a *App) startPlaceholder(ctx context.Context, o UploadOpts, raws []*Pendin
 		}
 	}
 	local := slack.Message{Type: "message", TS: ph.ts, User: self, Text: "", ThreadTS: o.ThreadTS, ClientMsgID: cid,
-		Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != ""}
+		Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != "", IsPending: true}
 	if len(o.Blocks) == 0 {
 		local.Text = o.Comment
 	}

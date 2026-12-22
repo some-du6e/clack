@@ -196,7 +196,7 @@ const messagesBase = {
   getRawMessage,
   asRawMessage,
   getMessageBotId,
-  injectMessages: T.messages.injectMessages,
+  injectMessages: (getMessages) => T.messages.injectMessages(getMessages, { liveThread: true }),
   diagnostics: messageDiagnostics,
   modifyMessageObject,
   useActivityMessage: T.messages.useActivityMessage,

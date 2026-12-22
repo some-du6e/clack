@@ -110,6 +110,18 @@ type Message struct {
 	// SlackList is a list record's comment thread's message: its list and
 	// record (GMkG and wc0P read slack_list.list_record_id)
 	SlackList *MessageSlackList `json:"slack_list,omitempty"`
+	// Team, UserTeam and SourceTeam are the workspaces a message and its
+	// sender belong to; DelegateSenderUserID and UserProfile come with some
+	// messages. Clack reads none of them: plugins do. Raw, so an unexpected
+	// shape can't fail the message's decoding.
+	Team                 json.RawMessage `json:"team,omitempty"`
+	UserTeam             json.RawMessage `json:"user_team,omitempty"`
+	SourceTeam           json.RawMessage `json:"source_team,omitempty"`
+	DelegateSenderUserID json.RawMessage `json:"delegate_sender_user_id,omitempty"`
+	UserProfile          json.RawMessage `json:"user_profile,omitempty"`
+	// IsPending marks the viewer's own send until Slack confirms it
+	// (Slack's is_pending, which plugins check before acting on a message).
+	IsPending bool `json:"is_pending,omitempty"`
 	// UploadStatus is a placeholder's PendingFilesMetaTextWrapper text
 	// ("Waiting to upload…", "Uploading…", "Sending…") while the viewer's
 	// own files upload: Clack only, never on the wire.

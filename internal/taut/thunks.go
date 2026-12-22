@@ -784,23 +784,16 @@ type appRef struct{ t *Taut }
 
 func (r *appRef) setPref(ctx context.Context, a []json.RawMessage) (any, error) {
 	o := argObj(a)
-	name := o.str("pref")
 	var value any
 	_ = json.Unmarshal(o["value"], &value)
-	v := ""
-	switch x := value.(type) {
-	case string:
-		v = x
-	case bool:
-		v = fmt.Sprint(x)
-	case float64:
-		v = fmt.Sprint(x)
-	default:
-		b, _ := json.Marshal(x)
-		v = string(b)
+	// a whole number stays one in the local copy, as users.prefs.get sends it
+	if f, ok := value.(float64); ok && f == float64(int(f)) {
+		value = int(f)
 	}
-	_, err := r.t.app.C.Raw(ctx, "users.prefs.set", url.Values{"name": {name}, "value": {v}})
-	if err == nil {
+	// core's SetPref updates the local copy at once, so the next read of
+	// userPrefs has the new value
+	err := r.t.app.SetPref(ctx, o.str("pref"), value)
+	if err == nil { // before the thunk resolves, not when the event arrives
 		r.t.mirror.invalidate("prefs")
 		r.t.mirror.invalidate("userPrefs")
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"hash/fnv"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -89,6 +90,8 @@ type mirror struct {
 	flush   *time.Timer
 	cancel  context.CancelFunc
 	started bool
+	// groupsGen is the store's UsergroupGen JS was last told about
+	groupsGen atomic.Uint64
 
 	// What JS holds of the id-keyed slices whose changes come by the
 	// thousand on a busy workspace (members, presence): the ids it read
@@ -220,6 +223,7 @@ func (m *mirror) start() {
 	m.cancel = cancel
 	m.mu.Unlock()
 
+	m.groupsGen.Store(m.t.app.S.UsergroupGen())
 	evs, stop := m.t.app.Subscribe()
 	// what core emitted before this is in the store, which JS reads afresh
 	// (a new runtime holds nothing): handled
@@ -524,7 +528,18 @@ func (m *mirror) watch(slice, key string, fp uint64) {
 	m.mu.Unlock()
 }
 
+// checkGroups invalidates the user group slices once the store's groups
+// moved: the list loads after boot and changes with subteam_* events, and
+// most of those name no id the other slices follow.
+func (m *mirror) checkGroups() {
+	if gen := m.t.app.S.UsergroupGen(); m.groupsGen.Swap(gen) != gen {
+		m.invalidate("userGroups")
+		m.invalidate("userGroupMembership")
+	}
+}
+
 func (m *mirror) sweep() {
+	m.checkGroups()
 	m.mu.Lock()
 	now := time.Now()
 	typingGone := false
@@ -580,6 +595,7 @@ func (m *mirror) sweep() {
 
 func (m *mirror) onEvent(ev core.Event) {
 	m.noteConv(ev)
+	m.checkGroups()
 	switch ev.Type {
 	case "message", "update", "delete", "sent":
 		ts := ev.TS
@@ -651,6 +667,12 @@ func (m *mirror) onEvent(ev core.Event) {
 		m.invalidate("unreadCounts")
 	case "presence":
 		m.invalidate("presence", ev.Users...)
+		// the viewer's member carries manual_presence
+		if self := m.t.app.S.SelfID(); slices.Contains(ev.Users, self) {
+			m.invalidate("members", self)
+		}
+	case "team":
+		m.invalidate("teams")
 	case "user":
 		id := ev.UserID
 		if id == "" && ev.User != nil {
@@ -1007,7 +1029,7 @@ func (m *mirror) get(slice, key string) any {
 		if !ok {
 			return nil
 		}
-		bot := map[string]any{"id": key, "name": bi.Name, "deleted": false}
+		bot := map[string]any{"id": key, "name": bi.Name, "deleted": bi.Deleted}
 		if bi.UserID != "" {
 			bot["user_id"] = bi.UserID
 		}
@@ -1098,8 +1120,18 @@ func (m *mirror) get(slice, key string) any {
 		defer a.S.RUnlock()
 		for _, g := range a.S.Groups {
 			if g.ID == key {
-				return map[string]any{"id": g.ID, "handle": g.Handle, "name": g.Name, "description": g.Description, "user_count": g.UserCount,
-					"date_delete": g.DateDelete, "is_usergroup": true, "is_subteam": true, "_name_lc": strings.ToLower(g.Name), "isNonExistent": false}
+				e := toMap(g)
+				e["is_usergroup"], e["is_subteam"], e["isNonExistent"] = true, true, false
+				e["_name_lc"] = strings.ToLower(g.Name)
+				// the members and default channels, once fetched
+				// (BetterMentions takes users when it lists user_count)
+				if ids, ok := a.S.GroupUsersLocked(g.ID); ok {
+					e["users"] = append([]string{}, ids...)
+				}
+				if ids, ok := a.S.GroupChannelsLocked(g.ID); ok {
+					e["prefs"] = map[string]any{"channels": append([]string{}, ids...)}
+				}
+				return e
 			}
 		}
 		return nil
@@ -1230,7 +1262,13 @@ func (m *mirror) get(slice, key string) any {
 			}
 		}
 		return map[string]any{"totalUnreads": total, "totalUnreadsInChannels": total, "totalUnreadChannelConversations": chans}
-	case "huddles", "messagesMeta", "threadSub", "userGroupMembership":
+	case "userGroupMembership":
+		out := map[string]any{}
+		for _, id := range a.S.MyUsergroupIDs() {
+			out[id] = map[string]bool{"isMember": true}
+		}
+		return out
+	case "huddles", "messagesMeta", "threadSub":
 		return map[string]any{}
 	}
 	return nil
@@ -1378,12 +1416,20 @@ func (m *mirror) member(u *slack.User) map[string]any {
 	}
 	if u.ID == m.t.app.S.SelfID() {
 		e["is_self"] = true
-		mp := "active"
+		// what the viewer chose, not their presence: an idle viewer is
+		// away without having set themselves away (OfficeHours)
 		m.t.app.S.RLock()
-		if m.t.app.S.Presence[u.ID] == "away" {
-			mp = "away"
+		mp := m.t.app.S.Self.ManualPresence
+		if mp == "" {
+			mp = u.ManualPresence
+		}
+		if mp == "" && m.t.app.S.Presence[u.ID] == "away" {
+			mp = "away" // nothing has said yet
 		}
 		m.t.app.S.RUnlock()
+		if mp == "" {
+			mp = "active"
+		}
 		e["manual_presence"] = mp
 	}
 	return e
@@ -1874,15 +1920,27 @@ func (m *mirror) userPrefs() map[string]any {
 	if p.DisplayRealNames {
 		realNames = 1
 	}
-	return map[string]any{
+	// Slack's userPrefs is users.prefs.get's whole map (plugins read
+	// msg_input_sticky_composer, huddles_mute_by_default, dnd_end_hour, …);
+	// the ones Clack parses go over it, with their defaults
+	out := map[string]any{}
+	for k, v := range m.t.app.S.RawPrefsCopy() {
+		out[k] = v
+	}
+	for k, v := range map[string]any{
 		"emoji_mode": p.EmojiMode, "preferred_skin_tone": p.SkinTone, "time24": p.Time24,
 		"display_real_names_override": realNames, "display_real_names": p.DisplayRealNames, "jumbomoji": p.Jumbomoji,
 		"convert_emoticons": p.ConvertEmoticons, "sidebar_behavior": p.SidebarBehavior, "channel_sort": p.ChannelSort,
 		"locale": p.Locale, "theme": p.Theme, "dark_mode": p.DarkMode, "sidebar_theme": p.SidebarTheme,
 		"messages_theme": p.MessagesTheme, "enter_is_special_in_tbt": p.EnterIsSpecial, "show_typing": p.ShowTyping,
 		"color_names_in_list": p.ColorNames, "muted_channels": muted, "global_desktop": p.GlobalDesktop,
-		"emoji_use": "{}",
+	} {
+		out[k] = v
 	}
+	if _, ok := out["emoji_use"]; !ok {
+		out["emoji_use"] = "{}"
+	}
+	return out
 }
 
 func (m *mirror) sections() map[string]any {

@@ -304,7 +304,24 @@ function withTimestamps(history, added) {
   })
   return changed ? next : slices
 }
-function injectMessages(getMessages) {
+// the thread fields a restored copy takes from the live one (Slick's
+// withLiveThread): a saved message must not roll its thread back
+const THREAD_FIELDS = ['thread_ts', 'reply_count', 'reply_users', 'reply_users_count', 'latest_reply', 'last_read', 'subscribed']
+function withLiveThread(injected, live) {
+  if (!live) return injected
+  const keepReplies = typeof injected.reply_count === 'number' && injected.reply_count > (Number(live.reply_count) || 0)
+  let next
+  for (const field of THREAD_FIELDS) {
+    if (!(field in live)) continue
+    if (keepReplies && field !== 'last_read' && field !== 'subscribed') continue
+    if (injected[field] === live[field]) continue
+    next ??= { ...injected }
+    next[field] = live[field]
+  }
+  return next ?? injected
+}
+// liveThread is Slick's injectMessages (Taut's replaces the stored copy whole)
+function injectMessages(getMessages, { liveThread = false } = {}) {
   let at = -1
   let byChannel = new Map()
   const index = () => {
@@ -324,7 +341,11 @@ function injectMessages(getMessages) {
     (ch, bucket) => {
       const injected = index().get(ch)
       if (!injected?.size) return bucket
-      return mapEntries(bucket ?? {}, (ts, m) => injected.get(ts) ?? m, () => injected.keys())
+      const restore = (ts, m) => {
+        const saved = injected.get(ts)
+        return saved ? (liveThread ? withLiveThread(saved, m) : saved) : m
+      }
+      return mapEntries(bucket ?? {}, restore, () => injected.keys())
     },
     () => index().keys()
   )

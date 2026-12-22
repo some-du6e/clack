@@ -6,6 +6,7 @@ package store
 
 import (
 	"bytes"
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -237,6 +238,31 @@ func (s *Store) MessageChannels() []string {
 		out = append(out, ch)
 	}
 	sort.Strings(out)
+	return out
+}
+
+// MyUsergroupIDs lists the user groups the viewer is in.
+func (s *Store) MyUsergroupIDs() []string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]string, 0, len(s.MyGroups))
+	for id, in := range s.MyGroups {
+		if in {
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// RawPrefsCopy is users.prefs.get's whole map.
+func (s *Store) RawPrefsCopy() map[string]json.RawMessage {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[string]json.RawMessage, len(s.RawPrefs))
+	for k, v := range s.RawPrefs {
+		out[k] = v
+	}
 	return out
 }
 

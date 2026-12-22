@@ -1514,6 +1514,7 @@ type BotInfo struct {
 	UserID   string `json:"user_id,omitempty"`         // bots.info / bot_profile user_id
 	Workflow bool   `json:"is_workflow_bot,omitempty"` // a Workflow Builder bot (badged WORKFLOW)
 	TeamID   string `json:"team_id,omitempty"`         // bots.info team_id (the hover card's bot_home_team)
+	Deleted  bool   `json:"deleted,omitempty"`
 }
 
 func (s *Store) PutBot(id string, b BotInfo) {
@@ -2584,6 +2585,7 @@ func (s *Store) SetMyUsergroups(ids []string) (changed bool) {
 	}
 	s.MyGroups = next
 	s.gen.Add(1)
+	s.ugGen.Add(1)
 	return true
 }
 
@@ -2604,6 +2606,7 @@ func (s *Store) SetMyUsergroup(id string, in bool) {
 		delete(s.MyGroups, id)
 	}
 	s.gen.Add(1)
+	s.ugGen.Add(1)
 }
 
 // GroupUsers is group id's member ids as last fetched (nil, false
@@ -2633,8 +2636,8 @@ func (s *Store) SetGroupUsers(id string, ids []string, appendPage bool) {
 	}
 }
 
-// UsergroupGen counts changes to user group records, members and
-// default channels.
+// UsergroupGen counts changes to user group records, members, default
+// channels and the viewer's own membership.
 func (s *Store) UsergroupGen() uint64 { return s.ugGen.Load() }
 
 // GroupChannels is group id's default channels as last known (nil, false
@@ -2642,6 +2645,18 @@ func (s *Store) UsergroupGen() uint64 { return s.ugGen.Load() }
 func (s *Store) GroupChannels(id string) ([]string, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	ids, ok := s.groupChannels[id]
+	return ids, ok
+}
+
+// GroupUsersLocked and GroupChannelsLocked are GroupUsers and
+// GroupChannels for a caller holding the store's lock.
+func (s *Store) GroupUsersLocked(id string) ([]string, bool) {
+	ids, ok := s.groupUsers[id]
+	return ids, ok
+}
+
+func (s *Store) GroupChannelsLocked(id string) ([]string, bool) {
 	ids, ok := s.groupChannels[id]
 	return ids, ok
 }
