@@ -31,6 +31,7 @@ import (
 	"github.com/some-du6e/clack/internal/quip"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uipref"
@@ -73,19 +74,20 @@ type linkCard struct {
 	// "fallback" card, again whenever its container changes (the
 	// effect's deps)
 	since     time.Time
-	kind      cardKind       // what the views below draw
-	line      string         // EmptyUnfurl's content line
-	drawn     string         // kind, line and attKey the views are of
-	title     *richview.View // EmptyUnfurl's title (the card's URL)
-	content   *richview.View // EmptyUnfurl's line
-	body      *richview.View // the fallback's attachment, or the work object's
-	pub       *publicCard    // EmbeddedPublicLinkUnfurl's (linkcard_public.go)
-	unsafe    bool           // the URL fails isUrlSafeFromXSS: EmptyUnfurl's banner
-	alert     *richview.View // the banner's message
-	titleHot  bool           // the title last drew in its hover colour
-	dv        cardDerived    // decide's per-container reads (derive)
-	skelSince time.Time      // when the card's skeleton began: it stops shimmering after Card's wait
-	bodyW     int            // the work object card's width as last drawn
+	kind      cardKind        // what the views below draw
+	line      string          // EmptyUnfurl's content line
+	live      popups.LiveText // the names and emoji in attKey
+	drawn     string          // kind, line and attKey the views are of
+	title     *richview.View  // EmptyUnfurl's title (the card's URL)
+	content   *richview.View  // EmptyUnfurl's line
+	body      *richview.View  // the fallback's attachment, or the work object's
+	pub       *publicCard     // EmbeddedPublicLinkUnfurl's (linkcard_public.go)
+	unsafe    bool            // the URL fails isUrlSafeFromXSS: EmptyUnfurl's banner
+	alert     *richview.View  // the banner's message
+	titleHot  bool            // the title last drew in its hover colour
+	dv        cardDerived     // decide's per-container reads (derive)
+	skelSince time.Time       // when the card's skeleton began: it stops shimmering after Card's wait
+	bodyW     int             // the work object card's width as last drawn
 	hover     bool
 	tag       struct{ _ byte } // the hover area
 	size      image.Point      // the card as last drawn
@@ -382,7 +384,7 @@ func (v *View) refreshCards() {
 // cardViews makes the card's views for what it draws now.
 func (v *View) cardViews(c *linkCard) {
 	key := string(rune('0'+c.kind)) + "\x00" + c.line + "\x00" + c.url + "\x00" + c.attKey
-	if key == c.drawn {
+	if moved := c.live.Moved(v.h.Core(), c.attKey); key == c.drawn && !moved {
 		return
 	}
 	c.drawn = key

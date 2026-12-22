@@ -40,3 +40,31 @@ func TestHeaderTitleEmojiLate(t *testing.T) {
 	h.a.S.CustomEmoji.Put(name, url)
 	settle(t, s, v, "the header's emoji as its image", func() bool { sp := emoji(); return sp != nil && sp.URL == url })
 }
+
+// A body paragraph's and a callout's emoji get their images too.
+func TestBodyEmojiLate(t *testing.T) {
+	h, fs := newEnv(t, false)
+	const id, name = "F0BODYEMJ1", "late-body-fixture"
+	fs.AddCanvas(fakeslack.FakeCanvas{ID: id, Title: "Body plan", Doc: canvas.Doc{Blocks: []canvas.Block{
+		{ID: "temp:C:BODYE00001", Kind: canvas.Paragraph, Spans: []richtext.Span{{Kind: richtext.Text, Text: "go "}, {Kind: richtext.Emoji, ID: name}}}}}})
+	v := New(h, id, Side, Actions{})
+	s := newShooter(t, image.Pt(520, 400))
+	settle(t, s, v, "the canvas", func() bool { return v.shown != nil && len(v.blocks) > 0 && v.blocks[0].rv != nil })
+	url := fs.URL + "img/64x64/" + fakeslack.TeamID + "/" + name + "/00000000000000f1.png"
+	h.a.S.CustomEmoji.Put(name, url)
+	settle(t, s, v, "the paragraph's emoji as its image", func() bool {
+		for _, b := range v.blocks {
+			if b.rv == nil {
+				continue
+			}
+			for _, rb := range b.rv.Doc().Blocks {
+				for _, sp := range rb.Spans {
+					if sp.Kind == richtext.Emoji && sp.URL == url {
+						return true
+					}
+				}
+			}
+		}
+		return false
+	})
+}
