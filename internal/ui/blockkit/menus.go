@@ -469,6 +469,9 @@ func (m *selectMenu) refresh() {
 						m.items = append(m.items, it)
 					}
 				}
+				if m.sel < 0 { // nothing matched locally: Enter takes the first found
+					m.sel = firstRow(m.items)
+				}
 			})
 		}
 	}
@@ -735,6 +738,17 @@ func (m *selectMenu) Layout(gtx C) D {
 		return D{}
 	})
 
+	// the rows' clicks, before the rows are counted: a multi-select's pick
+	// clears the search, which can leave fewer rows (an external select none)
+	for i := range m.rows {
+		if m.rows[i].clicked(gtx, h) {
+			m.pick(i)
+			if m.done {
+				return D{}
+			}
+		}
+	}
+
 	// options card
 	n := len(m.items)
 	rh := dp(gtx, rowH)
@@ -757,14 +771,6 @@ func (m *selectMenu) Layout(gtx C) D {
 	}
 	if len(m.rows) < n {
 		m.rows = append(m.rows, make([]tap, n-len(m.rows))...)
-	}
-	for i := 0; i < n; i++ {
-		if m.rows[i].clicked(gtx, h) {
-			m.pick(i)
-			if m.done {
-				return D{}
-			}
-		}
 	}
 	m.card = image.Rectangle{Min: pos, Max: pos.Add(image.Pt(fw, ch))}
 	defer slackc.InspectCard(gtx, m.card) // the inspect tool: the options card is the dropdown's box

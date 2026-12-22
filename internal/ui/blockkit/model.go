@@ -505,6 +505,9 @@ func textOf(t *Text) string {
 	if t.Type == "mrkdwn" {
 		s = stripMrkdwn(s)
 	}
+	if !t.emojiOn() {
+		return unescape(s)
+	}
 	return emojize(unescape(s))
 }
 
