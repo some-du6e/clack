@@ -97,3 +97,28 @@ func TestEmptyNativeIsNoFlexItem(t *testing.T) {
 		t.Errorf("the buttons either side of an empty native are %vpx apart, want the row's one 8px gap", got)
 	}
 }
+
+// Slack's .sr-only and .offscreen utility classes are visually hidden:
+// a screen-reader label inside a flex tile (BetterGifs' gif.name beside
+// <picture><img/></picture>, or "GIF provider" beside its <select>) must
+// take no space and must not squish its siblings.
+func TestSrOnlyTakesNoSpace(t *testing.T) {
+	SetStyle("test:sr", `.tile { display: flex; width: 120px; height: 80px } .pic { display: block; width: 100%; height: 100% }`)
+	defer RemoveStyle("test:sr")
+	v := NewView(962)
+	tree := `{"t":"button","k":1,"p":{"className":"c-button-unstyled tile"},"c":[` +
+		`{"t":"div","k":2,"p":{"className":"pic"}},` +
+		`{"t":"span","k":3,"p":{"className":"sr-only"},"c":["Santa Claus Dancing Christmas Celebration GIF"]},` +
+		`{"t":"span","k":4,"p":{"className":"offscreen"},"c":["hidden label"]}]}`
+	for i := 0; i < 3; i++ {
+		v.Layout(testGtx(600, 400), mustTree(t, tree), "TestSrOnly", nil, func(gtx layout.Context, _ Props) layout.Dimensions { return layout.Dimensions{} })
+	}
+	if b := v.byK[2]; b == nil || b.rect.x1-b.rect.x0 < 119 {
+		t.Errorf("pic box squished by .sr-only sibling: %+v", b)
+	}
+	for _, k := range []int64{3, 4} {
+		if b := v.byK[k]; b != nil && (b.rect.x1-b.rect.x0 > 0 || b.rect.y1-b.rect.y0 > 0) {
+			t.Errorf("visually hidden node %d laid out with non-zero rect %+v", k, b.rect)
+		}
+	}
+}
