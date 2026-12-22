@@ -119,7 +119,7 @@ func TestSlickInjectKeepsLiveThread(t *testing.T) {
 	h.jsInto(`
 		const saved = { type: 'message', channel: '`+chGen+`', ts: '1700000001.000100', text: 'saved copy', reply_count: 0 }
 		const off = T.messages.injectMessages(() => [saved], { liveThread: true })
-		const m = T.redux.getState().messages.`+chGen+`['1700000001.000100']
+		const m = T.getState().messages.`+chGen+`['1700000001.000100']
 		const out = { text: m.text, replies: m.reply_count }
 		off()
 		return out
