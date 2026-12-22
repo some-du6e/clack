@@ -534,6 +534,7 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	}
 	nodes = in.tree.Load()
 	if nodes == nil {
+		awaiting++
 		if ins, ok := reservedFor(name); ok { // its slot stays free until the tree arrives (reserve.go)
 			noteExpected(name, reserveCovers(gtx)) // expect.go
 			return drawReserved(gtx, ins, func(g layout.Context) layout.Dimensions {

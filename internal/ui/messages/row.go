@@ -222,6 +222,7 @@ type row struct {
 	// at most (taut.EditHold)
 	heldTil   time.Time
 	viewReady bool // the view it last read was ready (MessageViewState)
+	viewAwait bool // … and JS still owes an answer for it (the open hold: open_hold.go)
 	viewConv  uint64
 	// need is the EmitSeq of the core event that wrote its message
 	// (entry.seq; a load's: core's EmitSeq as it came back): JS's copy is
