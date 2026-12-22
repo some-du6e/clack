@@ -184,6 +184,7 @@ type Editor struct {
 	doc           *Doc
 	anchor, caret int
 	version       uint64
+	atomGen       uint64 // refreshAtoms' changes
 
 	// pending is the style typed text gets at pendingPos (toggled with a
 	// collapsed caret); valid only while the caret and content stay put.
@@ -856,6 +857,59 @@ func (e *Editor) convertEmoji(from, to int) bool {
 	return true
 }
 
+// refreshAtoms gives the atoms that still show an id or a shortcode what r
+// calls them now. waiting: a mention still has no name. The caret, the
+// undo history and the typing run stay.
+func (e *Editor) refreshAtoms(r AtomResolver) (changed, waiting bool) {
+	e.init()
+	for i := range e.doc.Attrs {
+		at := e.doc.Attrs[i].Atom
+		if at == nil {
+			continue
+		}
+		n := *at // snapshots share the atom: never written in place
+		pre, name := "@", ""
+		switch at.Kind {
+		case AtomEmoji:
+			if at.URL != "" || at.Uni != "" {
+				continue
+			}
+			if u, t, ok := r.Emoji(at.ID); ok {
+				n = *emojiAtomFrom(at.ID, u, t)
+			}
+		case AtomUser, AtomChannel, AtomUsergroup:
+			if at.Kind == AtomChannel {
+				pre = "#"
+			}
+			if at.ID == "" || at.Text != pre+at.ID {
+				continue
+			}
+			switch at.Kind {
+			case AtomUser:
+				name = r.UserName(at.ID)
+			case AtomChannel:
+				name = r.ChannelName(at.ID)
+			default:
+				name = r.UsergroupName(at.ID)
+			}
+			if name == "" || name == at.ID {
+				waiting = true
+				continue
+			}
+			n.Text = rtEnsurePrefix(name, pre)
+		default:
+			continue
+		}
+		if n != *at {
+			e.doc.Attrs[i].Atom, changed = &n, true
+		}
+	}
+	if changed {
+		e.atomGen++ // laid out again; the version stays, so no draft is dirty
+	}
+	return changed, waiting
+}
+
 // ConvertEmoji converts every complete shortcode in the document (the
 // custom emoji set landed after they were typed). It reports a change.
 func (e *Editor) ConvertEmoji() bool {
@@ -1153,6 +1207,7 @@ func (e *Editor) ensureLayout() bool {
 	}
 	k := tlKey{
 		version: e.version,
+		atomGen: e.atomGen,
 		width:   e.width,
 		metric:  e.metric,
 		ts:      e.st.TextSize,
