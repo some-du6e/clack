@@ -1051,25 +1051,39 @@ func (s *Surface) inputBlock(gtx C, b *Block, key string, w int) int {
 	cl := colorsOf(th)
 	y := 0
 	lbl := textOf(b.Label)
+	lblEmoji := b.Label != nil && b.Label.emojiOn()
 	const opt = "(optional)"
-	lw := measure(gtx, th, 15, theme.Bold, lbl)
+	lw := measureEmojiLine(gtx, s.h, lbl, 15, theme.Bold, lblEmoji)
 	if b.Optional {
 		lw += dp(gtx, 4) + measure(gtx, th, 15, theme.Regular, opt)
 	}
 	ld := at(gtx, image.Pt(0, dp(gtx, 2)), func(gtx C) D {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}
 		if lw > w { // a long label wraps, "(optional)" under it
-			d := para(gtx, th, 15, 22, theme.Bold, cl.Text, lbl)
+			var d D
+			if spans := emojiSpansOf(s.h, lbl, lblEmoji); spans != nil {
+				bold := make([]richtext.Span, len(spans))
+				for i, sp := range spans {
+					sp.Style |= richtext.Bold
+					bold[i] = sp
+				}
+				rv := richview.New(richtext.Doc{Blocks: []richtext.Block{{Kind: richtext.Paragraph, Spans: bold}}}, richview.Options{})
+				d = rv.Layout(gtx, styleFor(th, s.h.Images()), &s.hand)
+			} else {
+				d = para(gtx, th, 15, 22, theme.Bold, cl.Text, lbl)
+			}
 			if b.Optional {
 				od := at(gtx, image.Pt(0, d.Size.Y), func(gtx C) D { return para(gtx, th, 15, 22, theme.Regular, cl.Hint, opt) })
 				d.Size.Y += od.Size.Y
 			}
 			return d
 		}
-		d := label(gtx, th, 15, theme.Bold, cl.Text, lbl)
+		d := drawEmojiLine(gtx, s.h, lbl, 15, theme.Bold, cl.Text, lblEmoji)
 		if b.Optional {
 			at(gtx, image.Pt(d.Size.X+dp(gtx, 4), 0), func(gtx C) D {
-				return label(gtx, th, 15, theme.Regular, cl.Hint, opt)
+				return vcenter(gtx, d.Size.Y, func(gtx C) D {
+					return label(gtx, th, 15, theme.Regular, cl.Hint, opt)
+				})
 			})
 		}
 		return d

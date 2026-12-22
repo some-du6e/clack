@@ -830,15 +830,21 @@ func (s *Stack) header(gtx C, mw, hh int, v *core.View) {
 		x += is + dp(gtx, 16)
 	}
 	title := titleOf(v.Title)
+	titleEmoji := true
 	if s.dialog != nil {
 		title = s.dialog.Title
+	} else {
+		var to Text
+		if json.Unmarshal(v.Title, &to) == nil {
+			titleEmoji = to.emojiOn()
+		}
 	}
 	tw := mw - x - dp(gtx, 24) - cs - dp(gtx, 8)
 	var td D
 	at(gtx, image.Pt(x, 0), func(gtx C) D {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(tw, hh)}
 		return vcenter(gtx, hh, func(gtx C) D {
-			td = label(gtx, th, 22, theme.Black, cl.Text, title)
+			td = drawEmojiLine(gtx, s.h, title, 22, theme.Black, cl.Text, titleEmoji)
 			return td
 		})
 	})

@@ -799,7 +799,7 @@ func (m *selectMenu) Layout(gtx C) D {
 				sz := image.Pt(fw, rh)
 				if it.header {
 					at(gtx, image.Pt(dp(gtx, 24), 0), func(gtx C) D {
-						return vcenter(gtx, rh, func(gtx C) D { return label(gtx, th, 13, theme.Bold, cl.Text2, it.label) })
+						return vcenter(gtx, rh, func(gtx C) D { return drawEmojiLine(gtx, m.w.o.host(), it.label, 13, theme.Bold, cl.Text2, true) })
 					})
 					return D{Size: sz}
 				}
@@ -830,17 +830,19 @@ func (m *selectMenu) Layout(gtx C) D {
 				}
 				at(gtx, image.Pt(x, 0), func(gtx C) D {
 					gtx.Constraints = layout.Constraints{Max: image.Pt(max(right-x, 0), rh)}
+					mh := m.w.o.host()
+					optEmoji := it.opt == nil || it.opt.Text.emojiOn()
 					if it.sub != "" && rh > dp(gtx, rowH) {
-						at(gtx, image.Pt(0, dp(gtx, 3)), func(gtx C) D { return label(gtx, th, 15, theme.Regular, fg, it.label) })
-						at(gtx, image.Pt(0, dp(gtx, 23)), func(gtx C) D { return label(gtx, th, 13, theme.Regular, sub, it.sub) })
+						at(gtx, image.Pt(0, dp(gtx, 3)), func(gtx C) D { return drawEmojiLine(gtx, mh, it.label, 15, theme.Regular, fg, optEmoji) })
+						at(gtx, image.Pt(0, dp(gtx, 23)), func(gtx C) D { return drawEmojiLine(gtx, mh, it.sub, 13, theme.Regular, sub, true) })
 						return D{}
 					}
 					return vcenter(gtx, rh, func(gtx C) D {
-						d := label(gtx, th, 15, theme.Regular, fg, it.label)
+						d := drawEmojiLine(gtx, mh, it.label, 15, theme.Regular, fg, optEmoji)
 						if it.sub != "" && it.sub != it.label {
 							at(gtx, image.Pt(d.Size.X+dp(gtx, 8), 0), func(gtx C) D {
 								gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-d.Size.X-dp(gtx, 8))
-								return label(gtx, th, 13, theme.Regular, sub, it.sub)
+								return drawEmojiLine(gtx, mh, it.sub, 13, theme.Regular, sub, true)
 							})
 						}
 						return d

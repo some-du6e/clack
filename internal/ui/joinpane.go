@@ -23,6 +23,7 @@ import (
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -292,7 +293,7 @@ func (a *App) layoutJoinPane(gtx layout.Context, c *convo, ci *convInfo, org ima
 
 // joinPurpose draws a channel's description, at most 2 lines (15/22), as
 // SlackMrkdwn reads it: mentions by name, never the raw <#C…> and <@U…>.
-// One that fits a line draws its custom emoji as images.
+// Custom emoji render as images on both single-line and wrapped descriptions.
 func (a *App) joinPurpose(gtx layout.Context, purpose string, col color.NRGBA, align text.Alignment) layout.Dimensions {
 	if c := a.Core(); c != nil {
 		bs := c.Mrkdwn(purpose)
@@ -309,11 +310,47 @@ func (a *App) joinPurpose(gtx layout.Context, purpose string, col color.NRGBA, a
 				return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Sp(22))}
 			}
 		}
+		if blocksHaveEmojiImage(bs) {
+			var imgs richview.Images
+			if a.images != nil {
+				imgs = a.images
+			}
+			pal := richview.LightPalette()
+			if a.th.Dark {
+				pal = richview.DarkPalette()
+			}
+			pal.Text = col
+			st := richview.NewStyle(a.th.Shaper, imgs, pal)
+			st.Face = theme.Typeface
+			st.EmojiURL = a.th.EmojiURL
+			rv := richview.New(richtext.Doc{Blocks: bs}, richview.Options{})
+			maxH := 2 * gtx.Sp(22)
+			cl := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, maxH)}.Push(gtx.Ops)
+			g := gtx
+			g.Constraints.Max.Y = maxH
+			d := rv.Layout(g, st, nil)
+			cl.Pop()
+			if d.Size.Y > maxH {
+				d.Size.Y = maxH
+			}
+			return d
+		}
 		if t := richtext.PlainText(richtext.Doc{Blocks: bs}); t != "" {
 			purpose = t
 		}
 	}
 	return a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Color: col, MaxLines: 2, Align: align}, purpose)
+}
+
+func blocksHaveEmojiImage(bs []richtext.Block) bool {
+	for _, b := range bs {
+		for _, sp := range b.Spans {
+			if sp.Kind == richtext.Emoji && sp.URL != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // joinPaneActions handles the pane's clicks (read before drawing, Gio
