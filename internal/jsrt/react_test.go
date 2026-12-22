@@ -648,7 +648,7 @@ func TestReconcilerRecoversAfterInterrupt(t *testing.T) {
 	// Define a component that hangs until QuickJS interrupts it mid-render,
 	// and a healthy component to render afterward.
 	err = r.Do(func(js *Ctx) error {
-		_, err := js.Eval(`
+		_, err := js.Eval("test.js", `
 			globalThis.HangComp = function HangComp() {
 				while (true) {}
 			};
@@ -656,7 +656,7 @@ func TestReconcilerRecoversAfterInterrupt(t *testing.T) {
 				const [n] = React.useState(props.n);
 				return React.createElement('div', null, 'ok:' + n);
 			};
-		`, "test.js")
+		`)
 		return err
 	})
 	if err != nil {
@@ -666,7 +666,7 @@ func TestReconcilerRecoversAfterInterrupt(t *testing.T) {
 	hangRec := newRecv()
 	hangRoot := r.NewRoot(hangRec.cb(t))
 	err = r.Do(func(js *Ctx) error {
-		el, err := js.Eval(`React.createElement(globalThis.HangComp)`, "hang.js")
+		el, err := js.Eval("hang.js", `React.createElement(globalThis.HangComp)`)
 		if err != nil {
 			return err
 		}
@@ -681,7 +681,7 @@ func TestReconcilerRecoversAfterInterrupt(t *testing.T) {
 	goodRec := newRecv()
 	goodRoot := r.NewRoot(goodRec.cb(t))
 	err = r.Do(func(js *Ctx) error {
-		el, err := js.Eval(`React.createElement(globalThis.GoodComp, { n: 1 })`, "good1.js")
+		el, err := js.Eval("good1.js", `React.createElement(globalThis.GoodComp, { n: 1 })`)
 		if err != nil {
 			return err
 		}
@@ -696,7 +696,7 @@ func TestReconcilerRecoversAfterInterrupt(t *testing.T) {
 	})
 
 	err = r.Do(func(js *Ctx) error {
-		el, err := js.Eval(`React.createElement(globalThis.GoodComp, { n: 2 })`, "good2.js")
+		el, err := js.Eval("good2.js", `React.createElement(globalThis.GoodComp, { n: 2 })`)
 		if err != nil {
 			return err
 		}
