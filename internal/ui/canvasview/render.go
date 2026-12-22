@@ -303,6 +303,10 @@ func (v *View) nameMentions(d *core.CanvasDoc) {
 		for i := range b.Spans {
 			s := &b.Spans[i]
 			switch s.Kind {
+			case richtext.Emoji: // over the export's proxy URL, as core did for the ones it knew
+				if u, _, ok := a.Emoji(s.ID); ok && u != "" {
+					s.URL = u
+				}
 			case richtext.User, richtext.Channel, richtext.Usergroup:
 				if s.ID != "" {
 					a.NameCanvasMention(s)
@@ -335,13 +339,24 @@ func (v *View) mentionsMoved() bool {
 	return false
 }
 
-// mentionKey is what a block's mentions read (their text and states), so
-// a block lays out again when one of them gets its name.
-func mentionKey(b *canvas.Block) string {
+// mentionKey is what a block's mentions and emoji read (their text and
+// states, their images), so a block lays out again when one of them gets
+// its name or its image.
+func (v *View) mentionKey(b *canvas.Block) string {
 	var sb strings.Builder
+	a := v.h.Core()
+	emoji := func(name string) {
+		if a != nil && name != "" {
+			u, _, _ := a.Emoji(name)
+			sb.WriteString("\x00:" + u)
+		}
+	}
+	emoji(b.Emoji)
 	for i := range b.Spans {
 		s := &b.Spans[i]
 		switch s.Kind {
+		case richtext.Emoji:
+			emoji(s.ID)
 		case richtext.User, richtext.Channel, richtext.Usergroup:
 			sb.WriteString("\x00")
 			sb.WriteString(s.Text)
@@ -374,7 +389,7 @@ func (v *View) makeBlocks(d *core.CanvasDoc, bs []canvas.Block, old map[string][
 	out := make([]*blk, 0, len(bs))
 	for i := range bs {
 		b := &bs[i]
-		key := b.ID + "\x00" + string(rune('A'+b.Kind)) + "\x00" + canvas.Markdown(*b) + fileKey(d, b) + mentionKey(b)
+		key := b.ID + "\x00" + string(rune('A'+b.Kind)) + "\x00" + canvas.Markdown(*b) + fileKey(d, b) + v.mentionKey(b)
 		if prev := old[key]; len(prev) > 0 && len(b.Children) == 0 && len(b.Columns) == 0 && b.Kind != canvas.Table {
 			// an old block is reused once, in order: two blocks drawing
 			// the same (two link cards of one URL: an export's card has
