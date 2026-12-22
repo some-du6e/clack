@@ -335,11 +335,11 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 		if v.preview == pfPreviewExternal { // FakeExternalPreviewPresence: userType external
 			pu.External = true
 		}
-		at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, rowH)}
+		d := at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
 			return v.presence(gtx, th, pu, rowH)
 		})
-		y += rowH
+		y += maxInt(rowH, d.Size.Y)
 	}
 
 	// status
