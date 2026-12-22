@@ -359,6 +359,7 @@ type tlEmoji struct {
 // tlKey is everything the geometry depends on.
 type tlKey struct {
 	version uint64
+	atomGen uint64
 	width   int
 	metric  unit.Metric
 	ts, lh  unit.Sp

@@ -9,6 +9,7 @@ import (
 	"gioui.org/io/key"
 
 	"github.com/some-du6e/clack/internal/emoji"
+	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -312,5 +313,38 @@ func TestComposerLateEmojiSet(t *testing.T) {
 	edType(c.ed, " :sho:")
 	if got := atomsOf(c.ed.Doc()); len(got) != 2 {
 		t.Fatalf("atoms = %v", got)
+	}
+}
+
+// TestLateAtoms: a restored draft's mention and emoji, made before the
+// store knew them, get their name and image when it does, and that is no
+// edit of the user's.
+func TestLateAtoms(t *testing.T) {
+	c, _, s := composerEnv(t, nil)
+	d := NewDoc()
+	end := d.InsertAtom(0, &Atom{Kind: AtomUser, ID: "U0LATEFIX1", Text: "@U0LATEFIX1"})
+	d.InsertAtom(end, &Atom{Kind: AtomEmoji, ID: "sho", Text: ":sho:"})
+	c.ed.SetDoc(d)
+	c.lastVer = c.ed.Version()
+	c.syncAtoms()
+	if !c.atomWait {
+		t.Fatal("nothing waits for the member")
+	}
+	s.PutUsers([]slack.User{{ID: "U0LATEFIX1", Name: "late", Profile: slack.Profile{DisplayName: "late"}}})
+	s.CustomEmoji.Set(map[string]string{"sho": shoURL})
+	c.syncAtoms()
+	var user, emo *Atom
+	for _, a := range c.ed.Doc().Attrs {
+		if a.Atom != nil && a.Atom.Kind == AtomUser {
+			user = a.Atom
+		} else if a.Atom != nil {
+			emo = a.Atom
+		}
+	}
+	if user == nil || user.Text != "@late" || emo == nil || emo.URL != shoURL {
+		t.Errorf("user %+v, emoji %+v", user, emo)
+	}
+	if c.atomWait || c.lastVer != c.ed.Version() {
+		t.Errorf("waiting %v; version %d counted as an edit after %d", c.atomWait, c.ed.Version(), c.lastVer)
 	}
 }

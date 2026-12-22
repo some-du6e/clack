@@ -145,6 +145,9 @@ type Composer struct {
 	typingOn   bool // typing reported since the composer was last empty
 	lastVer    uint64
 	userEdits  uint64 // the text changes the user made (Edits)
+	atomVer    uint64 // editor version syncAtoms last scanned
+	atomEmo    uint64 // and the custom emoji set's
+	atomWait   bool   // an atom there still shows its id or shortcode
 	emojiVer   uint64 // custom emoji set version the doc was last scanned at
 	// charsOverLimit at limitVer (overLimit: counted once per change)
 	limitVer  uint64
@@ -574,6 +577,26 @@ func (c *Composer) syncEmojiSet() {
 	}
 }
 
+// syncAtoms names the mentions and emoji of a restored draft or an edit
+// that were made before the store knew them: "@U0…" gets its name, an
+// emoji without an image its image, as Slack's blots read the store. It is
+// a change of how the text draws, not of the text: no draft save.
+func (c *Composer) syncAtoms() {
+	if c.api.a == nil {
+		return
+	}
+	v, emo := c.ed.Version(), c.api.emojiVersion()
+	if v == c.atomVer && emo == c.atomEmo && !c.atomWait {
+		return
+	}
+	var changed bool
+	changed, c.atomWait = c.ed.refreshAtoms(c.api.resolver())
+	if changed {
+		c.h.Invalidate()
+	}
+	c.atomVer, c.atomEmo = v, emo
+}
+
 // prepareSend is the document submit serializes: a copy with every
 // remaining ":name:" shortcode as an emoji (Slack converts on send too)
 // and, under "Format messages with markup", the typed markup parsed into
@@ -645,6 +668,7 @@ func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
 	syncShowFormatting(c.api)
 	c.ed.upMode, c.ed.upBrowse = UpArrowShortcut(), c.edit == nil && c.api.a != nil && c.api.upToBrowse()
 	c.syncEmojiSet()
+	c.syncAtoms()
 	c.handleEditor(gtx)
 	c.restoreDroppedFocus(gtx)
 	c.handleActions(gtx)
