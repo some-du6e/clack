@@ -296,6 +296,9 @@ func emojiAt(s string, i int) (string, int) {
 
 // emojiSpan resolves an emoji name; ok is false for unknown names.
 func emojiSpan(r Resolver, name string) (Span, bool) {
+	if r == nil {
+		return Span{}, false
+	}
 	u, text, ok := r.Emoji(name)
 	if !ok {
 		return Span{}, false

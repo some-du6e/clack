@@ -394,7 +394,7 @@ func (v *Huddles) historyTitleRow(gtx C, h *core.Huddle, B int, fg color.NRGBA) 
 	topicLabel := func(gtx C, s string) D {
 		// HuddlesHistoryListItemTitle renders topics through EmojiText
 		if strings.Contains(s, ":") {
-			if blocks := richtext.FromMrkdwn(nil, s); len(blocks) > 0 && len(blocks[0].Spans) > 0 {
+			if blocks := v.h.Core().Mrkdwn(s); len(blocks) > 0 && len(blocks[0].Spans) > 0 {
 				spans := make([]richtext.Span, len(blocks[0].Spans))
 				for i, sp := range blocks[0].Spans {
 					sp.Style |= richtext.Bold
