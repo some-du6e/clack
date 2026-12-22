@@ -142,6 +142,18 @@ var (
 	curClock = &mainClock
 )
 
+// awaiting counts the draws of patched components whose first tree JS
+// hasn't delivered yet, drawn natively meanwhile (frame lock).
+var awaiting uint64
+
+// Awaiting is that count so far: a caller that lays something out compares
+// it before and after to learn whether any of it still lacks its plugins'
+// output (the message list's open hold). UI goroutine.
+func Awaiting() uint64 { return awaiting }
+
+// FrameSeq counts the main window's frames (Frame). UI goroutine.
+func FrameSeq() uint64 { return mainClock.frame }
+
 // begin starts the clock's next frame, at t. First its roots that the
 // frames so far left undrawn unmount: the sweep runs after the last
 // frame's draws and before this one's, so a root that frame drew isn't

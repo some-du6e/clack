@@ -267,7 +267,8 @@ func (v *ChannelView) Refresh() {
 
 // LayoutSig describes what the list drew in its last layout, for the ui
 // root's startup timeline: how many messages it holds, whether the first
-// page arrived, and a hash of the visible rows' keys, positions and
+// page arrived and shows (not under the open hold's skeleton:
+// open_hold.go), and a hash of the visible rows' keys, positions and
 // heights, which changes whenever a painted row moves or resizes.
 func (v *ChannelView) LayoutSig() (msgs int, loaded bool, sig uint64) {
 	s := v.s
@@ -284,7 +285,7 @@ func (v *ChannelView) LayoutSig() (msgs int, loaded bool, sig uint64) {
 			}
 		}
 	}
-	return len(s.snap.msgs), s.snap.loaded, h
+	return len(s.snap.msgs), s.snap.loaded && !s.held, h
 }
 
 // Loading reports whether the list is fetching (its first page, a refresh

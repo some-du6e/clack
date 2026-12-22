@@ -289,6 +289,7 @@ func (s *listState) applyView(t *taut.Taut, r *row, now time.Time) {
 	mv, conv, ready, ok := t.MessageViewState(r.src.Channel, r.src.TS, changed, r.need)
 	wasReady := r.viewReady
 	r.viewReady = ready && ok
+	r.viewAwait = !ready
 	if !ok {
 		if r.viewed {
 			r.viewed, r.vmsg = false, nil

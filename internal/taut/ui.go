@@ -1190,13 +1190,14 @@ func (t *Taut) MessageViewConv(ch, ts string, fresh bool) (core.Message, uint64,
 // anything in it changed within each JS round trip an edit drew its
 // unpatched source (a word Censorship masks) and a viewed row never went
 // back to its source.
+// Ready without ok: JS answered, and has no such message.
 func (t *Taut) MessageViewState(ch, ts string, fresh bool, need uint64) (m core.Message, conv uint64, ready, ok bool) {
 	if !t.SlicePatched("messages") {
 		return core.Message{}, 0, false, false
 	}
 	e, ready := t.ui.views.entryStateNeed("messages", ch, ts, need)
 	if e == nil || e.sm == nil {
-		return core.Message{}, 0, false, false
+		return core.Message{}, 0, ready, false // ready: JS answered, and has no such message
 	}
 	c := t.ui.views.conv(&e.conv, ch, e.sm, fresh)
 	return c.msg, c.id, ready, true

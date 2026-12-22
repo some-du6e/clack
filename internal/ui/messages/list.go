@@ -206,6 +206,7 @@ type listState struct {
 	inj         injState     // plugin-injected messages
 	pend        pendingEdit  // an edit waiting for taut's actionable message
 	viewsOn     bool         // rows may show plugin views
+	openHold                 // the skeleton over rows the plugins haven't answered for (open_hold.go)
 	openUnread  bool         // the server said "unread" when the view opened (e.g. marked unread)
 	jumpPages   int          // pages a day pill's "Jump to…" loaded (banners.go)
 	aroundFor   string       // the jump the window around was loaded for (loadAround)
@@ -1243,6 +1244,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		s.ensure()
 		s.sync(h, now)
 	}
+	s.noteShown(gtx.Now) // open_hold.go
 	s.placeSendJump(gtx, now)
 	sweepRows(now)
 	size := gtx.Constraints.Max
@@ -1296,13 +1298,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		if s.snap.err != nil && !s.snap.loading {
 			s.layoutLoadError(gtx, h, c, size)
 		} else {
-			y := size.Y
-			for i := 0; y > 0; i++ {
-				gg := gtx
-				gg.Constraints = layout.Exact(image.Pt(size.X, dp(gtx, 60)))
-				y -= dp(gtx, 60)
-				at(gtx, 0, y, func(gtx layout.Context) layout.Dimensions { return skeleton(gg, c, i) })
-			}
+			skeletonRows(gtx, c, size)
 		}
 		area.Pop()
 		return layout.Dimensions{Size: size}
@@ -1462,6 +1458,8 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		})
 		return m.Stop()
 	}
+	s.viewWaits = 0
+	awaiting := slackc.Awaiting()
 	call := lay()
 	// The row on the line moved by more than the reader scrolled: a row
 	// above it changed height (a channel name or a picture arriving, a
@@ -1490,7 +1488,11 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 			call = lay()
 		}
 	}
-	call.Add(gtx.Ops)
+	if s.holdOpen(gtx, now, slackc.Awaiting() != awaiting) {
+		skeletonRows(gtx, c, size) // the rows are laid out and mounted, not shown
+	} else {
+		call.Add(gtx.Ops)
+	}
 	s.endGap = s.gapToEnd(s.list.Position)
 	s.laidOut, s.laidPos, s.laidBuilt, s.laidAt, s.laidH = true, s.list.Position, s.built, gtx.Now, size.Y
 	if s.thread && s.snap.loaded {
@@ -1548,14 +1550,20 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 			s.contentH -= s.heights[in]
 		}
 	}
-	if !s.unreadSeen && s.opened {
+	if !s.unreadSeen && s.opened && !s.held {
 		s.unreadSeen = s.unreadLineVisible(h, !p.BeforeEnd)
 	}
 
 	s.updateUnreadThreads(h)
-	s.contextMenu(h, origin)
-	s.overlays(gtx, h, rc, size)
-	if s.thread && s.inputOn {
+	if s.held {
+		s.ctx = ctxPress{} // a press on the skeleton opens no row's menu
+	} else {
+		s.contextMenu(h, origin)
+		s.overlays(gtx, h, rc, size)
+	}
+	if s.held {
+		// no scrollbar over the skeleton
+	} else if s.thread && s.inputOn {
 		// the host draws the reply box in the list's "input" row, and the
 		// scrollbar goes after it (ThreadView.DrawScrollbar): Slack's
 		// thread pane is one scroll container, its scrollbar above every
@@ -1623,7 +1631,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	seen := pf.MarkReadImmediately || (!p.BeforeEnd && s.unreadSeen)
 	// a window short of the newest message never marks read: its last
 	// message isn't the conversation's
-	if !s.thread && !s.noMark && s.snap.loaded && !s.snap.newestMissing && seen && s.own[1] != "" {
+	if !s.thread && !s.held && !s.noMark && s.snap.loaded && !s.snap.newestMissing && seen && s.own[1] != "" {
 		// the loaded slice's last real message: a newest message a
 		// plugin's patch hides (dropHidden) is read with the rest
 		latest := s.own[1]
@@ -1924,6 +1932,9 @@ func (s *listState) layoutItemContent(gtx layout.Context, h Host, rc *rowCtx, i 
 	}
 	if s.viewsOn && len(it.group) == 0 {
 		s.applyView(tautOf(), r, rc.now)
+		if r.viewAwait && !r.viewed && r.edit == nil && !r.m.Pending && !r.m.Failed {
+			s.viewWaits++ // draws its source: JS hasn't answered for it
+		}
 		if !r.heldTil.IsZero() {
 			gtx.Execute(op.InvalidateCmd{At: r.heldTil}) // the hold's end draws core's copy if JS hasn't answered
 		}
