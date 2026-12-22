@@ -1288,7 +1288,16 @@ func (v *libraryPage) row(gtx layout.Context, w int, g libGroup) layout.Dimensio
 	versions := strings.TrimSpace(which + " " + alias)
 	credit := groupCredit(p.a.credits(), g) // mentions (plugin_credit.go)
 	textCol := func(gtx layout.Context) layout.Dimensions {
-		nd := p.a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Bold, Color: cl.pry, MaxLines: 1}, e0.Name)
+		title := e0.Name
+		if e0.ID == "PrivateChannel" {
+			for _, e := range g.Entries {
+				if e.ID == "PrivateChannelMapper" && e.Name != "" {
+					title = e.Name
+					break
+				}
+			}
+		}
+		nd := p.a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Bold, Color: cl.pry, MaxLines: 1}, title)
 		bx := min(nd.Size.X, tw) + gtx.Dp(8)
 		badge := func(label string, warn bool) {
 			d := at(gtx, image.Pt(bx, gtx.Dp(1)), image.Pt(gtx.Dp(200), gtx.Dp(20)), func(gtx layout.Context) layout.Dimensions {
@@ -1305,13 +1314,13 @@ func (v *libraryPage) row(gtx layout.Context, w int, g libGroup) layout.Dimensio
 		if off {
 			badge("Off upstream", true)
 		}
-		y := gtx.Dp(22)
+		y := gtx.Sp(22)
 		if c := rowCompat(g, e0, pick); c.Line != "" { // how it works in Clack, before Install
 			col := cl.sec
 			if c.Status == pluginlib.CompatBroken {
 				col = cl.imp
 			}
-			y += at(gtx, image.Pt(0, y), image.Pt(tw, gtx.Dp(18)), func(gtx layout.Context) layout.Dimensions {
+			y += at(gtx, image.Pt(0, y), image.Pt(tw, gtx.Sp(18)), func(gtx layout.Context) layout.Dimensions {
 				return p.a.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Color: col, MaxLines: 1}, c.Line)
 			}).Size.Y
 		}

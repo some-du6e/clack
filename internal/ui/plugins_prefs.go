@@ -559,17 +559,18 @@ func (pp *pluginsPage) row(gtx layout.Context, w int, u unifiedPlugin) layout.Di
 	chk := gtx.Dp(theme.NativeCheckSize)
 	mx := cx + chk + gtx.Dp(8)
 	mw := w - mx
-	h := gtx.Dp(6 + 20 + 6)
+	line20, line18 := gtx.Sp(20), gtx.Sp(18)
+	h := gtx.Dp(12) + line20
 	desc := u.Description
 	if u.Problem != "" && u.ProblemErr {
 		desc = u.Problem // Taut: plugin.error ?? description
 	}
 	if desc != "" {
-		h += gtx.Dp(18)
+		h += line18
 	}
 	note := pluginlib.CompatOf(u.System, u.ID) // how it works in Clack, under the name
 	if note.Line != "" {
-		h += gtx.Dp(18)
+		h += line18
 	}
 	b := tp.btn("row." + u.key())
 	at(gtx, image.Pt(mx, 0), image.Pt(mw, h), func(gtx layout.Context) layout.Dimensions {
@@ -587,19 +588,19 @@ func (pp *pluginsPage) row(gtx layout.Context, w int, u unifiedPlugin) layout.Di
 			}
 			at(gtx, image.Pt(gtx.Dp(4), gtx.Dp(6)), image.Pt(textW, h-gtx.Dp(12)), func(gtx layout.Context) layout.Dimensions {
 				tp.a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 20, Weight: theme.Bold, Color: cl.fg, MaxLines: 1}, u.Name)
-				y := gtx.Dp(20)
+				y := line20
 				if note.Line != "" {
 					col := cl.fg2
 					if note.Status == pluginlib.CompatBroken {
 						col = cl.err
 					}
-					at(gtx, image.Pt(0, y), image.Pt(textW, gtx.Dp(18)), func(gtx layout.Context) layout.Dimensions {
+					at(gtx, image.Pt(0, y), image.Pt(textW, line18), func(gtx layout.Context) layout.Dimensions {
 						return tp.a.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Color: col, MaxLines: 1}, note.Line)
 					})
-					y += gtx.Dp(18)
+					y += line18
 				}
 				if desc != "" { // .taut-settings__row-description: content-sec, an error too (the icon flags it)
-					at(gtx, image.Pt(0, y), image.Pt(textW, gtx.Dp(18)), func(gtx layout.Context) layout.Dimensions {
+					at(gtx, image.Pt(0, y), image.Pt(textW, line18), func(gtx layout.Context) layout.Dimensions {
 						return tp.a.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Color: cl.fg2, MaxLines: 1}, desc)
 					})
 				}
