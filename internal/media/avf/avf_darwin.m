@@ -223,6 +223,7 @@ static int mapError(NSError *e) {
 	_asset = [AVURLAsset URLAssetWithURL:url options:nil];
 	[_asset.resourceLoader setDelegate:self queue:_q];
 	_item = [AVPlayerItem playerItemWithAsset:_asset];
+	_item.preferredForwardBufferDuration = 2.0;
 	_player = [AVPlayer playerWithPlayerItem:_item];
 	_player.allowsExternalPlayback = NO;
 	_player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
