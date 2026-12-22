@@ -1,13 +1,18 @@
 package main
 
 import (
+	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"runtime/metrics"
+	"runtime/pprof"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/ui/inputidle"
 )
@@ -126,12 +131,49 @@ func trimMemory() {
 			// GOGC=100): far more than that allocated, with no collection
 			// in a minute, is mostly garbage nothing will collect soon while
 			// the window idles (a message cache pass let go of 200 MB)
+			if heap >= 300<<20 {
+				maybeDumpHighHeap(heap)
+			}
 			garbage := heap > goal*5/8+32<<20 && time.Since(lastGC) > time.Minute
 			if free > 8<<20 || garbage {
 				freeOS.request()
 			}
 		}
 	}()
+}
+
+var (
+	highHeapMu sync.Mutex
+	highHeapAt time.Time
+)
+
+// maybeDumpHighHeap writes a pprof heap profile to applog.Dir() when live Go
+// heap exceeds 300 MiB (at most once per 10 minutes) so long-session leaks can
+// be diagnosed without restarting under CLACK_PPROF.
+func maybeDumpHighHeap(heap uint64) {
+	highHeapMu.Lock()
+	if !highHeapAt.IsZero() && time.Since(highHeapAt) < 10*time.Minute {
+		highHeapMu.Unlock()
+		return
+	}
+	highHeapAt = time.Now()
+	highHeapMu.Unlock()
+	dir, err := applog.Dir()
+	if err != nil || dir == "" {
+		return
+	}
+	path := filepath.Join(dir, fmt.Sprintf("heap-%s.pprof", time.Now().Format("20060102-150405")))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return
+	}
+	err = pprof.WriteHeapProfile(f)
+	cerr := f.Close()
+	if err != nil || cerr != nil {
+		_ = os.Remove(path)
+		return
+	}
+	log.Printf("mem: live Go heap %.1f MiB; wrote heap profile %s", float64(heap)/(1<<20), path)
 }
 
 // trimSamples are the figures the trim loop reads, in this order.
