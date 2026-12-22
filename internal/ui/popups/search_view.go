@@ -282,6 +282,8 @@ type srCard struct {
 	name, avatar, when string
 	where              srWhere
 	flat, full         []srSeg
+	raw                string       // what of the message live reads (srLiveRaw)
+	live               LiveText     // the names and emoji in the message (refreshCard)
 	ovText             string       // a plugin's text the tokens came from (overText)
 	ovDoc              richtext.Doc // ovText's document
 	rich               srCardRich   // the rich body, attachments and files (search_card_rich.go)
@@ -765,17 +767,49 @@ func (v *SearchView) addMessages(res core.SearchResult, page int) {
 		name, av := srAuthor(v.h, m)
 		runs := srBodyRuns(v.h, m)
 		dense := srDenseOf(m)
-		v.cards = append(v.cards, &srCard{
+		c := &srCard{
 			name: name, avatar: av, when: dayTime(tsTime(m.TS), now),
 			where: srWhereOf(v.h, v.convs, m),
 			flat:  srRunSegs(runs, terms, true),
 			full:  srRunSegs(runs, terms, false),
 			dense: dense, denseOwn: dense,
 			attN: srAttachmentCount(m),
-		})
+			raw:  srLiveRaw(m),
+		}
+		c.live.Moved(v.h.Core(), c.raw)
+		v.cards = append(v.cards, c)
 	}
 	v.msgs = append(v.msgs, res.Messages...)
 	v.mirror()
+}
+
+// srLiveRaw is the part of m that names members, channels and emoji.
+func srLiveRaw(m *core.Message) string {
+	if len(m.Blocks) == 0 {
+		return m.Text
+	}
+	return m.Text + "\x00" + string(m.Blocks)
+}
+
+// refreshCard reads card i's sender and place again, and converts its
+// message again once a name or an emoji in it arrived: results name
+// people the store asks for only as their rows draw, so a card kept the
+// ids it was built with.
+func (v *SearchView) refreshCard(i int) {
+	c, m := v.cards[i], &v.msgs[i]
+	c.name, c.avatar = srAuthor(v.h, m)
+	c.where = srWhereOf(v.h, v.convs, m)
+	a := v.h.Core()
+	if !c.live.Moved(a, c.raw) || m.Subtype != "" && m.Subtype != "bot_message" {
+		return
+	}
+	d := richtext.FromMessage(a.S, &slack.Message{Type: "message", TS: m.TS, User: m.User, BotID: m.BotID, Text: m.Text, Blocks: m.Blocks})
+	d.Blocks = append(srBodyBlocks(d.Blocks), srRestBlocks(m.Doc.Blocks)...)
+	m.Doc = d
+	runs, terms := srBodyRuns(v.h, m), v.q.Highlights()
+	c.flat, c.full = srRunSegs(runs, terms, true), srRunSegs(runs, terms, false)
+	c.tokW, c.rich.key = -1, ""
+	c.ovText, c.ovDoc = "", richtext.Doc{} // overText parses a plugin's copy again
 }
 
 // ---- menus ----
@@ -1731,6 +1765,7 @@ func srOpenFile(h Host, f core.File) {
 // card draws message result i, width w, at the origin: Slack's
 // MessageListItem{result: {messages}} around SearchResult{…message}.
 func (v *SearchView) card(gtx layout.Context, th *theme.Theme, cl *Colors, i, w int) layout.Dimensions {
+	v.refreshCard(i)
 	return slackc.Component(gtx, "MessageListItem", srCardArgs{v: v, th: th, cl: cl, i: i, w: w},
 		srCardArgs.listItemProps, srCardArgs.layoutListItem)
 }

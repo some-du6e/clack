@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"log"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +19,11 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/openurl"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -1431,8 +1434,46 @@ func pfStatusEmoji(gtx layout.Context, h Host, u core.User, size float32) layout
 	return emojiImage(gtx, h, u.StatusEmoji, size)
 }
 
+// pfStatusText is a status text drawn wrapped: its :codes: as emoji.
+type pfStatusText struct {
+	doc richtext.Doc
+	v   *richview.View
+}
+
+// pfStatusDoc is a status text through BaseCustomStatusText's
+// FormatTextWithEmoji, as pfCardStatus draws it.
+func pfStatusDoc(h Host, u core.User) richtext.Doc {
+	var sp []richtext.Span
+	for _, part := range core.StatusTextParts(pfUnescape(u.StatusText), u.StatusEmojiInfo) {
+		url := part.URL
+		if part.Code != "" && url == "" {
+			url = emojiURL(h, part.Code)
+		}
+		if part.Code != "" && url != "" {
+			sp = append(sp, richtext.Span{Kind: richtext.Emoji, ID: strings.Trim(part.Code, ":"), URL: url})
+			continue
+		}
+		sp = append(sp, richtext.Span{Kind: richtext.Text, Text: part.Text + part.Code})
+	}
+	return richtext.Doc{Blocks: []richtext.Block{{Kind: richtext.Paragraph, Spans: sp}}}
+}
+
+func (s *pfStatusText) layout(gtx layout.Context, h Host, th *theme.Theme, cl *Colors, u core.User, size, lh float32) layout.Dimensions {
+	var st *richview.Style
+	if RichStyle != nil {
+		st = RichStyle(h)
+	}
+	if st == nil {
+		return para(gtx, th, size, lh, theme.Regular, cl.Fg, pfUnescape(u.StatusText), 0)
+	}
+	if d := pfStatusDoc(h, u); s.v == nil || !reflect.DeepEqual(d, s.doc) {
+		s.doc, s.v = d, richview.New(d, richview.Options{NoHoverCards: true})
+	}
+	return s.v.Layout(gtx, st, topicHandler{h})
+}
+
 // pfStatusLine draws status emoji + wrapping status text.
-func pfStatusLine(gtx layout.Context, h Host, th *theme.Theme, cl *Colors, u core.User, size, lh, emoji float32) layout.Dimensions {
+func pfStatusLine(gtx layout.Context, s *pfStatusText, h Host, th *theme.Theme, cl *Colors, u core.User, size, lh, emoji float32) layout.Dimensions {
 	maxW := gtx.Constraints.Max.X
 	lineH := dp(gtx, lh)
 	x := 0
@@ -1446,7 +1487,7 @@ func pfStatusLine(gtx layout.Context, h Host, th *theme.Theme, cl *Colors, u cor
 	if !pfBlank(u.StatusText) {
 		d := at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(maxInt(1, maxW-x), 1<<20)}
-			return para(gtx, th, size, lh, theme.Regular, cl.Fg, u.StatusText, 0)
+			return s.layout(gtx, h, th, cl, u, size, lh)
 		})
 		hgt = maxInt(hgt, d.Size.Y)
 	}

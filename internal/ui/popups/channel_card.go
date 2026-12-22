@@ -108,9 +108,10 @@ type ChannelHoverCard struct {
 	others  widget.Clickable // the "N other teams" run (its tooltip)
 	otherTp TipState
 
-	topic    *richview.View // the topic as mrkdwn
-	topicKey string
-	huddle   bool // the name row drew ChannelHoverCardHuddleBadge
+	topic     *richview.View // the topic as mrkdwn
+	topicKey  string
+	topicLive LiveText
+	huddle    bool // the name row drew ChannelHoverCardHuddleBadge
 
 	// the code channel card (code_card.go)
 	codeAsked bool
@@ -534,9 +535,14 @@ func (p *ChannelHoverCard) topicView(gtx layout.Context, th *theme.Theme, cl *Co
 		}
 		return para(loose(gtx, image.Pt(w, 1<<20)), th, 15, 22, theme.Regular, cl.Fg, topic, 2)
 	}
-	if p.topic == nil || p.topicKey != cv.Topic {
+	c := p.h.Core()
+	if moved := p.topicLive.Moved(c, cv.Topic); p.topic == nil || p.topicKey != cv.Topic || moved {
+		blocks := cv.TopicDoc
+		if c != nil { // core keeps TopicDoc as first parsed, maybe before the emoji
+			blocks = c.Mrkdwn(cv.Topic)
+		}
 		var spans []richtext.Span
-		for i, b := range cv.TopicDoc {
+		for i, b := range blocks {
 			if i > 0 {
 				spans = append(spans, richtext.Span{Kind: richtext.Break})
 			}

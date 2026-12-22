@@ -78,13 +78,14 @@ type AboutPage struct {
 	open   map[string]bool // accordions and expanded descriptions
 	descV  map[string]*richview.View
 	descK  map[string]string
+	descL  map[string]*LiveText // descV's names and emoji
 }
 
 // NewAboutPage is the About page of the app appID, whose bot user is
 // userID (the DM's member).
 func NewAboutPage(h Host, appID, userID string) *AboutPage {
 	p := &AboutPage{h: h, appID: appID, uid: userID, clicks: map[string]*widget.Clickable{},
-		open: map[string]bool{}, descV: map[string]*richview.View{}, descK: map[string]string{}}
+		open: map[string]bool{}, descV: map[string]*richview.View{}, descK: map[string]string{}, descL: map[string]*LiveText{}}
 	p.list.Axis = layout.Vertical
 	return p
 }
@@ -473,7 +474,12 @@ func (p *AboutPage) description(gtx layout.Context, th *theme.Theme, pal aboutPa
 	h := aboutHeading(gtx, th, pal, title, x, y, w)
 	h += dp(gtx, 12)
 	v := p.descV[key]
-	if v == nil || p.descK[key] != text {
+	lt := p.descL[key]
+	if lt == nil {
+		lt = &LiveText{}
+		p.descL[key] = lt
+	}
+	if moved := lt.Moved(p.h.Core(), text); v == nil || p.descK[key] != text || moved {
 		blocks := []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Kind: richtext.Text, Text: text}}}}
 		if c := p.h.Core(); c != nil {
 			blocks = c.Mrkdwn(text)

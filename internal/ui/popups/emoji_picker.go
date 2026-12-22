@@ -194,6 +194,7 @@ type EmojiPicker struct {
 	// pack store generation and index they were built from
 	packNames []string
 	packGen   uint64
+	partial   bool // idx is from before emoji.list landed (epPartial)
 	packIdx   *emojiIndex
 	// ctaUI is the emoji pack call to action under the search input
 	// (emoji_pack_cta.go)
@@ -347,14 +348,23 @@ func (p *EmojiPicker) SetAnchorRect(r image.Rectangle) {
 	p.anchorRect, p.anchorKind = r, 2
 }
 
+// epPartial reports that the workspace's custom emoji aren't all in yet
+// (none, or the boot data's few): an index built now is complete for them
+// and still misses the rest.
+func epPartial(h Host) bool {
+	a := h.Core()
+	return a != nil && (a.CustomEmojiCount() == 0 || a.S.EmojiPartial())
+}
+
 // refreshIndex picks up a newer (custom-inclusive) index when it lands.
 func (p *EmojiPicker) refreshIndex() {
-	if p.idx != nil && p.full && p.idx.current() {
+	partial := epPartial(p.h)
+	if p.idx != nil && p.full && p.idx.current() && !(p.partial && !partial) {
 		p.refreshPacks()
 		return
 	}
 	x, full := epIndexFor(p.h)
-	p.full = full
+	p.full, p.partial = full, partial
 	if x == p.idx {
 		return
 	}

@@ -216,7 +216,9 @@ func epParseStd(b []byte, cats []emoji.Category) *epStdTable {
 
 // epKey identifies a built index.
 type epKey struct {
-	n     int // len(custom map)
+	n     int    // len(custom map)
+	ver   uint64 // the map's version: an emoji replaced keeps n
+	team  string // whose map
 	style string
 	v17   bool // the standard set (emoji.V17)
 }
@@ -249,7 +251,7 @@ func epBuild(std *epStdTable, style string, custom map[string]string) *emojiInde
 		style = emoji.Style()
 	}
 	nStd := len(std.names)
-	x := &emojiIndex{key: epKey{len(custom), style, std.v17}, std: std, nStd: nStd}
+	x := &emojiIndex{key: epKey{n: len(custom), style: style, v17: std.v17}, std: std, nStd: nStd}
 	n := nStd + len(custom)
 	x.names = make([]string, nStd, n)
 	x.urls = make([]string, nStd, n)
@@ -597,8 +599,8 @@ func (s *epSearcher) emit(x *emojiIndex, rows []int32, r, limit int) bool {
 
 // ---- index cache ----
 //
-// One full index is cached per process, keyed by the custom map's length,
-// the emoji style and the standard set, so reopening the picker is
+// One full index is cached per process, keyed by the custom map (its
+// team, version and length), the emoji style and the standard set, so reopening the picker is
 // instant. Standard-only indexes (what the picker shows while the full one
 // builds) are cached per style and set.
 
@@ -690,7 +692,8 @@ func epIndexBuild(h Host) (*emojiIndex, bool, chan struct{}) {
 	if n == 0 {
 		return epStdIndex(style, v17), true, nil
 	}
-	key := epKey{n, style, v17}
+	team, _ := h.Core().S.TeamIDs()
+	key := epKey{n: n, ver: h.Core().EmojiVersion(), team: team, style: style, v17: v17}
 	epCacheMu.Lock()
 	full := epFull
 	if full != nil && full.key == key {
@@ -708,6 +711,7 @@ func epIndexBuild(h Host) (*emojiIndex, bool, chan struct{}) {
 		c := h.Core()
 		run(h, func(ctx context.Context) (struct{}, error) {
 			x := epBuild(std, style, c.CustomEmoji())
+			x.key = key
 			epCacheMu.Lock()
 			delete(epBuilding, key)
 			epFull = x
@@ -721,7 +725,7 @@ func epIndexBuild(h Host) (*emojiIndex, bool, chan struct{}) {
 			}
 		})
 	}
-	if full != nil && full.key.style == style && full.key.v17 == v17 {
+	if full != nil && full.key.team == team && full.key.style == style && full.key.v17 == v17 {
 		return full, false, done // stale but close: better than standard only
 	}
 	return epStdIndex(style, v17), false, done
