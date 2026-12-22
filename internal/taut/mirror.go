@@ -1008,6 +1008,18 @@ func (m *mirror) get(slice, key string) any {
 			return nil
 		}
 		bot := map[string]any{"id": key, "name": bi.Name, "deleted": false}
+		if bi.UserID != "" {
+			bot["user_id"] = bi.UserID
+		}
+		if bi.AppID != "" {
+			bot["app_id"] = bi.AppID
+		}
+		if bi.TeamID != "" {
+			bot["team_id"] = bi.TeamID
+		}
+		if bi.Workflow {
+			bot["is_workflow_bot"] = true
+		}
 		if bi.Icon != "" {
 			bot["icons"] = map[string]any{"image_36": bi.Icon, "image_48": bi.Icon, "image_72": bi.Icon}
 		}

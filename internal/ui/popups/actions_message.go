@@ -752,6 +752,24 @@ func copyMessage(gtx layout.Context, m core.Message) {
 var writeRich = richclip.Write
 
 func actMsgText(m core.Message) string {
+	// Match Slack's messageActionsCopyTextAction (convertMessageToPlainText):
+	// copy the message's own body blocks (not unfurled embed AttachmentBlocks),
+	// falling back to m.Text, and only to full PlainText(m.Doc) for legacy
+	// attachment-only messages that have no body text.
+	var body []richtext.Block
+	for _, b := range m.Doc.Blocks {
+		if b.Kind != richtext.AttachmentBlock {
+			body = append(body, b)
+		}
+	}
+	if len(body) > 0 {
+		if s := richtext.PlainText(richtext.Doc{Blocks: body}); strings.TrimSpace(s) != "" {
+			return s
+		}
+	}
+	if strings.TrimSpace(m.Text) != "" {
+		return m.Text
+	}
 	if s := richtext.PlainText(m.Doc); strings.TrimSpace(s) != "" {
 		return s
 	}

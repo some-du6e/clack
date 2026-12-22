@@ -1511,6 +1511,7 @@ type BotInfo struct {
 	Name     string `json:"name"`
 	Icon     string `json:"icon,omitempty"`
 	AppID    string `json:"app_id,omitempty"`
+	UserID   string `json:"user_id,omitempty"`         // bots.info / bot_profile user_id
 	Workflow bool   `json:"is_workflow_bot,omitempty"` // a Workflow Builder bot (badged WORKFLOW)
 	TeamID   string `json:"team_id,omitempty"`         // bots.info team_id (the hover card's bot_home_team)
 }
@@ -1520,8 +1521,31 @@ func (s *Store) PutBot(id string, b BotInfo) {
 	if s.bots == nil {
 		s.bots = map[string]BotInfo{}
 	}
+	if b.UserID == "" {
+		if prev, ok := s.bots[id]; ok && prev.UserID != "" {
+			b.UserID = prev.UserID
+		}
+	}
 	s.bots[id] = b
 	delete(s.botsGone, id)
+	s.mu.Unlock()
+	s.gen.Add(1)
+}
+
+// NoteBotUserID backfills UserID on an already-cached bot (e.g. loaded from an
+// older meta.json) when a message's bot_profile carries it.
+func (s *Store) NoteBotUserID(id, userID string) {
+	if id == "" || userID == "" {
+		return
+	}
+	s.mu.Lock()
+	b, ok := s.bots[id]
+	if !ok || b.UserID == userID {
+		s.mu.Unlock()
+		return
+	}
+	b.UserID = userID
+	s.bots[id] = b
 	s.mu.Unlock()
 	s.gen.Add(1)
 }
