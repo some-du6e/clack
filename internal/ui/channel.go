@@ -587,21 +587,6 @@ var (
 	hdrTopicCardShown bool
 )
 
-// topicSpans returns conv's parsed topic spans, re-parsing once when
-// custom emojis finish loading so :custom: shortcodes resolve to images.
-func (a *App) topicSpans(conv *convInfo) []richtext.Span {
-	if conv == nil {
-		return nil
-	}
-	if c := a.Core(); c != nil && strings.Contains(conv.Topic, ":") {
-		if n := c.S.CustomEmoji.Len(); n != conv.topicEmojiN {
-			conv.topicEmojiN = n
-			conv.TopicSpans = firstSpans(c.Mrkdwn(conv.Topic))
-		}
-	}
-	return conv.TopicSpans
-}
-
 // headerTopicWidth is the topic line's natural width.
 func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
 	spans := a.topicSpans(conv)
@@ -615,10 +600,7 @@ func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
 			break
 		}
 		if s.Kind == richtext.Emoji {
-			u := s.URL
-			if u == "" {
-				u = a.th.EmojiURL(s.ID)
-			}
+			u := a.spanEmojiURL(&s)
 			if u != "" {
 				w += es + gtx.Dp(1)
 				continue
@@ -663,10 +645,7 @@ func (a *App) inlineSpansEmoji(gtx layout.Context, spans []richtext.Span, size u
 			break
 		}
 		if s.Kind == richtext.Emoji {
-			u := s.URL
-			if u == "" {
-				u = a.th.EmojiURL(s.ID)
-			}
+			u := a.spanEmojiURL(&s)
 			if u != "" {
 				if x+es > maxW {
 					break
@@ -904,10 +883,7 @@ func (a *App) spansWidthEmoji(gtx layout.Context, spans []richtext.Span, size un
 	w := 0
 	for _, s := range spans {
 		if s.Kind == richtext.Emoji {
-			u := s.URL
-			if u == "" {
-				u = a.th.EmojiURL(s.ID)
-			}
+			u := a.spanEmojiURL(&s)
 			if u != "" {
 				w += es + gtx.Dp(1)
 				continue

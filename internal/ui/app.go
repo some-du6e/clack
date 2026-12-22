@@ -961,6 +961,9 @@ func (a *App) frame(gtx layout.Context) {
 	a.prevNow, a.frameNow = a.frameNow, gtx.Now
 	a.syncWheelAnimation()
 	a.syncThemeTokens()
+	if a.data != nil {
+		a.data.syncEmoji() // custom emoji that loaded since the model was built
+	}
 	a.focusFadeFrame(gtx) // focus mode's view transition (focus_fade.go)
 	a.syncMenuBar()
 	if c := a.Core(); c != nil {

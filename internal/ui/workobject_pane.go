@@ -6,6 +6,8 @@ import (
 	"image"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gioui.org/layout"
 	"gioui.org/widget"
@@ -173,10 +175,11 @@ func (p *woPane) title(e *workobject.Entity) string {
 	if t == "" {
 		t = firstNonEmptyStr(e.DisplayType, i18n.T("solutions", "item")) // tK.t("item", {ns: "solutions"})
 	}
-	if t == "" {
+	r, n := utf8.DecodeRuneInString(t)
+	if n == 0 {
 		return t
 	}
-	return strings.ToUpper(t[:1]) + t[1:]
+	return string(unicode.ToUpper(r)) + t[n:]
 }
 
 // caption is tJ: the full header_subtitle, else the product or app name.

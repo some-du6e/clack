@@ -1508,7 +1508,7 @@ func plainMrkdwn(s string) string {
 	if s == "" {
 		return ""
 	}
-	t := richtext.PlainText(richtext.Doc{Blocks: richtext.FromMrkdwn(nil, s)})
+	t := richtext.PlainText(richtext.Doc{Blocks: richtext.FromMrkdwn(plainNames{}, s)})
 	return strings.Join(strings.Fields(t), " ")
 }
 

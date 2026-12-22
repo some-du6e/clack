@@ -57,6 +57,11 @@ type backend struct {
 	// DMs, app DMs and group DMs (apply), the people handle's presence
 	// and profile changes can show; the event goroutine reads it (wants)
 	people atomic.Pointer[map[string]bool]
+	// emojiNames: the emoji the model draws (noteEmoji); emojiVer is the
+	// emoji map its images are from, once emojiSynced (model_emoji.go)
+	emojiNames  atomic.Pointer[map[string]bool]
+	emojiVer    uint64
+	emojiSynced bool
 
 	selfID     string
 	domain     string
@@ -626,7 +631,7 @@ func (b *backend) apply(a *App, s core.Snapshot) {
 		if c.Kind == "im" {
 			if u, ok := s.Users[c.User]; ok {
 				ci.Avatar = u.Avatar
-				ci.StatusEmoji = u.StatusEmojiURL
+				ci.StatusEmoji, ci.statusCode = u.StatusEmojiURL, u.StatusEmoji
 				ci.Active = u.Presence == "active"
 				ci.Bot = u.IsBot
 				if u.Name != "" {
@@ -704,6 +709,8 @@ func (b *backend) apply(a *App, s core.Snapshot) {
 		}
 		m.Sections = append(m.Sections, ss)
 	}
+	b.noteEmoji()
+	b.emojiSynced = false // the snapshot may be older than the emoji map
 	m.threadsUnread, m.threadMentions = b.core.ThreadsLink()
 	b.recount()
 	m.version++
@@ -922,7 +929,7 @@ func (b *backend) handle(a *App, ev core.Event) {
 	case "presence":
 		active := ev.Presence == "active"
 		if ev.UserID != "" {
-			for _, c := range b.imByUser[ev.UserID] {
+			for _, c := range b.dmsWith(ev.UserID) {
 				if c.Kind == "im" {
 					c.Active = active
 					changed = true
@@ -930,7 +937,7 @@ func (b *backend) handle(a *App, ev core.Event) {
 			}
 		}
 		for _, uid := range ev.Users {
-			for _, c := range b.imByUser[uid] {
+			for _, c := range b.dmsWith(uid) {
 				if c.Kind == "im" {
 					c.Active = active
 					changed = true
@@ -947,13 +954,20 @@ func (b *backend) handle(a *App, ev core.Event) {
 				m.SelfName, m.SelfAvatar = ev.User.Name, ev.User.Avatar
 				changed = true
 			}
-			for _, c := range b.imByUser[ev.User.ID] {
-				c.Avatar, c.Name, c.StatusEmoji = ev.User.Avatar, ev.User.Name, ev.User.StatusEmojiURL
+			for _, c := range b.dmsWith(ev.User.ID) {
+				c.Avatar, c.StatusEmoji, c.statusCode = ev.User.Avatar, ev.User.StatusEmojiURL, ev.User.StatusEmoji
+				if ev.User.Name != "" { // as apply: a nameless profile keeps the row's name
+					c.Name = ev.User.Name
+				}
 				changed = true
 			}
-			if len(b.mpimByUser[ev.User.ID]) > 0 {
-				changed = true // its name lists its members
+			for _, c := range b.mpimByUser[ev.User.ID] { // its name lists its members
+				if cv, ok := b.core.Conv(c.ID); ok {
+					c.Name = b.mpimNameBy(&cv, b.selfID, b.core.RawUser)
+				}
+				changed = true
 			}
+			b.noteEmoji() // a new status's emoji
 		}
 	case "conv", "conv_removed", "sidebar_changed", "resync", "team": // "prefs" is handled above (it resnapshots too)
 		if ev.Type == "conv_removed" && ev.Channel != "" {
@@ -1026,6 +1040,8 @@ func (b *backend) handle(a *App, ev core.Event) {
 		a.Invalidate()
 	case "list_prefs": // a conversation's list prefs: the composer's + reads can_upload_files (core/upload_gates.go)
 		a.Invalidate()
+	case "emoji_changed": // one the model draws (wants): the frame resolves it (syncEmoji)
+		a.Invalidate()
 	case "emoji_packs": // the emoji pack store (core/emoji_packs.go): the Add emoji dialog, the picker's pack groups, the composer's badge
 		a.Invalidate()
 	}
@@ -1050,8 +1066,8 @@ func (b *backend) handle(a *App, ev core.Event) {
 // brings typing, reactions, new emoji, presence and profile changes about
 // conversations and people the window doesn't show, many a second (Karim
 // 2026-11-14: Hack Club's, while Clack sat idle): handle only logs typing,
-// leaves updates other than a settled stream to the message lists, never
-// reads new emoji, and changes the model for presence and profiles of the
+// leaves updates other than a settled stream to the message lists, reads
+// only the emoji the model draws, and changes the model for presence and profiles of the
 // viewer and DM people only. The lists' hub, the composer and the views
 // follow the events they draw on their own.
 func (b *backend) wants(ev core.Event) bool {
@@ -1060,7 +1076,9 @@ func (b *backend) wants(ev core.Event) bool {
 		return os.Getenv("CLACK_TYPINGLOG") != ""
 	case "update":
 		return ev.StreamDone
-	case "emoji_changed", "hydrated": // hydrated: start's WarmSnapshot goroutine applies the boot data
+	case "emoji_changed":
+		return b.drawsEmoji(ev)
+	case "hydrated": // hydrated: start's WarmSnapshot goroutine applies the boot data
 		return false
 	case "presence":
 		return b.shows(ev.UserID) || b.shows(ev.Users...)
@@ -1107,7 +1125,27 @@ func (b *backend) notePeople() {
 			}
 		}
 	}
+	for _, c := range b.ext { // a closed DM's header shows its partner too
+		if c != nil && c.User != "" {
+			p[c.User] = true
+		}
+	}
 	b.people.Store(&p)
+}
+
+// dmsWith is every DM with id the window can show: the model's, and a
+// closed one opened from search (ext).
+func (b *backend) dmsWith(id string) []*convInfo {
+	if id == "" {
+		return nil
+	}
+	out := slices.Clip(b.imByUser[id])
+	for _, c := range b.ext {
+		if c != nil && c.User == id {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // maybeNotify is maybeShowNotification for a message (or a settled
@@ -1932,7 +1970,7 @@ func (b *backend) resolved(ch string) *convInfo {
 		if c.Kind == "im" {
 			if u, ok := b.core.User(c.User); ok {
 				ci.Name, ci.Avatar, ci.Bot, ci.Active = u.Name, u.Avatar, u.IsBot, u.Presence == "active"
-				ci.StatusEmoji = u.StatusEmojiURL
+				ci.StatusEmoji, ci.statusCode = u.StatusEmojiURL, u.StatusEmoji
 			}
 			ci.Self = c.User == b.selfID
 		}
@@ -1942,6 +1980,8 @@ func (b *backend) resolved(ch string) *convInfo {
 			}
 			b.applySide(ci, true) // opened()'s facepile, if it came first
 			b.ext[ch] = ci
+			b.notePeople()
+			b.noteEmoji()
 			delete(b.extFailed, ch)
 			a.Invalidate()
 		})

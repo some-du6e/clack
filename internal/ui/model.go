@@ -67,10 +67,15 @@ type sbSection struct {
 }
 
 type convInfo struct {
-	TopicSpans     []richtext.Span // first line of the parsed topic
-	topicEmojiN    int             // CustomEmoji.Len() when TopicSpans was last parsed
-	ID, Name, Kind string          // channel | private | im | mpim | app
-	User           string          // im partner
+	TopicSpans []richtext.Span // first line of the parsed topic
+	// the parsed topic, and what it was parsed from (topicBlocks)
+	topicDoc       []richtext.Block
+	topicRaw       string
+	topicEmoji     uint64
+	topicParsed    bool
+	statusCode     string // the DM partner's status emoji's code (":name:")
+	ID, Name, Kind string // channel | private | im | mpim | app
+	User           string // im partner
 	Avatar         string
 	Topic          string
 	NumMembers     int
