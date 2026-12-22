@@ -223,7 +223,7 @@ const pluginButtonCSS = `
 func init() {
 	Styles.SetBase(strings.ReplaceAll(nativeCSS, ": N", ": "+css.NativeValue) + NativeTransitionsCSS)
 	Styles.SetHostElementBase(pluginButtonCSS)
-	Styles.SetHostBase(pluginElementCSS)
+	Styles.SetHostBase(slackHelperCSS() + pluginElementCSS + slackFormCSS)
 }
 
 // stripNative drops the base sheet's NativeValue winners from a host
