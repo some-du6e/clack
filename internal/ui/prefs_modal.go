@@ -429,7 +429,12 @@ func (p *prefsModal) pluginTab(gtx layout.Context, id string) (layout.Dimensions
 	if !s.Ready() {
 		return p.a.th.Label(gtx, 13, theme.Regular, p.a.th.C.FgSubtle, pt("Loading…")), true
 	}
-	return s.Layout(gtx), true
+	if p.scrollFor != id {
+		p.scroll, p.scrollFor = prefsScroll{}, id
+	}
+	return p.scroll.panel(gtx, func(gtx layout.Context) layout.Dimensions {
+		return s.Layout(gtx)
+	}), true
 }
 
 // section1 draws one of Clack's sections; org is its window origin.
