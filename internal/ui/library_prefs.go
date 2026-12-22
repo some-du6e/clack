@@ -872,11 +872,18 @@ func (v *libraryPage) versions(g libGroup, face pluginlib.Entry, pick rowPick) (
 	}
 	var as []string
 	for _, e := range g.Entries {
-		if e.System != face.System && libNameKey(orStr(e.Name, e.ID)) != libNameKey(orStr(face.Name, face.ID)) {
+		if e.System != face.System && libAliasKey(orStr(e.Name, e.ID)) != libAliasKey(orStr(face.Name, face.ID)) {
 			as = append(as, "In "+systemName(e.System)+" it's \u201c"+orStr(e.Name, e.ID)+"\u201d.")
 		}
 	}
 	return which, strings.Join(as, " ")
+}
+
+// libAliasKey normalizes a plugin name for deciding whether the other
+// system's name is worth noting as an alias (ignoring spacing, case, and
+// -ise/-ize spelling differences like "Anonymise File Names" vs "Anonymize Filenames").
+func libAliasKey(name string) string {
+	return strings.ReplaceAll(libNameKey(name), "z", "s")
 }
 
 // groupRank is a row's best libraryRank over its systems' entries.

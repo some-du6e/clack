@@ -72,11 +72,15 @@ var teamURLRE = regexp.MustCompile(`^https://([a-z0-9-]+)\.slack\.com/team/([UW]
 // knownCreditAuthor is the Taut author (shared/authors.ts) with that name
 // or page.
 func knownCreditAuthor(p creditPerson) (taut.Author, bool) {
+	name := strings.TrimSpace(p.Name)
+	if strings.EqualFold(name, "Echo") {
+		name = "Rowan"
+	}
 	for _, a := range taut.KnownAuthors() {
 		if a.SlackID == "" {
 			continue
 		}
-		if p.URL != "" && a.URL == p.URL || p.URL == "" && strings.EqualFold(a.Name, strings.TrimSpace(p.Name)) {
+		if p.URL != "" && a.URL == p.URL || p.URL == "" && strings.EqualFold(a.Name, name) {
 			return a, true
 		}
 	}
