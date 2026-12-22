@@ -314,6 +314,9 @@ func (v *ChannelView) RowText(ts string) string {
 // (the wheel frame probe measures scrolled distance with it).
 func (v *ChannelView) VisibleRows() []RowY {
 	s := v.s
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go)
+	}
 	var out []RowY
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items) && i < len(s.pos); i++ {
 		out = append(out, RowY{Key: s.items[i].key, Y: s.pos[i]})

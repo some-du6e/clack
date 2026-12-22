@@ -24,6 +24,9 @@ func (v *ChannelView) FileRects() []FileRect { return v.s.fileRects() }
 func (v *ThreadView) FileRects() []FileRect { return v.s.fileRects() }
 
 func (s *listState) fileRects() []FileRect {
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	var out []FileRect
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {
@@ -46,6 +49,9 @@ func (s *listState) fileRects() []FileRect {
 // own box): a playing video scrolled under 10% visible pauses.
 func (s *listState) reportMedia() {
 	view := image.Rectangle{Min: s.origin, Max: s.origin.Add(s.size)}
+	if s.held {
+		view = image.Rectangle{} // the rows are under the open hold's skeleton
+	}
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 || i >= len(s.pos) {
 			continue
