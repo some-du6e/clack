@@ -258,10 +258,11 @@ const waitDelay = 2 * time.Second
 // settingsPages are the system settings pages Clack opens: the privacy
 // panes where the user lets it use the microphone and camera (huddles).
 var settingsPages = map[string]bool{
-	"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone": true,
-	"x-apple.systempreferences:com.apple.preference.security?Privacy_Camera":     true,
-	"ms-settings:privacy-microphone":                                             true,
-	"ms-settings:privacy-webcam":                                                 true,
+	"x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone":    true,
+	"x-apple.systempreferences:com.apple.preference.security?Privacy_Camera":        true,
+	"x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture": true,
+	"ms-settings:privacy-microphone":                                                true,
+	"ms-settings:privacy-webcam":                                                    true,
 }
 
 // OpenSettings opens one of the fixed system settings pages above, without
