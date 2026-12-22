@@ -16,6 +16,7 @@ import (
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -134,6 +135,7 @@ type ChannelDetails struct {
 	retry                           widget.Clickable
 	editTopic, saveTopic, cancelTop widget.Clickable
 	editPurpose, createdBy          widget.Clickable
+	docs                            richLineCache // the topic and description parsed (richText)
 	copyID, leaveRow, leaveYes      widget.Clickable
 	leaveNo, joinRow, emails        widget.Clickable
 	addPeople, addPeopleRow         widget.Clickable
@@ -1647,7 +1649,7 @@ func (d *ChannelDetails) aboutItems(inf core.ChannelDetails) []W {
 // topicField is ChannelTopicField: an EditableField, disabled without
 // canUserSetTopicForChannelWithReasonById.
 func (d *ChannelDetails) topicField(gtx C, cv core.Conv) D {
-	value := func(gtx C) D { return d.richText(gtx, "topic/"+d.id, cv.Topic, cv.TopicDoc, "Add a topic") }
+	value := func(gtx C) D { return d.richText(gtx, "topic/"+d.id, cv.Topic, "Add a topic") }
 	if !d.h.Core().CanSetTopic(d.id) {
 		return d.cdFieldDisabled(gtx, "Topic", value)
 	}
@@ -1657,7 +1659,7 @@ func (d *ChannelDetails) topicField(gtx C, cv core.Conv) D {
 // purposeField is ChannelPurposeField: disabled without canUserSetPurpose.
 func (d *ChannelDetails) purposeField(gtx C, cv core.Conv) D {
 	value := func(gtx C) D {
-		return d.richText(gtx, "purpose/"+d.id, cv.Purpose, cv.PurposeDoc, "Add a description")
+		return d.richText(gtx, "purpose/"+d.id, cv.Purpose, "Add a description")
 	}
 	if !d.h.Core().CanSetPurpose(d.id) {
 		return d.cdFieldDisabled(gtx, "Description", value)
@@ -1666,16 +1668,24 @@ func (d *ChannelDetails) purposeField(gtx C, cv core.Conv) D {
 }
 
 // richText draws a topic/description with richview (mentions and links
-// clickable), plain text when there is no document, or the placeholder.
-func (d *ChannelDetails) richText(gtx C, rk, raw string, blocks []richtext.Block, empty string) D {
-	switch {
-	case strings.TrimSpace(raw) == "":
+// clickable), or the placeholder. It parses raw itself: core's TopicDoc and
+// PurposeDoc are the session's first parse of the text (names and emoji
+// that loaded later never reach it), and an edit has none until its answer,
+// which drew the raw <#C…>.
+func (d *ChannelDetails) richText(gtx C, rk, raw, empty string) D {
+	if strings.TrimSpace(raw) == "" {
 		return d.para(gtx, 15, 22, wReg, d.p.Muted, 0, empty)
-	case len(blocks) > 0:
+	}
+	c := d.h.Core()
+	if d.docs == nil || len(d.docs) > 100 {
+		d.docs = richLineCache{}
+	}
+	ev := c.EmojiVersion()
+	if blocks := d.docs.entry(raw, ev, c.Mrkdwn, gtx.Now).blocks; len(blocks) > 0 {
 		// the version is what it reads too: a mentioned channel looked up
 		// later reads #name once the conversation is converted again
 		doc := richtext.Doc{Blocks: blocks}
-		return d.richDoc(gtx, rk, raw+"\x00"+richtext.PlainText(doc), doc, richview.Options{}, 0)
+		return d.richDoc(gtx, rk, raw+"\x00"+strconv.FormatUint(ev, 36)+"\x00"+richtext.PlainText(doc), doc, richview.Options{}, 0)
 	}
 	return d.para(gtx, 15, 22, wReg, d.p.Text, 0, raw)
 }
@@ -2480,8 +2490,8 @@ func (d *ChannelDetails) bookmarkRow(gtx C, b core.Bookmark) D {
 			return dirFill(gtx, func(gtx C) D {
 				return row(gtx, layout.Middle,
 					layout.Rigid(func(gtx C) D {
-						if b.EmojiURL != "" {
-							return d.emojiImg(gtx, b.EmojiURL, 20)
+						if u := d.emojiNow(b.Emoji, b.EmojiURL); u != "" {
+							return d.emojiImg(gtx, u, 20)
 						}
 						if b.Icon != "" {
 							s := gtx.Dp(20)

@@ -55,27 +55,31 @@ func TestSelfFirst(t *testing.T) {
 // second to name it; resolved ones stay cached.
 func TestRichLineCache(t *testing.T) {
 	name := "C0EA9S0A0"
-	calls := 0
+	calls, emoji := 0, uint64(1)
 	parse := func(raw string) []richtext.Block {
 		calls++
 		return []richtext.Block{{Spans: []richtext.Span{{Kind: richtext.Text, Text: "Also see: "}, {Kind: richtext.Channel, ID: "C0EA9S0A0", Text: "#" + name}}}}
 	}
 	c := richLineCache{}
 	t0 := time.Unix(1000, 0)
-	if s := c.get("x", parse, t0); len(s) != 2 || s[1].Text != "#C0EA9S0A0" {
+	if s := c.get("x", emoji, parse, t0); len(s) != 2 || s[1].Text != "#C0EA9S0A0" {
 		t.Fatalf("spans %+v", s)
 	}
-	c.get("x", parse, t0.Add(500*time.Millisecond))
+	c.get("x", emoji, parse, t0.Add(500*time.Millisecond))
 	if calls != 1 {
 		t.Errorf("reparsed within a second: %d", calls)
 	}
 	name = "hq"
-	if s := c.get("x", parse, t0.Add(1500*time.Millisecond)); calls != 2 || s[1].Text != "#hq" {
+	if s := c.get("x", emoji, parse, t0.Add(1500*time.Millisecond)); calls != 2 || s[1].Text != "#hq" {
 		t.Errorf("after a second: calls %d spans %+v", calls, s)
 	}
-	c.get("x", parse, t0.Add(10*time.Second))
+	c.get("x", emoji, parse, t0.Add(10*time.Second))
 	if calls != 2 {
 		t.Errorf("a resolved purpose parsed again: %d", calls)
+	}
+	emoji = 2 // the emoji map loaded: a custom emoji parsed as text gets its image
+	if c.get("x", emoji, parse, t0.Add(11*time.Second)); calls != 3 {
+		t.Errorf("not parsed again for a new emoji map: %d", calls)
 	}
 }
 

@@ -35,8 +35,8 @@ func (b *base) spanLine(gtx C, spans []richtext.Span, size unit.Sp, col color.NR
 		}
 		if s.Kind == richtext.Emoji {
 			url := s.URL
-			if url == "" {
-				url = b.th.EmojiURL(s.ID)
+			if s.KeptEmoji() { // else no URL means drawn as its characters
+				url = b.emojiNow(s.ID, "")
 			}
 			if url != "" {
 				if x+es > maxW {
@@ -88,36 +88,53 @@ func (b *base) spanLine(gtx C, spans []richtext.Span, size unit.Sp, col color.NR
 	return D{Size: image.Pt(min(x, maxW), h)}
 }
 
-// spanEntry caches a purpose's parsed first line. unresolved: a mention
-// still showed its id; parse again once core has had time to name it.
+// spanEntry caches a purpose's parse and its first line. unresolved: a
+// mention still showed its id; parse again once core has had time to name
+// it. emoji: the emoji map's version it was parsed with.
 type spanEntry struct {
+	blocks     []richtext.Block
 	spans      []richtext.Span
 	at         time.Time
+	emoji      uint64
 	unresolved bool
 }
 
-// richLineCache parses mrkdwn to first-line spans, by raw text.
+// richLineCache parses mrkdwn, by raw text.
 type richLineCache map[string]*spanEntry
 
-func (c richLineCache) get(raw string, parse func(string) []richtext.Block, now time.Time) []richtext.Span {
-	if e, ok := c[raw]; ok && (!e.unresolved || now.Sub(e.at) < time.Second) {
-		return e.spans
+// get is raw's first line; emoji is the emoji map's version (a custom
+// emoji that wasn't loaded parsed as text).
+func (c richLineCache) get(raw string, emoji uint64, parse func(string) []richtext.Block, now time.Time) []richtext.Span {
+	return c.entry(raw, emoji, parse, now).spans
+}
+
+func (c richLineCache) entry(raw string, emoji uint64, parse func(string) []richtext.Block, now time.Time) *spanEntry {
+	if e, ok := c[raw]; ok && e.emoji == emoji && (!e.unresolved || now.Sub(e.at) < time.Second) {
+		return e
 	}
-	var spans []richtext.Span
-	for _, bl := range parse(raw) {
+	e := &spanEntry{blocks: parse(raw), at: now, emoji: emoji}
+	for _, bl := range e.blocks {
 		if len(bl.Spans) > 0 {
-			spans = bl.Spans
+			e.spans = bl.Spans
 			break
 		}
 	}
-	unresolved := false
-	for _, s := range spans {
-		if (s.Kind == richtext.Channel || s.Kind == richtext.User) && s.ID != "" && strings.Contains(s.Text, s.ID) {
-			unresolved = true
+	e.unresolved = unresolvedMention(e.blocks)
+	c[raw] = e
+	return e
+}
+
+// unresolvedMention reports whether a mention in bs still reads its id.
+func unresolvedMention(bs []richtext.Block) bool {
+	found := false
+	mapSpans(bs, func(ss []richtext.Span) ([]richtext.Span, bool) {
+		for i := range ss {
+			s := &ss[i]
+			found = found || (s.Kind == richtext.Channel || s.Kind == richtext.User) && s.ID != "" && strings.Contains(s.Text, s.ID)
 		}
-	}
-	c[raw] = &spanEntry{spans: spans, at: now, unresolved: unresolved}
-	return spans
+		return ss, false
+	})
+	return found
 }
 
 // firstLineSpans is spans up to the first line break, a raw span (a long

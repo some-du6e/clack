@@ -1001,6 +1001,8 @@ func (b *base) msgBodySub(gtx C, m *core.Message, muted bool, maxLines int, sub 
 	}
 	orig := m
 	m = b.viewMsg(m)
+	patched := m != orig
+	m, emo := b.lateEmoji(m)
 	doc := b.actPreviewDoc(m)
 	// the row's colour: content-pry unread, content-sec read (the message
 	// inherits it; richview's palette Text is the message list's)
@@ -1016,8 +1018,8 @@ func (b *base) msgBodySub(gtx C, m *core.Message, muted bool, maxLines int, sub 
 		return b.para(gtx, 15, 22, wReg, col, maxLines, t)
 	}
 	key := actSubKey(sub, m.Channel, m.TS, inert)
-	ver := b.msgVerOf(m) + ":" + strconv.Itoa(len(doc.Blocks)) // the preview's own blocks
-	if m != orig {
+	ver := b.msgVerOf(m) + ":" + strconv.Itoa(len(doc.Blocks)) + emo // the preview's own blocks
+	if patched {
 		ver += ":p" // a plugin's view of it: never the source's layout
 	}
 	o := richview.Options{Muted: m.System, Secondary: muted && !m.System, Channel: m.Channel, TS: m.TS, Truncate: true, ViewContext: b.viewCtx, Sender: m.User, NoLinking: inert, NoEmojiTips: inert}
@@ -1046,6 +1048,9 @@ func (b *base) actPreviewDoc(m *core.Message) richtext.Doc {
 		return richtext.PreviewLinks(m.Doc)
 	}
 	ver := b.msgVerOf(m)
+	if len(m.Refs.Emoji) > 0 { // converted again once its emoji load
+		ver += ":e" + strconv.FormatUint(c.EmojiVersion(), 36)
+	}
 	k := m.Channel + "/" + m.TS
 	if e, ok := b.pv[k]; ok && e.ver == ver {
 		return e.doc

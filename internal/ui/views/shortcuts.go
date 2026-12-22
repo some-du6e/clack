@@ -330,21 +330,29 @@ func (v *KeyboardShortcuts) shortcutRow(gtx C, i int, sc shortcut.Shortcut) D {
 	return D{Size: image.Pt(w, h+hl)}
 }
 
+// foldIndex is where q is in s ignoring case, as a byte range of s; -1
+// when it isn't there. Lower case can be longer or shorter than what was
+// typed (the Kelvin sign's is "k"), so q's own length is no offset into s.
+func foldIndex(s, q string) (from, to int) {
+	low, lq := strings.ToLower(s), strings.ToLower(q)
+	i := strings.Index(low, lq)
+	if lq == "" || i < 0 || len(low) != len(s) {
+		return -1, -1
+	}
+	return i, i + len(lq)
+}
+
 // titleText draws a row's title, the search term in bold (d8TK H) while
 // searching.
 func (v *KeyboardShortcuts) titleText(gtx C, title string) D {
-	q := v.query
-	at := -1
-	if q != "" {
-		at = strings.Index(strings.ToLower(title), strings.ToLower(q))
-	}
+	at, end := foldIndex(title, v.query)
 	if at < 0 {
 		return v.para(gtx, 15, 22, wReg, v.p.Text, 0, title)
 	}
 	parts := []struct {
 		s    string
 		bold bool
-	}{{title[:at], false}, {title[at : at+len(q)], true}, {title[at+len(q):], false}}
+	}{{title[:at], false}, {title[at:end], true}, {title[end:], false}}
 	var ch []layout.FlexChild
 	for _, p := range parts {
 		if p.s == "" {

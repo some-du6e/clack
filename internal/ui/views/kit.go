@@ -369,6 +369,9 @@ type base struct {
 	ownCopy func(ch, ts string) bool
 	// pv caches Activity's preview documents (activity_rows.go)
 	pv map[string]pvEntry
+	// late are the messages drawn with emoji newer than their document
+	// (late_emoji.go)
+	late map[string]lateDoc
 	// vers caches msgVer per message copy (msgVerOf); vsrc is the
 	// revision each message's patched view was last read for (viewMsg)
 	vers map[string]verMemo
@@ -1248,7 +1251,7 @@ func friendlyErr(err error) string {
 	}
 	s := err.Error()
 	if len(s) > 160 {
-		s = s[:160] + "…"
+		s = strings.ToValidUTF8(s[:160], "") + "…" // never half a character
 	}
 	return s
 }

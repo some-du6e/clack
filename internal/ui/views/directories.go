@@ -1881,7 +1881,7 @@ func (d *Directories) purposeSpans(now time.Time, raw string) []richtext.Span {
 	if d.purpSpans == nil || len(d.purpSpans) > 2000 {
 		d.purpSpans = richLineCache{}
 	}
-	return d.purpSpans.get(raw, c.Mrkdwn, now)
+	return d.purpSpans.get(raw, c.EmojiVersion(), c.Mrkdwn, now)
 }
 
 // plainPurpose renders a purpose's mrkdwn (<#C…>, <@U…>, <url|label>) to
@@ -1896,11 +1896,14 @@ func (d *Directories) plainPurpose(raw string) string {
 	if d.purp == nil || len(d.purp) > 2000 {
 		d.purp = map[string]string{}
 	}
-	v := oneLine(richtext.PlainText(richtext.Doc{Blocks: d.h.Core().Mrkdwn(raw)}))
+	bs := d.h.Core().Mrkdwn(raw)
+	v := oneLine(richtext.PlainText(richtext.Doc{Blocks: bs}))
 	if v == "" {
 		v = oneLine(raw)
 	}
-	d.purp[raw] = v
+	if !unresolvedMention(bs) { // else its name may still come: read it again
+		d.purp[raw] = v
+	}
 	return v
 }
 

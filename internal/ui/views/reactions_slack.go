@@ -532,7 +532,7 @@ func (a *actReact) content(gtx C, st slackc.Styled) D {
 			break
 		}
 		off := op.Offset(image.Pt(x, (h-es)/2)).Push(gtx.Ops)
-		a.b.emojiImg(gtx, a.m.Reactions[i].URL, 16)
+		a.b.emojiImg(gtx, a.b.reactionURL(&a.m.Reactions[i]), 16)
 		off.Pop()
 		x += es + gap
 	}
@@ -555,13 +555,22 @@ func (a *actReact) layoutEmoji(gtx C, p slackc.Props) D {
 	url := ""
 	for k, i := range a.g.Idx {
 		if r := &a.m.Reactions[i]; k == 0 || r.Name == name {
-			url = r.URL
+			url = a.b.reactionURL(r)
 			if r.Name == name {
 				break
 			}
 		}
 	}
 	return a.b.emojiImg(gtx, url, 16)
+}
+
+// reactionURL is r's image, looked up now when the emoji wasn't loaded as
+// its message was read.
+func (b *base) reactionURL(r *core.Reaction) string {
+	if r.URL != "" {
+		return r.URL
+	}
+	return b.emojiNow(r.Name, "")
 }
 
 // layoutTruncation is the pill's "…" (span.c-reaction__truncation).

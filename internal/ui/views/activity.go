@@ -1347,7 +1347,7 @@ func (v *Activity) describeItem(it *core.ActivityItem, refs map[string]core.Conv
 			d.title = d.ent.Title()
 		}
 		if c, ok := v.h.Core().Conv(it.Channel); ok {
-			d.topic = oneLine(c.Topic)
+			d.topic = oneLine(actMrkdwnPlain(v.h.Core(), c.Topic)) // #name, not <#C…>
 		}
 	}
 	d.dm = isDMKind(kind) || strings.HasPrefix(it.Channel, "D")
@@ -4425,6 +4425,7 @@ func (b *base) actMsg(gtx C, m *core.Message, bg color.NRGBA, padX unit.Dp) D {
 // frame at two widths resets the ops the first CallOp points to, and the
 // rest of the frame (footer, later rows, the pane) never paints.
 func (b *base) actPaneBody(gtx C, m *core.Message) D {
+	m, emo := b.lateEmoji(m)
 	if len(m.Doc.Blocks) == 0 {
 		return b.body(gtx, m.Doc, m.Text, 0)
 	}
@@ -4433,7 +4434,7 @@ func (b *base) actPaneBody(gtx C, m *core.Message) D {
 	// sender: its previews' expandables (the Pins tab's BasePinnedMessage
 	// draws MessageFiles with the msg)
 	o := richview.Options{Edited: m.DisplaysEdited(), Muted: m.System, Channel: m.Channel, TS: m.TS, Sender: m.User, ViewContext: b.viewCtx}
-	return b.richDoc(gtx, "pane:"+m.Channel+"/"+m.TS, b.msgVerOf(m), m.Doc, o, 0)
+	return b.richDoc(gtx, "pane:"+m.Channel+"/"+m.TS, b.msgVerOf(m)+emo, m.Doc, o, 0)
 }
 
 // actPill is one reaction group's native pill (Reaction unpatched): a

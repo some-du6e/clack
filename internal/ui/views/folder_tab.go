@@ -1095,10 +1095,11 @@ func (v *FolderTab) rowContents(gtx C, b core.Bookmark, o image.Point, w, h int,
 // 4, radius 8), else link 20 on a foreground .1 tile (radius 4).
 func (v *FolderTab) linkIcon(gtx C, b core.Bookmark) D {
 	s := gtx.Dp(36)
+	emo := v.emojiNow(b.Emoji, b.EmojiURL)
 	switch {
-	case b.Emoji != "" && b.EmojiURL != "":
+	case b.Emoji != "" && emo != "":
 		e := gtx.Dp(28)
-		dirAt(gtx, image.Pt((s-e)/2, (s-e)/2), func(gtx C) D { return v.emojiImg(gtx, b.EmojiURL, 28) })
+		dirAt(gtx, image.Pt((s-e)/2, (s-e)/2), func(gtx C) D { return v.emojiImg(gtx, emo, 28) })
 	case b.Icon != "" && v.h.Images() != nil:
 		if img, ok := v.h.Images().Get(b.Icon, s*2); ok {
 			p := gtx.Dp(4)

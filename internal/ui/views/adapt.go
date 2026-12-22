@@ -384,12 +384,14 @@ func (b *base) msgBodyLive(gtx C, m *core.Message, compact, muted bool, maxLines
 	}
 	orig := m
 	m = b.viewMsg(m)
+	patched := m != orig
+	m, emo := b.lateEmoji(m)
 	if len(m.Doc.Blocks) == 0 {
 		return b.body(gtx, m.Doc, m.Text, maxLines)
 	}
 	key := m.Channel + "/" + m.TS
-	ver := b.msgVerOf(m)
-	if m != orig {
+	ver := b.msgVerOf(m) + emo
+	if patched {
 		ver += ":p" // a plugin's view of it: never the source's layout
 	}
 	// muted (read Activity rows) only dims the body: mentions keep their
