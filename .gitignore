@@ -4,3 +4,5 @@ cmd/clack/*.syso
 # Python bytecode (running .github/scripts/*.py locally writes it)
 __pycache__/
 *.pyc
+
+work/
