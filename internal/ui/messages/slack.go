@@ -73,7 +73,7 @@ func slackMessage(m *core.Message) slackc.Props {
 	if m.ReplyCount > 0 {
 		p["reply_count"] = m.ReplyCount
 		p["reply_users"] = strList(m.ReplyUsers)
-		p["reply_users_count"] = len(m.ReplyUsers)
+		p["reply_users_count"] = max(m.ReplyUsersN, len(m.ReplyUsers))
 		set("latest_reply", m.LatestReply)
 	}
 	if m.Edited {
@@ -390,6 +390,9 @@ func spansMrkdwn(spans []richtext.Span) string {
 func slackFile(f *richtext.File) slackc.Props {
 	p := slackc.Props{"id": f.ID, "name": f.Name, "title": f.Title, "mimetype": f.Mime, "filetype": f.Type,
 		"pretty_type": f.PrettyType, "size": f.Size, "url_private": f.URL, "url_private_download": f.Download, "permalink": f.Permalink}
+	if f.User != "" { // BetterBlock hides a blocked uploader's files
+		p["user"] = f.User
+	}
 	if f.Thumb != nil {
 		p["thumb_360"], p["thumb_360_w"], p["thumb_360_h"] = f.Thumb.URL, f.Thumb.W, f.Thumb.H
 	}
@@ -414,6 +417,7 @@ func slackAttachment(b *richtext.Block) slackc.Props {
 	set("author_name", a.AuthorName)
 	set("author_icon", a.AuthorIcon)
 	set("author_link", a.AuthorLink)
+	set("author_id", a.AuthorID)
 	set("author_subname", a.AuthorSubname)
 	set("title_link", a.TitleLink)
 	set("from_url", a.FromURL)

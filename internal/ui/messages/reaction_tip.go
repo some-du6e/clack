@@ -163,7 +163,8 @@ func (gt *groupTip) text() string { return strings.Join(gt.lines, "\n") }
 // reactions in a group of several tones each line names its first ten
 // (getTip's isOverflow then: that reaction's count past 10).
 func (r *row) groupTip(h Host, k int, selfID string) groupTip {
-	return groupTipOf(h, r.m.Reactions, &r.groups[k], selfID)
+	rs, g := r.shownGroup(k)
+	return groupTipOf(h, rs, &g, selfID)
 }
 
 // groupTipOf is ReactionTip for group g of rs (row.groupTip; the views'

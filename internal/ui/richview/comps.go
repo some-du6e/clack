@@ -645,7 +645,7 @@ func (c *compRef) attachmentProps() slackc.Props {
 		"blocksContainerContext": "message", "className": "c-message_attachment", "fromUrl": a.FromURL, "originalUrl": a.FromURL,
 		"serviceName": a.ServiceName, "serviceIcon": a.ServiceIcon, "authorLink": a.AuthorLink, "authorName": a.AuthorName,
 		"text": richtext.PlainText(richtext.Doc{Blocks: a.Text}), "fallback": richtext.SpansText(a.Title)}
-	if id := slackUserID(a.AuthorLink); id != "" {
+	if id := firstNonEmpty(a.AuthorID, slackUserID(a.AuthorLink)); id != "" {
 		p["authorId"] = id
 	}
 	c.mediaInto(p)
@@ -959,6 +959,9 @@ func (c *compRef) fileProps() slackc.Props {
 func slackcFile(f *richtext.File) slackc.Props {
 	p := slackc.Props{"id": f.ID, "name": f.Name, "title": f.Title, "mimetype": f.Mime, "filetype": f.Type,
 		"pretty_type": f.PrettyType, "size": f.Size, "url_private": f.URL, "permalink": f.Permalink}
+	if f.User != "" { // BetterBlock hides a blocked uploader's files
+		p["user"] = f.User
+	}
 	if f.Thumb != nil {
 		p["thumb_360"] = f.Thumb.URL
 	}

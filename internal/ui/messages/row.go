@@ -336,6 +336,10 @@ type reactPill struct {
 	ptTag  int
 	pt     f32.Point
 	ptSize image.Point
+	// what a Reaction patch took out of the group (override): how much
+	// less its count shows, and the reactors it dropped
+	cut    int
+	hidden []string
 	// the native pill's parts as content laid them out last, in the
 	// pill's coordinates (reaction_menu.go): each emoji's <img> and the
 	// count's text; none when a plugin's children drew the pill
@@ -1267,6 +1271,9 @@ func (pl *reactPill) props() slackc.Props {
 	}
 	p := slackc.Props{"name": g.name, "count": g.count, "users": strList(groupUsers(r.m.Reactions, g)), "reactions": rs}
 	p["$key"] = r.ts + ":" + g.name
+	// handed back with a plugin's <Original {...props}>: what it changed is
+	// measured against what it was given, not against a newer group
+	p[reactSourceProp] = slackc.Props{"count": g.count, "users": p["users"]}
 	p["currentUser"], p["reactionKey"], p["canReact"] = r.rc.selfID, reactionKey(&r.m), !r.reactOff
 	// the pill button renders inside Reaction's React tree, so context a
 	// Reaction patch provides (WhoReacted's reactors) reaches the button
@@ -2096,23 +2103,29 @@ func (r *row) tailOverride(gtx layout.Context, ov *slackc.Props, memo *fpMemo, p
 // (BetterBlock's) sets the count, the repliers and the last reply; a
 // count of 0 hides the bar.
 func (r *row) layoutThreadReplies(gtx layout.Context, p slackc.Props) layout.Dimensions {
-	m := &r.m
-	count, users, latest := m.ReplyCount, m.ReplyUsers, m.LatestReply
-	if msg := p.Map("msg"); msg != nil {
-		count, latest = msg.IntOr("reply_count", 0), msg.StrOr("latest_reply", "")
-		users = users[:0:0]
-		for _, u := range msg.List("reply_users") {
-			if s, ok := u.(string); ok {
-				users = append(users, s)
-			}
-		}
-	}
+	count, total, users, latest := replyBarData(&r.m, p.Map("msg"))
 	if !r.replyBarWanted(count) {
 		r.replyN, r.replyLink = 0, ""
 		return layout.Dimensions{}
 	}
-	h := r.threadBar(gtx, r.rc, 0, 0, gtx.Constraints.Max.X, count, users, latest)
+	h := r.threadBar(gtx, r.rc, 0, 0, gtx.Constraints.Max.X, count, total, users, latest)
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h+dp(gtx, 4))}
+}
+
+// replyBarData is what the reply bar draws of m: the reply count, how many
+// people replied, the repliers and the last reply's ts, from the plugin's
+// msg when it passed one (BetterBlock takes blocked repliers out of
+// reply_users and reply_users_count).
+func replyBarData(m *core.Message, msg slackc.Props) (count, total int, users []string, latest string) {
+	if msg == nil {
+		return m.ReplyCount, m.ReplyUsersN, m.ReplyUsers, m.LatestReply
+	}
+	for _, u := range msg.List("reply_users") {
+		if s, ok := u.(string); ok {
+			users = append(users, s)
+		}
+	}
+	return msg.IntOr("reply_count", 0), msg.IntOr("reply_users_count", 0), users, msg.StrOr("latest_reply", "")
 }
 
 // layoutReplyAvatar is one ReplyBarAvatar (a replier's 24px avatar); a
@@ -3332,6 +3345,55 @@ func (pl *reactPill) reacted() bool {
 	return false
 }
 
+// reactSourceProp carries Reaction's count and users beside the props
+// themselves, for override.
+const reactSourceProp = "clackSource"
+
+// override reads what a Reaction patch passed to <Original> against what
+// it was given (BetterBlock takes blocked reactors out of users and
+// count). A tree from before a change hands back an older group with its
+// own source, so it cuts nothing from the new one.
+func (pl *reactPill) override(p slackc.Props) {
+	pl.cut, pl.hidden = 0, pl.hidden[:0]
+	src := p.Map(reactSourceProp)
+	if src == nil {
+		return
+	}
+	if n, ok := p.Num("count"); ok {
+		pl.cut = src.IntOr("count", 0) - int(n)
+	}
+	if !p.Has("users") {
+		return
+	}
+	kept := p.List("users")
+	for _, u := range src.List("users") {
+		if s, ok := u.(string); ok && !slices.Contains(kept, u) {
+			pl.hidden = append(pl.hidden, s)
+		}
+	}
+}
+
+// shownCount is the count the pill draws.
+func (pl *reactPill) shownCount() int { return max(pl.r.groups[pl.i].count-pl.cut, 0) }
+
+// shownGroup is pill k's group and the row's reactions as its tooltip
+// names them: without the reactors a Reaction patch dropped.
+func (r *row) shownGroup(k int) ([]core.Reaction, reactGroup) {
+	rs, g := r.m.Reactions, r.groups[k]
+	if k >= len(r.pills) || r.pills[k].cut == 0 && len(r.pills[k].hidden) == 0 {
+		return rs, g
+	}
+	pl := r.pills[k]
+	g.count = max(g.count-pl.cut, 0)
+	rs = slices.Clone(rs)
+	for _, i := range g.idx {
+		users := slices.DeleteFunc(slices.Clone(rs[i].Users), func(u string) bool { return slices.Contains(pl.hidden, u) })
+		rs[i].Count -= len(rs[i].Users) - len(users)
+		rs[i].Users = users
+	}
+	return rs, g
+}
+
 // layout is Reaction around the UnstyledButton pill.
 func (pl *reactPill) layout(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	if pl.group() == nil {
@@ -3341,6 +3403,7 @@ func (pl *reactPill) layout(gtx layout.Context, p slackc.Props) layout.Dimension
 	// index now (pl.i follows the pill through regrouping)
 	pl.r.laidPill = pl.i
 	pl.r.laidPills++
+	pl.override(p)
 	var d layout.Dimensions
 	if e, ok := slackc.PropChildren(p); ok {
 		d = slackc.LayoutElement(gtx, e) // the button JS rendered in Reaction's tree
@@ -3643,14 +3706,14 @@ var ReactionDrawnHook func(ch, ts, name string, count int, self, thread bool)
 func (pl *reactPill) count(gtx layout.Context, st slackc.Styled) layout.Dimensions {
 	rc := pl.r.rc
 	if h := ReactionDrawnHook; h != nil {
-		h(pl.r.m.Channel, pl.r.m.TS, pl.r.groups[pl.i].name, pl.r.groups[pl.i].count, pl.reacted(), rc.thread)
+		h(pl.r.m.Channel, pl.r.m.TS, pl.r.groups[pl.i].name, pl.shownCount(), pl.reacted(), rc.thread)
 	}
 	cs := textStyle{size: 12, col: rc.c.Text, lineH: 16}
 	if pl.reacted() {
 		cs.col, cs.weight = rc.c.ReactSelfText, theme.Bold
 	}
 	cs.col = st.Color(cs.col)
-	return label(gtx, rc.th, cs, reactionCount(pl.r.groups[pl.i].count))
+	return label(gtx, rc.th, cs, reactionCount(pl.shownCount()))
 }
 
 // failedLine is "Message failed to send. Retry · Delete" under a failed
@@ -4028,7 +4091,7 @@ func (r *row) replyBarWanted(count int) bool {
 }
 
 // threadBar draws the reply summary; returns its height.
-func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, users []string, latest string) int {
+func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count, total int, users []string, latest string) int {
 	c := rc.c
 	m := &r.m
 	bh := dp(gtx, mt.threadH)
@@ -4068,7 +4131,7 @@ func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, user
 			pad := dp(gtx, 5)
 			as := dp(gtx, mt.threadAvatar)
 			ax := pad
-			users, over := replyBarFaces(users, m.ReplyUsersN) // renderFaces (reply_bar.go)
+			users, over := replyBarFaces(users, total) // renderFaces (reply_bar.go)
 			if len(r.replyAvs) < len(users) {
 				r.replyAvs = append(r.replyAvs, make([]replyAv, len(users)-len(r.replyAvs))...)
 			}
