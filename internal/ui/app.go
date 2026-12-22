@@ -1127,12 +1127,22 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 	theme.FrameCostProbe(gtx) // tests only: moves every later path in the atlas
 	if sbW > 0 {
 		sb := image.Rect(ws.Min.X, ws.Min.Y, primary.Min.X, ws.Max.Y)
-		a.grad.draw(gtx, sz, image.Point{}, clip.RRect{Rect: sb, NW: rad, SW: rad}.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
+		rr := clip.RRect{Rect: sb, NW: rad, SW: rad}
+		a.grad.draw(gtx, sz, image.Point{}, rr.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
 		a.sidebar.hover = a.ptrWin.In(sb)
 		sv := clsSidebarView.Enter(gtx, 0, 0)
 		a.th.Chrome = true
 		a.sidebar.origin = sb.Min
-		atExact(gtx, sb.Min, sb.Size(), a.layoutSidebar)
+		if sv.Active() {
+			func() {
+				defer rr.Push(gtx.Ops).Pop()
+				atExact(gtx, sb.Min, sb.Size(), func(gtx layout.Context) layout.Dimensions {
+					return sv.Wrap(gtx, a.layoutSidebar)
+				})
+			}()
+		} else {
+			atExact(gtx, sb.Min, sb.Size(), a.layoutSidebar)
+		}
 		a.th.Chrome = false
 		sv.Leave()
 	}
