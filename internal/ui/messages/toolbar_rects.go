@@ -17,6 +17,9 @@ func (v *ChannelView) RowRects() []RowRect { return v.s.rowRects() }
 func (v *ThreadView) RowRects() []RowRect { return v.s.rowRects() }
 
 func (s *listState) rowRects() []RowRect {
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	var out []RowRect
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {

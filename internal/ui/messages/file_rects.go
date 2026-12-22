@@ -115,6 +115,9 @@ type ReactionRect struct {
 func (v *ChannelView) ReactionRects() []ReactionRect { return v.s.reactionRects() }
 
 func (s *listState) reactionRects() []ReactionRect {
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	var out []ReactionRect
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {
@@ -150,6 +153,9 @@ func (v *ChannelView) ImageRects() []ImageRect { return v.s.imageRects() }
 func (v *ThreadView) ImageRects() []ImageRect { return v.s.imageRects() }
 
 func (s *listState) imageRects() []ImageRect {
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	var out []ImageRect
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {
@@ -182,6 +188,9 @@ func (v *ChannelView) LinkRects() []LinkRect { return v.s.linkRects() }
 func (v *ThreadView) LinkRects() []LinkRect { return v.s.linkRects() }
 
 func (s *listState) linkRects() []LinkRect {
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	var out []LinkRect
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {
@@ -280,6 +289,9 @@ func (v *ChannelView) RemoveRects() []RemoveRect {
 // eachBody calls f with each visible message's body view and its window
 // offset.
 func (s *listState) eachBody(f func(ts string, off image.Point, rv *richview.View)) {
+	if s.held {
+		return // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {
 			continue
@@ -305,7 +317,7 @@ func (v *ThreadView) ToolbarRect() (ts string, r image.Rectangle, ok bool) {
 }
 
 func (s *listState) toolbarRect() (string, image.Rectangle, bool) {
-	if s.tbFor < 0 || s.tbFor >= len(s.items) {
+	if s.held || s.tbFor < 0 || s.tbFor >= len(s.items) {
 		return "", image.Rectangle{}, false
 	}
 	ts := ""

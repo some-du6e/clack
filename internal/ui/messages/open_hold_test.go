@@ -71,6 +71,9 @@ func TestOpenedChannelNeverShowsUnpatchedRows(t *testing.T) {
 		frame()
 		if v.s.held {
 			held++
+			if got := v.RowRects(); len(got) != 0 {
+				t.Errorf("RowRects reported %d rows while under the open hold", len(got))
+			}
 		}
 		if n, shown, _ := v.LayoutSig(); shown && n > 0 {
 			if slackc.Awaiting() != before {
