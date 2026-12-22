@@ -732,7 +732,10 @@ func (v *Huddles) suggestedTile(gtx C, h core.Huddle, count int, maxCards int) D
 			col(g,
 				layout.Rigid(func(gtx C) D {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return layout.N.Layout(gtx, func(gtx C) D { return v.startHuddleCopy(gtx, isDM, icon, name, fg) })
+					return layout.N.Layout(gtx, func(gtx C) D {
+						gtx.Constraints.Min.X = 0
+						return v.startHuddleCopy(gtx, isDM, icon, name, fg)
+					})
 				}),
 				vgap(2),
 				layout.Rigid(func(gtx C) D {

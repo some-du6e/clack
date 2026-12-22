@@ -597,9 +597,15 @@ func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
 		if s.Kind == richtext.Break {
 			break
 		}
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			w += es + gtx.Dp(1)
-			continue
+		if s.Kind == richtext.Emoji {
+			u := s.URL
+			if u == "" {
+				u = a.th.EmojiURL(s.ID)
+			}
+			if u != "" {
+				w += es + gtx.Dp(1)
+				continue
+			}
 		}
 		wt := theme.Bold
 		if s.Style&richtext.Bold == 0 {
@@ -639,18 +645,24 @@ func (a *App) inlineSpansEmoji(gtx layout.Context, spans []richtext.Span, size u
 		if s.Kind == richtext.Break {
 			break
 		}
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			if x+es > maxW {
-				break
+		if s.Kind == richtext.Emoji {
+			u := s.URL
+			if u == "" {
+				u = a.th.EmojiURL(s.ID)
 			}
-			at(gtx, image.Pt(x, (h-es)/2), image.Pt(es, es), func(gtx layout.Context) layout.Dimensions {
-				if img, ok := a.images.Get(s.URL, es); ok {
-					return theme.Image(gtx, img, image.Pt(es, es), 0)
+			if u != "" {
+				if x+es > maxW {
+					break
 				}
-				return layout.Dimensions{Size: image.Pt(es, es)}
-			})
-			x += es + gtx.Dp(1)
-			continue
+				at(gtx, image.Pt(x, (h-es)/2), image.Pt(es, es), func(gtx layout.Context) layout.Dimensions {
+					if img, ok := a.images.Get(u, es); ok {
+						return theme.Image(gtx, img, image.Pt(es, es), 0)
+					}
+					return layout.Dimensions{Size: image.Pt(es, es)}
+				})
+				x += es + gtx.Dp(1)
+				continue
+			}
 		}
 		txt := strings.ReplaceAll(s.Text, "\n", " ")
 		if i := strings.IndexByte(txt, '\n'); i >= 0 {
@@ -874,9 +886,15 @@ func (a *App) spansWidth(gtx layout.Context, spans []richtext.Span, size unit.Sp
 func (a *App) spansWidthEmoji(gtx layout.Context, spans []richtext.Span, size unit.Sp, es int) int {
 	w := 0
 	for _, s := range spans {
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			w += es + gtx.Dp(1)
-			continue
+		if s.Kind == richtext.Emoji {
+			u := s.URL
+			if u == "" {
+				u = a.th.EmojiURL(s.ID)
+			}
+			if u != "" {
+				w += es + gtx.Dp(1)
+				continue
+			}
 		}
 		wt := theme.Regular
 		if s.Style&richtext.Bold != 0 {
