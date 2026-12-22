@@ -155,7 +155,7 @@ func msgProps(m *core.Message) slackc.Props {
 	if m.ReplyCount > 0 {
 		p["reply_count"] = m.ReplyCount
 		p["reply_users"] = m.ReplyUsers
-		p["reply_users_count"] = len(m.ReplyUsers)
+		p["reply_users_count"] = max(m.ReplyUsersN, len(m.ReplyUsers))
 	}
 	if len(m.Reactions) > 0 {
 		rs := make([]any, len(m.Reactions))
