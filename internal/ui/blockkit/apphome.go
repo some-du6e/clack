@@ -11,10 +11,8 @@ import (
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/core"
-	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
-	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -38,7 +36,9 @@ type AppDM struct {
 	surf    *Surface
 	list    layout.List
 	about   *core.AppProfile
-	aboutV  *richview.View
+	aboutV  *textView
+	asking  bool              // About's profile is being fetched
+	retryAt time.Time         // when a failed load may run again
 	page    *popups.AboutPage // the About page (agent_about_page)
 	loading bool
 	opened  map[string]bool
@@ -72,6 +72,9 @@ func AppDMFor(h Host, ch string) *AppDM {
 	d, no := dms[k], notDM[k]
 	dmsMu.Unlock()
 	if d != nil {
+		if !d.known && !d.retryAt.IsZero() && time.Now().After(d.retryAt) {
+			d.load() // the first read failed (a boot offline): Home and About would stay missing
+		}
 		return d.ready()
 	}
 	if no {
@@ -113,6 +116,9 @@ func (d *AppDM) ready() *AppDM {
 	return d
 }
 
+// appHomeRetry is the wait after a failed App Home read.
+const appHomeRetry = 30 * time.Second
+
 func (d *AppDM) load() {
 	if d.loading {
 		return
@@ -134,7 +140,10 @@ func (d *AppDM) load() {
 		h core.AppHome
 		v *core.View
 	}, err error) {
-		d.loading = false
+		d.loading, d.retryAt = false, time.Time{}
+		if err != nil {
+			d.retryAt = time.Now().Add(appHomeRetry)
+		}
 		if err != nil || r.h.AppID == "" {
 			return
 		}
@@ -423,9 +432,10 @@ func (d *AppDM) empty(gtx C, msg string) D {
 }
 
 func (d *AppDM) loadAbout() {
-	if d.about != nil {
+	if d.about != nil || d.asking { // the About tab asks on every frame until it's here
 		return
 	}
+	d.asking = true
 	bot, app := "", d.home.AppID
 	if c := d.h.Core(); c != nil {
 		if u, ok := c.User(d.user.ID); ok {
@@ -436,13 +446,14 @@ func (d *AppDM) loadAbout() {
 	run(d.h, 15*time.Second, func(ctx context.Context) (core.AppProfile, error) {
 		return ix.AppProfileOf(ctx, bot, app)
 	}, func(p core.AppProfile, err error) {
+		d.asking = false
 		if err != nil {
 			p = core.AppProfile{Name: firstNonEmpty(d.user.RealName, d.user.Name)}
 		}
 		sort.Slice(p.Commands, func(i, j int) bool { return p.Commands[i].Name < p.Commands[j].Name })
 		d.about = &p
 		if p.LongDesc != "" {
-			d.aboutV = richview.New(richtext.Doc{Blocks: d.h.Core().Mrkdwn(p.LongDesc)}, richview.Options{})
+			d.aboutV = newTextView(d.h, Text{Type: "mrkdwn", Text: p.LongDesc})
 		}
 		d.h.Invalidate()
 	})
@@ -476,13 +487,15 @@ func (d *AppDM) layoutAbout(gtx C, w int) D {
 		at(gtx, image.Pt(dd.Size.X+dp(gtx, 8), dp(gtx, 6)), func(gtx C) D { return popups.Tag(gtx, th, "APP", false, false) })
 		return dd
 	})
+	headH := is
 	if desc != "" {
-		at(gtx, image.Pt(tx, y+dp(gtx, 42)), func(gtx C) D {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(cw-is-dp(gtx, 16), dp(gtx, 44))}
+		dd := at(gtx, image.Pt(tx, y+dp(gtx, 42)), func(gtx C) D {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(cw-is-dp(gtx, 16), 1<<20)}
 			return para(gtx, th, 15, 22, theme.Regular, cl.Text2, desc)
 		})
+		headH = max(headH, dp(gtx, 42)+dd.Size.Y)
 	}
-	y += is + dp(gtx, 24)
+	y += headH + dp(gtx, 24)
 	if p == nil {
 		s := dp(gtx, 24)
 		at(gtx, image.Pt(x, y), func(gtx C) D { spinner(gtx, s, cl.Text2); return D{} })
@@ -495,8 +508,7 @@ func (d *AppDM) layoutAbout(gtx C, w int) D {
 	if d.aboutV != nil {
 		section("Description")
 		dd := at(gtx, image.Pt(x, y), func(gtx C) D {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(cw, 1<<20)}
-			return d.aboutV.Layout(gtx, styleFor(th, d.h.Images()), &surfHandler{h: d.h})
+			return D{Size: image.Pt(cw, d.aboutV.layout(gtx, cw, cl.Text))}
 		})
 		y += dd.Size.Y + dp(gtx, 20)
 	}

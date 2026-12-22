@@ -904,7 +904,7 @@ func (s *Stack) appIcon(v *core.View) string {
 func titleOf(raw json.RawMessage) string {
 	var t Text
 	if json.Unmarshal(raw, &t) == nil {
-		return unescape(t.Text)
+		return textOf(&t)
 	}
 	return ""
 }

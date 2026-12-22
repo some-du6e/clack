@@ -37,6 +37,16 @@ type textView struct {
 	lastH  int
 	lastPx float32
 	lastFG uint32 // theme.FontGen of lastH
+	raw    string // what doc parses, for live
+	doc    func() richtext.Doc
+	live   popups.LiveText
+}
+
+// refresh parses the text again when an emoji or a name in it arrived.
+func (tv *textView) refresh() {
+	if tv.doc != nil && tv.live.Refresh(tv.h.Core(), tv.raw, tv.v, tv.doc) {
+		tv.lastH = 0
+	}
 }
 
 // docOfText is a text object as a doc. A mrkdwn one is formatted whatever
@@ -50,15 +60,24 @@ func docOfText(h Host, t Text) richtext.Doc {
 		return richtext.Doc{Blocks: c.Mrkdwn(s)}
 	}
 	// plain_text: emoji shortcodes still render (emoji: true), nothing else
-	if c != nil && !strings.ContainsAny(s, "*_~`<>&") {
+	if c != nil && t.emojiOn() && !strings.ContainsAny(s, "*_~`<>&") {
 		return richtext.Doc{Blocks: c.Mrkdwn(s)}
 	}
-	return richtext.Doc{Blocks: []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Kind: richtext.Text, Text: s}}}}}
+	s = unescape(s)
+	var sp []richtext.Span
+	if c != nil && t.emojiOn() {
+		sp = richtext.EmojiText(c.S, s)
+	}
+	if sp == nil {
+		sp = []richtext.Span{{Kind: richtext.Text, Text: s}}
+	}
+	return richtext.Doc{Blocks: []richtext.Block{{Kind: richtext.Paragraph, Spans: sp}}}
 }
 
 func newTextView(h Host, t Text) *textView {
-	tv := &textView{h: h, hand: surfHandler{h: h}}
-	tv.v = richview.New(docOfText(h, t), richview.Options{})
+	tv := &textView{h: h, hand: surfHandler{h: h}, raw: t.Text, doc: func() richtext.Doc { return docOfText(h, t) }}
+	tv.live.Moved(h.Core(), tv.raw)
+	tv.v = richview.New(tv.doc(), richview.Options{})
 	return tv
 }
 
@@ -80,6 +99,7 @@ func (tv *textView) style() *richview.Style { return styleFor(tv.h.Theme(), tv.h
 
 // height measures the text at width tw (laying it out off-screen).
 func (tv *textView) height(gtx C, tw int) int {
+	tv.refresh()
 	if tw == tv.lastW && gtx.Metric.PxPerDp == tv.lastPx && tv.lastH > 0 && tv.lastFG == theme.FontGen() {
 		return tv.lastH
 	}
@@ -95,6 +115,7 @@ func (tv *textView) height(gtx C, tw int) int {
 // layout draws the text at width tw; col decides normal vs muted.
 func (tv *textView) layout(gtx C, tw int, col color.NRGBA) int {
 	_ = col
+	tv.refresh()
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(max(tw, 1), 1<<20)}
 	d := tv.v.Layout(g, tv.style(), &tv.hand)
@@ -228,6 +249,7 @@ type Surface struct {
 	errs    map[string]string // block_id → error (response_action errors / validation)
 	ws      map[string]*ew
 	texts   map[string]*richview.View
+	live    map[string]*popups.LiveText // texts' names and emoji, by the same keys
 	// prevTexts are the last view's block views, which a views.update
 	// takes over by key (textOf): ViewBlocks' SUIRenderer keeps each item
 	// by its React key, so ContainerBlock's collapse state survives
@@ -323,6 +345,7 @@ func (s *Surface) set(v *core.View, keep bool) {
 		s.prevTexts = s.texts
 	}
 	s.texts = map[string]*richview.View{}
+	s.live = map[string]*popups.LiveText{}
 	s.errs = map[string]string{}
 	s.blkErr = map[string]string{}
 	s.flying = map[string]int{}
@@ -560,14 +583,20 @@ func (s *Surface) docOf(b *Block) richtext.Doc {
 	return richtext.FromMessage(c.S, &slack.Message{Blocks: raw})
 }
 
-func (s *Surface) textOf(key string, doc func() richtext.Doc) *richview.View {
-	return s.textWith(key, richview.Options{FillBlocks: true}, doc) // a view's blocks: no flex wrappers
+func (s *Surface) textOf(key string, t Text) *richview.View {
+	return s.textWith(key, richview.Options{FillBlocks: true}, t.Text, func() richtext.Doc { return docOfText(s.h, t) }) // a view's blocks: no flex wrappers
 }
 
-// textWith is textOf with o, the options the view is made with.
-func (s *Surface) textWith(key string, o richview.Options, doc func() richtext.Doc) *richview.View {
+// textWith is textOf with o, the options the view is made with, for the
+// document doc parses from raw.
+func (s *Surface) textWith(key string, o richview.Options, raw string, doc func() richtext.Doc) *richview.View {
 	v := s.texts[key]
-	if v == nil {
+	if v != nil {
+		s.live[key].Refresh(s.h.Core(), raw, v, doc)
+	} else {
+		lt := &popups.LiveText{}
+		lt.Moved(s.h.Core(), raw)
+		s.live[key] = lt
 		if old := s.prevTexts[key]; old != nil { // a views.update: the block's view, its toggles kept
 			delete(s.prevTexts, key)
 			v = old
@@ -831,7 +860,7 @@ func (s *Surface) block(gtx C, b *Block, i int, w int, st *richview.Style) int {
 	// the block's outer margins are Layout's (blockMargins), to collapse
 	// with its wrapper's as Slack's do
 	o := richview.Options{FillBlocks: true, NoOuterMargins: ownsMargins(b.Type)}
-	v := s.textWith(key, o, func() richtext.Doc { return s.docOf(b) })
+	v := s.textWith(key, o, string(b.Raw), func() richtext.Doc { return s.docOf(b) })
 	if len(b.Nested) > 0 || len(b.Elements) > 0 { // child blocks, a fallback's payload, a card's actions: live elements
 		if s.nested == nil {
 			s.nested = &nestedElements{s: s}
@@ -951,7 +980,7 @@ func (s *Surface) section(gtx C, b *Block, key string, w int, st *richview.Style
 	}
 	y := 0
 	if b.Text != nil {
-		v := s.textOf(key+"\x00t", func() richtext.Doc { return docOfText(s.h, *b.Text) })
+		v := s.textOf(key+"\x00t", *b.Text)
 		d := at(gtx, image.Point{}, func(gtx C) D {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(tw, 1<<20)}
 			return v.Layout(gtx, st, &s.hand)
@@ -966,7 +995,7 @@ func (s *Surface) section(gtx C, b *Block, key string, w int, st *richview.Style
 		rowY, rowH := y, 0
 		for fi := range b.Fields {
 			f := b.Fields[fi]
-			v := s.textOf(key+"\x00f"+strconv.Itoa(fi), func() richtext.Doc { return docOfText(s.h, f) })
+			v := s.textOf(key+"\x00f"+strconv.Itoa(fi), f)
 			x := 0
 			if fi%2 == 1 {
 				x = colW + dp(gtx, 16)
@@ -1022,16 +1051,34 @@ func (s *Surface) inputBlock(gtx C, b *Block, key string, w int) int {
 	cl := colorsOf(th)
 	y := 0
 	lbl := textOf(b.Label)
-	at(gtx, image.Pt(0, dp(gtx, 2)), func(gtx C) D {
+	const opt = "(optional)"
+	lw := measure(gtx, th, 15, theme.Bold, lbl)
+	if b.Optional {
+		lw += dp(gtx, 4) + measure(gtx, th, 15, theme.Regular, opt)
+	}
+	ld := at(gtx, image.Pt(0, dp(gtx, 2)), func(gtx C) D {
+		gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}
+		if lw > w { // a long label wraps, "(optional)" under it
+			d := para(gtx, th, 15, 22, theme.Bold, cl.Text, lbl)
+			if b.Optional {
+				od := at(gtx, image.Pt(0, d.Size.Y), func(gtx C) D { return para(gtx, th, 15, 22, theme.Regular, cl.Hint, opt) })
+				d.Size.Y += od.Size.Y
+			}
+			return d
+		}
 		d := label(gtx, th, 15, theme.Bold, cl.Text, lbl)
 		if b.Optional {
 			at(gtx, image.Pt(d.Size.X+dp(gtx, 4), 0), func(gtx C) D {
-				return label(gtx, th, 15, theme.Regular, cl.Hint, "(optional)")
+				return label(gtx, th, 15, theme.Regular, cl.Hint, opt)
 			})
 		}
 		return d
 	})
-	y += dp(gtx, 30)
+	if lw > w {
+		y += dp(gtx, 2) + ld.Size.Y + dp(gtx, 6)
+	} else {
+		y += dp(gtx, 30)
+	}
 	if b.Element != nil {
 		ew := s.widget(b, b.Element)
 		sz := ew.size(gtx, w, false)
@@ -1040,14 +1087,14 @@ func (s *Surface) inputBlock(gtx C, b *Block, key string, w int) int {
 		y += sz.Y
 	}
 	if msg := s.errs[b.BlockID]; msg != "" {
-		at(gtx, image.Pt(0, y+dp(gtx, 4)), func(gtx C) D {
+		ed := at(gtx, image.Pt(0, y+dp(gtx, 4)), func(gtx C) D {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}
 			return para(gtx, th, 13, 18, theme.Regular, cl.ErrorText, msg)
 		})
-		y += dp(gtx, 4) + dp(gtx, 18)
+		y += dp(gtx, 4) + max(dp(gtx, 18), ed.Size.Y) // an app's error can wrap
 	}
 	if b.Hint != nil {
-		v := s.textOf(key+"\x00h", func() richtext.Doc { return docOfText(s.h, *b.Hint) })
+		v := s.textOf(key+"\x00h", *b.Hint)
 		v.SetOptions(richview.Options{Muted: true, Compact: true, FillBlocks: true})
 		d := at(gtx, image.Pt(0, y+dp(gtx, 4)), func(gtx C) D {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}

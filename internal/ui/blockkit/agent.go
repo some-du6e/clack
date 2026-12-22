@@ -617,9 +617,10 @@ func (me *Message) agentRich(st *agentState, key string, raw json.RawMessage) *t
 	if c := me.h.Core(); c != nil && c.S != nil {
 		r = c.S
 	}
-	doc := richtext.FromMessage(r, &slack.Message{Blocks: blocks})
-	tv := &textView{h: me.h, hand: surfHandler{h: me.h}}
-	tv.v = richview.New(doc, richview.Options{Compact: true})
+	tv := &textView{h: me.h, hand: surfHandler{h: me.h}, raw: string(raw),
+		doc: func() richtext.Doc { return richtext.FromMessage(r, &slack.Message{Blocks: blocks}) }}
+	tv.live.Moved(me.h.Core(), tv.raw)
+	tv.v = richview.New(tv.doc(), richview.Options{Compact: true})
 	st.views[key] = &agentText{raw: append([]byte(nil), raw...), view: tv}
 	return tv
 }
@@ -1451,6 +1452,7 @@ func (me *Message) cardBody(gtx C, st *agentState, pal agentPal, b *AgentBlock, 
 
 // layoutAgent draws the text at width tw in the agent style.
 func (tv *textView) layoutAgent(gtx C, tw int) int {
+	tv.refresh()
 	g := gtx
 	g.Constraints.Min = image.Point{}
 	g.Constraints.Max = image.Pt(max(tw, 1), 1<<20)
