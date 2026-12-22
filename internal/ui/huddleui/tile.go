@@ -119,12 +119,10 @@ func (w *window) tileR(gtx C, s *huddle.Session, p huddle.Participant, cam strin
 			if hov {
 				w.namePill(gtx, sz, w.c.userName(p.UserID), p.Muted, speaking, ink, now)
 			}
-			if p.Sticker != "" { // a sticker wins over a passing reaction (ta || te)
+			if p.Reaction != "" && now.Sub(p.ReactedAt) < 4*time.Second {
+				w.reactionPill(gtx, p.Reaction, sz, now.Sub(p.ReactedAt))
+			} else if p.Sticker != "" {
 				w.stickerPill(gtx, p, sz)
-			} else if p.Reaction != "" {
-				if age := now.Sub(p.ReactedAt); age < 4*time.Second {
-					w.reactionPill(gtx, p.Reaction, sz, age)
-				}
 			}
 		}, nil)
 	})
