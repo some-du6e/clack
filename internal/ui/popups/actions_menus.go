@@ -832,6 +832,14 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 				return iconButton(gtx, &clearBtn, "close-small", 24, 16, cl.Fg2, cl.BgHover, 4)
 			})
 			right -= dp(gtx, 4)
+			if self.StatusText != "" { // the text's :codes: as emoji, unescaped
+				lh := dp(gtx, 22)
+				at(gtx, image.Pt(x, box.Min.Y+(bh-lh)/2), func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints = layout.Constraints{Max: image.Pt(maxInt(1, right-x), lh)}
+					return pfCardStatus(gtx, h, th, cl, self)
+				})
+				return layout.Dimensions{Size: sz}
+			}
 			if self.StatusEmoji != "" {
 				at(gtx, image.Pt(x, box.Min.Y+(bh-dp(gtx, 20))/2), func(gtx layout.Context) layout.Dimensions {
 					return emojiImage(gtx, h, self.StatusEmoji, 20)
@@ -845,10 +853,7 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 		x += dp(gtx, 28)
 		label, col := nsClassicNav.T("Update your status"), cl.Fg3
 		if hasStatus {
-			label, col = self.StatusText, cl.Fg
-			if label == "" {
-				label = strings.Trim(self.StatusEmoji, ":")
-			}
+			label, col = strings.Trim(self.StatusEmoji, ":"), cl.Fg
 		}
 		at(gtx, image.Pt(x, box.Min.Y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(maxInt(1, right-x), bh)}

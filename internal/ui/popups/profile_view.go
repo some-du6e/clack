@@ -51,6 +51,8 @@ type ProfileView struct {
 	moreBox image.Rectangle // kebab rect in pane coords (last frame)
 	hudBox  image.Rectangle // Huddle button rect in pane coords (last frame)
 
+	status pfStatusText
+
 	secs pfSecState // users.profile.getSections (profile_sections.go)
 
 	// the name recording (Name's NamePronunciationAudioPlayer): its file
@@ -347,7 +349,7 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 		y += dp(gtx, 8)
 		d := at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
-			return pfStatusLine(gtx, v.h, th, cl, u, 15, 22, 20)
+			return pfStatusLine(gtx, &v.status, v.h, th, cl, u, 15, 22, 20)
 		})
 		y += d.Size.Y + dp(gtx, 8)
 	}
