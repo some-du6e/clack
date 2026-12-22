@@ -1617,9 +1617,20 @@ func pfBtnRow(gtx layout.Context, th *theme.Theme, size BtnSize, specs []pfBtnSp
 		sum += widths[i]
 	}
 	if n > 0 {
-		if equal || sum > avail {
+		if equal {
 			for i := 0; i < n; i++ {
 				widths[i] = maxInt(hh, avail/n)
+			}
+		} else if sum > avail {
+			// Shrink proportionally to natural width so narrow buttons (e.g.
+			// "VIP") don't steal space from wider ones (e.g. "Huddle ▾").
+			used := 0
+			for i := 0; i < n; i++ {
+				widths[i] = maxInt(hh, widths[i]*avail/sum)
+				used += widths[i]
+			}
+			if rem := avail - used; rem > 0 {
+				widths[0] += rem
 			}
 		} else {
 			extra := (avail - sum) / n
