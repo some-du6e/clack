@@ -701,12 +701,19 @@ func (a *App) primaryViewProps() slackc.Props {
 // learned from the pointer instead of the panel's.
 func (a *App) layoutPrimaryView(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	if p != nil {
+		chatTabsTopBarStyle()
 		a.pvOrigin.track(gtx, a)
 		a.primaryOrigin = a.pvOrigin.get(a.primaryOrigin)
 	}
 	gtx.Constraints.Min = gtx.Constraints.Max
 	return slackc.Component(gtx, "RenderedViewContents", a, (*App).viewContentsProps, (*App).layoutViewContents)
 }
+
+// chatTabsTopBarStyle installs ChatTabs' full-width bar fix, only once a
+// plugin patches ClientPrimaryView (without CSS the engine stays empty).
+var chatTabsTopBarStyle = sync.OnceFunc(func() {
+	slackc.SetStyle("clack:chat-tabs-top-bar", slackc.ChatTabsTopBarCSS)
+})
 
 // viewContentsProps: Slack's RenderedViewContents for the primary view.
 // Its children are the view's body (the channel or page) as a native

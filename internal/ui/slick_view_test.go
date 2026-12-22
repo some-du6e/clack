@@ -430,6 +430,10 @@ func TestSlickViewChannelListTyping(t *testing.T) {
 func TestSlickViewChatTabs(t *testing.T) {
 	e := newSV(t)
 	e.install("ChatTabs", nil) // thread tabs "Thread only", its default
+	// the bar "Above the chat", inside the view element (Slick ef6697432 and
+	// later default to a full-width one; older builds have no such setting,
+	// hence no error check). The full-width bar: slackc's TestChatTabsTopBar
+	_ = e.s.SetOption(context.Background(), "ChatTabs", "barPosition", "chat")
 	e.until(5*time.Second, "ChatTabs' patches", func() bool {
 		return slackc.Patched("ClientPrimaryView") && slackc.Patched("ConnectedChannel") &&
 			slackc.Patched("ChannelContextMenu") && slackc.Patched("ContextMenuTriggerWithKeyboardFocus")

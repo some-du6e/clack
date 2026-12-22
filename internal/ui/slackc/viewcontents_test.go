@@ -100,3 +100,32 @@ func TestContentsAtRootIsTransparent(t *testing.T) {
 		checkBox(t, v, "v", 0, 0, 600, 400)
 	}
 }
+
+// TestChatTabsTopBar: ChatTabs' full-width bar, which the plugin positions
+// absolutely over padding it puts on an element Clack doesn't have, takes
+// its own row above ClientPrimaryView instead of covering it.
+func TestChatTabsTopBar(t *testing.T) {
+	SetStyle("test:tabs-top", `
+		.slick-chat-tabs-layout { display:contents !important; }
+		.slick-chat-tabs { position:absolute !important; top:0 !important; left:0 !important; right:0 !important; height:40px; }`)
+	SetStyle("test:tabs-top-clack", ChatTabsTopBarCSS)
+	t.Cleanup(func() { RemoveStyle("test:tabs-top"); RemoveStyle("test:tabs-top-clack") })
+	windowSize = image.Pt(1000, 800)
+
+	js := `[{"t":"div","k":1,"p":{"className":"slick-chat-tabs-layout","data-position":"top"},"c":[
+		{"t":"div","k":3,"p":{"className":"slick-chat-tabs","id":"bar"},"c":[{"t":"#","v":"tabs"}]},
+		{"t":"@","n":"Body","k":4,"p":{"id":"body"}}]}]`
+	var got layout.Constraints
+	v := NewView(1)
+	gtx := testGtx(600, 400)
+	gtx.Constraints.Min = gtx.Constraints.Max
+	v.Layout(gtx, mustTree(t, js), "Body", nil, func(gtx layout.Context, _ Props) layout.Dimensions {
+		got = gtx.Constraints
+		return layout.Dimensions{Size: gtx.Constraints.Max}
+	})
+	checkBox(t, v, "bar", 0, 0, 600, 40)
+	checkBox(t, v, "body", 0, 40, 600, 360)
+	if got.Max != image.Pt(600, 360) {
+		t.Errorf("primary view constraints %v, want 600x360 (the panel less the bar)", got)
+	}
+}
