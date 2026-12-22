@@ -831,6 +831,28 @@ func (p *painter) gradient(g *css.Gradient, r rectF, rad [4]float32) {
 		pa.Close()
 		return pa.End()
 	}
+	if g.Repeating && pos[n-1]-pos[0] > 1e-4 {
+		period := pos[n-1] - pos[0]
+		startK := int(math.Floor(float64((0 - pos[0]) / period)))
+		endK := int(math.Ceil(float64((1 - pos[0]) / period)))
+		if endK-startK > 64 {
+			endK = startK + 64
+		}
+		for k := startK; k <= endK; k++ {
+			off := float32(k) * period
+			for i := 0; i+1 < n; i++ {
+				t0, t1 := pos[i]+off, pos[i+1]+off
+				if t1 <= 0 || t0 >= 1 || t1-t0 <= 1e-4 {
+					continue
+				}
+				st := clip.Outline{Path: band(t0, t1)}.Op().Push(p.ops)
+				paint.LinearGradientOp{Stop1: at(t0), Color1: p.col(g.Stops[i].Color), Stop2: at(t1), Color2: p.col(g.Stops[i+1].Color)}.Add(p.ops)
+				paint.PaintOp{}.Add(p.ops)
+				st.Pop()
+			}
+		}
+		return
+	}
 	// before the first and after the last stop: solid
 	if pos[0] > 0 {
 		st := clip.Outline{Path: band(pos[0]-10, pos[0])}.Op().Push(p.ops)
