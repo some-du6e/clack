@@ -748,7 +748,10 @@ func (ix *Interactive) AttachmentActionSend(ctx context.Context, x AttachmentAct
 		return "", err
 	}
 	tok := ix.ClientToken()
-	p := url.Values{"payload": {string(b)}, "client_token": {tok}, "service_id": {x.ServiceID}}
+	p := url.Values{"payload": {string(b)}, "client_token": {tok}}
+	if x.ServiceID != "" {
+		p.Set("service_id", x.ServiceID)
+	}
 	if x.AppID != "" {
 		p.Set("app_id", x.AppID)
 	}
