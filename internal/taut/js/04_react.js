@@ -483,8 +483,24 @@ function patchComponent(matcher, replacement) {
   return addPatch(matcher, replacement, false)
 }
 
+/**
+ * Slack renames components between gantry builds (Slick's
+ * src/app/slack/renamedComponents.ts). Resolve renamed names to Clack's
+ * boundary names so old and new Slick/Taut builds both reach the same
+ * component.
+ */
+const COMPONENT_ALIASES = {
+  MenuFromTemplateInner: 'MenuFromTemplate',
+  BaseMrkdwnChannelComponent: 'BaseMrkdwnChannel',
+  BaseMessageFile: 'MessageFile',
+  BroadcastPreamble: 'BaseBroadcastPreamble',
+  ContextMenuTrigger: 'ContextMenuTriggerWithKeyboardFocus',
+}
+const canonicalComponentName = (name) => (typeof name === 'string' ? (COMPONENT_ALIASES[name] ?? name) : name)
+
 function addPatch(matcher, replacement, inner) {
-  const displayName = typeof matcher === 'string' ? matcher : matcher?.displayName
+  const rawDisplayName = typeof matcher === 'string' ? matcher : matcher?.displayName
+  const displayName = rawDisplayName !== undefined ? canonicalComponentName(rawDisplayName) : undefined
   const filter = typeof matcher === 'string' ? undefined : matcher?.filter
   const component = typeof matcher === 'string' ? undefined : matcher?.component
   const fn = (comp, name) => {
@@ -573,6 +589,7 @@ T.patchCounts = () => {
 // ---- lookups (getComponent, lazyComponent, …) ----
 
 function lookup(name, filter) {
+  name = canonicalComponentName(name)
   const c = slackComponent(name)
   if (filter) {
     let ok = false
