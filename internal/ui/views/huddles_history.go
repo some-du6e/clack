@@ -352,10 +352,12 @@ func (v *Huddles) historyRow(gtx C, h *core.Huddle, first, last bool) D {
 		return D{Size: image.Pt(B, hgt)}
 	})
 	if !rowHoverInner(faceC, threadC, filesC, notesC, moreC) {
-		// GoToTooltip: "Go to conversation" and the people
-		popups.TooltipLines(gtx, v.th, v.tip(key), rowC.Hovered(), image.Pt(B, hgt), popups.Above, []popups.TipLine{
-			{Text: nsHuddles.T("Go to conversation")}, {Text: v.truncatedNames(h.History), Subtitle: true},
-		})
+		// GoToTooltip: "Go to conversation" and the people (omit empty subtitle)
+		lines := []popups.TipLine{{Text: nsHuddles.T("Go to conversation")}}
+		if names := v.truncatedNames(h.History); names != "" {
+			lines = append(lines, popups.TipLine{Text: names, Subtitle: true})
+		}
+		popups.TooltipLines(gtx, v.th, v.tip(key), rowC.Hovered(), image.Pt(B, hgt), popups.Above, lines)
 	}
 	return D{Size: image.Pt(B, hgt)}
 }
@@ -377,12 +379,13 @@ func (v *Huddles) historyTitleRow(gtx C, h *core.Huddle, B int, fg color.NRGBA) 
 	topicInChannel := h.Name != "" && (conv.Kind == "channel" || conv.Kind == "private")
 	wide := B >= gtx.Dp(hdRowMedium)
 	nameWithIcon := func(gtx C, name, icon string) D {
-		ic := "channel-filled"
+		ic := "channel"
 		if icon == "lock" {
 			ic = "lock"
 		}
 		return row(gtx, layout.Middle,
-			layout.Rigid(func(gtx C) D { return v.icon(gtx, ic, 20, fg) }),
+			layout.Rigid(func(gtx C) D { return v.icon(gtx, ic, 15, fg) }),
+			hgap(2),
 			layout.Flexed(1, func(gtx C) D { return v.label(gtx, 15, wBold, fg, name) }),
 		)
 	}
