@@ -33,14 +33,19 @@ func (b *base) spanLine(gtx C, spans []richtext.Span, size unit.Sp, col color.NR
 		if s.Kind == richtext.Break {
 			break
 		}
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			if x+es > maxW {
-				break
-			}
+		if s.Kind == richtext.Emoji {
 			url := s.URL
-			dirAt(gtx, image.Pt(x, 0), func(gtx C) D { return b.emojiImg(gtx, url, unit.Dp(float32(es)/gtx.Metric.PxPerDp)) })
-			x += es + gtx.Dp(1)
-			continue
+			if url == "" {
+				url = b.th.EmojiURL(s.ID)
+			}
+			if url != "" {
+				if x+es > maxW {
+					break
+				}
+				dirAt(gtx, image.Pt(x, 0), func(gtx C) D { return b.emojiImg(gtx, url, unit.Dp(float32(es)/gtx.Metric.PxPerDp)) })
+				x += es + gtx.Dp(1)
+				continue
+			}
 		}
 		txt := strings.ReplaceAll(s.Text, "\n", " ")
 		if txt == "" {

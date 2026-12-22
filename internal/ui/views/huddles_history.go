@@ -16,6 +16,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/popups"
 )
 
@@ -379,7 +380,8 @@ func (v *Huddles) historyTitleRow(gtx C, h *core.Huddle, B int, fg color.NRGBA) 
 	topicInChannel := h.Name != "" && (conv.Kind == "channel" || conv.Kind == "private")
 	wide := B >= gtx.Dp(hdRowMedium)
 	nameWithIcon := func(gtx C, name, icon string) D {
-		ic := "channel"
+		// HuddlesHistoryListItemTitle: "channel-filled" for channels, "lock" for private, at 1em (15px)
+		ic := "channel-filled"
 		if icon == "lock" {
 			ic = "lock"
 		}
@@ -389,12 +391,26 @@ func (v *Huddles) historyTitleRow(gtx C, h *core.Huddle, B int, fg color.NRGBA) 
 			layout.Flexed(1, func(gtx C) D { return v.label(gtx, 15, wBold, fg, name) }),
 		)
 	}
+	topicLabel := func(gtx C, s string) D {
+		// HuddlesHistoryListItemTitle renders topics through EmojiText
+		if strings.Contains(s, ":") {
+			if blocks := richtext.FromMrkdwn(nil, s); len(blocks) > 0 && len(blocks[0].Spans) > 0 {
+				spans := make([]richtext.Span, len(blocks[0].Spans))
+				for i, sp := range blocks[0].Spans {
+					sp.Style |= richtext.Bold
+					spans[i] = sp
+				}
+				return v.spanLine(gtx, spans, 15, fg)
+			}
+		}
+		return v.label(gtx, 15, wBold, fg, s)
+	}
 	switch {
 	case topicInChannel:
 		in := strings.TrimSpace(i18n.StripTags(nsHuddles.T("{channelTopic}<wrapper>in</wrapper>{channelName}", "channelTopic", "\x00", "channelName", "\x00")))
 		in = strings.TrimSpace(strings.ReplaceAll(in, "\x00", ""))
 		return row(gtx, layout.Middle,
-			layout.Rigid(func(gtx C) D { return v.label(gtx, 15, wBold, fg, title) }),
+			layout.Rigid(func(gtx C) D { return topicLabel(gtx, title) }),
 			layout.Rigid(func(gtx C) D {
 				if !wide {
 					return D{}
@@ -412,7 +428,7 @@ func (v *Huddles) historyTitleRow(gtx C, h *core.Huddle, B int, fg color.NRGBA) 
 	case isChannel:
 		return nameWithIcon(gtx, title, icon)
 	}
-	return v.label(gtx, 15, wBold, fg, title)
+	return topicLabel(gtx, title)
 }
 
 // historySecondRow is the row's second line.
