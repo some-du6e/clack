@@ -264,13 +264,15 @@ func fullEmailTime(ts int64, now time.Time) string {
 // emailDetails lays out an email file as EmailFileDetailsContent (FkQ0)
 // from (x, y) in the pane's width w:
 //
-//   - emailSubject (padding 16px 20px 0): the file entity, its time the
-//     email's own (Timestamp full, showWeekday);
+//   - emailSubject (padding 16px 20px 0, column-gap 16px): the file
+//     entity, its time the email's own (Timestamp full, showWeekday);
 //   - content (a column 20px apart, padding 16px 0 0 20px): From, To and
 //     Cc sections (EmailMetadataSection: the label in 15px content-ter
-//     over the recipients, 8px apart), Body (the whole email; Slack's
-//     iframe sits 12px further left, emailIframe), Attachments (the
-//     files).
+//     over the recipients, 8px apart), Body, Attachments (the files).
+//   - Body is EmailIframe's box, 12px further left (emailIframe) to the
+//     pane's right edge, as tall as emailBodyH whatever the email's
+//     length. It is only reserved here (View.EmailBodyRect): the pane
+//     scrolls the email inside it (Options.EmailBody).
 func (l *lay) emailDetails(f *richtext.File, x, y, w int) int {
 	p := &l.st.Palette
 	e := f.Email
@@ -278,7 +280,7 @@ func (l *lay) emailDetails(f *richtext.File, x, y, w int) int {
 	ic := l.dp(36)
 	hx, hy := x+l.dp(20), y+l.dp(16)
 	l.emailIcon(hx, hy, ic)
-	tx := hx + ic + l.dp(12)
+	tx := hx + ic + l.dp(16) // column-gap
 	fs := l.bodyStyle()
 	fs.face.Weight = font.Bold
 	fs.size, fs.lineH = l.sp(16), l.dp(20)
@@ -290,7 +292,7 @@ func (l *lay) emailDetails(f *richtext.File, x, y, w int) int {
 	l.plainAdd("\n")
 	y = hy + ic + l.dp(2) + l.dp(16)
 	cx := x + l.dp(20)
-	cw := x + w - l.dp(20) - cx
+	cw := x + w - cx
 	label := func(s string) {
 		ls := l.bodyStyle()
 		ls.size, ls.lineH, ls.col = l.sp(15), l.dp(22), p.Text2
@@ -313,16 +315,9 @@ func (l *lay) emailDetails(f *richtext.File, x, y, w int) int {
 	section(i18n.T("email-file-details", "To"), e.To)
 	section("Cc", e.Cc) // "Cc" untranslated without email_translation
 	label(i18n.T("email-file-details", "Body"))
-	t0 := len(l.d.targets)
-	bx := cx
-	for i, b := range richtext.EmailBlocksOf(e.HTML) {
-		if i > 0 {
-			y += l.dp(8)
-		}
-		y += l.blocks([]richtext.Block{b}, bx, y, x+w-l.dp(20)-bx, false)
-	}
-	l.markEmailLinks(t0)
-	y += l.dp(20)
+	bh := l.dp(float32(emailBodyH(e.PlainText)))
+	l.d.emailBody = image.Rect(cx-l.dp(12), y, x+w, y+bh)
+	y += bh + l.dp(20)
 	if len(e.Attachments) > 0 {
 		l.plainAdd("\n")
 		label(i18n.T("email-file-details", "Attachments"))
@@ -339,6 +334,25 @@ func (l *lay) emailDetails(f *richtext.File, x, y, w int) int {
 	}
 	return y - y0
 }
+
+// emailBody lays out the FileDetails' body (Options.EmailBody): the
+// email's blocks 8px apart, their links asking first. It returns the
+// height.
+func (l *lay) emailBody(bs []richtext.Block, w int) int {
+	y := 0
+	for i, b := range bs {
+		if i > 0 {
+			y += l.dp(8)
+		}
+		y += l.blocks([]richtext.Block{b}, 0, y, w, false)
+	}
+	l.markEmailLinks(0)
+	return y
+}
+
+// EmailBodyRect is the box an EmailDetails view leaves for the email's
+// body, as last laid out (empty: it has none).
+func (v *View) EmailBodyRect() image.Rectangle { return v.d.emailBody }
 
 // attachmentType is an email attachment's filetype for its icon: the
 // name's extension.

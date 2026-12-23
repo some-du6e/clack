@@ -3,10 +3,12 @@ package ui
 import (
 	"context"
 	"image"
+	"image/color"
 	"strings"
 	"time"
 
 	"gioui.org/layout"
+	"gioui.org/unit"
 	"gioui.org/widget"
 
 	"github.com/some-du6e/clack/internal/core"
@@ -26,11 +28,18 @@ import (
 //
 //   - FileDetails' flexpane (p-file_flexpane--detail): the title "Email"
 //     (titleContent for an email under new_email_rendering) and the close
-//     button; the body scrolls.
+//     button (.p-flexpane_header__primary: 49px, padding 0 12px 0 16px,
+//     18px Black, 15px under p-flexpane_header--smaller). The line under
+//     it shows only once the body has scrolled 20px (hideBottomBorder,
+//     view_header_overflow_borders). The body scrolls.
 //   - EmailFileDetailsContent: the file entity with the email's time,
 //     then From, To, Cc, Body (the whole email: files.info's
 //     simplified_html, else the message's preview) and Attachments
 //     (richview's EmailDetails, email.go).
+//   - Body is EmailIframe's page of url_private?iframe=1 in a box of
+//     fixed height that scrolls on its own. It is white with dark text in
+//     either theme: the dark client sets color-scheme dark, so Chromium
+//     backs the light page's iframe with white.
 //   - A link in the body asks first when it is http(s)
 //     (openLinkRedirectModal's "Open Link"); a mailto opens.
 //   - Under the email, the Shared in section (renderSharedInSection,
@@ -65,6 +74,7 @@ func (a *App) OpenEmailFile(f *richtext.File, ch, ts string) {
 	}
 	p := &emailPane{a: a, msg: f, ch: ch, ts: ts}
 	p.list.Axis = layout.Vertical
+	p.bodyList.Axis = layout.Vertical
 	a.secondary = secondaryState{kind: secEmail, channel: ch, ts: ts, width: a.secondary.width}
 	a.secondary.view = p
 	if c := a.Core(); c != nil {
@@ -79,7 +89,7 @@ func (a *App) OpenEmailFile(f *richtext.File, ch, ts string) {
 			a.Post(func() {
 				if full.Email != nil {
 					p.full = full
-					p.view = nil
+					p.view, p.body = nil, nil
 				}
 				a.Invalidate()
 			})
@@ -98,6 +108,12 @@ type emailPane struct {
 	close widget.Clickable
 	list  layout.List
 	view  *richview.View
+
+	// the email's body, scrolling in the box view leaves for it, in the
+	// light style whatever the theme
+	body     *richview.View
+	bodyList layout.List
+	bodySt   *richview.Style
 
 	shares      *views.FileShares // the Shared in section
 	share, more widget.Clickable  // the footer's buttons
@@ -122,13 +138,17 @@ func (p *emailPane) Layout(gtx layout.Context) layout.Dimensions {
 	sz := gtx.Constraints.Max
 	hh := gtx.Dp(theme.HeaderH)
 	bs := gtx.Dp(28)
-	cx := sz.X - gtx.Dp(8) - bs
-	tx := gtx.Dp(20)
+	cx := sz.X - gtx.Dp(12) - bs
+	tx := gtx.Dp(16)
 	title := emailPaneTitle()
-	tw := min(th.Measure(gtx, 18, theme.Black, title), cx-gtx.Dp(8)-tx)
+	var ts unit.Sp = 18
+	if core := a.Core(); core != nil && core.SmallerSecondaryHeaders() {
+		ts = 15
+	}
+	tw := min(th.Measure(gtx, ts, theme.Black, title), cx-gtx.Dp(8)-tx)
 	at(gtx, image.Pt(tx, 0), image.Pt(tw+1, hh), func(gtx layout.Context) layout.Dimensions {
 		return vcenter(gtx, hh, func(gtx layout.Context) layout.Dimensions {
-			return th.Label(gtx, 18, theme.Black, c.Fg, title)
+			return th.Label(gtx, ts, theme.Black, c.Fg, title)
 		})
 	})
 	at(gtx, image.Pt(cx, (hh-bs)/2), image.Pt(bs, bs), func(gtx layout.Context) layout.Dimensions {
@@ -153,13 +173,50 @@ func (p *emailPane) Layout(gtx layout.Context) layout.Dimensions {
 			if i == 1 {
 				return p.shares.Layout(gtx, a.winSize.Y)
 			}
-			return p.view.Layout(gtx, messages.RichStyle(a), emailPaneHandler{a})
+			d := p.view.Layout(gtx, messages.RichStyle(a), emailPaneHandler{a})
+			p.layoutBody(gtx)
+			return d
 		})
 	})
+	// the header's line, over what has scrolled under it
+	scrolled := p.list.Position.First > 0 || p.list.Position.Offset >= gtx.Dp(20)
+	if core := a.Core(); scrolled || core == nil || !core.ViewHeaderOverflowBorders() {
+		theme.Fill(gtx, image.Rect(0, hh, sz.X, hh+max(1, gtx.Dp(1))), theme.OtlTer(th))
+	}
 	p.foot = image.Pt(0, hh+bh)
 	at(gtx, p.foot, image.Pt(sz.X, fh), func(gtx layout.Context) layout.Dimensions { return p.footer(gtx, sz) })
 	p.org.track(gtx, a) // last: over everything (pass-through), for the menu's anchor
 	return layout.Dimensions{Size: sz}
+}
+
+// layoutBody draws EmailIframe in the box the details view left for it:
+// a white page as tall as the box, the email scrolling in it.
+func (p *emailPane) layoutBody(gtx layout.Context) {
+	r := p.view.EmailBodyRect()
+	f := p.file()
+	if r.Empty() || f.Email == nil {
+		return
+	}
+	if p.body == nil {
+		doc := richtext.Doc{Blocks: richtext.EmailBlocksOf(f.Email.HTML)}
+		p.body = richview.New(doc, richview.Options{EmailBody: true})
+	}
+	if p.bodySt == nil {
+		base := messages.RichStyle(p.a)
+		p.bodySt = richview.NewStyle(p.a.th.Shaper, base.Images, richview.LightPalette())
+		p.bodySt.Face, p.bodySt.EmojiURL = base.Face, base.EmojiURL
+		p.bodySt.Embolden = theme.BodyEmboldenFor(theme.LightPalette.Fg)
+	}
+	theme.Fill(gtx, r, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
+	at(gtx, r.Min, r.Size(), func(gtx layout.Context) layout.Dimensions {
+		return p.bodyList.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+			// the page's own body margin
+			return layout.UniformInset(8).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
+				return p.body.Layout(gtx, p.bodySt, emailPaneHandler{p.a})
+			})
+		})
+	})
 }
 
 // emailShareLabel is getShareLabel(true) for an email file.

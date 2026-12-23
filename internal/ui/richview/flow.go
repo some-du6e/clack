@@ -378,15 +378,17 @@ type display struct {
 	// outside ::marker wider than the li's 20px margin ("10. ") overflows
 	// into the message gutter, which Slack doesn't clip.
 	overhang int
-	comps    []compBox   // Slack components (see comps.go)
-	pillN    []int16     // pillRects' count of each pill's line boxes
-	slots    []slot      // interactive element runs drawn by Options.Elements
-	media    []mediaSlot // video tiles drawn by Options.Media (media.go)
-	tips     []string    // emoji tooltips (":name:"), frag.tip-1
-	codes    []codeRun   // inline code runs and code blocks (codecopy.go)
-	fileSecs []fileSec   // file cards with a section button (filesection.go)
-	removes  []removeBtn
-	cards    []v3Card // v3 cards: context menu, hover card (unfurl_hover.go)
+	// emailBody is the box an email's FileDetails leaves for its body
+	emailBody image.Rectangle
+	comps     []compBox   // Slack components (see comps.go)
+	pillN     []int16     // pillRects' count of each pill's line boxes
+	slots     []slot      // interactive element runs drawn by Options.Elements
+	media     []mediaSlot // video tiles drawn by Options.Media (media.go)
+	tips      []string    // emoji tooltips (":name:"), frag.tip-1
+	codes     []codeRun   // inline code runs and code blocks (codecopy.go)
+	fileSecs  []fileSec   // file cards with a section button (filesection.go)
+	removes   []removeBtn
+	cards     []v3Card // v3 cards: context menu, hover card (unfurl_hover.go)
 	// overlayIcons paint over images (unfurl.go's video buttons)
 	overlayIcons []overlayIcon
 	// spinners are InfiniteSpinners drawn every frame (pending uploads)
@@ -468,6 +470,7 @@ func (d *display) reset() {
 	d.plain = d.plain[:0]
 	d.size = image.Point{}
 	d.overhang = 0
+	d.emailBody = image.Rectangle{}
 	d.comps = d.comps[:0]
 	d.slots = d.slots[:0]
 	d.media = d.media[:0]

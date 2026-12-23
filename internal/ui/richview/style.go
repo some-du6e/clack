@@ -531,6 +531,9 @@ type Options struct {
 	// EmailDetails lays the doc's email file out as Slack's
 	// EmailFileDetailsContent (the secondary view's FileDetails; email.go).
 	EmailDetails bool
+	// EmailBody lays the doc's blocks out as that FileDetails' email body
+	// (richtext.EmailBlocks).
+	EmailBody bool
 	// WorkObjectSearch lays the doc's work object out as a search result
 	// (WorkObjectSearchResult: source WORK_OBJECT_SEARCH, no width cap,
 	// no meta line), at WorkObjectSize ("compact" for the dense view,

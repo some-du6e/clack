@@ -39,6 +39,14 @@ func emailPaneView(a *App) *richview.View {
 	return nil
 }
 
+// emailPaneBody is the scrolling body's view, once drawn.
+func emailPaneBody(a *App) *richview.View {
+	if p, ok := a.secondary.view.(*emailPane); ok {
+		return p.body
+	}
+	return nil
+}
+
 // openEmailPane is the header's click on email f of message ch/ts.
 func openEmailPane(a *App, f *richtext.File, ch, ts string) { a.OpenEmailFile(f, ch, ts) }
 

@@ -438,10 +438,12 @@ func (v *View) Layout(gtx layout.Context, st *Style, h Handler) layout.Dimension
 	if el := v.opts.Elements; el != nil && el.ElementsVersion() != v.laidEl {
 		v.dirty = true
 	}
-	if relay, rec := v.css.sync(slackc.CurrentScope()); relay {
-		v.dirty = true
-	} else if rec {
-		v.recorded = false
+	if !v.opts.EmailBody { // the iframe's page: the client's CSS doesn't reach it
+		if relay, rec := v.css.sync(slackc.CurrentScope()); relay {
+			v.dirty = true
+		} else if rec {
+			v.recorded = false
+		}
 	}
 	if v.namesChanged() {
 		v.dirty = true // a mention's plugin label changed (members.go)
@@ -471,6 +473,9 @@ func (v *View) Layout(gtx layout.Context, st *Style, h Handler) layout.Dimension
 	}
 	v.events(gtx, st, h)
 	v.hoverCard(st, h)
+	if v.opts.EmailBody {
+		return v.draw(gtx, st)
+	}
 
 	// Slack's .p-rich_text_block > .p-rich_text_section, for CSS.
 	bs := richBlockClass.Enter(gtx, 0, 0)
@@ -771,6 +776,8 @@ func (v *View) relayout(st *Style, w int, pxdp, pxsp float32) {
 	var h int
 	if v.opts.HoverCard {
 		h = l.hoverCardDoc(v.doc.Blocks, w)
+	} else if v.opts.EmailBody {
+		h = l.emailBody(v.doc.Blocks, w)
 	} else {
 		h = l.blocks(v.doc.Blocks, 0, 0, w, true)
 	}
