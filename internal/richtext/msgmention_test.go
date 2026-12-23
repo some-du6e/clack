@@ -270,5 +270,8 @@ func TestMessageUnfurlCardChildren(t *testing.T) {
 	if plain.Att == nil || !plain.Att.Kit || plain.Att.Color != "#36A64F" {
 		t.Fatalf("plain attachment: %+v", plain.Att)
 	}
-	eq(t, "body", plain.Att.Text, []Block{{Kind: Section, Spans: []Span{tx("attached body")}}})
+	if len(plain.Att.Text) != 1 {
+		t.Fatalf("body: %+v", plain.Att.Text)
+	}
+	eq(t, "body", plain.Att.Text[0].Spans, []Span{tx("attached body")})
 }

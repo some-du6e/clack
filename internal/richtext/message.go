@@ -830,7 +830,7 @@ func (c *builder) attachment(a *slack.Attachment) (Block, bool) {
 // card draws them under the files (BaseMessageAttachmentSlackMessage
 // renderFiles, forward_message_attachments): link unfurls (social ones
 // last), then message unfurls, then plain attachments. Hidden ones are
-// left out. They have no ID: Slack draws them with showDelete false.
+// left out, and none draws children of its own. They have no ID: Slack draws them with showDelete false.
 func (c *builder) childAttachments(list []slack.Attachment) []Block {
 	var links, social, msgs, plain []Block
 	for i := range list {
@@ -839,6 +839,7 @@ func (c *builder) childAttachments(list []slack.Attachment) []Block {
 			continue
 		}
 		link := !a.IsMsgUnfurl && (a.FromURL != "" || a.OriginalURL != "" || a.AppUnfurlURL != "" || a.IsAppUnfurl)
+		a.Children = nil // a copy's: Slack never nests them
 		b, ok := c.attachment(&a)
 		if !ok || b.Att == nil {
 			continue
