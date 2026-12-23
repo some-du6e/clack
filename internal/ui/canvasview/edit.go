@@ -2,8 +2,9 @@ package canvasview
 
 // Editing (docs/CANVASES.md). A click on a text block (paragraph, heading,
 // list item, code) turns it into the composer's rich editor, with the
-// canvas's toolbar docked at the top of the document. Enter adds a block
-// below in the same editor (a list stays a list); Escape, or a click
+// canvas's toolbar docked at the top of the document. Enter saves it and
+// opens a new block below (blockkeys.go; a list stays a list, and an empty
+// item ends it); Escape, or a click
 // elsewhere, saves: one canvases.edit replace (or insert_after for a
 // block typed below the document's last one, delete for a cleared one) in
 // canvas markdown. The view updates at once; the realtime echo then
@@ -96,6 +97,9 @@ type session struct {
 	// restoreDefaultContent_). defText is that content's text.
 	def     bool
 	defText string
+	// marker is the open block's gutter marker, kept between frames so its
+	// checkbox takes clicks
+	marker *blk
 }
 
 // pressAt is the click that opened the session: where it landed in the
@@ -789,7 +793,16 @@ func friendly(err error) string {
 
 // toggleCheck ticks or unticks a checklist item.
 func (e *editState) toggleCheck(v *View, b *blk) {
-	if e == nil || b.b.ID == "" {
+	if e == nil {
+		return
+	}
+	if s := e.cur; s != nil && s.marker == b { // the open block's box: saved with it
+		s.checked = !s.checked
+		s.focus = true
+		v.h.Invalidate()
+		return
+	}
+	if b.b.ID == "" {
 		return
 	}
 	if quipOn(v) { // the box alone (setSectionAttribute "checked"): the text isn't sent
@@ -1344,16 +1357,22 @@ func (e *editState) layoutEditor(gtx layout.Context, v *View, b *blk, top, w int
 			v.h.Toast("Clack can't put a line break inside a canvas block yet. Press Enter for a new block")
 			return true
 		}
+		if name == key.NameTab && e.tab(v, mods.Contain(key.ModShift)) {
+			return true
+		}
 		if (name == key.NameReturn || name == key.NameEnter) && mods == 0 && s.kind != canvas.Code {
 			if s.ed.Doc().Lines[s.ed.Doc().LineOf(cursor(s.ed))].Kind == composer.CodeBlock {
 				return false
 			}
-			s.ed.InsertText("\n")
+			if !e.enter(v) {
+				s.ed.InsertText("\n")
+			}
 			return true
 		}
 		return false
 	}
-	for {
+	e.keys(gtx, v)
+	for e.cur == s {
 		ev, ok := s.ed.Update(gtx)
 		if !ok {
 			break
@@ -1373,6 +1392,16 @@ func (e *editState) layoutEditor(gtx layout.Context, v *View, b *blk, top, w int
 			v.cover.typed()
 		}
 	}
+	if e.cur != s { // a key left this block: the next frame draws the new one
+		v.h.Invalidate()
+		return top + gtx.Dp(unit.Dp(lineFor(s.kind)))
+	}
+	if s.place != nil { // the row's margins follow what it is (gap)
+		if p := s.place.b; p.Kind != s.kind || p.Level != s.level {
+			p.Kind, p.Level = s.kind, s.level
+			v.h.Invalidate()
+		}
+	}
 	if s.focus {
 		s.ed.Focus(gtx)
 		s.focus = false
@@ -1382,9 +1411,12 @@ func (e *editState) layoutEditor(gtx layout.Context, v *View, b *blk, top, w int
 	tx := 0
 	lineH := gtx.Dp(unit.Dp(lineFor(kind)))
 	if kind.IsList() {
-		probe := &blk{b: &canvas.Block{Kind: kind, Level: s.level, Number: max(1, b.b.Number), Checked: s.checked}}
+		if s.marker == nil {
+			s.marker = &blk{b: &canvas.Block{}}
+		}
+		*s.marker.b = canvas.Block{Kind: kind, Level: s.level, Number: max(1, b.b.Number), Checked: s.checked}
 		x := gtx.Dp(indentDp) * s.level
-		tx = x + v.drawMarker(gtx, probe, x, lineH)
+		tx = x + v.drawMarker(gtx, s.marker, x, lineH)
 	}
 	st := editorStyle(th, kind, v.h)
 	if s.target != nil && titleSection(v.blocks) && v.blocks[0] == s.target {
@@ -1427,6 +1459,9 @@ func (e *editState) layoutEditor(gtx layout.Context, v *View, b *blk, top, w int
 		e.pressEvents(gtx, s, b, image.Pt(max(1, w-tx), gtx.Constraints.Max.Y))
 		d = s.ed.Layout(g, st)
 	}()
+	if kind.IsList() {
+		v.lineMarkers(gtx, s, gtx.Dp(indentDp)*s.level, lineH, s.marker.b.Number)
+	}
 	h := max(d.Size.Y, lineH)
 	e.layoutSelectionBar(gtx, v, s, image.Pt(tx, 0), w-tx)
 	e.pick.update(v, s)
@@ -1493,6 +1528,12 @@ func shortcuts(s *session) {
 	case composer.Bullet:
 		s.kind, s.level = canvas.Bullet, d.Lines[0].Indent
 		d.SetLineKind(0, 0, composer.Para)
+		s.ed.Touch()
+	case composer.Header1, composer.Header2, composer.Header3:
+		// left as the composer's line, Enter would keep both in one editor
+		s.kind, s.level = map[composer.BlockKind]canvas.Kind{composer.Header1: canvas.Heading1,
+			composer.Header2: canvas.Heading2, composer.Header3: canvas.Heading3}[d.Lines[0].Kind], 0
+		d.Lines[0] = composer.Line{}
 		s.ed.Touch()
 	case composer.Ordered:
 		s.kind, s.level = canvas.Numbered, d.Lines[0].Indent
@@ -1645,8 +1686,12 @@ func fromDoc(d *composer.Doc, s *session) []canvas.Block {
 			count = map[int]int{}
 		}
 	}
-	if s.target != nil && s.kind == canvas.Numbered && len(out) > 0 && out[0].Kind == canvas.Numbered {
-		base := max(1, s.target.b.Number) - 1
+	row := s.target
+	if row == nil {
+		row = s.place
+	}
+	if row != nil && s.kind == canvas.Numbered && len(out) > 0 && out[0].Kind == canvas.Numbered {
+		base := max(1, row.b.Number) - 1
 		for i := range out {
 			if out[i].Kind == canvas.Numbered && out[i].Level == out[0].Level {
 				out[i].Number += base
