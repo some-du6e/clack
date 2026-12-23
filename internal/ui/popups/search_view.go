@@ -1569,6 +1569,7 @@ func (v *SearchView) results(gtx layout.Context, th *theme.Theme, cl *Colors, px
 			// min-height 84, margin-top 16) holding the outline medium
 			// "Search without filters"
 			call, d := record(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = image.Point{} // the list's Exact would stretch it
 				return Button(gtx, th, &v.relaxBtn, BtnOutline, BtnMedium, nsSearch.T("Search without filters"), "", 0)
 			})
 			t := op.Offset(image.Pt(px+(cw-d.Size.X)/2, y+dp(gtx, 16))).Push(gtx.Ops)

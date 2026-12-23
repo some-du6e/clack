@@ -1095,6 +1095,14 @@ func TestSearchViewRelaxation(t *testing.T) {
 	if !srHas(x, srNothingTitle) || !srHas(x, "Search without filters") {
 		t.Fatalf("no relaxation: %q", x)
 	}
+	// the button is as wide as its label and centred, not the pane's width
+	r, _, ok := d.r.Source().AreaBounds(&v.relaxBtn)
+	if !ok {
+		t.Fatal("no area for Search without filters")
+	}
+	if off := r.Min.X + r.Max.X - d.size.X; r.Dx() >= d.size.X/4 || off < -1 || off > 1 {
+		t.Errorf("Search without filters at %v in a %v view", r, d.size)
+	}
 	v.relaxBtn.Click()
 	d.frame()
 	d.until(t, "the unfiltered search", func() bool { return !v.loading && v.total > 0 })
