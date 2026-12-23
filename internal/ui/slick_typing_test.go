@@ -57,7 +57,10 @@ func TestSlickViewBetterTypingIndicator(t *testing.T) {
 			img := sh.shot()
 			r := cv.compRect
 			bar := image.Rect(r.Min.X, r.Max.Y-24, r.Max.X, r.Max.Y)
-			top, bottom, ok := inkRows(img, bar)
+			// not the bar's last row: the pane's 1px border is drawn there
+			// (dark theme), inside the pane's box as a CSS border is
+			text := image.Rect(bar.Min.X, bar.Min.Y, bar.Max.X, bar.Max.Y-1)
+			top, bottom, ok := inkRows(img, text)
 			mode := map[bool]string{false: "-light", true: "-dark"}[dark]
 			sh.save(c.name+mode, img.SubImage(image.Rect(r.Min.X, max(r.Min.Y-20, 0), r.Max.X, min(r.Max.Y+10, e.sz.Y))).(*image.RGBA))
 			if !ok {
@@ -69,7 +72,7 @@ func TestSlickViewBetterTypingIndicator(t *testing.T) {
 				logTree()
 				t.Errorf("%s%s: the typing line's ink is %dpx tall; 10.5px text is ~10px (a name at the 15px body size again?)", c.name, mode, h)
 			}
-			if top <= bar.Min.Y || bottom >= bar.Max.Y-1 {
+			if top <= text.Min.Y || bottom >= text.Max.Y-1 {
 				t.Errorf("%s%s: the typing line's ink (%d..%d) leaves the 24px bar %d..%d", c.name, mode, top, bottom, bar.Min.Y, bar.Max.Y)
 			}
 		}

@@ -85,11 +85,11 @@ const (
 	overWorkspaces                     // the workspace keys: over their switcher
 )
 
-// topPopup is the topmost open dialog or popover (nil: none). Hover peeks
-// and the async pump are neither.
+// topPopup is the topmost open dialog or popover (nil: none). Hover peeks,
+// the async pump and a dialog's companions are neither.
 func (a *App) topPopup() Overlay {
 	for i := len(a.overlays) - 1; i >= 0; i-- {
-		if o := a.overlays[i]; !o.Dismissed() && !invisible(o) && !peeking(o) {
+		if o := a.overlays[i]; !o.Dismissed() && !invisible(o) && !peeking(o) && !companion(o) {
 			return o
 		}
 	}

@@ -17,7 +17,7 @@ import (
 func popupCount(a *App) int {
 	n := 0
 	for _, o := range a.overlays {
-		if !o.Dismissed() && !invisible(o) && !peeking(o) {
+		if !o.Dismissed() && !invisible(o) && !peeking(o) && !companion(o) {
 			n++
 		}
 	}

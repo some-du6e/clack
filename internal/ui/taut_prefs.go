@@ -1004,7 +1004,7 @@ func (p *tautPage) busyLabel(kind, idle, busy string) string {
 }
 
 func (p *tautPage) confirm(title, body, action string, danger bool, ok func()) {
-	p.a.ShowOverlay(popups.Confirm(p.a, title, body, action, danger, nil, ok))
+	popups.Confirm(p.a, title, body, action, danger, nil, ok)
 }
 
 // importControls: Choose file... | URL field | Import URL.

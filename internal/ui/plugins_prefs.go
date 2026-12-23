@@ -1053,7 +1053,7 @@ func (in *pluginInstaller) install(code []byte, source string, done func(system,
 		if pk, err := s.Peek(code); err == nil {
 			in.busy = false
 			title, body, action := slickInstallText(pk, source)
-			a.ShowOverlay(popups.Confirm(a, title, body, action, pk.Main, nil, func() {
+			popups.Confirm(a, title, body, action, pk.Main, nil, func() {
 				in.busy = true
 				in.run(pluginlib.Slick, func(ctx context.Context) (string, error) {
 					if _, err := func() (string, error) {
@@ -1066,7 +1066,7 @@ func (in *pluginInstaller) install(code []byte, source string, done func(system,
 					}
 					return pk.ID, nil
 				}, done)
-			}))
+			})
 			return
 		}
 	}
@@ -1082,12 +1082,12 @@ func (in *pluginInstaller) install(code []byte, source string, done func(system,
 		return
 	}
 	in.busy = false
-	a.ShowOverlay(popups.Confirm(a, "Install this Taut plugin?",
+	popups.Confirm(a, "Install this Taut plugin?",
 		"Installing runs the file's code. Plugins you install will have FULL ACCESS to your Slack data: your messages, your session token, and posting as you. Only install code you trust!",
 		"Install", false, nil, func() {
 			in.busy = true
 			in.run(pluginlib.Taut, func(ctx context.Context) (string, error) { return t.Import(ctx, code, "") }, done)
-		}))
+		})
 }
 
 // run installs off the UI goroutine and reports it.

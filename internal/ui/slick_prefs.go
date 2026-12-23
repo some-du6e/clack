@@ -2202,9 +2202,9 @@ func slickCapabilities(caps []string) string {
 func (p *slickPage) setEnabled(pl slick.PluginInfo, on bool) {
 	id := pl.ID
 	if on && pl.StoresMessages {
-		p.a.ShowOverlay(popups.Confirm(p.a, "Turn on "+pl.Name+"?", slick.StoresMessagesNote, "Turn on", false, nil, func() {
+		popups.Confirm(p.a, "Turn on "+pl.Name+"?", slick.StoresMessagesNote, "Turn on", false, nil, func() {
 			p.write(func(ctx context.Context, s *slick.Slick) error { return s.SetEnabled(ctx, id, true) })
-		}))
+		})
 		return
 	}
 	p.write(func(ctx context.Context, s *slick.Slick) error { return s.SetEnabled(ctx, id, on) })
@@ -2214,9 +2214,9 @@ func (p *slickPage) setEnabled(pl slick.PluginInfo, on bool) {
 func (p *slickPage) setKeepOnDisk(pl slick.PluginInfo, on bool) {
 	id := pl.ID
 	if on {
-		p.a.ShowOverlay(popups.Confirm(p.a, "Keep "+pl.Name+"'s data on disk?", slick.StoresMessagesNote, "Keep on disk", true, nil, func() {
+		popups.Confirm(p.a, "Keep "+pl.Name+"'s data on disk?", slick.StoresMessagesNote, "Keep on disk", true, nil, func() {
 			p.write(func(ctx context.Context, s *slick.Slick) error { return s.SetKeepOnDisk(ctx, id, true) })
-		}))
+		})
 		return
 	}
 	p.write(func(ctx context.Context, s *slick.Slick) error { return s.SetKeepOnDisk(ctx, id, false) })

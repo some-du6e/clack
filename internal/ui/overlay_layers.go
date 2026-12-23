@@ -46,6 +46,13 @@ func peeking(o Overlay) bool {
 	return ok && p.Peeking()
 }
 
+// companion reports an overlay that is part of another's dialog (the status
+// dialog's "Tip:" pill), not one of its own.
+func companion(o Overlay) bool {
+	c, ok := o.(interface{ Companion() bool })
+	return ok && c.Companion()
+}
+
 // drawOverlay lays out overlay o as a layer: inside its area, so a focus
 // in it is in the layer, with its focus home when it has one.
 func (a *App) drawOverlay(gtx layout.Context, o Overlay) {

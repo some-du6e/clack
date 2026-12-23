@@ -402,7 +402,7 @@ func (v *CanvasComments) confirmResolveAll() {
 	}
 	title := nsComments.T("Resolve all threads and reactions?")
 	body := nsComments.T("Are you sure you want to resolve all the threads and reactions in this canvas? You’ll still be able to find the comments via search, and individually re-open them, if you like. You won’t be able to undo this for reactions.")
-	ph.ShowOverlay(popups.Confirm(ph, title, body, title, true, nil, func() {
+	popups.Confirm(ph, title, body, title, true, nil, func() {
 		c, file := v.h.Core(), v.file
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -416,7 +416,7 @@ func (v *CanvasComments) confirmResolveAll() {
 			v.notes.mu.Unlock()
 			v.h.Invalidate()
 		}()
-	}))
+	})
 }
 
 func (v *CanvasComments) body(gtx C) D {

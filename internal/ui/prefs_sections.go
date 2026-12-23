@@ -372,6 +372,6 @@ func (a *App) confirmMarkAllRead() {
 		a.data.markAllRead()
 		return
 	}
-	a.ShowOverlay(popups.Confirm(a, "Mark all messages as read?", "Every channel will be marked read. This can’t be undone.",
-		"Mark as read", false, nil, func() { a.data.markAllRead() }))
+	popups.Confirm(a, "Mark all messages as read?", "Every channel will be marked read. This can’t be undone.",
+		"Mark as read", false, nil, func() { a.data.markAllRead() })
 }

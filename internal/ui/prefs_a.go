@@ -665,7 +665,7 @@ func (p *prefsModal) emailForwarding(f *prefsForm) {
 			a.Toast("Copied!")
 		})
 		f.linkDo("email_disable."+t.ID.String(), "Disable this address", func() {
-			a.ShowOverlay(popups.Confirm(a, "This address will be permanently deleted",
+			popups.Confirm(a, "This address will be permanently deleted",
 				"The address "+t.Address+" will no longer work. If you’d like, you can always request a new forwarding address.",
 				"Disable Address", true, nil, func() {
 					run(func(ctx context.Context) error {
@@ -683,7 +683,7 @@ func (p *prefsModal) emailForwarding(f *prefsForm) {
 						}
 						return err
 					})
-				}))
+				})
 		})
 	}
 }

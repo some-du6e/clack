@@ -1529,6 +1529,9 @@ type actTipPill struct {
 	rect  image.Rectangle // the pill as last drawn, window coords (Rect)
 }
 
+// Companion marks the pill as part of its modal, not a second dialog.
+func (p *actTipPill) Companion() bool { return true }
+
 // Rect is the pill as last drawn (window coords).
 func (p *actTipPill) Rect() image.Rectangle { return p.rect }
 
