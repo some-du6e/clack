@@ -353,7 +353,7 @@ type TextStyle struct {
 	Italic     bool
 	Color      color.NRGBA
 	MaxLines   int     // 0 = unlimited
-	LineHeight unit.Sp // 0 = font default
+	LineHeight unit.Sp // 0 = SlackLineHeight(Size)
 	Align      text.Alignment
 	Wrap       text.WrapPolicy
 }
@@ -391,6 +391,10 @@ func (t *Theme) Measure(gtx layout.Context, size unit.Sp, weight font.Weight, tx
 // emoji images (editoremoji.go).
 func (t *Theme) Editor(gtx layout.Context, e *widget.Editor, size unit.Sp, col, selection color.NRGBA) layout.Dimensions {
 	f := EditorFont(Font(Regular))
+	if !e.SingleLine && e.LineHeight == 0 {
+		// wrapped input is spaced as Slack's text, not at 1.2× the size
+		e.LineHeight, e.LineHeightScale = SlackLineHeight(size), 1
+	}
 	scanEditor(gtx, t.Shaper, e, f, size)
 	d := e.Layout(gtx, t.Shaper, f, size, TextMaterial(gtx, col), Material(gtx, selection))
 	EditorEmoji(gtx, t.Shaper, e, size, d)

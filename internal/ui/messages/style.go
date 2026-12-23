@@ -354,7 +354,22 @@ func lineBox(gtx layout.Context, s textStyle, w layout.Widget) layout.Dimensions
 	call.Add(gtx.Ops)
 	t.Pop()
 	h := max(gtx.Sp(unit.Sp(s.lineH)), bl)
+	// a wrapped label: Gio's baselines are lineH apart, so each line past
+	// the first adds a whole line box (d is the first ascent, those
+	// pitches and the last descent)
+	if lh := gtx.Sp(unit.Sp(s.lineH)); lh > 0 {
+		content := int((uiExt.Ascent + uiExt.Descent) * s.size * gtx.Metric.PxPerSp)
+		h += max(0, (d.Size.Y-content+lh/2)/lh) * lh
+	}
 	return layout.Dimensions{Size: image.Pt(d.Size.X, h), Baseline: h - bl}
+}
+
+// wrapLabel draws txt wrapped at the constraints' width in CSS line boxes:
+// Slack's foreword and intro text wraps (text-wrap: wrap), where label
+// alone cuts it to one line.
+func wrapLabel(gtx layout.Context, th *theme.Theme, s textStyle, txt string) layout.Dimensions {
+	s.maxLines = 1 << 10
+	return lineBox(gtx, s, func(gtx layout.Context) layout.Dimensions { return label(gtx, th, s, txt) })
 }
 
 // measure returns the width of single-line text.

@@ -211,7 +211,7 @@ func (s *listState) imForewordLayout(gtx layout.Context, h Host, c *colors, w in
 		g := gtx
 		g.Constraints = layout.Constraints{Max: image.Pt(tw, 1<<20)}
 		m := op.Record(g.Ops)
-		d := label(g, th, subSt, txt)
+		d := wrapLabel(g, th, subSt, txt)
 		m.Stop()
 		return d.Size.Y
 	}
@@ -316,7 +316,7 @@ func (s *listState) imForewordLayout(gtx layout.Context, h Host, c *colors, w in
 		}
 		d := at(gtx, tx, y, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(tw, 1<<20)}
-			return label(gtx, th, subSt, t)
+			return wrapLabel(gtx, th, subSt, t)
 		})
 		y += d.Size.Y
 	}

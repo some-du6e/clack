@@ -84,6 +84,10 @@ func (l *lay) small(col color.NRGBA) flowStyle {
 
 // ---------- attachments ----------
 
+// attBodyLH is .c-message_attachment__body's and __pretext's line-height:
+// 15px/1.5. Rich text and Block Kit inside keep their own.
+const attBodyLH = 22.5
+
 func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 	a := b.Att
 	if a.WorkObject != nil { // MessageAttachmentWorkObject (workobject.go)
@@ -128,6 +132,7 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 	}
 	if len(a.Pretext) > 0 {
 		fs := l.bodyStyle()
+		fs.lineH = l.dp(attBodyLH)
 		ct := l.enter(attPretextClass)
 		l.addSpans(a.Pretext, &fs)
 		h, _ := l.flow(x, y, w, &fs)
@@ -208,6 +213,7 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 		// <links> are (AttachmentTitle, boot-shared yvlf)
 		fs := l.bodyStyle()
 		fs.face.Weight = font.Bold
+		fs.lineH = l.dp(attBodyLH)
 		var tg int16 = -1
 		ct := l.enter(attTitleClass)
 		if a.TitleLink != "" { // AttachmentTitle's link (HbXx): underline links reaches it
@@ -252,7 +258,10 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 		if a.IsShare {
 			l.filled++
 		}
+		// a shared message's text is rich text (.p-rich_text_block, 22px)
+		l.attBody = !a.IsShare
 		row(l.blocks(text, cx, cy, cw, false))
+		l.attBody = false
 		if a.IsShare {
 			l.filled--
 		}
@@ -263,7 +272,9 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 	if len(b.Fields) > 0 {
 		cy += l.dp(4)
 		ct := l.enter(attFieldsClass)
+		l.attBody = true
 		row(l.fields(b.Fields, b.FieldShort, cx, cy, cw))
+		l.attBody = false
 		l.leave(ct)
 	}
 	// media is AttachmentMedia's row. MessageAttachmentGeneric v1 (a bot's
@@ -316,11 +327,12 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 		cy += l.dp(4)
 		ct := l.enter(attFooterClass)
 		fs := l.small(p.Text2)
-		fs.size = l.sp(12)
+		// .c-message_attachment__footer{font-size:12px;line-height:1.25}
+		fs.size, fs.lineH = l.sp(12), l.dp(15)
 		fx := cx
 		if a.FooterIcon != "" {
 			s := l.dp(16)
-			l.d.imgs = append(l.d.imgs, imgPrim{r: image.Rect(fx, cy+1, fx+s, cy+1+s), url: a.FooterIcon, radii: [4]int{2, 2, 2, 2}, target: -1, px: s})
+			l.d.imgs = append(l.d.imgs, imgPrim{r: image.Rect(fx, cy, fx+s, cy+s), url: a.FooterIcon, radii: [4]int{2, 2, 2, 2}, target: -1, px: s})
 			fx += s + l.dp(6)
 		}
 		footer := a.Footer
@@ -343,7 +355,10 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 		}
 		h, _ := l.flow(fx, cy, x+w-fx, &fs)
 		l.leave(ct)
-		row(max(h, l.dp(18)))
+		if a.FooterIcon != "" {
+			h = max(h, l.dp(16)) // the 16px icon in the 15px line
+		}
+		row(h)
 	}
 	if v1 {
 		media()

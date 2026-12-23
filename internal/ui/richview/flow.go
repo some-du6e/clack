@@ -634,6 +634,9 @@ type lay struct {
 	scale float32 // px per dp
 	spx   float32 // px per sp
 	jumbo bool
+	// attBody is set while laying out a classic attachment's own mrkdwn,
+	// whose line-height is 1.5 (attBodyLH), not the message's 1.46668
+	attBody bool
 	// lead is where the first line of the doc's first paragraph starts
 	// (px): Compact's sender sits inline before it (View.SetLead). The
 	// first flow consumes it.

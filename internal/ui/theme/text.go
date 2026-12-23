@@ -3,6 +3,7 @@ package theme
 import (
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -200,6 +201,32 @@ type LabelOpts struct {
 	Align      text.Alignment
 	Wrap       text.WrapPolicy
 	Color      color.NRGBA
+}
+
+// SlackLineHeight is the line-height Slack's type scale pairs with a text
+// size (15px/1.46668, 13px/1.38463, …): what wrapped text with no line
+// height of its own takes.
+func SlackLineHeight(size unit.Sp) unit.Sp {
+	switch size {
+	case 12:
+		return 16
+	case 13:
+		return 18
+	case 18:
+		return 24
+	case 22:
+		return 30
+	case 28:
+		return 34
+	}
+	return unit.Sp(math.Round(float64(size) * 1.46668))
+}
+
+func lineHeightOr(lh, size unit.Sp) unit.Sp {
+	if lh != 0 {
+		return lh
+	}
+	return SlackLineHeight(size)
 }
 
 // EmojiImages supplies decoded emoji images (imgcache.Cache satisfies it).
@@ -460,7 +487,7 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 	key := labelCacheKey{
 		font:       o.Font,
 		pxPerEm:    fixed.I(gtx.Sp(o.Size)),
-		lineHeight: fixed.I(gtx.Sp(o.LineHeight)),
+		lineHeight: fixed.I(gtx.Sp(lineHeightOr(o.LineHeight, o.Size))),
 		maxLines:   o.MaxLines,
 		align:      o.Align,
 		wrap:       o.Wrap,
@@ -505,11 +532,9 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		MinWidth:   cs.Min.X,
 		Locale:     gtx.Locale,
 		LineHeight: key.lineHeight,
-	}
-	if key.lineHeight != 0 {
 		// LineHeight is the CSS line-height, the baseline pitch: Gio's
 		// zero LineHeightScale would multiply it by 1.2
-		params.LineHeightScale = 1
+		LineHeightScale: 1,
 	}
 	paramsPxPerSp(&params, gtx.Metric.PxPerSp) // the UI font's tracking (tracking.go)
 	sh.LayoutString(params, txt)

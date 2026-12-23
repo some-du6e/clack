@@ -2178,14 +2178,14 @@ func (s *listState) intro(gtx layout.Context, h Host, c *colors, w int) layout.D
 	}
 	d = at(gtx, px, y, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Max.X = w - 2*px
-		return label(gtx, th, textStyle{size: 15, col: c.Text2, lineH: 22}, sub)
+		return wrapLabel(gtx, th, textStyle{size: 15, col: c.Text2, lineH: 22}, sub)
 	})
 	y += d.Size.Y
 	if agent != "" {
 		y += dp(gtx, 4)
 		d = at(gtx, px, y, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = w - 2*px
-			return label(gtx, th, textStyle{size: 12, col: c.Text3, lineH: 18},
+			return wrapLabel(gtx, th, textStyle{size: 12, col: c.Text3, lineH: 18},
 				"Content shared here is also processed by "+agent+" according to its terms. "+agent+" uses AI and can make mistakes.")
 		})
 		y += d.Size.Y

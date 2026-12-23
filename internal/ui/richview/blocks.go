@@ -32,10 +32,14 @@ func (l *lay) bodyStyle() flowStyle {
 	if l.opts.Compact {
 		size, lh = 13, 19.5
 	}
+	lineH := l.dp(lh)
+	if l.attBody && !l.opts.Compact {
+		lineH = l.dp(attBodyLH)
+	}
 	fs := flowStyle{
 		face:  font.Font{Typeface: l.st.Face},
 		size:  l.sp(size),
-		lineH: l.dp(lh),
+		lineH: lineH,
 		col:   col,
 		emoji: l.dp(22),
 	}

@@ -15,7 +15,7 @@ func TestWrappedLineHeightIsCSSPitch(t *testing.T) {
 	for _, c := range []struct {
 		scale    float32
 		size, lh int
-	}{{1, 15, 22}, {1, 13, 18}, {2, 15, 22}, {2, 13, 18}} {
+	}{{1, 15, 22}, {1, 13, 18}, {2, 15, 22}, {2, 13, 18}, {1, 15, 0}, {2, 13, 0}} {
 		height := func(txt string) int {
 			gtx := testGtx(int(c.scale * 2000))
 			gtx.Metric.PxPerDp, gtx.Metric.PxPerSp = c.scale, c.scale
@@ -23,7 +23,11 @@ func TestWrappedLineHeightIsCSSPitch(t *testing.T) {
 		}
 		one := height("word")
 		three := height(strings.TrimSuffix(strings.Repeat("word\n", 3), "\n"))
-		if got, want := three-one, 2*c.lh*int(c.scale); got != want {
+		pitch := c.lh
+		if pitch == 0 {
+			pitch = int(SlackLineHeight(unit.Sp(c.size)))
+		}
+		if got, want := three-one, 2*pitch*int(c.scale); got != want {
 			t.Errorf("%dpx/%dpx at %gx: two more lines add %dpx, want %d", c.size, c.lh, c.scale, got, want)
 		}
 	}

@@ -259,6 +259,7 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 	top := y
 	if len(a.Pretext) > 0 { // c-message_attachment_with_pretext
 		fs := l.bodyStyle()
+		fs.lineH = l.dp(attBodyLH)
 		ct := l.enter(attPretextClass)
 		l.addSpans(a.Pretext, &fs)
 		h, _ := l.flow(x, y, w, &fs)
