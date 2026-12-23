@@ -481,25 +481,27 @@ func dataURL(s string, max int) ([]byte, error) {
 // webClient dials public addresses only (checked on the address actually
 // dialled, so DNS can't point it at this machine or the LAN), ignores
 // proxies, and follows only https redirects. No cookies.
-var webClient = &http.Client{
-	Transport: &http.Transport{
-		DialContext: (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
+var webClient = func() *http.Client {
+	tr := tlsfp.NewTransport(&tlsfp.Dialer{
+		Dial: (&net.Dialer{Timeout: 10 * time.Second, Control: func(_, address string, _ syscall.RawConn) error {
 			ap, err := netip.ParseAddrPort(address)
 			if err != nil || !slack.PublicIP(ap.Addr()) {
 				return slack.ErrBlockedAddr
 			}
 			return nil
 		}}).DialContext,
-		ForceAttemptHTTP2: true,
-		IdleConnTimeout:   30 * time.Second,
-	},
-	CheckRedirect: func(r *http.Request, via []*http.Request) error {
-		if len(via) >= 5 || r.URL.Scheme != "https" {
-			return errors.New("redirect refused")
-		}
-		return tlsfp.CheckURL(r.URL)
-	},
-}
+	})
+	tr.IdleConnTimeout = 30 * time.Second
+	return &http.Client{
+		Transport: tr,
+		CheckRedirect: func(r *http.Request, via []*http.Request) error {
+			if len(via) >= 5 || r.URL.Scheme != "https" {
+				return errors.New("redirect refused")
+			}
+			return tlsfp.CheckURL(r.URL)
+		},
+	}
+}()
 
 // webFetch GETs an https URL (tests replace it).
 var webFetch = func(ctx context.Context, raw string, max int) ([]byte, error) {

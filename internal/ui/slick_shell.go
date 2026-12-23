@@ -760,8 +760,12 @@ func (a *App) layoutPatchedWorkspace(gtx layout.Context, ws image.Rectangle, sbW
 	})
 	rr.Pop()
 	tree := m.Stop()
-	sidebar(v.barH)
+	// Add tree before sidebar so the workspace-wide ClientPrimaryView wrapper
+	// sits under the sidebar and does not swallow sidebar clicks; the tab bar
+	// sits in [ws.Min.Y, ws.Min.Y+v.barH) above the sidebar, and plugin menus /
+	// popovers render via deferred overlay layers above both.
 	tree.Add(gtx.Ops)
+	sidebar(v.barH)
 	defer clip.UniformRRect(ws, rad).Push(gtx.Ops).Pop()
 	panelOrigin := ws.Min.Add(image.Pt(sbW, v.barH))
 	panel := image.Pt(ws.Dx()-sbW, ws.Dy()-v.barH)
