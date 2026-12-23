@@ -506,6 +506,11 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		Locale:     gtx.Locale,
 		LineHeight: key.lineHeight,
 	}
+	if key.lineHeight != 0 {
+		// LineHeight is the CSS line-height, the baseline pitch: Gio's
+		// zero LineHeightScale would multiply it by 1.2
+		params.LineHeightScale = 1
+	}
 	paramsPxPerSp(&params, gtx.Metric.PxPerSp) // the UI font's tracking (tracking.go)
 	sh.LayoutString(params, txt)
 
