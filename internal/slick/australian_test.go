@@ -26,6 +26,22 @@ func init() {
 			return strings.Contains(string(h.tt.TransformSendBlocks(h.ctx(), richText("hello"))), "oꞁꞁǝɥ")
 		})
 
+		// an edit keeps its text the right way up (Slick passes {edit: true})
+		type editArgs struct {
+			Blocks json.RawMessage `json:"blocks"`
+		}
+		var edited string
+		if _, err := taut.Dispatch(h.ctx(), h.tt, "commitMessageEdit", editArgs{richText("hello")},
+			func(ctx context.Context, a editArgs) (any, error) {
+				edited = string(h.tt.TransformSendBlocks(ctx, a.Blocks))
+				return nil, nil
+			}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(edited, "hello") {
+			t.Errorf("an edit was flipped: %s", edited)
+		}
+
 		emoji, err := json.Marshal([]any{map[string]any{"type": "rich_text", "elements": []any{
 			map[string]any{"type": "rich_text_section", "elements": []any{map[string]any{"type": "emoji", "name": "probe"}}},
 		}}})

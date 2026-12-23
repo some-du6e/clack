@@ -384,16 +384,40 @@ function isUsableDelta(value, input) {
 
 const label = (fn) => fn?.name || 'anonymous'
 
+// Slick tells a transform whether the Delta is an edit's (messageSend.tsx:
+// {edit}). Clack's one hook sees only blocks, so the edit thunks note theirs
+// while they run: their native work transforms those same blocks.
+const EDIT_THUNKS = ['commitMessageEdit', 'saveMessageEdit']
+const editsGoingOut = [] // the JSON of each running edit's blocks
+let unpatchEdits = []
+
+function watchEdits(original) {
+  return (args, ...rest) => {
+    const thunk = original(args, ...rest)
+    if (typeof thunk !== 'function' || !args?.blocks) return thunk
+    const key = JSON.stringify(args.blocks)
+    return async (...a) => {
+      editsGoingOut.push(key)
+      try {
+        return await thunk(...a)
+      } finally {
+        editsGoingOut.splice(editsGoingOut.indexOf(key), 1)
+      }
+    }
+  }
+}
+
 function sendThroughDeltas(blocks) {
   if (!deltaTransforms.size || !Array.isArray(blocks)) return blocks
   const input = T.blocksToDelta(blocks)
   // transforms may edit the Delta in place (ClearURLs does) or return a new one
   const before = JSON.stringify(input.ops)
   let result = input
+  const context = { edit: editsGoingOut.includes(JSON.stringify(blocks)) }
   for (const transform of [...deltaTransforms.keys()]) {
     const current = result
     try {
-      const next = transform(current)
+      const next = transform(current, context)
       if (isUsableDelta(next, current)) result = next
       else console.error(`[slick] message transform ${label(transform)} returned an invalid Delta; ignoring it`)
     } catch (err) {
@@ -407,12 +431,14 @@ function sendThroughDeltas(blocks) {
 function onMessageSendDelta(transform) {
   deltaTransforms.set(transform, true)
   unhookDelta ??= TA.onMessageSendBlocks(sendThroughDeltas)
+  if (!unpatchEdits.length) unpatchEdits = EDIT_THUNKS.map((name) => TA.redux.patchThunk(name, watchEdits))
   return () => {
     deltaTransforms.delete(transform)
     if (!deltaTransforms.size && unhookDelta) {
       const u = unhookDelta
       unhookDelta = undefined
       u()
+      for (const unpatch of unpatchEdits.splice(0)) unpatch()
     }
   }
 }
