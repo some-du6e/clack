@@ -1166,7 +1166,7 @@ func (d *ChannelDetails) topicInput(gtx C) D {
 	}
 	rrect(gtx, r, rad, d.p.Surface)
 	if !gtx.Focused(d.editTag()) {
-		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.Faint)
+		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.InputLine)
 	}
 	call.Add(gtx.Ops)
 	if in := d.textyInput(); in != nil {
@@ -1760,7 +1760,7 @@ func (d *ChannelDetails) topicEditor(gtx C) D {
 				rrect(gtx, r.Inset(-one), rad+one, d.p.Link)
 			}
 			rrect(gtx, r, rad, d.p.Surface)
-			border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.Faint)
+			border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.InputLine)
 			g := gtx
 			g.Constraints = layout.Exact(image.Pt(w, h))
 			layout.Inset{Left: 10, Right: 10}.Layout(g, func(gtx C) D {
@@ -1920,13 +1920,13 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 			dims := layout.Inset{Top: 16, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 				if !hasFilter { // a free team's roster has no filter: the search fills the row
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return dirSearchField(&d.base, gtx, d.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+					return dirSearchField(&d.base, gtx, d.find, cdFindStyle(d.p), nil)
 				}
 				return row(gtx, layout.Middle,
 					layout.Rigid(func(gtx C) D {
 						gtx.Constraints.Max.X = min(gtx.Dp(316), max(0, gtx.Constraints.Max.X-gtx.Dp(208)))
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return dirSearchField(&d.base, gtx, d.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+						return dirSearchField(&d.base, gtx, d.find, cdFindStyle(d.p), nil)
 					}),
 					hgap(8),
 					layout.Rigid(func(gtx C) D { return filter.layoutSelect(&d.base, gtx, 200) }),
@@ -2915,7 +2915,7 @@ func (d *ChannelDetails) invitePanel(gtx C, members []core.User) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		ch := []layout.FlexChild{
 			layout.Rigid(func(gtx C) D {
-				return dirSearchField(&d.base, gtx, d.inviteQ, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+				return dirSearchField(&d.base, gtx, d.inviteQ, cdFindStyle(d.p), nil)
 			}),
 		}
 		switch {

@@ -173,7 +173,7 @@ func (p *dirPick) popover(b *base, gtx C, btn image.Point, opts []dirPickOpt, se
 		iw := gtx.Dp(234)
 		dirAt(gtx, image.Pt((w-iw)/2, inputTop), func(gtx C) D {
 			gtx.Constraints = layout.Exact(image.Pt(iw, inputH))
-			return dirSearchField(b, gtx, p.srch, dirFieldStyle{H: 36, Icon: 16, PadL: 12, Gap: 4, Border: b.p.Faint, Over: b.p.Surface}, nil)
+			return dirSearchField(b, gtx, p.srch, dirFieldStyle{H: 36, Icon: 16, PadL: 12, Gap: 4, Border: b.p.InputLine, Over: b.p.Surface}, nil)
 		})
 		y := inputTop + inputH + padY
 		if len(opts) == 0 && q == "" {
@@ -246,7 +246,7 @@ func (p *dirPick) row(b *base, gtx C, o dirPickOpt, sz image.Point, selected, ac
 			dirAt(gtx, r.Min, func(gtx C) D { return b.icon(gtx, "check", 13, rgb(0xffffff)) })
 		} else {
 			rrect(gtx, r, rad, b.p.Surface)
-			border(gtx, r, rad, max(1, gtx.Dp(1)), b.p.Faint)
+			border(gtx, r, rad, max(1, gtx.Dp(1)), b.p.InputLine)
 		}
 		x += cb + gtx.Dp(12)
 	}

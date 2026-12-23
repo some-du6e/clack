@@ -50,6 +50,7 @@ type pal struct {
 	Faint       color.NRGBA // tertiary text, placeholders
 	Border      color.NRGBA // hairlines (rgba(29,28,29,.13))
 	BorderStr   color.NRGBA // input borders (rgba(29,28,29,.3))
+	InputLine   color.NRGBA // c-filter_input, c-select_button, c-input_text borders (otl-pry)
 	Hover       color.NRGBA // row hover
 	SelBg       color.NRGBA // selected row (Slack blue)
 	SelText     color.NRGBA
@@ -103,6 +104,7 @@ var lightPal = pal{
 	Faint:       rgb(0x7c7a7f),
 	Border:      argb(0x215e5d60),
 	BorderStr:   argb(0x735e5d60),
+	InputLine:   rgb(0x7c7a7f),
 	Hover:       argb(0x0f454447),
 	SelBg:       rgb(0xfffae0),
 	SelText:     rgb(0x1d1c1d),
@@ -158,6 +160,7 @@ var darkPal = pal{
 	Faint:       rgb(0x9a9b9e),
 	Border:      argb(0x4d797c81), // otl-ter
 	BorderStr:   argb(0x80797c81), // otl-sec
+	InputLine:   rgb(0x797c81),    // otl-pry
 	Hover:       argb(0x14f8f8f8), // base-pry-hover
 	SelBg:       rgb(0x2f1e00),    // base-hgl-3
 	SelText:     rgb(0xf8f8f8),

@@ -423,7 +423,7 @@ func (d *ChannelDetails) retentionInput(gtx C, rt *cdRetention, n float64, ok, v
 					w, h := gtx.Constraints.Max.X, gtx.Dp(36)
 					r := image.Rect(0, 0, w, h)
 					rad := gtx.Dp(8)
-					line := d.p.Faint
+					line := d.p.InputLine
 					if invalid {
 						line = d.p.Red
 					}

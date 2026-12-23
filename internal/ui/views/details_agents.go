@@ -520,7 +520,7 @@ func (d *ChannelDetails) reworkedAgentsTab(gtx C, inf core.ChannelDetails) D {
 			layout.Rigid(func(gtx C) D {
 				dims := layout.Inset{Top: 16, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return dirSearchField(&d.base, gtx, ag.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+					return dirSearchField(&d.base, gtx, ag.find, cdFindStyle(d.p), nil)
 				})
 				if p := ag.list.Position; p.First > 0 || p.Offset > 0 {
 					fill(gtx, image.Rect(0, dims.Size.Y-max(1, gtx.Dp(1)), gtx.Constraints.Max.X, dims.Size.Y), dirRing(&d.base, d.p.Surface))
@@ -548,7 +548,7 @@ func (d *ChannelDetails) reworkedAgentsTab(gtx C, inf core.ChannelDetails) D {
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Top: 16, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return dirSearchField(&d.base, gtx, ag.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+						return dirSearchField(&d.base, gtx, ag.find, cdFindStyle(d.p), nil)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {

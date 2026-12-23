@@ -2324,41 +2324,58 @@ type dirFieldStyle struct {
 	H, Icon, PadL, Gap unit.Dp
 	Border             color.NRGBA
 	Over               color.NRGBA // background under the field (focus ring is flattened over it)
+	IconColor          color.NRGBA // zero: secondary
+	IconDrop           unit.Dp     // the magnifier sits this far below centre
 }
 
-// dirSearchField is a search input: radius 8, white, 1px border, a
-// magnifier, 15px text; focused it gets Slack's ring (0 0 0 1px #1264a3,
+// cdFindStyle is Channel Details' search box, a medium c-filter_input:
+// 36px, 1px otl-pry, padding 0 8px inside the border, the 20px
+// search-medium glyph (nudge_top_1) in the field's content-pry, and 8px
+// before the input's text.
+func cdFindStyle(p *pal) dirFieldStyle {
+	return dirFieldStyle{H: 36, Icon: 20, PadL: 9, Gap: 8, Border: p.InputLine, Over: p.Surface, IconColor: p.Text, IconDrop: 1}
+}
+
+// dirSearchField is a search input: radius 8, surface fill, 1px border, a
+// magnifier, 15px text; focused its border gives way to Slack's ring (0 0 0 1px #1264a3,
 // 0 0 0 5px #1264a3@.3). clear, when set, shows "Clear" while non-empty.
 func dirSearchField(b *base, gtx C, s *search, st dirFieldStyle, clr *widget.Clickable) D {
 	hgt := gtx.Dp(st.H)
 	w := gtx.Constraints.Max.X
 	r := image.Rect(0, 0, w, hgt)
 	rad := gtx.Dp(8)
-	if gtx.Focused(&s.ed) {
+	focused := gtx.Focused(&s.ed)
+	if focused {
 		ring := gtx.Dp(5)
 		rrect(gtx, r.Inset(-ring), rad+ring, flatten(theme.WithAlpha(b.p.Link, 0x4d), st.Over))
 		one := max(1, gtx.Dp(1))
 		rrect(gtx, r.Inset(-one), rad+one, b.p.Link)
 	}
 	rrect(gtx, r, rad, b.p.Surface)
-	border(gtx, r, rad, max(1, gtx.Dp(1)), st.Border)
+	if !focused {
+		border(gtx, r, rad, max(1, gtx.Dp(1)), st.Border)
+	}
+	ic := st.IconColor
+	if ic == (color.NRGBA{}) {
+		ic = b.p.Sec
+	}
 	g := gtx
 	g.Constraints = layout.Exact(image.Pt(w, hgt))
 	layout.Inset{Left: st.PadL, Right: 12}.Layout(g, func(gtx C) D {
 		return row(gtx, layout.Middle,
-			layout.Rigid(func(gtx C) D { return b.icon(gtx, "search", st.Icon, b.p.Sec) }),
+			layout.Rigid(func(gtx C) D {
+				defer op.Offset(image.Pt(0, gtx.Dp(st.IconDrop))).Push(gtx.Ops).Pop()
+				return b.icon(gtx, "search", st.Icon, ic)
+			}),
 			hgap(st.Gap),
 			layout.Flexed(1, func(gtx C) D {
-				gtx.Constraints.Min.X = gtx.Constraints.Max.X
-				return layout.Stack{Alignment: layout.W}.Layout(gtx,
-					layout.Stacked(func(gtx C) D {
-						if s.ed.Len() > 0 {
-							return D{}
-						}
-						return b.label(gtx, 15, wReg, b.p.Muted, s.placeholder())
-					}),
-					layout.Stacked(func(gtx C) D { return b.th.Editor(gtx, &s.ed, 15, b.p.Text, b.p.Mention) }),
-				)
+				// the editor fills the field's height and centres its
+				// line; the placeholder shares that baseline
+				gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, hgt)
+				if s.ed.Len() == 0 {
+					b.th.EditorPlaceholder(gtx, 15, b.p.Muted, s.placeholder())
+				}
+				return b.th.Editor(gtx, &s.ed, 15, b.p.Text, b.p.Mention)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if clr == nil || s.ed.Len() == 0 {
@@ -2510,8 +2527,9 @@ func (dd *dirDropdown) layoutSortButton(b *base, gtx C, label string) D {
 	})
 }
 
-// layoutSelect is a form select: w x 36, radius 8, 1px #7c7a7f, padding
-// 0 12, 15px value, chevron at the right. The menu opens left-aligned.
+// layoutSelect is a form select (c-select_button--medium): w x 36, radius
+// 8, 1px otl-pry, padding 0 12, 15px value, content-pry chevron at the
+// right. The menu opens left-aligned.
 func (dd *dirDropdown) layoutSelect(b *base, gtx C, width unit.Dp) D {
 	if len(dd.labels) == 0 {
 		return D{}
@@ -2596,7 +2614,7 @@ func (dd *dirDropdown) layoutSelectNative(gtx C, p slackc.Props) D {
 		r := image.Rect(0, 0, w, h)
 		rad := gtx.Dp(8)
 		rrect(gtx, r, rad, b.p.Surface)
-		fg, ic, line := st.Color(b.p.Text), b.p.Sec, b.p.Faint
+		fg, ic, line := st.Color(b.p.Text), b.p.Text, b.p.InputLine
 		if dd.applied {
 			rrect(gtx, r, rad, flatten(cdTileBg, b.p.Surface))
 			fg, ic, line = b.p.Link, b.p.Link, b.p.Link
