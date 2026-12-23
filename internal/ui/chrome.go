@@ -356,24 +356,24 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	})
 	if btn.Hovered() {
 		m := op.Record(gtx.Ops)
-		padX, padY := gtx.Dp(12), gtx.Dp(8)
+		padX, padY := gtx.Dp(14), gtx.Dp(10)
 		tw := max(a.th.Measure(gtx, 13, theme.Bold, title), a.th.Measure(gtx, 12, theme.Regular, sub))
-		notes := formatUpdateNotes(u.info.Notes)
-		if notes != "" {
-			tw = max(tw, gtx.Dp(320))
+		noteItems := parseUpdateNotes(u.info.Notes)
+		if len(noteItems) > 0 {
+			tw = max(tw, gtx.Dp(380))
 		}
 		cw := tw + padX*2
 		lh1, lh2 := gtx.Sp(13)+gtx.Dp(5), gtx.Sp(12)+gtx.Dp(4)
 		headerH := padY + lh1 + gtx.Dp(2) + lh2
 		notesH := 0
 		var notesCall op.CallOp
-		if notes != "" {
-			ng := gtx
-			ng.Constraints = layout.Constraints{Max: image.Pt(tw, gtx.Dp(320))}
-			nr := op.Record(ng.Ops)
-			nd := a.th.Layout(ng, theme.TextStyle{Size: 12, LineHeight: 17, Color: color.NRGBA{R: 0xd1, G: 0xd2, B: 0xd3, A: 0xff}, MaxLines: 18}, notes)
+		if len(noteItems) > 0 {
+			nr := op.Record(gtx.Ops)
+			nd := a.layoutUpdateNotes(gtx, tw, gtx.Dp(380), noteItems)
 			notesCall = nr.Stop()
-			notesH = gtx.Dp(10) + nd.Size.Y
+			if nd > 0 {
+				notesH = gtx.Dp(12) + nd
+			}
 		}
 		ch := headerH + notesH + padY
 		cx := max(gtx.Dp(8), x+sz-cw)
@@ -388,10 +388,10 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 		at(gtx, image.Pt(cx+padX, cy+padY+lh1+gtx.Dp(2)), image.Pt(tw, lh2), func(gtx layout.Context) layout.Dimensions {
 			return a.th.Label(gtx, 12, theme.Regular, color.NRGBA{R: 0xab, G: 0xab, B: 0xad, A: 0xff}, sub)
 		})
-		if notes != "" {
-			dy := cy + headerH + gtx.Dp(5)
+		if notesH > 0 {
+			dy := cy + headerH + gtx.Dp(6)
 			paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.Rect{Min: image.Pt(cx+padX, dy), Max: image.Pt(cx+cw-padX, dy+max(1, gtx.Dp(1)))}.Op())
-			st := op.Offset(image.Pt(cx+padX, cy+headerH+gtx.Dp(10))).Push(gtx.Ops)
+			st := op.Offset(image.Pt(cx+padX, cy+headerH+gtx.Dp(12))).Push(gtx.Ops)
 			notesCall.Add(gtx.Ops)
 			st.Pop()
 		}
@@ -986,30 +986,170 @@ func railCountText(n int) string {
 	return itoa(n)
 }
 
-// formatUpdateNotes turns a GitHub release markdown body into compact plain
-// text bullets for the update button hover card.
-func formatUpdateNotes(raw string) string {
+type updNoteKind uint8
+
+const (
+	updNoteH1 updNoteKind = iota // ## Heading
+	updNoteH2                    // ### Subheading
+	updNoteBullet
+	updNotePara
+)
+
+type updNoteItem struct {
+	kind updNoteKind
+	lead string // bold lead-in from **...** on a bullet
+	text string
+}
+
+// parseUpdateNotes turns a GitHub release markdown body into structured items
+// with headings, bold bullet lead-ins, and body text for the update hover card.
+func parseUpdateNotes(raw string) []updNoteItem {
 	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
 	if raw == "" {
-		return ""
+		return nil
 	}
-	var lines []string
+	cleanInline := func(s string) string {
+		s = strings.ReplaceAll(s, "**", "")
+		s = strings.ReplaceAll(s, "`", "")
+		return strings.TrimSpace(s)
+	}
+	var out []updNoteItem
 	for _, ln := range strings.Split(raw, "\n") {
 		s := strings.TrimSpace(ln)
 		if s == "" {
 			continue
 		}
-		if strings.HasPrefix(s, "#") {
-			s = strings.TrimSpace(strings.TrimLeft(s, "#"))
-			if s == "" {
-				continue
+		if strings.HasPrefix(s, "###") {
+			if t := cleanInline(strings.TrimLeft(s, "#")); t != "" {
+				out = append(out, updNoteItem{kind: updNoteH2, text: t})
 			}
-		} else if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") {
-			s = "• " + strings.TrimSpace(s[2:])
+			continue
 		}
-		s = strings.ReplaceAll(s, "**", "")
-		s = strings.ReplaceAll(s, "`", "")
-		lines = append(lines, s)
+		if strings.HasPrefix(s, "#") {
+			if t := cleanInline(strings.TrimLeft(s, "#")); t != "" {
+				out = append(out, updNoteItem{kind: updNoteH1, text: t})
+			}
+			continue
+		}
+		if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") {
+			body := strings.TrimSpace(s[2:])
+			var lead string
+			if strings.HasPrefix(body, "**") {
+				if end := strings.Index(body[2:], "**"); end > 0 {
+					lead = strings.TrimRight(cleanInline(body[2:2+end]), ":.")
+					body = strings.TrimSpace(strings.TrimLeft(body[2+end+2:], ":.–—- "))
+				}
+			}
+			out = append(out, updNoteItem{kind: updNoteBullet, lead: lead, text: cleanInline(body)})
+			continue
+		}
+		out = append(out, updNoteItem{kind: updNotePara, text: cleanInline(s)})
 	}
-	return strings.Join(lines, "\n")
+	return out
+}
+
+// layoutUpdateNotes draws structured release notes inside width w up to maxH,
+// never clipping a line in half; omitted bullets are summarized in a footer.
+func (a *App) layoutUpdateNotes(gtx layout.Context, w, maxH int, items []updNoteItem) int {
+	colH1 := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	colH2 := color.NRGBA{R: 0x8e, G: 0x92, B: 0x99, A: 0xff}
+	colLead := color.NRGBA{R: 0xf2, G: 0xf3, B: 0xf5, A: 0xff}
+	colBody := color.NRGBA{R: 0xb5, G: 0xb7, B: 0xbc, A: 0xff}
+	colMore := color.NRGBA{R: 0x8e, G: 0x92, B: 0x99, A: 0xff}
+	indent := gtx.Dp(12)
+	footerReserve := gtx.Dp(22)
+
+	y := 0
+	for i, it := range items {
+		gap := 0
+		switch it.kind {
+		case updNoteH1:
+			if i > 0 {
+				gap = gtx.Dp(10)
+			}
+		case updNoteH2:
+			if i > 0 {
+				gap = gtx.Dp(7)
+			}
+		case updNoteBullet, updNotePara:
+			if i > 0 {
+				gap = gtx.Dp(5)
+			}
+		}
+
+		var itemCall op.CallOp
+		itemH := 0
+		mr := op.Record(gtx.Ops)
+		switch it.kind {
+		case updNoteH1:
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Dp(40))}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 12, Weight: theme.Bold, LineHeight: 16, Color: colH1}, it.text)
+			itemH = d.Size.Y
+		case updNoteH2:
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Dp(36))}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 11, Weight: theme.Bold, LineHeight: 15, Color: colH2}, it.text)
+			itemH = d.Size.Y
+		case updNoteBullet:
+			bg := gtx
+			bg.Constraints = layout.Constraints{Max: image.Pt(indent, gtx.Dp(20))}
+			a.th.Layout(bg, theme.TextStyle{Size: 12, LineHeight: 16, Color: colH2}, "•")
+			bw := max(w-indent, gtx.Dp(60))
+			by := 0
+			if it.lead != "" {
+				lg := gtx
+				lg.Constraints = layout.Constraints{Max: image.Pt(bw, gtx.Dp(40))}
+				st := op.Offset(image.Pt(indent, by)).Push(gtx.Ops)
+				d := a.th.Layout(lg, theme.TextStyle{Size: 12, Weight: theme.Bold, LineHeight: 16, Color: colLead}, it.lead)
+				st.Pop()
+				by += d.Size.Y + gtx.Dp(1)
+			}
+			if it.text != "" {
+				tg := gtx
+				tg.Constraints = layout.Constraints{Max: image.Pt(bw, gtx.Dp(100))}
+				st := op.Offset(image.Pt(indent, by)).Push(gtx.Ops)
+				d := a.th.Layout(tg, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody, MaxLines: 4}, it.text)
+				st.Pop()
+				by += d.Size.Y
+			}
+			itemH = by
+		case updNotePara:
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Dp(80))}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody, MaxLines: 4}, it.text)
+			itemH = d.Size.Y
+		}
+		itemCall = mr.Stop()
+
+		// Reserve room for the "+N more" footer if items remain after this one.
+		limit := maxH
+		if i < len(items)-1 {
+			limit = maxH - footerReserve
+		}
+		if y > 0 && y+gap+itemH > limit {
+			left := 0
+			for _, rem := range items[i:] {
+				if rem.kind == updNoteBullet || rem.kind == updNotePara {
+					left++
+				}
+			}
+			if left > 0 {
+				y += gtx.Dp(6)
+				fg := gtx
+				fg.Constraints = layout.Constraints{Max: image.Pt(w, footerReserve)}
+				st := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
+				d := a.th.Layout(fg, theme.TextStyle{Size: 11, LineHeight: 15, Color: colMore}, "+"+itoa(left)+" more in release notes")
+				st.Pop()
+				y += d.Size.Y
+			}
+			break
+		}
+		y += gap
+		st := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
+		itemCall.Add(gtx.Ops)
+		st.Pop()
+		y += itemH
+	}
+	return y
 }
