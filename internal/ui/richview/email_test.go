@@ -254,8 +254,14 @@ func TestEmailTitleDrawsEmoji(t *testing.T) {
 		f := docFile(t, d)
 		f.Email.Title = []rt.Span{{Kind: rt.Text, Text: "Acme News "}, {Kind: rt.Emoji, ID: "star", URL: "https://emoji.example/star.png"}}
 		v := layoutAt(st, d, opts, 900)
-		if len(v.d.imgs) != 1 || v.d.imgs[0].url != "https://emoji.example/star.png" {
-			t.Errorf("%s: images %+v, want the title's emoji", name, v.d.imgs)
+		var got []string // inline emoji are image frags, not d.imgs
+		for _, fr := range v.d.frags {
+			if fr.kind == fImage {
+				got = append(got, fr.url)
+			}
+		}
+		if len(got) != 1 || got[0] != "https://emoji.example/star.png" {
+			t.Errorf("%s: images %q, want the title's emoji", name, got)
 		}
 		if drawnHas(v, ":star:") {
 			t.Errorf("%s: the shortcode is drawn: %q", name, drawnText(&v.d))
