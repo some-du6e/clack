@@ -1,7 +1,6 @@
 package quip
 
 import (
-	"errors"
 	"testing"
 )
 
@@ -52,9 +51,6 @@ func TestQuipApplyEditKeepsHidden(t *testing.T) {
 		if err != nil || !SameRTML(same, c.base) {
 			t.Errorf("%s, unchanged: %q, %v", c.name, same, err)
 		}
-	}
-	if _, err := ApplyEdit(`ab<annotation id="z"></annotation>cd`, []Run{plain("abcd")}, []Run{plain("abce")}); !errors.Is(err, ErrUnsupported) {
-		t.Errorf("an empty comment anchor: %v", err)
 	}
 }
 

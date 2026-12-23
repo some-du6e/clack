@@ -100,6 +100,18 @@ function factoryOf(id) {
   throw new Error('cannot cut module ' + id);
 }
 const cache = new Map();
+// SqPH (the date library, in a vendor chunk) as far as dJkV.lC's absolute
+// dates use it: a local-time date. Stubbed, lC gave "thDecember 31, 1899".
+let dayjsStand = null;
+function dayjs() {
+  if (dayjsStand) return dayjsStand;
+  dayjsStand = { exports: { Ay: new Proxy(deepStub('dayjs'), {
+    apply: (t, self, [d]) => (d instanceof Date
+      ? { toDate: () => d, year: () => d.getFullYear(), month: () => d.getMonth(), date: () => d.getDate() }
+      : deepStub('dayjs()')),
+  }) } };
+  return dayjsStand;
+}
 // A module the chunks don't have is a stub. The flat stub's exports are
 // functions returning undefined (what the codec kinds have always run
 // with); deepStubs (the save kinds, whose modules import React and the
@@ -128,6 +140,7 @@ function stub(id) {
   return new Proxy({}, { get: (_, k) => (k === '__esModule' ? true : typeof k === 'symbol' || k === 'then' ? undefined : fn) });
 }
 function req(id) {
+  if (id === 'SqPH') return dayjs().exports;
   if (cache.has(id)) return cache.get(id).exports;
   if (!where.has(id) && BOOT_MODULES.includes(id)) readBoot();
   if (!where.has(id)) {

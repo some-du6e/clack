@@ -123,37 +123,44 @@ func TestCanvasSaveRestyleTwice(t *testing.T) {
 	}
 }
 
-// An Enter that takes commented text out of its section isn't saved
-// (Slack's split carries the comment's anchor; Clack can't, and it would
-// go); one that leaves the commented text where it is saves, the anchor
-// kept.
-func TestCanvasSaveSplitMovesAnchor(t *testing.T) {
+// An Enter carries what the section holds with its text: a comment anchor,
+// a link the block doesn't show, subscript, superscript and font markup,
+// and an empty anchor, each to the side of the split its place is on.
+func TestCanvasSaveSplitCarries(t *testing.T) {
 	const id, sec = "F0QUIPR2C01", "temp:C:RTC00001"
-	a, fs := oneParagraph(t, id, sec, r2txt("Ship the release notes"))
-	ctx := context.Background()
-	a.CanvasModel(id, func(d *quip.Doc) {
-		d.Section(sec).Content = &quip.Content{Text: &quip.ContentText{Text: quip.Ptr(`Ship the <annotation id="temp:C:RTCa0001">release notes</annotation>`)}}
-	})
-	orig := r2txt("Ship the release notes")
-	moved := []CanvasNewBlock{{ID: a.NewCanvasSectionID(id), Kind: canvas.Paragraph, Spans: r2txt("release notes")}}
-	if !a.CanvasSplitMovesAnchors(id, sec, orig, r2txt("Ship the "), moved) {
-		t.Error("an Enter before the commented words isn't told")
-	}
-	if err := a.SaveCanvasSplit(ctx, id, sec, orig, r2txt("Ship the "), moved, 0); !errors.Is(err, quip.ErrUnsupported) {
-		t.Errorf("an Enter that moves commented text: %v", err)
-	}
-	if n := len(saves(fs)); n != 0 {
-		t.Fatalf("%d edit-document calls for a refused Enter", n)
-	}
-	after := []CanvasNewBlock{{ID: a.NewCanvasSectionID(id), Kind: canvas.Paragraph, Spans: r2txt("today")}}
-	if a.CanvasSplitMovesAnchors(id, sec, orig, orig, after) {
-		t.Error("an Enter after the commented words is told as moving them")
-	}
-	if err := a.SaveCanvasSplit(ctx, id, sec, orig, orig, after, 0); err != nil {
-		t.Fatalf("an Enter after the commented words: %v", err)
-	}
-	rs := saves(fs)
-	if len(rs) != 1 || quip.AnchoredUnits(quip.SectionRTML(&rs[0].Save.Sections[0]))["temp:C:RTCa0001"] != len("release notes") {
-		t.Errorf("the save kept the anchor? %+v", rs)
+	const anchor, empty = `<annotation id="temp:C:RTCa0001">`, `<annotation id="temp:C:RTCa0002"></annotation>`
+	for _, c := range []struct {
+		name, rtml, first, rest, wantFirst, wantRest string
+	}{
+		{"moved comment", "Ship the " + anchor + "release notes</annotation>", "Ship the ", "release notes",
+			"Ship the ", anchor + "release notes</annotation>"},
+		{"split comment", "Ship " + anchor + "the release</annotation> notes", "Ship the ", "release notes",
+			"Ship " + anchor + "the </annotation>", anchor + "release</annotation> notes"},
+		{"hidden link", `Call <a href="tel:+15550100">the desk</a> now`, "Call the ", "desk now",
+			`Call <a href="tel:+15550100">the </a>`, `<a href="tel:+15550100">desk</a> now`},
+		{"sub, sup and font", `H<sub>2</sub>O and x<sup>2</sup> <f textcolor="#ff0000">red</f>`, "H2O and ", "x2 red",
+			"H<sub>2</sub>O and ", `x<sup>2</sup> <f textcolor="#ff0000">red</f>`},
+		{"empty anchor", "One" + empty + " two", "One", " two", "One" + empty, " two"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			orig := r2txt(c.first + c.rest)
+			a, fs := oneParagraph(t, id, sec, orig)
+			a.CanvasModel(id, func(d *quip.Doc) {
+				d.Section(sec).Content = &quip.Content{Text: &quip.ContentText{Text: quip.Ptr(c.rtml)}}
+			})
+			rest := []CanvasNewBlock{{ID: a.NewCanvasSectionID(id), Kind: canvas.Paragraph, Spans: r2txt(c.rest)}}
+			if err := a.SaveCanvasSplit(context.Background(), id, sec, orig, r2txt(c.first), rest, 0); err != nil {
+				t.Fatalf("the Enter: %v", err)
+			}
+			rs := saves(fs)
+			if len(rs) != 1 || rs[0].Status != http.StatusOK || len(rs[0].Save.Sections) != 2 {
+				t.Fatalf("edit-document calls %+v", rs)
+			}
+			for i, want := range []string{c.wantFirst, c.wantRest} {
+				if got := quip.SectionRTML(&rs[0].Save.Sections[i]); got != want {
+					t.Errorf("block %d: %q, want %q", i, got, want)
+				}
+			}
+		})
 	}
 }

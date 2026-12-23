@@ -45,12 +45,12 @@ func TestQuipApplyRunsLikeSlack(t *testing.T) {
 		if out != c.RTML {
 			t.Errorf("wrote %q, the case says %q", out, c.RTML)
 		}
-		// no mark is ever empty (getCompactRtml would lose the text after it)
+		// no new mark is ever empty (getCompactRtml would lose the text after it)
 		if _, marks, ok := ParseRTML(out); !ok {
 			t.Errorf("Slack can't parse %q", out)
 		} else {
 			for _, m := range marks {
-				if m.Start == m.End {
+				if m.Start == m.End && m.Name != "annotation" {
 					t.Errorf("an empty <%s> in %q", m.Name, out)
 				}
 			}

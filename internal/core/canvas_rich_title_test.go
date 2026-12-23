@@ -12,12 +12,12 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"testing"
 
+	"github.com/some-du6e/clack/internal/canvas"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/quip"
 	"github.com/some-du6e/clack/internal/richtext"
@@ -176,38 +176,75 @@ func TestCanvasRichTitleKeptFromDocument(t *testing.T) {
 	}
 }
 
-// The titles still refused (the document holding no title of them): a date (its title text is dJkV.lC's date,
-// which the oracle can't run); a broadcast (Slack's editor takes it out
-// of a title when it draws it, an edit Clack doesn't make); a usergroup
-// (its label depends on whether the mention draws a link); and an emoji
-// stored without a name whose info the title doesn't hold (Slack's text
-// for it is empty while its model loads: the save would drop the emoji
-// from the canvas's name). The canvas says why and no save goes out.
-func TestCanvasRichTitleRefused(t *testing.T) {
+// Dates, broadcasts, usergroups, Slack page links and unloaded emoji in a
+// title: a body edit sends Slack's metadata for them (quip-save-title).
+func TestCanvasRichTitleMoreElements(t *testing.T) {
 	txt := func(s string) richtext.Span { return richtext.Span{Kind: richtext.Text, Text: s} }
+	link := func(t, u string) richtext.Span { return richtext.Span{Kind: richtext.Link, Text: t, URL: u} }
 	for _, c := range []struct {
-		name, title, why string
-		spans            []richtext.Span
+		name, snapshot string
+		spans          []richtext.Span
 	}{
-		{"date", "Due Nov 7", "date", []richtext.Span{txt("Due "), {Kind: richtext.Date, ID: "1762473600", Text: "{date_short}"}}},
-		{"broadcast", "Ping", "broadcast", []richtext.Span{txt("Ping "), {Kind: richtext.Broadcast, ID: "here", Text: "@here"}}},
-		{"usergroup", "For @user", "mention", []richtext.Span{txt("For "), {Kind: richtext.Usergroup, ID: "S0FAKE00001", Text: "@team"}}},
-		{"emoji not loaded", "Launch :tada:", "emoji", []richtext.Span{txt("Launch "), {Kind: richtext.Emoji, ID: "tada", Text: ":tada:"}}},
+		{"broadcast", "broadcast", []richtext.Span{txt("Ping "), {Kind: richtext.Broadcast, ID: "here", Text: "@here"}}},
+		{"usergroup", "usergroup", []richtext.Span{txt("For "), {Kind: richtext.Usergroup, ID: "S0FAKE00001", Text: "@team"}}},
+		{"person's page", "slack user page link", []richtext.Span{txt("see "), link("Pat", "https://example.slack.com/team/U0FAKE00001")}},
+		{"message's page", "slack message page link", []richtext.Span{link("that message", "https://example.slack.com/archives/C0FAKE00000/p1700000000000100")}},
+		{"unloaded emoji", "emoji, unloaded", []richtext.Span{txt("Launch "), {Kind: richtext.Emoji, ID: "tada", Text: ":tada:"}}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			want := slackTitle(t, c.snapshot)
 			a, fs := canvasApp(t)
-			fs.SetCanvasRichTitle(fakeslack.CanvasShared, c.title, c.spans, nil)
-			loadModel(t, a, fakeslack.CanvasShared)
-			if ok, why := a.CanvasTitleSaveable(fakeslack.CanvasShared); ok || !strings.Contains(why, c.why) {
-				t.Errorf("the title: saveable %v (%q), want refused for its %s", ok, why, c.why)
+			r := richTitleSave(t, a, fs, want.Title, c.spans, nil)
+			if got := r.Form.Get("title"); got != want.Title {
+				t.Errorf("title %q, Slack's %q", got, want.Title)
 			}
-			p := modelSection(t, a, fakeslack.CanvasShared, "Weekly sync")
-			if err := a.SaveCanvas(context.Background(), fakeslack.CanvasShared, quip.Edit{Kind: quip.EditText, SectionID: *p.ID, RTML: "Weekly sync, edited"}); !errors.Is(err, quip.ErrUnsupported) {
-				t.Errorf("the body edit under the title: %v", err)
-			}
-			if n := len(saves(fs)); n != 0 {
-				t.Errorf("%d edit-document calls", n)
+			if got := hex.EncodeToString(quip.Marshal(r.Save.TitleRichText)); got != want.RichText {
+				t.Errorf("title_rich_text_api\nclack: %s\nslack: %s", got, want.RichText)
 			}
 		})
+	}
+}
+
+// A date in a title: its element is the date, its text the day.
+func TestCanvasRichTitleDate(t *testing.T) {
+	a, fs := canvasApp(t)
+	r := richTitleSave(t, a, fs, "Due soon", []richtext.Span{{Kind: richtext.Text, Text: "Due "},
+		{Kind: richtext.Date, ID: "2209075200", Text: "{date_short}"}}, nil)
+	rt := r.Save.TitleRichText
+	if rt == nil || len(rt.Elements) != 1 || len(rt.Elements[0].Elements) != 2 {
+		t.Fatalf("title_rich_text_api %+v", rt)
+	}
+	if e := rt.Elements[0].Elements[1]; e.Type == nil || *e.Type != "date" || e.Timestamp == nil || e.Format == nil || *e.Format != "{date}" {
+		t.Errorf("the date's element %+v", e)
+	}
+}
+
+// The rich title block itself takes an edit: its bold, link and mention
+// stay, and the save carries the new metadata.
+func TestCanvasRichTitleBlockEdit(t *testing.T) {
+	a, fs := canvasApp(t)
+	spans := []richtext.Span{{Kind: richtext.Text, Text: "Notes", Style: richtext.Bold}, {Kind: richtext.Text, Text: " for "},
+		{Kind: richtext.User, ID: "U0FAKE00001", Text: "@pat"}}
+	fs.SetCanvasRichTitle(fakeslack.CanvasShared, "Notes for @user", spans, nil)
+	loadModel(t, a, fakeslack.CanvasShared)
+	id := a.canvasTitleID(fakeslack.CanvasShared)
+	if ok, why := a.CanvasBlockEditable(fakeslack.CanvasShared, id, spans); !ok {
+		t.Fatalf("the title block: %s", why)
+	}
+	edited := append([]richtext.Span(nil), spans...)
+	edited[1].Text = " and plans for "
+	if err := a.SaveCanvasBlock(context.Background(), fakeslack.CanvasShared, CanvasBlockEdit{SectionID: id,
+		Orig: spans, Spans: edited, OrigKind: canvas.Heading1, Kind: canvas.Heading1}); err != nil {
+		t.Fatalf("the title edit: %v", err)
+	}
+	rs := saves(fs)
+	if len(rs) != 1 || rs[0].Status != http.StatusOK {
+		t.Fatalf("edit-document calls %+v", rs)
+	}
+	if got := rs[0].Form.Get("title"); got != "Notes and plans for @user" {
+		t.Errorf("title %q", got)
+	}
+	if got := quip.SectionRTML(&rs[0].Save.Sections[0]); !strings.HasPrefix(got, "<b>Notes</b> and plans for <control") {
+		t.Errorf("the title's RTML %q", got)
 	}
 }

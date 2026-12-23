@@ -413,9 +413,6 @@ func (v *View) editable(b canvas.Block) (bool, string) {
 		default:
 			return false, "an inline object"
 		}
-		if s.Style&richtext.Highlight != 0 {
-			return false, "highlighted text"
-		}
 	}
 	return true, ""
 }
@@ -914,14 +911,6 @@ func (e *editState) finish(v *View) bool {
 			// Slack's new section there is the layout's child too
 			// (onChildSiblingCreated), which core can't make yet
 			v.h.Toast("Clack can't add a block inside a callout or column yet. Remove the new line, or press Escape again to discard your changes")
-			s.refused = true
-			s.focus = true
-			return false
-		case s.target != nil && len(bs) > 1 && s.kind0 != canvas.Code && v.h.Core().CanvasSplitMovesAnchors(v.id, s.id, s.spans, bs[0].Spans, newBlocks(bs[1:], nil)):
-			// Slack's split carries a comment's anchor with its text
-			// (moveComments); core can't yet, and the comment would lose
-			// its place
-			v.h.Toast("Clack can't move this text into a new block yet without losing its comment or formatting. Undo the Enter, or press Escape again to discard your changes")
 			s.refused = true
 			s.focus = true
 			return false
