@@ -59,14 +59,15 @@ func (a *App) kickBootRetry() {
 }
 
 // ConnectionTrouble reports whether connecting to Slack is in trouble, for
-// the banner: boot gets no answer, or live updates are on and the socket
-// keeps failing (slack.RTM.TroubleConnecting). A boot or a first connect
-// that is merely under way isn't.
+// the banner: boot gets no answer, a call got none and no socket is up
+// (reach.go), or live updates are on and the socket keeps failing
+// (slack.RTM.TroubleConnecting). A boot or a first connect that is merely
+// under way isn't.
 func (a *App) ConnectionTrouble() bool {
 	if a.retry.stalled.Load() {
 		return true
 	}
-	return a.Realtime() && a.RTM.TroubleConnecting()
+	return a.Realtime() && (a.C.Unanswered() && !a.RTM.Live() || a.RTM.TroubleConnecting())
 }
 
 // RetryConnection is the banner's "Try now": whatever is waiting or hung,

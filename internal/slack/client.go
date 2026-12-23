@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -185,6 +186,10 @@ type Client struct {
 	learned map[string]bool // method -> use enterprise host
 
 	g guard // signed-out state + backoff of repeated failures (guard.go)
+
+	// whether the latest call to settle got no answer (unreachable.go)
+	unanswered atomic.Bool
+	onReach    atomic.Pointer[func(unanswered, changed bool)]
 
 	// EdgeURL is the edge cache API base (tests point it at a fake server).
 	EdgeURL string
@@ -740,9 +745,13 @@ func (c *Client) post(ctx context.Context, method, u, ctype string, body []byte,
 		err = c.retrySlack(ctx, method, err, func() error { return c.doPost(ctx, method, u, ctype, body, out) })
 	}
 	if ctx.Err() != nil && err != nil { // cancelled by the caller: not a server failure
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			c.noteReach(method, err) // but its deadline passing is no answer
+		}
 		return err
 	}
 	c.record(k, err, time.Now())
+	c.noteReach(method, err)
 	var se *Error
 	if errors.As(err, &se) && authCodes[se.Code] {
 		c.markAuth(se.Code)

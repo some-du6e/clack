@@ -257,6 +257,9 @@ func New(c *slack.Client, s *store.Store) *App {
 		a.mu.Lock()
 		a.connected = up
 		a.mu.Unlock()
+		if up {
+			c.ForgetUnanswered() // the socket reached Slack (reach.go)
+		}
 		// countsNotYetApplied: the connect's client.counts is still to come
 		// (refreshCountsAfterGap), and until it is in the socket's changes
 		// don't advance the mutation timestamps (history_changed.go)
@@ -291,6 +294,7 @@ func New(c *slack.Client, s *store.Store) *App {
 		}
 	}
 	a.RTM.OnHello = a.onHello
+	a.watchReach()                  // calls nothing answers (reach.go)
 	s.SetMemberHit(a.memberHit)     // getMemberById's maybeRefetch (member_fresh.go)
 	a.RTM.OnDrop = a.onDroppedEvent // a dropped message's ts still goes into maxTs (maxts_heard.go)
 	s.SetMembersOnline(a.membersOnline)

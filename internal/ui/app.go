@@ -1497,6 +1497,12 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 		bg = color.NRGBA{R: 0x9e, G: 0x1c, B: 0x36, A: 0xff}
 		border = color.NRGBA{R: 0xc9, G: 0x3b, B: 0x56, A: 0xff}
 	}
+	a.drawConnBanner(gtx, primary, msg, btnLabel, bg, border)
+}
+
+// drawConnBanner is the banner itself: msg and the retry button, both
+// centred in the pill's height.
+func (a *App) drawConnBanner(gtx layout.Context, primary image.Rectangle, msg, btnLabel string, bg, border color.NRGBA) {
 	fg := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	padX, gap := gtx.Dp(14), gtx.Dp(12)
 	textH := gtx.Sp(13) + gtx.Dp(6)
@@ -1515,8 +1521,9 @@ func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	paint.FillShape(gtx.Ops, border, clip.UniformRRect(rect.Inset(-gtx.Dp(1)), r+gtx.Dp(1)).Op(gtx.Ops))
 	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, r).Op(gtx.Ops))
 	at(gtx, image.Pt(x+padX, y), image.Pt(max(0, w-padX*2-gap-bw), h), func(gtx layout.Context) layout.Dimensions {
-		gtx.Constraints.Min = gtx.Constraints.Max
-		return layout.W.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		// not layout.W: it passes the minimum height on, and a label draws
+		// at the top of it
+		return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
 			return a.th.Label(gtx, 13, theme.Bold, fg, msg)
 		})
 	})

@@ -3536,6 +3536,13 @@ func (s *listState) layoutLoadError(gtx layout.Context, h Host, c *colors, size 
 			s.hb.retry(s.m)
 		}
 	}
+	// a frame when the backoff ends: that one's ensureLoaded loads again
+	s.m.mu.Lock()
+	next := s.m.retryAt
+	s.m.mu.Unlock()
+	if next.After(gtx.Now) {
+		gtx.Execute(op.InvalidateCmd{At: next})
+	}
 	st := textStyle{size: 15, col: c.Text2, lineH: 22}
 	lk := textStyle{size: 15, weight: theme.Bold, col: c.Link, lineH: 22}
 	msg, sep, link := "Couldn't load messages", " · ", "Retry"

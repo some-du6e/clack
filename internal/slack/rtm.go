@@ -76,6 +76,13 @@ type RTM struct {
 	firstFail    ClockReading
 	troubleAfter time.Duration
 
+	// probe asks the current connection's liveness check for a ping at
+	// once (Probe); nil between connections (r.mu)
+	probe        chan struct{}
+	probeTimeout time.Duration
+	// OnProbed runs when Probe's ping was answered: the path is alive
+	OnProbed func()
+
 	// OnHello runs after every (re)connect, e.g. to resend subscriptions.
 	OnHello func()
 	// OnDrop sees an event Events had no room for, on the reader
@@ -93,7 +100,7 @@ type RTM struct {
 func (r *RTM) LastConnectFast() bool { return r.fast.Load() }
 
 func (c *Client) NewRTM() *RTM {
-	return &RTM{c: c, helloTimeout: 20 * time.Second, urlTimeout: rtmURLTimeout, troubleAfter: rtmTroubleAfter, Events: make(chan Event, 1024), kick: make(chan struct{}, 1), dumps: stackdump.Limiter{Every: 10 * time.Minute}}
+	return &RTM{c: c, helloTimeout: 20 * time.Second, urlTimeout: rtmURLTimeout, troubleAfter: rtmTroubleAfter, probeTimeout: rtmProbeTimeout, Events: make(chan Event, 1024), kick: make(chan struct{}, 1), dumps: stackdump.Limiter{Every: 10 * time.Minute}}
 }
 
 // MaxRTMFails is how many failed connects in a row (none reached hello)
@@ -144,6 +151,32 @@ func (r *RTM) TroubleConnecting() bool {
 		return r.connectFails > 0
 	}
 	return r.connectFails >= rtmTroubleFails && ReadClock().WallSince(r.firstFail) >= r.troubleAfter
+}
+
+// rtmProbeTimeout is how long Probe's ping has to be answered.
+const rtmProbeTimeout = 5 * time.Second
+
+// Probe pings the socket now and closes it (4998) if nothing answers
+// within 5 s, so Run connects again. Core calls it when a Web API call got
+// no answer: a socket on a path that went away would otherwise stand until
+// the pong timeout, 90 s. A healthy socket is left alone.
+func (r *RTM) Probe() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.probe == nil {
+		return
+	}
+	select {
+	case r.probe <- struct{}{}:
+	default: // one is waiting
+	}
+}
+
+// Live reports a connection that has said hello.
+func (r *RTM) Live() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.helloOK
 }
 
 // errStaleURL: the gateway refused the reconnect_url (Slack's
@@ -449,10 +482,12 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 	r.mu.Lock()
 	r.conn = conn
 	r.helloCh, r.helloOK = make(chan struct{}), false
+	probe := make(chan struct{}, 1)
+	r.probe = probe
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
-		r.conn = nil
+		r.conn, r.probe = nil, nil
 		if r.helloCh != nil && !r.helloOK {
 			close(r.helloCh) // no hello: what waits for one gives up
 		}
@@ -569,13 +604,40 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 	go func() {
 		t := time.NewTicker(time.Duration(rtmPingEvery.Load()))
 		defer t.Stop()
+		// Probe's ping: when it went out, and its deadline
+		var probedAt ClockReading
+		var probeDue <-chan time.Time
 		for {
+			probing := false
 			select {
 			case <-cctx.Done():
 				return
 			case <-t.C:
+			case <-probe:
+				if probeDue != nil {
+					continue
+				}
+				probing = true
+			case <-probeDue:
+				probeDue = nil
+				pongMu.Lock()
+				answered := lastPong.Mono >= probedAt.Mono
+				pongMu.Unlock()
+				if answered {
+					if r.OnProbed != nil {
+						r.OnProbed()
+					}
+					continue
+				}
+				log.Printf("rtm: no answer to a ping in %s after a call got none, closing the socket (4998 %s)", r.probeTimeout, pongTimeout)
+				noPong.Store(true)
+				_ = conn.Close(websocket.StatusCode(4998), pongTimeout)
+				return
 			}
 			at := ReadClock()
+			if probing {
+				probedAt, probeDue = at, time.After(r.probeTimeout)
+			}
 			watchMu.Lock()
 			lastTick = at
 			watchMu.Unlock()

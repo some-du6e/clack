@@ -206,3 +206,39 @@ func TestRTMPongIsAnyReplyToThePing(t *testing.T) {
 		t.Errorf("a socket whose pings were refused was closed with %d %q, want 4998", ce.Code, ce.Reason)
 	}
 }
+
+// Probe closes a socket that went silent without waiting out the pong
+// timeout, and leaves one that answers.
+func TestRTMProbe(t *testing.T) {
+	fastBackoff(t)
+	pongTimers(t, time.Hour, time.Hour)
+	g, c := newPongGateway(t)
+	r := c.NewRTM()
+	r.probeTimeout = 200 * time.Millisecond
+	probed := make(chan struct{}, 1)
+	r.OnProbed = func() { probed <- struct{}{} }
+	runRTM(t, r)
+	g.nextConn(t)
+	waitLive := func() {
+		t.Helper()
+		for end := time.Now().Add(5 * time.Second); !r.Live(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatal("no hello")
+			}
+		}
+	}
+	waitLive()
+	r.Probe()
+	select {
+	case <-probed:
+	case ce := <-g.closed:
+		t.Fatalf("an answering socket was closed (%d %q)", ce.Code, ce.Reason)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the probe never reported")
+	}
+	g.answer.Store(false)
+	r.Probe()
+	if ce := g.nextClose(t, 5*time.Second); ce.Code != 4998 {
+		t.Errorf("closed with %d %q, want 4998", ce.Code, ce.Reason)
+	}
+}

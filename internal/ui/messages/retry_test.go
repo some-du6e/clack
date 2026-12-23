@@ -1,6 +1,7 @@
 package messages
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -116,3 +117,22 @@ type signInHost struct {
 }
 
 func (h *signInHost) ShowSignIn() { h.shown++ }
+
+// The socket coming back ends a failed load's backoff, the one still out
+// included.
+func TestHistoryRetriesOnReconnect(t *testing.T) {
+	app, _ := newTestApp(t)
+	hb := &hub{app: app, chans: map[string]*model{}, thread: map[string]*model{}}
+	m := hb.channel(tEmpty)
+	m.fails, m.retryAt = 6, time.Now().Add(time.Minute)
+	hb.apply(core.Event{Type: "connection", Connected: true})
+	if m.fails != 0 || !m.retryAt.IsZero() {
+		t.Errorf("backoff stands: fails=%d retryAt=%v", m.fails, m.retryAt)
+	}
+	m.loading = true
+	hb.apply(core.Event{Type: "connection", Connected: true})
+	m.failed(hb, context.DeadlineExceeded, false, time.Now())
+	if !m.retryAt.IsZero() {
+		t.Errorf("a load sent before the reconnect backs off until %v", m.retryAt)
+	}
+}

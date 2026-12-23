@@ -76,6 +76,11 @@ func readOnlyMethod(method string) bool {
 func (c *Client) ResetConns() {
 	c.HTTP.CloseIdleConnections()
 	PublicHTTP.CloseIdleConnections()
+	c.forgetNoAnswer()
+}
+
+// forgetNoAnswer drops the guard's backoff of requests nothing answered.
+func (c *Client) forgetNoAnswer() {
 	c.g.mu.Lock()
 	defer c.g.mu.Unlock()
 	for k, f := range c.g.fails {

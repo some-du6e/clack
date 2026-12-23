@@ -1028,7 +1028,7 @@ func (b *backend) handle(a *App, ev core.Event) {
 	case "connection":
 		m.Connected = ev.Connected
 		changed = true
-	case "client_online": // isClientOnline changed: the switcher's offline notice reads it (core/online.go)
+	case "client_online": // isClientOnline or the connection banner changed (core/online.go, reach.go)
 		a.Invalidate()
 	case "permissions": // permissions/info answered (core.ChannelGrant): the topic's Edit reads it
 		a.Invalidate()

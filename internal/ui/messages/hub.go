@@ -101,6 +101,9 @@ type model struct {
 	// failed loads back off (see backoff); no retries at all after auth fails
 	fails, olderFails     int
 	retryAt, olderRetryAt time.Time
+	// retryNow: the socket came back while a load was out, so if that one
+	// (sent before) fails it is asked again at once
+	retryNow bool
 	// a window's requestNewer backs off on its own: a failed newer page
 	// never holds up scrolling up (requestHistory's per-request limiter)
 	newerFails   int
@@ -184,6 +187,9 @@ func (m *model) failed(hb *hub, err error, older bool, now time.Time) {
 	} else {
 		m.fails++
 		m.retryAt = now.Add(backoff(m.fails))
+		if m.retryNow { // the socket came back while this load was out
+			m.retryNow, m.retryAt = false, time.Time{}
+		}
 	}
 	if authError(err) {
 		hb.authFailed.Store(true)
@@ -483,7 +489,7 @@ func (hb *hub) ensureLoaded(m *model) {
 		m.mu.Unlock()
 		return
 	}
-	m.loading = true
+	m.loading, m.retryNow = true, false
 	m.readGen++
 	gen := m.readGen
 	m.mu.Unlock()
@@ -1685,6 +1691,7 @@ func (hb *hub) apply(ev core.Event) bool {
 			m.mu.Lock()
 			m.fetched = time.Time{}
 			if ev.Type == "connection" && ev.Connected {
+				m.retryNow = m.loading
 				m.fails, m.retryAt, m.olderFails, m.olderRetryAt = 0, time.Time{}, 0, time.Time{}
 				if !ev.Fast {
 					m.th.newerFails, m.th.newerRetryAt = 0, time.Time{}
