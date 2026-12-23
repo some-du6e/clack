@@ -51,15 +51,6 @@ type trial struct {
 	stalledAt   int64 // ...when the fake had seen this many upgrades
 	sawNoAnswer bool  // a call of ours got none while Slack was unreachable
 
-	// Known bug "probe-swallowed": RTM's liveness goroutine drops a Probe
-	// asked for while an earlier one waits, and that one's answer then clears
-	// the later call's Unanswered (rtm.go, core/reach.go). noAnswerAt is when
-	// a call of ours last got no answer on a live socket (a probe went out);
-	// swallowed is set when the half-open socket's only call came within
-	// probeWait of it.
-	noAnswerAt time.Time
-	swallowed  bool
-
 	broken *replyError // what the last action itself found
 }
 
@@ -169,9 +160,6 @@ func (t *trial) violation() *replyError {
 		return assertion("socket-reconnects", "Slack is reachable and no socket has said hello "+state)
 	}
 	if n := t.sockets(); n < t.needSockets {
-		if t.swallowed {
-			return knownBug("probe-swallowed", "a call got no answer on a half-open socket while an earlier probe waited: its own probe was dropped, so the dead socket stands until the pong timeout "+state)
-		}
 		return assertion("socket-reconnects", fmt.Sprintf("the dead socket wasn't replaced: %d upgrades, want %d %s", n, t.needSockets, state))
 	}
 	if !t.halfOpen() && t.fs.Sockets() < 1 {
@@ -220,7 +208,7 @@ func (t *trial) call(what string, f func(context.Context) error) (error, bool) {
 
 func (t *trial) load() {
 	channels := t.fs.ChannelIDs()
-	half, live := t.halfOpen(), t.app.RTM.Live()
+	half := t.halfOpen()
 	// an older page always asks Slack, whatever is cached
 	err, returned := t.call("History", func(ctx context.Context) error {
 		_, err := t.app.History(ctx, channels[0], "9999999999.000000")
@@ -235,12 +223,6 @@ func (t *trial) load() {
 			t.broken = assertion("load-recovers", fmt.Sprintf("Slack answers and a history load failed: %v", err))
 		}
 	case slack.Unreachable(err):
-		if half {
-			t.noteHalfOpenCall()
-		}
-		if live {
-			t.noAnswerAt = time.Now()
-		}
 		if t.cut {
 			t.sawNoAnswer = true
 		} else if half {
@@ -248,13 +230,6 @@ func (t *trial) load() {
 		}
 	default:
 		t.broken = assertion("load-unanswered", fmt.Sprintf("a load nothing answers returned %v", err))
-	}
-}
-
-// noteHalfOpenCall notes a call that got no answer on a half-open socket.
-func (t *trial) noteHalfOpenCall() {
-	if !t.noAnswerAt.IsZero() && time.Since(t.noAnswerAt) < probeWait {
-		t.swallowed = true
 	}
 }
 
@@ -307,13 +282,11 @@ func (t *trial) act(op string) {
 		t.dropsSocket()
 		t.fs.DropSockets()
 	case "stallSocket": // half-open: nothing closes, pings go unanswered
-		t.stalled, t.stalledAt, t.swallowed = true, t.sockets(), false
+		t.stalled, t.stalledAt = true, t.sockets()
 		t.fs.StallSockets()
 	case "stallThenCall": // the same, and a call that gets no answer
-		t.stalled, t.stalledAt, t.swallowed = true, t.sockets(), false
+		t.stalled, t.stalledAt = true, t.sockets()
 		t.fs.StallSockets()
-		t.noteHalfOpenCall()
-		t.noAnswerAt = time.Now()
 		t.fs.SetFault("team.info", fakeslack.Fault{HangUp: true})
 		err, returned := t.call("team.info", func(ctx context.Context) error {
 			return t.app.C.Call(slack.NoBackoff(ctx), "team.info", nil, nil)

@@ -25,9 +25,8 @@ type request struct {
 }
 
 type failure struct {
-	Name     string `json:"name"`
-	Message  string `json:"message"`
-	KnownBug bool   `json:"knownBug,omitempty"`
+	Name    string `json:"name"`
+	Message string `json:"message"`
 }
 
 type replyError struct {
@@ -64,14 +63,6 @@ type reply struct {
 	Done      []any                  `json:"done"`
 	Decisions map[string]scheduleLog `json:"decisions"`
 	Nodes     []any                  `json:"nodes"`
-}
-
-// knownBug is a failure that is a filed finding: tear ends the trial quietly
-// and counts it (--masks run fails on it).
-func knownBug(name, msg string) *replyError {
-	e := assertion(name, msg)
-	e.Failure.KnownBug = true
-	return e
 }
 
 // channel is where tear talks to this process: the two descriptors it names,

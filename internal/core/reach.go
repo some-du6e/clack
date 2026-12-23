@@ -11,7 +11,11 @@ package core
 
 // watchReach follows the client's Unanswered.
 func (a *App) watchReach() {
-	a.RTM.OnProbed = a.C.ClearUnanswered // a live socket: that call's trouble was its own
+	// a live socket: the trouble of the calls before the ping was their own
+	a.RTM.OnProbe = func() func() {
+		mark := a.C.UnansweredMark()
+		return func() { a.C.ClearUnansweredSince(mark) }
+	}
 	a.C.OnReach(func(unanswered, changed bool) {
 		if unanswered {
 			a.RTM.Probe()

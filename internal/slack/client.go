@@ -188,7 +188,8 @@ type Client struct {
 	g guard // signed-out state + backoff of repeated failures (guard.go)
 
 	// whether the latest call to settle got no answer (unreachable.go)
-	unanswered atomic.Bool
+	// unanswered is Unanswered in bit 0, above it a count of unanswered calls
+	unanswered atomic.Uint64
 	onReach    atomic.Pointer[func(unanswered, changed bool)]
 
 	// EdgeURL is the edge cache API base (tests point it at a fake server).

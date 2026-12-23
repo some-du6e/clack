@@ -80,8 +80,10 @@ type RTM struct {
 	// once (Probe); nil between connections (r.mu)
 	probe        chan struct{}
 	probeTimeout time.Duration
-	// OnProbed runs when Probe's ping was answered: the path is alive
-	OnProbed func()
+	// OnProbe runs as Probe's ping goes out. What it returns (nil: nothing)
+	// runs if that ping is answered, the path being alive, and no further
+	// Probe was asked for meanwhile.
+	OnProbe func() (answered func())
 
 	// OnHello runs after every (re)connect, e.g. to resend subscriptions.
 	OnHello func()
@@ -159,7 +161,9 @@ const rtmProbeTimeout = 5 * time.Second
 // Probe pings the socket now and closes it (4998) if nothing answers
 // within 5 s, so Run connects again. Core calls it when a Web API call got
 // no answer: a socket on a path that went away would otherwise stand until
-// the pong timeout, 90 s. A healthy socket is left alone.
+// the pong timeout, 90 s. A healthy socket is left alone. A Probe while a
+// ping of an earlier one waits gets a ping of its own once that one is
+// answered: the answer may be from before the path went.
 func (r *RTM) Probe() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -168,7 +172,7 @@ func (r *RTM) Probe() {
 	}
 	select {
 	case r.probe <- struct{}{}:
-	default: // one is waiting
+	default: // one is waiting, and its ping is yet to go
 	}
 }
 
@@ -513,6 +517,9 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 	var pongMu sync.Mutex
 	lastPong := upAt
 	pings := map[int64]bool{}
+	var ponged int64 // the newest ping answered
+	// wakes the liveness check for a Probe waiting on an earlier one's answer
+	pong := make(chan struct{}, 1)
 	var noPong atomic.Bool
 	// the watchdog's clocks: the last frame Slack sent of its own accord
 	// (an event, a reconnect_url, hello: not a pong or another answer to
@@ -598,15 +605,29 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 		if pings[rep.ReplyTo] {
 			delete(pings, rep.ReplyTo)
 			lastPong = at
+			ponged = max(ponged, rep.ReplyTo)
+			select {
+			case pong <- struct{}{}:
+			default:
+			}
 		}
 		pongMu.Unlock()
 	}
 	go func() {
 		t := time.NewTicker(time.Duration(rtmPingEvery.Load()))
 		defer t.Stop()
-		// Probe's ping: when it went out, and its deadline
-		var probedAt ClockReading
+		// Probe's ping: its id, its deadline, what its answer runs, and
+		// whether another Probe was asked for since it went
+		var probeID int64
 		var probeDue <-chan time.Time
+		var onAnswer func()
+		again := false
+		// an answer to an older ping says nothing about the path since
+		probeAnswered := func() bool {
+			pongMu.Lock()
+			defer pongMu.Unlock()
+			return ponged >= probeID
+		}
 		for {
 			probing := false
 			select {
@@ -614,30 +635,33 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 				return
 			case <-t.C:
 			case <-probe:
-				if probeDue != nil {
+				if probeDue != nil && !probeAnswered() {
+					again = true
+					continue
+				}
+				probing = true
+			case <-pong:
+				if !again || !probeAnswered() {
 					continue
 				}
 				probing = true
 			case <-probeDue:
 				probeDue = nil
-				pongMu.Lock()
-				answered := lastPong.Mono >= probedAt.Mono
-				pongMu.Unlock()
-				if answered {
-					if r.OnProbed != nil {
-						r.OnProbed()
+				if !probeAnswered() {
+					log.Printf("rtm: no answer to a ping in %s after a call got none, closing the socket (4998 %s)", r.probeTimeout, pongTimeout)
+					noPong.Store(true)
+					_ = conn.Close(websocket.StatusCode(4998), pongTimeout)
+					return
+				}
+				if !again {
+					if onAnswer != nil {
+						onAnswer()
 					}
 					continue
 				}
-				log.Printf("rtm: no answer to a ping in %s after a call got none, closing the socket (4998 %s)", r.probeTimeout, pongTimeout)
-				noPong.Store(true)
-				_ = conn.Close(websocket.StatusCode(4998), pongTimeout)
-				return
+				probing = true
 			}
 			at := ReadClock()
-			if probing {
-				probedAt, probeDue = at, time.After(r.probeTimeout)
-			}
 			watchMu.Lock()
 			lastTick = at
 			watchMu.Unlock()
@@ -664,6 +688,13 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 			}
 			pings[id] = true
 			pongMu.Unlock()
+			if probing {
+				probeID, probeDue, again = id, time.After(r.probeTimeout), false
+				onAnswer = nil
+				if r.OnProbe != nil {
+					onAnswer = r.OnProbe()
+				}
+			}
 			if err := writeRTMFrame(cctx, conn, map[string]any{"type": "ping", "id": id}); err != nil {
 				_ = conn.CloseNow()
 				return

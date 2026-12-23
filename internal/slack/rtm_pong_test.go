@@ -29,10 +29,11 @@ type pongGateway struct {
 	dials  atomic.Int32
 	closed chan websocket.CloseError
 	conns  chan *websocket.Conn
+	ponged chan struct{} // an answer to a ping went out
 }
 
 func newPongGateway(t *testing.T) (*pongGateway, *Client) {
-	g := &pongGateway{closed: make(chan websocket.CloseError, 16), conns: make(chan *websocket.Conn, 16)}
+	g := &pongGateway{closed: make(chan websocket.CloseError, 16), conns: make(chan *websocket.Conn, 16), ponged: make(chan struct{}, 16)}
 	g.answer.Store(true)
 	g.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -70,6 +71,10 @@ func newPongGateway(t *testing.T) (*pongGateway, *Client) {
 						b = []byte(fmt.Sprintf(shape, f.ID))
 					}
 					_ = c.Write(ctx, websocket.MessageText, b)
+					select {
+					case g.ponged <- struct{}{}:
+					default:
+					}
 				}
 			}
 		default:
@@ -216,7 +221,7 @@ func TestRTMProbe(t *testing.T) {
 	r := c.NewRTM()
 	r.probeTimeout = 200 * time.Millisecond
 	probed := make(chan struct{}, 1)
-	r.OnProbed = func() { probed <- struct{}{} }
+	r.OnProbe = func() func() { return func() { probed <- struct{}{} } }
 	runRTM(t, r)
 	g.nextConn(t)
 	waitLive := func() {
@@ -240,5 +245,56 @@ func TestRTMProbe(t *testing.T) {
 	r.Probe()
 	if ce := g.nextClose(t, 5*time.Second); ce.Code != 4998 {
 		t.Errorf("closed with %d %q, want 4998", ce.Code, ce.Reason)
+	}
+}
+
+// A Probe asked for while an earlier one's ping waits isn't dropped: that
+// ping was answered before the path went half-open, so its answer says
+// nothing about the later call. It neither reports the path alive nor leaves
+// the dead socket to the pong timeout.
+func TestRTMProbeDuringProbe(t *testing.T) {
+	fastBackoff(t)
+	pongTimers(t, time.Hour, time.Hour)
+	g, c := newPongGateway(t)
+	r := c.NewRTM()
+	r.probeTimeout = time.Second
+	var probed atomic.Int32
+	r.OnProbe = func() func() { return func() { probed.Add(1) } }
+	runRTM(t, r)
+	g.nextConn(t)
+	for end := time.Now().Add(5 * time.Second); !r.Live(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("no hello")
+		}
+	}
+	r.Probe()
+	select {
+	case <-g.ponged:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no ping")
+	}
+	g.answer.Store(false) // half-open from here
+	r.Probe()
+	if ce := g.nextClose(t, 5*time.Second); ce.Code != 4998 {
+		t.Errorf("closed with %d %q, want 4998", ce.Code, ce.Reason)
+	}
+	if n := probed.Load(); n != 0 {
+		t.Errorf("the first ping's answer reported the path alive %d times", n)
+	}
+}
+
+// A ping's answer clears only the calls that went unanswered before it went.
+func TestClearUnansweredSince(t *testing.T) {
+	c := New(Creds{Token: "xoxc-test", Team: "T1"})
+	c.setUnanswered(true)
+	mark := c.UnansweredMark()
+	c.setUnanswered(true)
+	c.ClearUnansweredSince(mark)
+	if !c.Unanswered() {
+		t.Error("an older ping's answer cleared a newer call")
+	}
+	c.ClearUnansweredSince(c.UnansweredMark())
+	if c.Unanswered() {
+		t.Error("the answer left the call unanswered")
 	}
 }

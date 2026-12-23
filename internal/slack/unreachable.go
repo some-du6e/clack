@@ -49,13 +49,21 @@ func (c *Client) noteReach(method string, err error) {
 
 // Unanswered reports that the latest call to settle got no answer from
 // Slack (Unreachable).
-func (c *Client) Unanswered() bool { return c.unanswered.Load() }
+func (c *Client) Unanswered() bool { return c.unanswered.Load()&1 != 0 }
 
-// ClearUnanswered takes back what Unanswered holds: the socket's ping was
-// answered, so that call's failure was its own.
-func (c *Client) ClearUnanswered() { c.setUnanswered(false) }
+// UnansweredMark is the unanswered calls so far, for ClearUnansweredSince.
+func (c *Client) UnansweredMark() uint64 { return c.unanswered.Load() }
 
-// ForgetUnanswered is ClearUnanswered that also drops the guard's backoff
+// ClearUnansweredSince takes back what Unanswered holds unless a call has
+// gone unanswered since mark was taken: the socket's ping, sent then, was
+// answered, so the earlier calls' failures were their own.
+func (c *Client) ClearUnansweredSince(mark uint64) {
+	if mark&1 != 0 && c.unanswered.CompareAndSwap(mark, mark-1) {
+		c.reachChanged(false, true)
+	}
+}
+
+// ForgetUnanswered clears Unanswered and drops the guard's backoff
 // of calls that got no answer: they failed on a network path that is gone,
 // or Slack has been reached since, so they can be asked again now.
 func (c *Client) ForgetUnanswered() {
@@ -68,7 +76,20 @@ func (c *Client) ForgetUnanswered() {
 func (c *Client) OnReach(f func(unanswered, changed bool)) { c.onReach.Store(&f) }
 
 func (c *Client) setUnanswered(v bool) {
-	changed := c.unanswered.Swap(v) != v
+	for {
+		old := c.unanswered.Load()
+		next := old &^ 1
+		if v {
+			next = old&^1 + 3 // one more unanswered call, the bit set
+		}
+		if c.unanswered.CompareAndSwap(old, next) {
+			c.reachChanged(v, (old&1 != 0) != v)
+			return
+		}
+	}
+}
+
+func (c *Client) reachChanged(v, changed bool) {
 	if f := c.onReach.Load(); f != nil && (v || changed) {
 		(*f)(v, changed)
 	}
