@@ -147,14 +147,14 @@ func TestCanvasRichTitleChannel(t *testing.T) {
 	}
 }
 
-// A body edit under a title Clack can't build (a date, say) sends the
-// title the document holds, unchanged, when it has one.
+// A body edit under a title Clack can't build (a date with no day, say)
+// sends the title the document holds, unchanged, when it has one.
 func TestCanvasRichTitleKeptFromDocument(t *testing.T) {
 	a, fs := canvasApp(t)
 	rich := &quip.RichTextAPI{Type: quip.Ptr("rich_text"), Elements: []quip.RichTextSection{{Type: quip.Ptr("rich_text_section"),
 		Elements: []quip.RichTextBlock{{Type: quip.Ptr("text"), Text: quip.Ptr("Due Nov 7th")}}}}}
 	fs.SetCanvasRichTitle(fakeslack.CanvasShared, "Due Nov 7th", []richtext.Span{
-		{Kind: richtext.Text, Text: "Due "}, {Kind: richtext.Date, ID: "1762473600", Text: "{date_short}"}}, nil)
+		{Kind: richtext.Text, Text: "Due "}, {Kind: richtext.Date, Text: "{date_short}"}}, nil)
 	fs.SetCanvasTitleRich(fakeslack.CanvasShared, rich)
 	loadModel(t, a, fakeslack.CanvasShared)
 	if ok, why := a.CanvasTitleSaveable(fakeslack.CanvasShared); !ok {
