@@ -81,6 +81,7 @@ func fontFor(st *css.Style) font.Font {
 	if fam := st.FontFamily; fam != "" && isMonoFamily(fam) {
 		f.Typeface = theme.MonoTypeface + ", monospace" // not the system Monaco (theme.MonoTypeface)
 	}
+	f.Typeface = webTypeface(st.FontFamily, f.Typeface) // @font-face (fontface.go)
 	return f
 }
 

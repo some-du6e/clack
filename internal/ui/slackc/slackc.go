@@ -800,6 +800,7 @@ func Frame(gtx layout.Context) {
 	mainClock.layers.begin(gtx)
 	windowSize = gtx.Constraints.Max
 	pushDocument()
+	webFontsFrame() // @font-face (fontface.go)
 	b := bridge()
 	if b == nil {
 		return

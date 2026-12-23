@@ -9,6 +9,10 @@ import (
 type sheet struct {
 	rules  []*rule
 	layers []string // layer paths in first-appearance order
+	faces  []FontFace
+	// imports are the https URLs of @import rules, read for their
+	// @font-face rules only (fontface.go).
+	imports []string
 }
 
 // rule is a style rule (or a nested-declarations group) with its context.
@@ -167,6 +171,9 @@ func (p *sheetParser) atRule(toks []token, i int, parent []*complexSel) int {
 				}
 			}
 		}
+		if name == "import" && parent == nil {
+			p.fontImport(prelude)
+		}
 		return j + 1
 	}
 	block, end := blockAt(toks, j)
@@ -183,6 +190,8 @@ func (p *sheetParser) atRule(toks []token, i int, parent []*complexSel) int {
 		}
 	}
 	switch name {
+	case "font-face":
+		p.fontFace(block)
 	case "media":
 		ml := parseMediaList(p.src, prelude)
 		p.media = append(p.media, ml)
@@ -229,7 +238,7 @@ func (p *sheetParser) atRule(toks []token, i int, parent []*complexSel) int {
 			p.styleBlock(block, scope)
 		}
 	default:
-		// @import, @font-face, @keyframes, @property, @page, @namespace,
+		// @keyframes, @property, @page, @namespace,
 		// @counter-style, @starting-style, unknown: skipped.
 	}
 	return end
