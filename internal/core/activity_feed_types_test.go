@@ -20,8 +20,9 @@ func TestActivityFeedAsksForBadgedTypes(t *testing.T) {
 	}
 	asked := strings.Split(a.activityFeedTypes("all", ""), ",")
 	for typ := range a.activityBadgeTypes() {
-		// Slack's feed list has no shared_workspace_invite either
-		if typ != "shared_workspace_invite" && !slices.Contains(asked, typ) {
+		// Slack's inbox feed request omits shared_workspace_invite and
+		// generic_system_alert even when badged.
+		if typ != "shared_workspace_invite" && typ != "generic_system_alert" && !slices.Contains(asked, typ) {
 			t.Errorf("the All badge counts %q, which the All feed doesn't ask for", typ)
 		}
 	}
