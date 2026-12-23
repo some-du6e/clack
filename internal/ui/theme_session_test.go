@@ -4,8 +4,6 @@ import (
 	"context"
 	"net/url"
 	"reflect"
-	"runtime"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -149,13 +147,6 @@ func TestGradientRollbackAfterSwitchKeepsNewAccountGradients(t *testing.T) {
 	}
 }
 
-// resnapshotWaiting reports whether a goroutine is parked in resnapshot.
-func resnapshotWaiting() bool {
-	buf := make([]byte, 1<<21)
-	n := runtime.Stack(buf, true)
-	return strings.Contains(string(buf[:n]), "(*backend).resnapshot.func")
-}
-
 // A resnapshot waiting for the sidebar data must give up when its session
 // ends: a session that never gets data (the boot never finished) must not
 // park a goroutine for good.
@@ -169,7 +160,7 @@ func TestResnapshotStopsWaitingWhenSessionEnds(t *testing.T) {
 
 	b.resnapshot(a)
 	time.Sleep(400 * time.Millisecond) // past resnapshot's 150 ms: it now waits for the data
-	if !resnapshotWaiting() {
+	if b.snapWaiters.Load() == 0 {
 		t.Fatal("the resnapshot is not waiting for the data; the check proves nothing")
 	}
 
@@ -177,10 +168,10 @@ func TestResnapshotStopsWaitingWhenSessionEnds(t *testing.T) {
 	// DataReady itself): only the backend's own context ends.
 	cancel()
 	// a loaded runner can take a while to schedule the woken goroutine
-	for end := time.Now().Add(5 * time.Second); resnapshotWaiting() && time.Now().Before(end); {
+	for end := time.Now().Add(5 * time.Second); b.snapWaiters.Load() > 0 && time.Now().Before(end); {
 		time.Sleep(20 * time.Millisecond)
 	}
-	if resnapshotWaiting() {
+	if b.snapWaiters.Load() > 0 {
 		t.Error("the resnapshot still waits for the sidebar data after its session ended")
 	}
 }

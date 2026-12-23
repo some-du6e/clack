@@ -135,6 +135,7 @@ type backend struct {
 
 	snapMu      sync.Mutex
 	snapPending bool
+	snapWaiters atomic.Int32
 	snapSeq     uint64 // the core.Snapshot.Seq applied last (apply skips older)
 
 	booted time.Time // Boot's answers are applied
@@ -568,9 +569,12 @@ func (b *backend) resnapshot(a *App) {
 		// start's Boot applies its own snapshot when it ends); from then on
 		// (a warm start's boot data) what the store holds now, so a change
 		// made before Boot finished shows at once
+		b.snapWaiters.Add(1)
 		select {
 		case <-b.core.DataReady():
+			b.snapWaiters.Add(-1)
 		case <-ctx.Done():
+			b.snapWaiters.Add(-1)
 			return
 		}
 		snap := b.core.SnapshotNow()
