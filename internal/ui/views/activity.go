@@ -2767,11 +2767,13 @@ func (r *actRow) layoutAvatar(gtx C, p slackc.Props) D {
 	if st.Hidden() {
 		return D{}
 	}
+	// entry_avatar / single_line avatar: opacity .8 until unread, on the
+	// wrapper, so a plugin's children have it too
+	if !r.unread {
+		defer paint.PushOpacity(gtx.Ops, 0.8).Pop()
+	}
 	if e, ok := slackc.PropChildren(p); ok {
 		return slackc.LayoutElement(gtx, e)
-	}
-	if !r.unread { // entry_avatar / single_line avatar: opacity .8 until unread
-		defer paint.PushOpacity(gtx.Ops, 0.8).Pop()
 	}
 	if !st.Active() {
 		return r.v.actAvatarOf(gtx, r.cur, r.avSize())
@@ -3352,7 +3354,9 @@ func (v *Activity) actDenseLoc(gtx C) int {
 // the message (15px, one line, flex 1: what gives way there), the
 // location (13px, flex-shrink 0, the location width, 224px from 800px)
 // and the time (13px, 54px, flex-shrink 0, right-aligned, hidden while
-// the row is hovered). In a list under 625px it's denseNarrow.
+// the row is hovered). The blocks are centred on the row; in the centre the
+// message, the location and the time share a baseline (align-items:
+// baseline). In a list under 625px it's denseNarrow.
 func (v *Activity) denseContent(gtx C, r *actRow) D {
 	if v.superNarrow {
 		return v.denseNarrow(gtx, r)
@@ -3381,6 +3385,7 @@ func (v *Activity) denseContent(gtx C, r *actRow) D {
 		r.dn.lead = lead
 		return layout.W.Layout(gtx, func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
+			base := v.denseBaseline(gtx)
 			return row(gtx, layout.Middle,
 				layout.Rigid(func(gtx C) D {
 					gtx.Constraints = layout.Exact(image.Pt(lead, gtx.Dp(30)))
@@ -3400,16 +3405,15 @@ func (v *Activity) denseContent(gtx C, r *actRow) D {
 								return D{}
 							}
 							return layout.Inset{Left: centreGap}.Layout(gtx, func(gtx C) D {
-								box := image.Pt(locW, gtx.Dp(18))
-								gtx.Constraints = layout.Exact(box)
+								box := image.Pt(locW, gtx.Constraints.Min.Y)
+								room := locW
 								if hov || r.key == v.focusKey && v.kbFocused {
 									// __locationReserved (hovered or focused):
 									// border-box, padding-inline-end 32px under
 									// the actions; the box keeps its width
-									gtx.Constraints.Max.X = max(0, locW-gtx.Dp(32))
+									room = max(0, locW-gtx.Dp(32))
 								}
-								gtx.Constraints.Min.X = 0
-								layout.W.Layout(gtx, func(gtx C) D { return v.denseLocation(gtx, d, unread) })
+								onBaseline(gtx, base, room, func(gtx C) D { return v.denseLocation(gtx, d, unread) })
 								r.dn.loc = box.X
 								return D{Size: box}
 							})
@@ -3417,10 +3421,11 @@ func (v *Activity) denseContent(gtx C, r *actRow) D {
 						layout.Rigid(func(gtx C) D {
 							return layout.Inset{Left: centreGap}.Layout(gtx, func(gtx C) D {
 								r.dn.time = gtx.Dp(54)
-								if hov {
-									return D{Size: image.Pt(gtx.Dp(54), gtx.Dp(18))}
+								box := image.Pt(gtx.Dp(54), gtx.Constraints.Min.Y)
+								if !hov {
+									onBaseline(gtx, base, box.X, func(gtx C) D { return v.actTime(gtx, when, true) })
 								}
-								return v.actTime(gtx, when, true)
+								return D{Size: box}
 							})
 						}),
 					)
@@ -3428,6 +3433,29 @@ func (v *Activity) denseContent(gtx C, r *actRow) D {
 			)
 		})
 	})
+}
+
+// denseBaseline is where the Dense row's centre puts its text baseline,
+// from the row's top: the message's 22px line centred in gtx's height.
+func (v *Activity) denseBaseline(gtx C) int {
+	h := gtx.Constraints.Min.Y
+	m := op.Record(gtx.Ops)
+	g := gtx
+	g.Constraints = layout.Constraints{Max: image.Pt(1<<20, h)}
+	d := v.para(g, 15, 22, wReg, v.p.Text, 1, "x")
+	m.Stop()
+	return (h-d.Size.Y)/2 + d.Size.Y - d.Baseline
+}
+
+// onBaseline draws w, at most width wide, with its baseline base px down.
+func onBaseline(gtx C, base, width int, w W) {
+	m := op.Record(gtx.Ops)
+	g := gtx
+	g.Constraints = layout.Constraints{Max: image.Pt(width, gtx.Constraints.Max.Y)}
+	d := w(g)
+	call := m.Stop()
+	defer op.Offset(image.Pt(0, base-(d.Size.Y-d.Baseline))).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
 }
 
 // denseNarrow is ActivityRowContentSingleLine in a list under 625px
@@ -3533,8 +3561,24 @@ func (v *Activity) denseMeta(gtx C, r *actRow, when string, unread bool) D {
 // denseLeading is __leading's inside, in gtx's box: __user (flex 1,
 // min-width 0: the 20px avatar, 8px, the sender, which gives way with an
 // ellipsis) and __status (flex-shrink 0, 8px after it: the status
-// indicator, then the 20px type icon, 8px apart).
+// indicator, then the 20px type icon, 8px apart). Every part is centred
+// at its own height (align-items: center).
 func (v *Activity) denseLeading(gtx C, r *actRow) D {
+	// The block's height stays out of the parts' constraints: a patched
+	// part (the avatar) stretched to it and drew at its top.
+	h := gtx.Constraints.Min.Y
+	m := op.Record(gtx.Ops)
+	g := gtx
+	g.Constraints.Min.Y = 0
+	parts := v.denseLeadingParts(g, r)
+	call := m.Stop()
+	size := image.Pt(parts.Size.X, max(h, parts.Size.Y))
+	defer op.Offset(image.Pt(0, (size.Y-parts.Size.Y)/2)).Push(gtx.Ops).Pop()
+	call.Add(gtx.Ops)
+	return D{Size: size}
+}
+
+func (v *Activity) denseLeadingParts(gtx C, r *actRow) D {
 	d, unread := r.cur, r.unread
 	r.dn.status, r.dn.typeIcon = 0, 0
 	return row(gtx, layout.Middle,
@@ -3598,7 +3642,7 @@ func (v *Activity) denseMessage(gtx C, r *actRow, bodyCol color.NRGBA) D {
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
 		return v.actBody(gtx, r, 1, bodyCol)
 	}
-	return layout.W.Layout(gtx, func(gtx C) D { return v.label(gtx, 15, wReg, bodyCol, d.prev) })
+	return layout.W.Layout(gtx, func(gtx C) D { return v.para(gtx, 15, 22, wReg, bodyCol, 1, d.prev) })
 }
 
 // denseLocation is __location's content at its own width within gtx's
@@ -4647,5 +4691,6 @@ func (v *Activity) actTime(gtx C, when string, end bool) D {
 		defer op.Offset(image.Pt(x, 0)).Push(gtx.Ops).Pop()
 		call.Add(gtx.Ops)
 	}()
-	return D{Size: image.Pt(w, max(d.Size.Y, gtx.Dp(18)))}
+	h := max(d.Size.Y, gtx.Dp(18))
+	return D{Size: image.Pt(w, h), Baseline: d.Baseline + h - d.Size.Y}
 }
