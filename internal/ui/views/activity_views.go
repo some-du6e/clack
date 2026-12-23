@@ -168,6 +168,9 @@ func (s actState) viewFilters() core.ActivityViewFilters {
 // slot is the view shown: 0-3 the defaults (actTabIDs), actSlotN+k the
 // k-th custom view.
 func (v *Activity) slot() int {
+	if v.tabs == nil {
+		return 0
+	}
 	if v.tabs.Sel >= 0 && v.tabs.Sel < len(v.slots) {
 		return v.slots[v.tabs.Sel]
 	}
