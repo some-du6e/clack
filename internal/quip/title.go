@@ -4,7 +4,6 @@ import (
 	"math"
 	"net/url"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -84,7 +83,7 @@ func (d *Doc) TitleControls() TitleControls {
 // section's RTML. A title the save doesn't edit (edited false) goes back
 // as the server's document holds it (title and title_rich_text_api, what
 // the last save sent): that keeps what Clack can't rebuild (an emoji's
-// unicode and url) and lets a title TitleMetadata refuses (a date, say)
+// unicode and url) and lets a title TitleMetadata refuses (an empty date, say)
 // stay as it is under a body edit. The document's copy is taken only when
 // it's of this title: Clack builds the same text, or can't build it and the
 // section's own text is all there (titleHolds), so a copy from before a
@@ -92,10 +91,7 @@ func (d *Doc) TitleControls() TitleControls {
 func (d *Doc) SaveTitle(rtml string, edited bool) (*TitleMeta, error) {
 	meta, err := TitleMetadata(rtml, d.TitleControls())
 	title, rich := str(d.Document.Title), d.Document.TitleRichText
-	// a date's text follows the saving client's locale and today's date, so
-	// another client's copy of the same title may spell it differently
-	other := err == nil && meta.Title != title && !(hasDate(meta) && titleHolds(title, rtml))
-	if edited || err == nil && !strings.Contains(rtml, "<") || title == "" || rich == nil || other || err != nil && !titleHolds(title, rtml) {
+	if edited || err == nil && !strings.Contains(rtml, "<") || title == "" || rich == nil || err == nil && meta.Title != title || err != nil && !titleHolds(title, rtml) {
 		return meta, err
 	}
 	if err != nil {
@@ -106,12 +102,6 @@ func (d *Doc) SaveTitle(rtml string, edited bool) (*TitleMeta, error) {
 	}
 	meta.Title, meta.RichText = title, rich
 	return meta, nil
-}
-
-func hasDate(m *TitleMeta) bool {
-	return m.RichText != nil && slices.ContainsFunc(m.RichText.Elements, func(s RichTextSection) bool {
-		return slices.ContainsFunc(s.Elements, func(e RichTextBlock) bool { return str(e.Type) == "date" })
-	})
 }
 
 // titleHolds reports whether title has the title section's typed text in
