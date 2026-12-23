@@ -704,8 +704,15 @@ func (v *View) layoutGrid(b *box, cw, ch, avail, lo, hi float32, c lc) (float32,
 		colW = 0
 	}
 	y := float32(0)
-	for r := 0; r*n < len(items); r++ {
-		row := items[r*n : min((r+1)*n, len(items))]
+	for i0, i1 := 0, 0; i0 < len(items); i0 = i1 {
+		// a row: up to n items, or one that spans every column
+		span := items[i0].b.st.GridSpanAll
+		for i1 = i0 + 1; !span && i1 < len(items) && i1-i0 < n && !items[i1].b.st.GridSpanAll; i1++ {
+		}
+		row, colW := items[i0:i1], colW
+		if span {
+			colW = cw
+		}
 		rh := float32(0)
 		for i := range row {
 			k := row[i].b

@@ -12,6 +12,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -258,8 +259,18 @@ func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	}
 	maxSz := image.Pt(dp(gtx, 1600), dp(gtx, 1200))
 	st.layer.open(gtx, st) // before the children (see open)
-	call, d := record(loose(gtx, maxSz), h.Children)
-	p := place(anchor, d.Size, image.Point{}, dp(gtx, 8), side, align)
+	call, d := record(loose(gtx, maxSz), h.FitChildren)
+	p := place(anchor, d.Size, h.WindowSize(), dp(gtx, 8), side, align)
+	// A popover new this frame has no position yet (the next frame has
+	// it): it lays out and takes the focus, but isn't shown out of place.
+	if !st.org.ok && gtx.Source.Enabled() {
+		m := op.Record(gtx.Ops)
+		o := paint.PushOpacity(gtx.Ops, 0)
+		call.Add(gtx.Ops)
+		o.Pop()
+		call = m.Stop()
+		gtx.Execute(op.InvalidateCmd{})
+	}
 	outside, esc := st.layer.float(gtx, &st.org, p, call, d.Size, true)
 	if outside || esc {
 		h.Call("onClose")

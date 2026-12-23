@@ -62,6 +62,7 @@ func (w *SubWindow) FrameBg(gtx layout.Context, classes string, fg, bg color.NRG
 	root := &docEl{tag: "div", class: strings.Fields(classes)}
 	stack = append(make([]stackEntry, 0, 8), stackEntry{el: root, style: &st, key: mix(hstr(fnvOff, classes) ^ uint64(fg.R)<<16 ^ uint64(fg.G)<<8 ^ uint64(fg.B))})
 	windowSize, subFrame = gtx.Constraints.Max, true
+	MarkOrigin(gtx, &w.c.orgTag)
 	return func() {
 		RouteEscape(gtx) // the window's Escape its layers get (layers.go)
 		stack, windowSize, subFrame, subBg, curClock, curPane = saved, savedSize, false, savedBg, savedClock, savedPane
@@ -132,6 +133,7 @@ type frameClock struct {
 	swept  time.Time // its last sweep (now then)
 	closed atomic.Bool
 	layers layerStack // its overlay layers (layers.go)
+	orgTag byte       // marks the frame's origin (WindowPos)
 	wake   func()     // asks for a frame (nil: the main window's invalidate)
 }
 

@@ -85,6 +85,7 @@ type box struct {
 	// (RegisterHostNoElement: Tooltip): selectors see through it; tip is
 	// the hidden span Slack's puts after its child
 	none   bool
+	wraps  bool // a none box that is a wrapper (RegisterHostWrapper)
 	tip    *tipSpanEl
 	nprops Props     // n.P plus "children" (the rendered children) for natives
 	rctx   renderCtx // curRender while this native draws
@@ -247,7 +248,7 @@ func (b *box) Attr(name string) (string, bool) {
 	if b.n == nil {
 		return "", false
 	}
-	if name == "data-sk" && b.parent != nil && b.parent.none && b.xt == nil {
+	if name == "data-sk" && b.parent != nil && b.parent.none && !b.parent.wraps && b.xt == nil {
 		return "tooltip_parent", true // BaseTooltip's clone of its child sets it last
 	}
 	return b.n.AttrString(name)
@@ -341,6 +342,9 @@ func appendElementKids(out []css.Element, kids []*box) []css.Element {
 		switch {
 		case k.none:
 			out = appendElementKids(out, k.kids)
+			if k.wraps {
+				continue
+			}
 			if k.tip == nil {
 				k.tip = &tipSpanEl{tip: k}
 			}
@@ -514,9 +518,9 @@ func (v *View) buildBox(n *Node, parent *box) *box {
 		b.kind = kComp
 		// a host without an element (Tooltip), unless it stands for a
 		// native here: a slot, or the patched component's <Original>
-		if hostWithoutElement(n.N) && n.N != v.name {
+		if wraps := hostWraps(n.N); (wraps || hostWithoutElement(n.N)) && n.N != v.name {
 			if _, slot := SlotOf(n); !slot {
-				b.none = true
+				b.none, b.wraps = true, wraps
 				v.anyNone = true
 			}
 		}
@@ -697,6 +701,9 @@ func (v *View) computeStyle(b *box, parent *css.Style, e *css.Env) {
 		b.st = inheritOnly(parent, e.Fg)
 		b.set = 0
 		b.st.Display = css.DisplayInlineFlex
+		if b.wraps {
+			b.st.Display = css.DisplayBlock
+		}
 		b.cursor = b.st.Cursor
 		return
 	}

@@ -129,6 +129,47 @@ func TestTautViewThreadJumpButton(t *testing.T) {
 		t.Errorf("%d glyph pixels left of More actions in the thread header: Jump in thread isn't drawn there; ThreadSearchButton laid out as %s",
 			n, slackc.LayoutShape("ThreadSearchButton"))
 	}
+	// its panel, opened by a click (shot: under the button, as a card)
+	var glyph image.Rectangle
+	for x := r.Min.X; x < r.Max.X; x++ {
+		col := image.Rect(x, r.Min.Y, x+1, r.Max.Y)
+		if pmInk(img, col) == 0 {
+			if !glyph.Empty() {
+				break
+			}
+			continue
+		}
+		for y := r.Min.Y; y < r.Max.Y; y++ {
+			if pmInk(img, image.Rect(x, y, x+1, y+1)) > 0 {
+				glyph = glyph.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	e.clickRect(glyph)
+	e.until(10*time.Second, "Jump in thread's panel", func() bool { return e.tree("taut-jump-panel") != "" })
+	for i := 0; i < 5; i++ {
+		e.frame()
+	}
+	open := pmShot(t, e, os.Getenv("TAUT_SHOTS_DIR"), "thread-jump-panel-taut")
+	// under the button, ending at its right edge: the panel's button borders
+	// and labels
+	mid := glyph.Min.Add(glyph.Max).Div(2)
+	under := image.Rect(mid.X-270, mid.Y+30, mid.X+10, mid.Y+160)
+	changed := 0
+	for y := under.Min.Y; y < under.Max.Y; y++ {
+		for x := under.Min.X; x < under.Max.X; x++ {
+			if img.RGBAAt(x, y) != open.RGBAAt(x, y) {
+				changed++
+			}
+		}
+	}
+	if changed < 1000 {
+		t.Errorf("%d pixels changed under Jump in thread as its panel opened: it isn't drawn there", changed)
+	}
+	e.rt.Queue(key.Event{Name: key.NameEscape, State: key.Press}, key.Event{Name: key.NameEscape, State: key.Release})
+	for i := 0; i < 5; i++ {
+		e.frame()
+	}
 	// ThreadJump forces find_in_thread on (its findInThread option), so
 	// Slack's own Search in thread is the patch's next flex item
 	if sh := slackc.LayoutShape("ThreadSearchButton"); !regexp.MustCompile(`@ThreadSearchButton\([a-z-]+ \d+,\d+ 36x36\)`).MatchString(sh) {

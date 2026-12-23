@@ -114,6 +114,7 @@ const nativeCSS = `
 // A plugin's own <button class="c-button …"> gets the rest from
 // pluginButtonCSS.
 const pluginElementCSS = `
+.c-date_picker__dropdown{box-sizing:border-box;background-color:var(--dt_color-base-pry);pointer-events:auto;border-radius:6px;padding:16px;box-shadow:0 0 0 1px #1d1c1d21,0 4px 12px #00000014}
 @layer sk.foundation, sk.components, sk.core;
 .c-button{-webkit-user-select:none;user-select:none;text-align:center;white-space:nowrap;justify-content:center;align-items:center;display:inline-flex}
 @layer sk.foundation{.c-button-unstyled{color:inherit;font-family:inherit;font-size:inherit;font-stretch:inherit;font-style:inherit;font-variant:inherit;font-weight:inherit;line-height:inherit;overflow:initial;text-align:initial;vertical-align:initial;cursor:pointer;background:0 0;border:0;margin:0;padding:0}.c-button-unstyled:hover,.c-button-unstyled:focus,.c-button-unstyled:active{outline:none}.sr-only,.offscreen{display:none}}

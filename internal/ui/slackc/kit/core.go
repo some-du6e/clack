@@ -69,6 +69,10 @@ func addElement(el slackc.HostElement, names ...string) {
 // own in Slack (slackc.RegisterHostNoElement): Tooltip clones its child.
 var noElement []string
 
+// wrappers are the ones that wrap their child without one and add nothing
+// beside it (slackc.RegisterHostWrapper).
+var wrappers []string
+
 // Register registers every kit component with slackc under the names the
 // JS side uses (Slack's component names plus the api.elements aliases),
 // with the element each one is in Slack's DOM where CSS needs it.
@@ -76,6 +80,7 @@ var noElement []string
 func Register() {
 	regOnce.Do(func() {
 		slackc.RegisterHostNoElement(noElement...)
+		slackc.RegisterHostWrapper(wrappers...)
 		for _, e := range elements {
 			slackc.RegisterHostElement(e.el, e.names...)
 		}
@@ -523,14 +528,16 @@ func stateOf[T any](h *slackc.Host) *T {
 
 // ---- window origin ----
 
-// origin learns a widget's window position from pointer events, like
-// ui's originTracker: Gio has no global transform, but a pass-through
-// handler sees the same event in local coordinates that the root sees in
-// window coordinates, so origin = window − local.
+// origin is a widget's window position: where the router had the mark
+// track left there last frame (slackc.WindowPos). Without one (the first
+// frame) it is learned from pointer events, like ui's originTracker: a
+// pass-through handler sees the same event in local coordinates that the
+// root sees in window coordinates, so origin = window − local.
 type origin struct {
-	tag int
-	pt  image.Point
-	ok  bool
+	tag, mark int
+	pt        image.Point
+	ok        bool
+	exact     bool // pt is the router's, which pointer events don't override
 }
 
 // track reads last frame's events and registers a pass-through handler
@@ -541,10 +548,14 @@ func (o *origin) track(gtx layout.Context, r image.Rectangle) {
 		if !ok {
 			break
 		}
-		if pe, ok := e.(pointer.Event); ok {
+		if pe, ok := e.(pointer.Event); ok && pe.Kind != pointer.Cancel {
 			o.learn(pe.Position.X, pe.Position.Y)
 		}
 	}
+	if p, ok := slackc.WindowPos(gtx, &o.mark); ok {
+		o.pt, o.ok, o.exact = p, true, true
+	}
+	slackc.MarkOrigin(gtx, &o.mark)
 	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
 	defer clip.Rect(r).Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &o.tag)
@@ -552,7 +563,7 @@ func (o *origin) track(gtx layout.Context, r image.Rectangle) {
 
 // learn pairs a local pointer position with the window pointer.
 func (o *origin) learn(x, y float32) {
-	if w, ok := pointerWin(); ok {
+	if w, ok := pointerWin(); ok && !o.exact {
 		o.pt = w.Sub(image.Pt(int(x+.5), int(y+.5)))
 		o.ok = true
 	}
@@ -592,7 +603,7 @@ func (l *layer) float(gtx layout.Context, org *origin, win image.Point, call op.
 			if !ok {
 				break
 			}
-			if pe, ok := e.(pointer.Event); ok {
+			if pe, ok := e.(pointer.Event); ok && pe.Kind != pointer.Cancel {
 				org.learn(pe.Position.X, pe.Position.Y)
 				if pe.Kind == pointer.Press {
 					outside = true
@@ -605,7 +616,7 @@ func (l *layer) float(gtx layout.Context, org *origin, win image.Point, call op.
 			if !ok {
 				break
 			}
-			if pe, ok := e.(pointer.Event); ok {
+			if pe, ok := e.(pointer.Event); ok && pe.Kind != pointer.Cancel {
 				// block coordinates are content-local: content = win − org.
 				off := win.Sub(org.get())
 				org.learn(pe.Position.X+float32(off.X), pe.Position.Y+float32(off.Y))

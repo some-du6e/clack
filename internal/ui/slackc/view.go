@@ -217,10 +217,12 @@ type scope struct {
 
 	origin     f32.Point
 	originOK   bool
+	otag       byte // marks where the scope paints (WindowPos)
 	ptr        f32.Point
 	ptrIn      bool
 	used       uint64
 	exact      bool
+	fit        bool      // as wide as its content (Host.FitChildren)
 	src        css.Style // the style a sub scope's root inherits from
 	srcOK      bool
 	rectsDirty bool
@@ -595,6 +597,10 @@ func (s *scope) windowOrigin() (float32, float32) {
 	if s.v.overlay && s.host == nil {
 		return 0, 0
 	}
+	// where the router had it last frame, else what pointer events taught
+	if p, ok := WindowPos(s.gtx, &s.otag); ok {
+		return float32(p.X), float32(p.Y)
+	}
 	if s.originOK {
 		return s.origin.X, s.origin.Y
 	}
@@ -663,12 +669,12 @@ func (s *scope) layout() {
 	// they would in their DOM parent. The flex items of a FlexItems
 	// native are as wide as their content too: the native places the
 	// tree as one more item (the help button's caller right-aligns it).
-	flexItems := v.topFlex && v.topStyle != nil && (v.topStyle.Display == css.DisplayFlex || v.topStyle.Display == css.DisplayInlineFlex)
+	flexItems := s == &v.main && v.topFlex && v.topStyle != nil && (v.topStyle.Display == css.DisplayFlex || v.topStyle.Display == css.DisplayInlineFlex)
 	// A native's own children are its items when CSS makes its box a flex
 	// or grid container (hostContainer); the native places them, so the
 	// container is as wide as they are, like FlexItems' root.
 	hostBox := s.hostContainer()
-	if s.exact || !flexItems && !hostBox && !s.inlineRoot() && maxW < inf/2 {
+	if s.exact || !s.fit && !flexItems && !hostBox && !s.inlineRoot() && maxW < inf/2 {
 		c.fixedW, c.fixW = true, maxW
 	} else {
 		c.shrink = true
@@ -963,6 +969,7 @@ func (s *scope) paint() {
 	}
 	s.bounds = rectF{}
 	p.filt = s.v.filtBuf[:0]
+	MarkOrigin(gtx, &s.otag)
 	p.paintBox(&s.root, 0, 0)
 	s.v.filtBuf = p.filt[:0]
 	s.drawDropdown(&p)
@@ -1101,13 +1108,13 @@ func (v *View) runSub(gtx layout.Context, s *scope, host *box) layout.Dimensions
 	return s.run(gtx)
 }
 
-func (v *View) layoutKids(gtx layout.Context, fr *frame, n *Node, st *css.Style) layout.Dimensions {
+func (v *View) layoutKids(gtx layout.Context, fr *frame, n *Node, st *css.Style, fit bool) layout.Dimensions {
 	b := v.boxOf(n)
 	if b == nil {
 		return layout.Dimensions{}
 	}
 	s := v.sub(subKey{b: b, kind: 1}, b, st)
-	s.kids = true
+	s.kids, s.fit = true, fit
 	if s.boxes == nil || len(s.boxes) != len(b.lk) || len(b.lk) > 0 && &s.boxes[0] != &b.lk[0] {
 		s.boxes = b.lk
 		s.root.lk = b.lk

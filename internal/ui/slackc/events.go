@@ -140,7 +140,9 @@ func (s *scope) events() {
 		if pe.Kind != pointer.Leave && v.dup(&pe) {
 			continue
 		}
-		s.learnOrigin(pe.Position)
+		if pe.Kind != pointer.Cancel { // it has no position
+			s.learnOrigin(pe.Position)
+		}
 		switch pe.Kind {
 		case pointer.Move, pointer.Drag, pointer.Enter:
 			s.ptr, s.ptrIn = pe.Position, true

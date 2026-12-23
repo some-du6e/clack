@@ -30,6 +30,10 @@ func init() {
 	add(basicSelect, "BasicSelect")
 	add(timePicker, "TimePicker")
 	add(datePickerTrigger, "DatePickerTrigger")
+	// Slack's DatePickerTrigger is a PopoverTrigger around its child, which
+	// stays its parent's child in the DOM (ThreadJump's
+	// ".taut-jump-panel__date > .c-button")
+	wrappers = append(wrappers, "DatePickerTrigger")
 	add(dateRangePicker, "DateRangePicker")
 }
 

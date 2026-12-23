@@ -160,7 +160,7 @@ border-top-style border-right-style border-bottom-style border-left-style border
 border-left-color border-top-left-radius border-top-right-radius border-bottom-right-radius border-bottom-left-radius
 outline-width outline-style outline-color outline-offset flex-direction flex-wrap justify-content align-items align-self
 align-content justify-items justify-self row-gap column-gap flex-grow flex-shrink flex-basis order -webkit-box-orient
--webkit-box-direction -webkit-box-pack -webkit-box-align -webkit-box-flex grid-template-columns grid-template-areas
+-webkit-box-direction -webkit-box-pack -webkit-box-align -webkit-box-flex grid-template-columns grid-template-areas grid-column
 overflow-x overflow-y opacity transform translate rotate scale transform-origin filter backdrop-filter box-shadow
 text-shadow background-color background-image background-size background-position background-repeat mix-blend-mode
 color font-family font-size font-weight font-style line-height letter-spacing word-spacing text-align

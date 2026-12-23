@@ -382,6 +382,9 @@ type Style struct {
 	// GridColumns is the column count for display:grid when
 	// grid-template-columns is repeat(N, …) or N tracks; 0 = auto-flow row.
 	GridColumns int
+	// GridSpanAll is grid-column: 1 / -1, an item on a row of its own.
+	// Other placements aren't laid out.
+	GridSpanAll bool
 
 	OverflowX, OverflowY Overflow
 	Opacity              float32

@@ -115,6 +115,24 @@ func RegisterHostNoElement(names ...string) {
 	}
 }
 
+var wrapperHosts sync.Map // host name → true (RegisterHostWrapper)
+
+// RegisterHostWrapper declares host components that wrap their children
+// with no DOM element of their own and, unlike Tooltip, add no hidden span
+// or data-sk beside them (Slack's DatePickerTrigger). Selectors see the
+// children as the parent's; the component's box is a block, so a child's
+// percentage width is the parent's.
+func RegisterHostWrapper(names ...string) {
+	for _, n := range names {
+		wrapperHosts.Store(n, true)
+	}
+}
+
+func hostWraps(name string) bool {
+	_, ok := wrapperHosts.Load(name)
+	return ok
+}
+
 // hostWithoutElement reports a component declared RegisterHostNoElement.
 func hostWithoutElement(name string) bool {
 	_, ok := noElement.Load(name)
@@ -203,7 +221,14 @@ func (h *Host) Images() *imgcache.Cache { return env().Images }
 // Children lays out the node's children (React children) as a block
 // flow under the component's style.
 func (h *Host) Children(gtx layout.Context) layout.Dimensions {
-	return h.view.layoutKids(gtx, h.fr, h.Node, h.Style)
+	return h.view.layoutKids(gtx, h.fr, h.Node, h.Style, false)
+}
+
+// FitChildren is Children in a box as wide as its content, as an
+// absolutely positioned one is (a popover's layer), not as wide as the
+// constraints.
+func (h *Host) FitChildren(gtx layout.Context) layout.Dimensions {
+	return h.view.layoutKids(gtx, h.fr, h.Node, h.Style, true)
 }
 
 // HasChildren reports whether the node has any children.
