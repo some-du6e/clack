@@ -256,6 +256,16 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 	a := b.Att
 	p := &l.st.Palette
 	w = min(w, l.dp(716))
+	top := y
+	if len(a.Pretext) > 0 { // c-message_attachment_with_pretext
+		fs := l.bodyStyle()
+		ct := l.enter(attPretextClass)
+		l.addSpans(a.Pretext, &fs)
+		h, _ := l.flow(x, y, w, &fs)
+		l.leave(ct)
+		y += h + l.dp(4)
+		l.plainAdd("\n")
+	}
 	bw := max(1, l.dp(1))
 	pad := l.dp(12)
 	gap := l.dp(4)
@@ -402,5 +412,5 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 	if hi >= 0 {
 		l.d.hits[hi].r = r
 	}
-	return bot - y
+	return bot - top
 }

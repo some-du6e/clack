@@ -2,6 +2,7 @@ package richtext
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/some-du6e/clack/internal/slack"
@@ -274,4 +275,39 @@ func TestMessageUnfurlCardChildren(t *testing.T) {
 		t.Fatalf("body: %+v", plain.Att.Text)
 	}
 	eq(t, "body", plain.Att.Text[0].Spans, []Span{tx("attached body")})
+}
+
+// The card's body is the first message_blocks entry's blocks, else blocks,
+// else text (Slack's getNormalizedBlocks), with the pretext above the card.
+// Its image_url and fallback aren't drawn.
+func TestMessageUnfurlCardBody(t *testing.T) {
+	const section = `[{"type":"section","text":{"type":"mrkdwn","text":"%s"}}]`
+	msgBlocks := `"message_blocks":[{"message":{"blocks":` + strings.Replace(section, "%s", "from message_blocks", 1) + `}}]`
+	blocks := `"blocks":` + strings.Replace(section, "%s", "from blocks", 1)
+	for _, tc := range []struct{ name, fields, want string }{
+		{"message_blocks first", msgBlocks + "," + blocks, "from message_blocks"},
+		{"blocks next", `"message_blocks":[{"message":{}}],` + blocks, "from blocks"},
+		{"text last", `"message_blocks":[]`, "from text"},
+	} {
+		var m slack.Message
+		raw := `{"ts":"2.0","attachments":[{"is_msg_unfurl":true,"channel_id":"C1","pretext":"above","text":"from text",
+			"fallback":"fb","image_url":"https://example.test/a.png",` + tc.fields + `}]}`
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatal(err)
+		}
+		d := FromMessage(kindRes{}, &m)
+		if len(d.Blocks) != 1 || d.Blocks[0].Att == nil {
+			t.Fatalf("%s: %+v", tc.name, d.Blocks)
+		}
+		a := d.Blocks[0].Att
+		if len(a.Text) != 1 || SpansText(a.Text[0].Spans) != tc.want {
+			t.Errorf("%s: body %+v, want %q", tc.name, a.Text, tc.want)
+		}
+		if got := SpansText(a.Pretext); got != "above" {
+			t.Errorf("%s: pretext %q", tc.name, got)
+		}
+		if a.Image != nil {
+			t.Errorf("%s: the card took image_url", tc.name)
+		}
+	}
 }

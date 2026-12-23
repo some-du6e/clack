@@ -353,3 +353,21 @@ func TestDecorationShots(t *testing.T) {
 		}
 	}
 }
+
+// A message unfurl's pretext sits above its card
+// (c-message_attachment_with_pretext).
+func TestMsgCardPretext(t *testing.T) {
+	a := testCard(true)
+	a.Pretext = []rt.Span{{Kind: rt.Text, Text: "above"}}
+	v := layoutAt(newTestStyle(), doc(rt.Block{Kind: rt.AttachmentBlock, Att: a}), Options{}, 600)
+	pre := findFrag(t, &v.d, "above")
+	for _, b := range v.d.boxes {
+		if b.kind == bBorder {
+			if pre.y >= b.r.Min.Y {
+				t.Errorf("pretext at %v, card from %d", pre.y, b.r.Min.Y)
+			}
+			return
+		}
+	}
+	t.Fatal("no card border")
+}

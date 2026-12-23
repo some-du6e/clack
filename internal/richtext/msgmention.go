@@ -209,15 +209,16 @@ func (c *builder) msgCard(a *slack.Attachment, att *Attachment) {
 		}
 	}
 	att.Color, att.Footer, att.FooterIcon = "", nil, ""
-	// the message: its blocks (unfurls carry them as blocks, shares as
-	// message_blocks), else its mrkdwn text
-	if bs := parseBlocks(c.expanded(a.Blocks)); len(bs) > 0 {
-		att.Text = c.blocks(bs)
+	// renderV1Attachment: the pretext sits above the card
+	att.Pretext = flatten(FromMrkdwn(c.r, a.Pretext))
+	// the message, as getNormalizedBlocks picks it: the first
+	// message_blocks entry's blocks, else blocks, else the mrkdwn text.
+	// The card draws no image_url, thumb, title, fields or fallback.
+	if len(a.MessageBlocks) > 0 {
+		att.Text = c.topBlocks(a.MessageBlocks[0].Message.Blocks)
 	}
-	for _, mb := range a.MessageBlocks {
-		if len(att.Text) == 0 {
-			att.Text = append(att.Text, c.topBlocks(mb.Message.Blocks)...)
-		}
+	if len(att.Text) == 0 {
+		att.Text = c.topBlocks(a.Blocks)
 	}
 	if len(att.Text) == 0 && a.Text != "" {
 		att.Text = FromMrkdwn(c.r, a.Text)
