@@ -73,6 +73,13 @@ var before = map[string]func(h *harness){
 }
 
 func init() {
+	before["BringBackSlackbot"] = func(h *harness) {
+		h.app.S.PutConv(slack.Conversation{ID: chResponses, Name: "custom-responses", IsChannel: true, IsMember: true, NumMembers: 3})
+		h.app.S.SetLatest(chResponses, []slack.Message{
+			{Type: "message", TS: responseTS, User: "USLACKBOT", Subtype: "slackbot_response", Text: "a synthetic custom response"},
+			{Type: "message", TS: otherResponseTS, User: "UALICE", Subtype: "slackbot_response", Text: "a synthetic message"},
+		}, false)
+	}
 	// flaron knows a private channel Slack can't show you (synthetic)
 	before["PrivateChannel"] = func(h *harness) {
 		h.fetchMu.Lock()
@@ -88,9 +95,12 @@ func init() {
 }
 
 const (
-	chSecret = "C0SECRETCLUB"
-	chThread = "C0LONGTHREAD"
-	jumpTS   = "1700000030.000100"
+	chSecret        = "C0SECRETCLUB"
+	chResponses     = "C0RESPONSES"
+	responseTS      = "1700000040.000100"
+	otherResponseTS = "1700000041.000100"
+	chThread        = "C0LONGTHREAD"
+	jumpTS          = "1700000030.000100"
 	// HaikuWarning's dictionary commit (its DICTIONARY_COMMIT) + "-compact"
 	haikuDictionaryKey = "aece7f5fcc873b8e71ecccfa5216849fafd959e1-compact"
 	chOwl              = "C0CONFESS"
@@ -195,11 +205,18 @@ var checks = map[string]pluginCheck{
 			return calls == before
 		})
 	},
+	// upstream 3.7.5 drops the subtype from Slackbot's custom responses, so
+	// they draw as Slackbot's own messages (Slack no longer reads the
+	// experiment the plugin used to force off)
 	"BringBackSlackbot": func(t *testing.T, h *harness) {
-		var g any
-		eventually(t, 2*time.Second, "forced experiment", func() bool {
-			h.jsInto(`return T.redux.getStore().getState().experiments?.reskin_custom_responses?.group ?? null`, &g)
-			return g == "off"
+		eventually(t, 3*time.Second, "a custom response shown as Slackbot's", func() bool {
+			m, ok := h.tt.MessageView(chResponses, responseTS)
+			return ok && m.User == "USLACKBOT" && !m.CustomResponse() && !m.SlackbotCustomResponse()
+		})
+		// another sender's message with that subtype keeps it
+		eventually(t, 3*time.Second, "someone else's subtype kept", func() bool {
+			m, ok := h.tt.MessageView(chResponses, otherResponseTS)
+			return ok && m.SlackbotCustomResponse()
 		})
 	},
 	"NoTrack": func(t *testing.T, h *harness) {
@@ -545,7 +562,7 @@ AccountSwitcher | components=MenuFromTemplate
 AdminBackend | components=MenuFromTemplate,RimetoMemberProfileOverflowMenu
 AnonymizeFilenames | thunks=addAndUploadPendingFile,uploadFiles
 BetterTypingIndicator | components=ThreadTypingIndicator,TypingNames styles=1
-BringBackSlackbot | slices=experiments exp=reskin_custom_responses
+BringBackSlackbot | components=MessageLabels,LabelsText slices=messages
 BrowserPopouts |
 Censorship | thunks=searchInline,showNotification slices=messages,searchResults
 ClearURLs | linkTransforms=1
