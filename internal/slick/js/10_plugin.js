@@ -43,6 +43,7 @@ const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)
 
 const PLUGIN_APIS = Object.freeze([
   'redux',
+  'notifications',
   'rtm',
   'messages',
   'members',
