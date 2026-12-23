@@ -119,13 +119,11 @@ func (t *TextyInput) Submit() string {
 // OverLimit is getNumCharsOverLimit for a plain Texty input: how far the
 // length of its text as shown (convertContentsToStringForDisplay, lgkT:
 // pills as their labels, emoji as :name:) is past maxLength, in
-// JavaScript string units. Like Slack it counts nothing past a limit
-// over 200 while the input holds fewer than half of it
-// (quill.getLength(), embeds counting one and the final newline). Texty
-// only warns: the text isn't cut, and Slack refuses it on save.
+// JavaScript string units. Texty only warns: the text isn't cut, and
+// Slack refuses it on save.
 func (t *TextyInput) OverLimit() int {
 	d := t.ed.Doc()
-	if t.maxLen <= 0 || t.maxLen > 200 && d.Len()+1 < t.maxLen/2 {
+	if t.maxLen <= 0 {
 		return 0
 	}
 	n := 0

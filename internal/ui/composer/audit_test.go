@@ -86,7 +86,6 @@ func TestOverLimitBlocksSend(t *testing.T) {
 	if c.overLimit() != 0 {
 		t.Fatalf("overLimit at the limit = %d", c.overLimit())
 	}
-	// below half the limit Slack doesn't count at all
 	if charsOverLimit(func() *Doc { d := NewDoc(); d.Insert(0, "short", Attr{}); return d }()) != 0 {
 		t.Fatal("short message counted over")
 	}

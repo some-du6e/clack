@@ -94,13 +94,9 @@ func slackLength(d *Doc) int {
 }
 
 // charsOverLimit is getNumCharsOverLimit: how far the message is past
-// composerMaxLength. Slack skips the count while the editor holds fewer
-// than half the limit (quill.getLength(), which counts embeds as one and
-// the trailing newline).
+// composerMaxLength. Every message is counted, however few runes it
+// holds: an emoji or a pill is one rune and many characters.
 func charsOverLimit(d *Doc) int {
-	if d.Len()+1 < composerMaxLength/2 {
-		return 0
-	}
 	return max(slackLength(d)-composerMaxLength, 0)
 }
 
