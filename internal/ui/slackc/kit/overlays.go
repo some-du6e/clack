@@ -164,6 +164,60 @@ type popoverState struct {
 	h            *slackc.Host // this frame's (LayerEscape)
 	frozenAnchor image.Rectangle
 	hasAnchor    bool
+	// hosted are the overlays opened from inside the content, oldest
+	// first (showOverlay)
+	hosted []*hostedOverlay
+}
+
+// hostedOverlay is an overlay a Popover draws over itself, a layer of the
+// window's stack as the app's overlays are.
+type hostedOverlay struct {
+	o    popups.Overlay
+	area int
+}
+
+// LayerEscape (slackc.Layer) closes it, leaving the Popover under it.
+func (k *hostedOverlay) LayerEscape() {
+	if d, ok := k.o.(interface{ Dismiss() }); ok {
+		d.Dismiss()
+		invalidate()
+	}
+}
+
+// drawHosted draws the hosted overlays in window coordinates, each
+// deferred after the Popover's own layer so it is above it.
+func (st *popoverState) drawHosted(gtx layout.Context, h *slackc.Host) {
+	live := st.hosted[:0]
+	for _, k := range st.hosted {
+		if !k.o.Dismissed() {
+			live = append(live, k)
+		}
+	}
+	clear(st.hosted[len(live):])
+	st.hosted = live
+	if !gtx.Source.Enabled() {
+		return // a measure pass: its ops are dropped, and its FocusCmd
+	}
+	// (one an overlay here opens joins the list for the next frame)
+	for _, k := range live {
+		m := op.Record(gtx.Ops)
+		off := op.Offset(image.Point{}.Sub(st.org.get())).Push(gtx.Ops)
+		g := gtx
+		g.Constraints = layout.Constraints{Max: h.WindowSize()}
+		prev := hosting
+		hosting = st
+		spec := slackc.LayerSpec{Area: &k.area, Plugin: true}
+		switch o := k.o.(type) {
+		case *popups.Popover:
+			spec.Home = o // it takes the focus as itself
+		case interface{ FocusHome() event.Tag }:
+			spec.Home = o.FocusHome()
+		}
+		slackc.DrawLayer(g, k, spec, func(gtx layout.Context) { k.o.Layout(gtx) })
+		hosting = prev
+		off.Pop()
+		op.Defer(gtx.Ops, m.Stop())
+	}
 }
 
 // LayerEscape (slackc.Layer) is an Escape that bubbled up from the
@@ -224,6 +278,10 @@ func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	if !h.Props.Bool("isOpen") {
 		st.layer.opened = false // the next open takes the focus again
 		st.hasAnchor = false
+		for _, k := range st.hosted { // they go with the content that opened them
+			k.LayerEscape()
+		}
+		st.hosted = nil
 		return layout.Dimensions{}
 	}
 	st.h = h
@@ -259,7 +317,10 @@ func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	}
 	maxSz := image.Pt(dp(gtx, 1600), dp(gtx, 1200))
 	st.layer.open(gtx, st) // before the children (see open)
+	prev := hosting
+	hosting = st
 	call, d := record(loose(gtx, maxSz), h.FitChildren)
+	hosting = prev
 	p := place(anchor, d.Size, h.WindowSize(), dp(gtx, 8), side, align)
 	// A popover new this frame has no position yet (the next frame has
 	// it): it lays out and takes the focus, but isn't shown out of place.
@@ -272,6 +333,7 @@ func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	outside, esc := st.layer.float(gtx, &st.org, p, call, d.Size, true)
+	st.drawHosted(gtx, h)
 	if outside || esc {
 		h.Call("onClose")
 	}

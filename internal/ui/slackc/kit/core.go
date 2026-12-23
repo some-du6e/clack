@@ -124,7 +124,21 @@ func invalidate() {
 	}
 }
 
+// hosting is the plugin Popover whose content is laying out (the frame
+// lock's goroutine), nil outside one.
+var hosting *popoverState
+
+// showOverlay opens o. One opened from inside a plugin Popover (a
+// DatePickerTrigger's calendar, a menu) is the Popover's to draw
+// (drawHosted): the app's overlays go under the Popover's op.Defer layer,
+// so its outside-click catcher took every press on them.
 func showOverlay(o popups.Overlay) {
+	if st := hosting; st != nil {
+		popups.HideTooltips()
+		st.hosted = append(st.hosted, &hostedOverlay{o: o})
+		invalidate()
+		return
+	}
 	if f := envOf().ShowOverlay; f != nil {
 		f(o)
 	}

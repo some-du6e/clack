@@ -316,7 +316,7 @@ func (v *ThreadView) JumpTo(ts string, flash bool) {
 		s.highlight = ""
 	}
 	s.hlRestart = !flashing
-	s.pendingJump, s.jumpLazy = ts, !opening
+	s.pendingJump, s.jumpLazy, s.jumpExact = ts, !opening, false
 	s.place = jumpPlace{}
 	s.positioned = true // the jump places the list, not the thread's start position
 }

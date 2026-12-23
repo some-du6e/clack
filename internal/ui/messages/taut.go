@@ -175,11 +175,13 @@ func (r *row) pane(p slackc.Props) slackc.Props {
 
 // ThreadPane answers UIHooks.ThreadPane for the pane showing ch/threadTs:
 // "loaded" → the loaded message timestamps (root first), "topReply" → the
-// first reply's ts, "jumpToReply" (arg = ts) → scrolls to it and flashes
-// it, true when the reply is loaded. Safe from any goroutine (it reads the
-// shared models, never the UI-goroutine state).
+// message at the top edge of the pane (else the first loaded reply),
+// "jumpToReply" (arg = ts) → the pane loads the slice at it when it has to,
+// scrolls it to the top and flashes it; true when a pane took the jump.
+// Safe from any goroutine (it reads the shared models, never the
+// UI-goroutine state).
 func ThreadPane(op, ch, threadTS, arg string) any {
-	m := threadModelFor(ch, threadTS)
+	hb, m := threadModelFor(ch, threadTS)
 	if m == nil {
 		switch op {
 		case "loaded":
@@ -188,6 +190,18 @@ func ThreadPane(op, ch, threadTS, arg string) any {
 			return false
 		}
 		return nil
+	}
+	if op == "jumpToReply" {
+		if arg == "" {
+			return false
+		}
+		hb.jumpThread(m, arg) // Slack's jumpToReply loads a reply it doesn't hold
+		m.mu.Lock()
+		m.jump = arg
+		m.rev++
+		m.mu.Unlock()
+		go invalidateAll()
+		return true
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -199,37 +213,62 @@ func ThreadPane(op, ch, threadTS, arg string) any {
 		}
 		return out
 	case "topReply":
+		if m.top != "" && m.find(m.top) >= 0 {
+			return m.top
+		}
 		for i := range m.msgs {
 			if m.msgs[i].m.TS != threadTS {
 				return m.msgs[i].m.TS
 			}
 		}
-		return nil
-	case "jumpToReply":
-		if m.find(arg) < 0 {
-			return false
-		}
-		m.jump = arg
-		m.rev++
-		go invalidateAll()
-		return true
 	}
 	return nil
 }
 
-// threadModelFor finds an open thread's model in any hub.
-func threadModelFor(ch, ts string) *model {
+// threadModelFor finds an open thread's model and its hub: with several
+// accounts holding the thread, the one a pane drew last.
+func threadModelFor(ch, ts string) (owner *hub, best *model) {
+	var hubsOpen []*hub
 	hubsMu.Lock()
-	defer hubsMu.Unlock()
 	for _, hb := range hubs {
+		hubsOpen = append(hubsOpen, hb)
+	}
+	hubsMu.Unlock()
+	var at time.Time
+	for _, hb := range hubsOpen {
 		hb.mu.Lock()
 		m := hb.thread[ch+"/"+ts]
 		hb.mu.Unlock()
-		if m != nil {
-			return m
+		if m == nil {
+			continue
+		}
+		m.mu.Lock()
+		drawn := m.topAt
+		m.mu.Unlock()
+		if best == nil || drawn.After(at) {
+			owner, best, at = hb, m, drawn
 		}
 	}
-	return nil
+	return owner, best
+}
+
+// topSlack is how much of a row may still show above the pane's top edge
+// without it being the top message (a placement a pixel or two off).
+const topSlack = 4
+
+// noteTop records, for ThreadPane's "topReply" (Slack's getScrollmark),
+// the message at the top edge of a thread pane's list as just laid out.
+func (s *listState) noteTop(now time.Time) {
+	top := ""
+	for _, r := range s.laid {
+		if r.y+r.h > topSlack {
+			top = r.key
+			break
+		}
+	}
+	s.m.mu.Lock()
+	s.m.top, s.m.topAt = top, now
+	s.m.mu.Unlock()
 }
 
 func invalidateAll() {

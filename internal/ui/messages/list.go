@@ -240,6 +240,9 @@ type listState struct {
 	// re-highlight in an open thread pane: a message whose top is already
 	// on screen isn't scrolled to
 	jumpLazy bool
+	// jumpExact: the pending thread jump is a plugin's jumpToReply, which
+	// puts that very message at the top
+	jumpExact bool
 	// hid: what plugins' patches took out of the list's channelHistory
 	// (Slick's HideResolved, a help channel's resolved tickets), and
 	// histOK whether taut's answer for it is as of the latest change Go
@@ -1514,6 +1517,9 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		}
 		y += s.heights[i]
 		s.visible[1] = i + 1
+	}
+	if s.thread {
+		s.noteTop(gtx.Now)
 	}
 	s.kbWheelBlur(gtx, size) // after the positions: the selected row's (kbnav.go)
 	// MessageBackground's componentWillUnmount: the highlighted row leaving
@@ -3156,7 +3162,10 @@ func (s *listState) placeThreadJump(now time.Time) {
 	if s.pendingJump == "" || !s.snap.loaded || s.snap.loading || s.built != s.snap.rev {
 		return
 	}
-	key, offset := s.threadStart(s.pendingJump)
+	key, offset := s.pendingJump, false
+	if !s.jumpExact || s.itemOfKey(key) < 0 {
+		key, offset = s.threadStart(s.pendingJump)
+	}
 	i := s.itemOfKey(key)
 	switch {
 	case i < 0:
@@ -3171,7 +3180,7 @@ func (s *listState) placeThreadJump(now time.Time) {
 	if s.highlight == s.pendingJump && s.hlRestart {
 		s.highlightAt = now // the flash starts as its message is placed
 	}
-	s.pendingJump, s.jumpLazy = "", false
+	s.pendingJump, s.jumpLazy, s.jumpExact = "", false, false
 }
 
 // mounted reports whether the list was drawn in the latest frame lists
@@ -3290,6 +3299,12 @@ func (s *listState) takeJump(now time.Time) {
 	}
 	s.highlight, s.highlightAt, s.hlSeen, s.hlRestart = s.snap.jump, now, false, true
 	s.pendingJump, s.snap.jump = s.snap.jump, ""
+	if s.thread {
+		// the jump places the list, not the thread's start position, and
+		// scrolls even a message already on screen to the top
+		s.jumpExact, s.jumpLazy, s.positioned = true, false, true
+		s.place = jumpPlace{}
+	}
 }
 
 // ends is the first and last message of the list's model (ok: it has

@@ -63,6 +63,10 @@ type model struct {
 	epoch    uint64      // core's window the model holds (Page.Epoch, takeNewest)
 	renames  [][2]string // pending ts -> confirmed ts, consumed by views
 	jump     string      // a reply to scroll to (taut jumpToReply), consumed by views
+	// top is the message at the top edge of the thread pane that drew the
+	// model last, at topAt (noteTop)
+	top   string
+	topAt time.Time
 	// win: a window model, a list's own stretch of the conversation away
 	// from its newest messages (newWindow); newestMissing: it stops short
 	// of the newest message (snap.newestMissing, ArchivesBanner's "Latest
