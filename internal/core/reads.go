@@ -832,17 +832,29 @@ var activityTypes = map[string]string{
 	"apps":      "bot_dm_bundle",
 }
 
+// activityFeedTypes is activity.feed's types param for view, or a filter's
+// own types: with code_review_requested_in_activity the mentions ask for
+// code_review_requested too (gantry module ks5y). The badges count it
+// (activityBadgeTypes), and a counted type the feed isn't asked for is a
+// badge with no row, which "Mark all as read" leaves behind.
+func (a *App) activityFeedTypes(view, types string) string {
+	if types == "" {
+		if types = activityTypes[view]; types == "" {
+			types = activityTypes["all"]
+		}
+	}
+	// a filter's mentions come as "at_user,unjoined_channel_mention"
+	if a.experiment("code_review_requested_in_activity") == "on" && strings.Contains(types, "unjoined_channel_mention") {
+		types += ",code_review_requested"
+	}
+	return types
+}
+
 // Activity loads the Activity view (activity.feed, hydrated with
 // messages.list in one extra round trip).
 func (a *App) Activity(ctx context.Context, o ActivityOpts) (ActivityPage, error) {
 	t0 := time.Now()
-	types := o.Types
-	if types == "" {
-		types = activityTypes[o.View]
-	}
-	if types == "" {
-		types = activityTypes["all"]
-	}
+	types := a.activityFeedTypes(o.View, o.Types)
 	limit := o.Limit
 	if limit <= 0 {
 		limit = 20

@@ -418,7 +418,8 @@ func (v *Activity) bulk(action int) {
 	case 0, 2:
 		read := action == 0
 		prev := make(map[string]bool, len(keys))
-		for _, k := range keys {
+		for i, k := range keys {
+			items[i].Unread = v.isUnread(&items[i], k) // as the row shows it (setRead)
 			if r, ok := v.override[k]; ok {
 				prev[k] = r
 			}

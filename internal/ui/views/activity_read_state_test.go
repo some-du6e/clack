@@ -262,3 +262,27 @@ func parseTSSec(ts string) int64 {
 	fmt.Sscanf(ts, "%d.", &s)
 	return s
 }
+
+// A row the server has read, marked unread here, then read again: the
+// entry still says is_unread false, but the row showed unread and the
+// badge counted it, so the mark takes it off without waiting for
+// badge_counts_updated.
+func TestActivityRereadTakesBadgeOff(t *testing.T) {
+	r := newActRSEnv(t)
+	mentions := func() int {
+		c, _ := r.app.ActivityTabCounts()
+		return c[2]
+	}
+	r.fs.SetActivityBadges(map[string]int{"thread_v2": 2, "at_user": 0})
+	r.fs.Push(r.fs.UpsertActivity(r.mentionEntry(false)))
+	r.e.until(t, "the server's read row", func() bool {
+		it := r.item(r.keyM)
+		return it != nil && !it.Unread
+	})
+	r.v.markUnread(r.item(r.keyM), r.keyM)
+	r.e.until(t, "activity.markUnread's answer", func() bool { return r.v.pending.marks[r.keyM] == nil })
+	r.fs.Push(map[string]any{"type": "badge_counts_updated", "activity_v2": map[string]any{"thread_v2": 2, "at_user": 1}})
+	r.e.until(t, "the server's badge", func() bool { return mentions() == 1 })
+	r.v.markRead(r.item(r.keyM), r.keyM)
+	r.e.until(t, "the badge without the row", func() bool { return mentions() == 0 })
+}

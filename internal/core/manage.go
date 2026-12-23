@@ -569,13 +569,25 @@ func savedItemOf(it *savedRaw) SavedItem {
 // MarkActivityRead marks activity items read.
 func (a *App) MarkActivityRead(ctx context.Context, items ...ActivityItem) error {
 	for _, it := range items {
-		if err := a.C.Call(ctx, "activity.markRead", url.Values{"type": {it.Type}, "feed_ts": {it.FeedTS}, "key": {it.Key}}, nil); err != nil {
+		p := url.Values{"type": {it.Type}, "feed_ts": {it.FeedTS}, "key": {it.Key}}
+		if activityMarkReadTS[it.Type] {
+			p.Set("ts", it.FeedTS) // the formatted item's ts is its feed_ts (/29I)
+		}
+		if err := a.C.Call(ctx, "activity.markRead", p, nil); err != nil {
 			return err
 		}
 		a.decActivityBadges([]ActivityItem{it}) // the rail's badge (activity_badges.go)
 	}
 	return nil
 }
+
+// activityMarkReadTS are the types whose activity.markRead names a ts too
+// (getActivityMarkReadArgs, gantry module d,q3,u).
+var activityMarkReadTS = map[string]bool{"dm": true, "calendar_upcoming_event": true, "external_channel_invite": true,
+	"external_dm_invite": true, "list_record_assigned": true, "list_record_edited": true, "list_todo_notification": true,
+	"list_approval_reviewed": true, "list_user_mentioned": true, "list_approval_request": true, "saved_reminder": true,
+	"shared_workspace_invite": true, "team_joiner_invite": true, "generic_system_alert": true,
+	"prejoin_dm_welcome_party_alert": true}
 
 // MarkActivityUnread marks activity items unread.
 func (a *App) MarkActivityUnread(ctx context.Context, items ...ActivityItem) error {
@@ -688,10 +700,7 @@ func (a *App) SetActivityDensity(ctx context.Context, dense bool) (saved bool, e
 // MarkAllActivityRead marks every unread item of a view read. It tries
 // activity.markAllRead and falls back to marking each unread item.
 func (a *App) MarkAllActivityRead(ctx context.Context, view string) error {
-	types := activityTypes[view]
-	if types == "" {
-		types = activityTypes["all"]
-	}
+	types := a.activityFeedTypes(view, "")
 	if err := a.C.Call(ctx, "activity.markAllRead", url.Values{"types": {types}}, nil); err == nil {
 		return nil
 	}

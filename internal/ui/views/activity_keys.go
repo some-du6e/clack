@@ -361,7 +361,8 @@ func (v *Activity) bulkKeyRead(clearToo bool) {
 	}
 	items, keys := v.pickedItems()
 	n := len(items)
-	for _, k := range keys {
+	for i, k := range keys {
+		items[i].Unread = v.isUnread(&items[i], k) // as the row shows it (setRead)
 		v.override[k] = true
 		if clearToo {
 			v.cleared[k] = true

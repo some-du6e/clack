@@ -2951,6 +2951,10 @@ func (v *Activity) markUnread(it *core.ActivityItem, key string) {
 }
 
 func (v *Activity) setRead(key string, read bool, item core.ActivityItem, fail string, write func(context.Context, *core.App, core.ActivityItem) error) {
+	// the badge loses what the row showed unread, not what the server last
+	// said: a row marked unread here still has item.Unread false
+	// (decActivityBadges)
+	item.Unread = v.isUnread(&item, key)
 	prev, had := v.override[key]
 	v.override[key] = read
 	v.dirty = true
@@ -2979,7 +2983,9 @@ func (v *Activity) markAllRead() {
 		}
 		it := &page.Items[i]
 		if k := actKey(it); v.isUnread(it, k) {
-			items, keys = append(items, *it), append(keys, k)
+			cp := *it
+			cp.Unread = true // as the row shows it (setRead)
+			items, keys = append(items, cp), append(keys, k)
 		}
 	}
 	if len(items) == 0 {
