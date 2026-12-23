@@ -122,3 +122,9 @@ func (a *App) EmailFile(ctx context.Context, id string) (*slack.File, error) {
 	}
 	return &r.File, nil
 }
+
+// EmailPage reads the document Slack's EmailIframe shows for the email
+// file at url_private.
+func (a *App) EmailPage(ctx context.Context, urlPrivate string) (string, error) {
+	return a.C.DownloadEmailHTML(ctx, urlPrivate, 1<<20)
+}

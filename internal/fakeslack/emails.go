@@ -1,6 +1,8 @@
 package fakeslack
 
 import (
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -132,6 +134,22 @@ func (s *Server) addEmailsChannel() {
 	s.convs = append(s.convs, slack.Conversation{ID: EmailsChannelID, Name: "email-inbox", IsChannel: true, IsMember: true,
 		NumMembers: 4, ContextTeamID: TeamID, Purpose: &slack.Purpose{Value: "Email fixtures."}})
 	s.hist[EmailsChannelID] = s.EmailsHistory()
+}
+
+// emailPage answers url_private?iframe=1 as Slack's email page does: its
+// own stylesheet around the email, without the email's inlined styles.
+func (s *Server) emailPage(w http.ResponseWriter, r *http.Request) bool {
+	if !s.Size.Emails || r.URL.Query().Get("iframe") != "1" {
+		return false
+	}
+	for _, x := range s.emailFixtures() {
+		if strings.HasSuffix(r.URL.Path, "-"+x.file.ID+"/email") {
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = io.WriteString(w, `<!DOCTYPE html><html><head><style>body { font-family: 'Slack-Lato', sans-serif; font-size: 15px; line-height: 1.46668; color: #222529 } a { color: #1264a3; text-decoration: none }</style></head><body style="margin: 0; padding: 12px;">`+x.html+`</body></html>`)
+			return true
+		}
+	}
+	return false
 }
 
 // handleEmails answers files.info for the emails and their attachments,

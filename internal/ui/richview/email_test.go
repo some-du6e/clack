@@ -244,3 +244,21 @@ func TestEmailBodyHeightUTF16(t *testing.T) {
 		t.Errorf("150 letters: %dpx, want 150", h)
 	}
 }
+
+// An email title's emoji are images, in the message's header and the
+// details pane's, not their :shortcode: text.
+func TestEmailTitleDrawsEmoji(t *testing.T) {
+	st := newTestStyle()
+	for name, opts := range map[string]Options{"card": {CompactFiles: true}, "details": {CompactFiles: true, EmailDetails: true}} {
+		d := emailMessage(t, "1762800000.000200", nil)
+		f := docFile(t, d)
+		f.Email.Title = []rt.Span{{Kind: rt.Text, Text: "Acme News "}, {Kind: rt.Emoji, ID: "star", URL: "https://emoji.example/star.png"}}
+		v := layoutAt(st, d, opts, 900)
+		if len(v.d.imgs) != 1 || v.d.imgs[0].url != "https://emoji.example/star.png" {
+			t.Errorf("%s: images %+v, want the title's emoji", name, v.d.imgs)
+		}
+		if drawnHas(v, ":star:") {
+			t.Errorf("%s: the shortcode is drawn: %q", name, drawnText(&v.d))
+		}
+	}
+}

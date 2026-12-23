@@ -260,7 +260,7 @@ func (v *View) doLayout(b *box, c lc) {
 	ch := float32(-1)
 	if c.fixedH {
 		ch = max(c.fixH-vp, 0)
-	} else if sh := v.specH(b, c.cbH); sh >= 0 {
+	} else if sh := v.specH(b, c.cbH); sh >= 0 && !v.pageAutoHeight(b) {
 		ch = clampF(sh, hlo, hhi)
 	}
 	if st.AspectRatio > 0 && b.repl == rNone {
@@ -283,7 +283,7 @@ func (v *View) doLayout(b *box, c lc) {
 	switch {
 	case b.repl != rNone && b.repl != rBr:
 		cw, ch = v.layoutReplaced(b, cw, ch, avail, c)
-		if w := clampF(cw, lo, hi); v.page != nil && b.repl == rImg && w < cw && v.specH(b, c.cbH) < 0 {
+		if w := clampF(cw, lo, hi); v.page != nil && b.repl == rImg && w < cw && (v.specH(b, c.cbH) < 0 || v.pageAutoHeight(b)) {
 			ch *= w / cw // max-width keeps the picture's shape
 		}
 		cw = clampF(cw, lo, hi)

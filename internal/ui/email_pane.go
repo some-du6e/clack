@@ -5,11 +5,14 @@ import (
 	"html"
 	"image"
 	"image/color"
+	"log"
 	"strings"
 	"time"
 
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -40,9 +43,11 @@ import (
 //     simplified_html, else the message's preview) and Attachments
 //     (richview's EmailDetails, email.go).
 //   - Body is EmailIframe's page of url_private?iframe=1 in a box of
-//     fixed height that scrolls on its own; Clack draws files.info's HTML
-//     with its own engine (slackc.Page). It is white with dark text in
-//     either theme: the dark client sets color-scheme dark, so Chromium
+//     fixed height that scrolls on its own, with a scrollbar thumb; Clack
+//     draws that document with its own engine (slackc.Page), and files.info's
+//     simplified_html when it can't be read (simplified_html has the email's
+//     stylesheet inlined, which Slack's page leaves out: it draws far larger).
+//     It is white with dark text in either theme: the dark client sets color-scheme dark, so Chromium
 //     backs the light page's iframe with white.
 //   - A link in the body asks first when it is http(s)
 //     (openLinkRedirectModal's "Open Link"); a mailto opens.
@@ -82,20 +87,30 @@ func (a *App) OpenEmailFile(f *richtext.File, ch, ts string) {
 	a.secondary = secondaryState{kind: secEmail, channel: ch, ts: ts, width: a.secondary.width}
 	a.secondary.view = p
 	if c := a.Core(); c != nil {
+		p.loading = true
 		go func() { // the whole email (fetchAndUpsertFileById)
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			sf, err := c.EmailFile(ctx, f.ID)
-			if err != nil || sf == nil {
-				return
+			var full *richtext.File
+			if err == nil && sf != nil {
+				full = richtext.EmailFile(sf, c.S)
 			}
-			full := richtext.EmailFile(sf, c.S)
+			src := f.URL
+			if full != nil && full.URL != "" {
+				src = full.URL
+			}
+			doc, err := c.EmailPage(ctx, src)
+			if err != nil {
+				log.Printf("email %s: page: %v", f.ID, err)
+			}
 			a.Post(func() {
-				if full.Email != nil {
+				if full != nil && full.Email != nil {
 					p.full = full
 					p.view, p.body = nil, nil
-					p.closePage()
 				}
+				p.doc, p.loading = doc, false
+				p.closePage()
 				a.Invalidate()
 			})
 		}()
@@ -120,7 +135,10 @@ type emailPane struct {
 	page     *slackc.Page
 	noPage   bool
 	body     *richview.View
-	bodyList layout.List
+	bodyList widget.List
+	bodyH    int    // the body's content height, as last laid out
+	doc      string // Slack's email page, once read
+	loading  bool
 	bodySt   *richview.Style
 
 	shares      *views.FileShares // the Shared in section
@@ -205,8 +223,21 @@ func (p *emailPane) layoutBody(gtx layout.Context) {
 	if r.Empty() || f.Email == nil {
 		return
 	}
+	if p.loading { // EmailIframe's spinner until it loads
+		theme.Fill(gtx, r, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
+		d := gtx.Dp(64)
+		at(gtx, r.Min.Add(r.Size().Sub(image.Pt(d, d)).Div(2)), image.Pt(d, d), func(gtx layout.Context) layout.Dimensions {
+			blue := color.NRGBA{R: 0x12, G: 0x64, B: 0xa3, A: 0xff}
+			popups.InfiniteSpinner(gtx, d, false, blue, blue)
+			return layout.Dimensions{Size: image.Pt(d, d)}
+		})
+		return
+	}
 	if p.page == nil && !p.noPage {
-		if f.Email.HTML != "" {
+		if p.doc != "" {
+			p.page = slackc.NewPage(p.doc, p.a.OpenEmailLink)
+		}
+		if p.page == nil && f.Email.HTML != "" {
 			p.page = slackc.NewPage(f.Email.HTML, p.a.OpenEmailLink)
 		}
 		p.noPage = p.page == nil
@@ -214,12 +245,7 @@ func (p *emailPane) layoutBody(gtx layout.Context) {
 	if p.page != nil {
 		// the canvas colour is known once the page is styled, and goes under it
 		m := op.Record(gtx.Ops)
-		at(gtx, r.Min, r.Size(), func(gtx layout.Context) layout.Dimensions {
-			return p.bodyList.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
-				gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
-				return p.page.Layout(gtx)
-			})
-		})
+		p.scrollBody(gtx, r, p.page.Layout)
 		call := m.Stop()
 		theme.Fill(gtx, r, p.page.Background())
 		call.Add(gtx.Ops)
@@ -254,15 +280,59 @@ func (p *emailPane) layoutBlocks(gtx layout.Context, r image.Rectangle) {
 		p.bodySt.Embolden = theme.BodyEmboldenFor(theme.LightPalette.Fg)
 	}
 	theme.Fill(gtx, r, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff})
-	at(gtx, r.Min, r.Size(), func(gtx layout.Context) layout.Dimensions {
-		return p.bodyList.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
-			// the page's own body margin
-			return layout.UniformInset(8).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
-				return p.body.Layout(gtx, p.bodySt, emailPaneHandler{p.a})
-			})
+	p.scrollBody(gtx, r, func(gtx layout.Context) layout.Dimensions {
+		// the page's own body padding
+		return layout.UniformInset(12).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
+			return p.body.Layout(gtx, p.bodySt, emailPaneHandler{p.a})
 		})
 	})
+}
+
+// scrollBody scrolls w in the body's box r, with a thumb while it overflows.
+func (p *emailPane) scrollBody(gtx layout.Context, r image.Rectangle, w layout.Widget) {
+	l := &p.bodyList
+	view := r.Dy()
+	// the thumb's drag and track clicks, against the last frame's height
+	if p.bodyH > view {
+		scrolled := min(max(l.Position.Offset, 0), p.bodyH-view)
+		l.Scrollbar.Update(gtx, layout.Vertical, float32(scrolled)/float32(p.bodyH), float32(scrolled+view)/float32(p.bodyH))
+		if d := l.Scrollbar.ScrollDistance(); d != 0 {
+			l.Position.Offset = min(max(scrolled+int(d*float32(p.bodyH)), 0), p.bodyH-view)
+			l.Position.BeforeEnd = true
+		}
+	}
+	at(gtx, r.Min, r.Size(), func(gtx layout.Context) layout.Dimensions {
+		return l.List.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+			gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
+			d := w(gtx)
+			p.bodyH = d.Size.Y
+			return d
+		})
+	})
+	if p.bodyH <= view {
+		return
+	}
+	scrolled := min(max(l.Position.Offset, 0), p.bodyH-view)
+	track := image.Rect(r.Max.X-gtx.Dp(10), r.Min.Y+gtx.Dp(2), r.Max.X-gtx.Dp(2), r.Max.Y-gtx.Dp(2))
+	th := min(max(track.Dy()*view/p.bodyH, gtx.Dp(24)), track.Dy())
+	y := track.Min.Y + (track.Dy()-th)*scrolled/(p.bodyH-view)
+	thumb := image.Rect(track.Min.X, y, track.Max.X, y+th)
+	func() {
+		defer clip.Rect(track).Push(gtx.Ops).Pop()
+		l.Scrollbar.AddTrack(gtx.Ops)
+	}()
+	func() {
+		defer clip.Rect(thumb).Push(gtx.Ops).Pop()
+		l.Scrollbar.AddIndicator(gtx.Ops)
+		l.Scrollbar.AddDrag(gtx.Ops)
+	}()
+	// Chromium's light thumb: the page's colour scheme is light
+	col := color.NRGBA{A: 0x55}
+	if l.Scrollbar.IndicatorHovered() || l.Scrollbar.Dragging() {
+		col.A = 0x80
+	}
+	paint.FillShape(gtx.Ops, col, clip.UniformRRect(thumb, thumb.Dx()/2).Op(gtx.Ops))
 }
 
 // emailShareLabel is getShareLabel(true) for an email file.

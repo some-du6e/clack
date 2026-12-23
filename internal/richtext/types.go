@@ -602,7 +602,10 @@ type Email struct {
 	From, To, Cc []EmailAddress
 	Subject      string
 	HTML         string
-	PlainText    string
+	// Title is the file's title with its :shortcode: emoji resolved, nil
+	// when it has none.
+	Title     []Span
+	PlainText string
 	// Preview is preview_plain_text: the legacy FileEmail's (new_email_
 	// rendering off) collapsed view shows it.
 	Preview     string

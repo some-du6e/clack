@@ -157,3 +157,31 @@ c</pre><div>last</div></body></html>`
 		t.Errorf("%d blocks past the cap", len(bs))
 	}
 }
+
+type emojiNames struct{ testNames }
+
+func (emojiNames) Emoji(name string) (string, string, bool) {
+	if name == "star" || name == "acme-party" {
+		return "https://emoji.example/" + name + ".png", "", true
+	}
+	return "", "", false
+}
+
+// An email's title draws its :shortcode: emoji, standard and custom.
+func TestEmailTitleEmoji(t *testing.T) {
+	f := &slack.File{ID: "F0E", Mode: "email", Filetype: "email", Title: "Acme :star: news :acme-party: :nope:", Subject: "x"}
+	e := EmailFile(f, emojiNames{}).Email
+	var got []string
+	for _, sp := range e.Title {
+		if sp.Kind == Emoji {
+			got = append(got, sp.ID)
+		}
+	}
+	if strings.Join(got, ",") != "star,acme-party" {
+		t.Errorf("title emoji %v", got)
+	}
+	f.Title = "Plain title"
+	if s := EmailFile(f, emojiNames{}).Email.Title; s != nil {
+		t.Errorf("a title without emoji got spans: %+v", s)
+	}
+}

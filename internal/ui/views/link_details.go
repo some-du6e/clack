@@ -284,7 +284,7 @@ func (v *base) shareCardBody(gtx C, s *core.LinkShare) D {
 		}
 	}
 	text := linkPlain(m.Text)
-	return col(gtx,
+	ch := []layout.FlexChild{
 		layout.Rigid(func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			return row(gtx, layout.Middle,
@@ -308,12 +308,15 @@ func (v *base) shareCardBody(gtx C, s *core.LinkShare) D {
 				)
 			})
 		}),
-		layout.Rigid(func(gtx C) D {
+	}
+	if text != "" { // a file-only message has no text line
+		ch = append(ch, layout.Rigid(func(gtx C) D {
 			return layout.Inset{Top: 4, Bottom: 4}.Layout(gtx, func(gtx C) D {
 				return v.para(gtx, 15, 22, wReg, v.p.Text, 0, text)
 			})
-		}),
-	)
+		}))
+	}
+	return col(gtx, ch...)
 }
 
 func (v *base) avatarOf(id string) string {

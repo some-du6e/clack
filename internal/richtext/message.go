@@ -348,6 +348,7 @@ func (c *builder) fileBlock(f *slack.File) Block {
 	c.expandable(out)
 	if out.Email != nil {
 		c.emailNames(out.Email)
+		c.emailTitle(out)
 	}
 	if f.User != "" && c.sender != "" && f.User != c.sender {
 		out.UploaderID = f.User
@@ -466,7 +467,9 @@ func convertFile(f *slack.File) *File {
 func EmailFile(f *slack.File, r Resolver) *File {
 	out := convertFile(f)
 	if out.Email != nil && r != nil {
-		(&builder{r: r}).emailNames(out.Email)
+		b := &builder{r: r}
+		b.emailNames(out.Email)
+		b.emailTitle(out)
 	}
 	return out
 }
@@ -491,6 +494,17 @@ func (c *builder) emailNames(e *Email) {
 					a.Name = n
 				}
 			}
+		}
+	}
+}
+
+// emailTitle resolves the emoji in an email's title (its subject).
+func (c *builder) emailTitle(f *File) {
+	spans := emojify(c.r, firstNonEmpty(f.Title, f.Name), 0)
+	for _, sp := range spans {
+		if sp.Kind == Emoji {
+			f.Email.Title = spans
+			return
 		}
 	}
 }

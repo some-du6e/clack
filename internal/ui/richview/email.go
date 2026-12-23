@@ -130,7 +130,7 @@ func (l *lay) emailFile(f *richtext.File, x, y, w int) int {
 	fs.face.Weight = font.Bold
 	fs.size, fs.lineH = l.sp(16), l.dp(20)
 	fs.maxLines, fs.ellipsis = 1, true
-	l.plainFlow(fileName(f), tx, y+pad-l.dp(1), x+cw-tx-pad, &fs, head)
+	l.emailTitle(f, tx, y+pad-l.dp(1), x+cw-tx-pad, &fs, head)
 	ms := l.small(p.Text2)
 	ms.maxLines, ms.ellipsis, ms.noSelect = 1, true, true
 	l.plainFlow(humanTs(l.opts.TS, time.Now()), tx, y+pad+l.dp(20), x+cw-tx-pad, &ms, -1)
@@ -144,6 +144,16 @@ func (l *lay) emailFile(f *richtext.File, x, y, w int) int {
 	l.d.hits[hi].r = r
 	l.pillowBar(f, r) // FileActions (file_actions.go)
 	return h
+}
+
+// emailTitle lays out email f's title, its emoji as images.
+func (l *lay) emailTitle(f *richtext.File, x, y, w int, fs *flowStyle, tg int16) {
+	if f.Email.Title == nil {
+		l.plainFlow(fileName(f), x, y, w, fs, tg)
+		return
+	}
+	fs.emoji = l.dp(19)
+	l.textFlow(f.Email.Title, x, y, w, fs)
 }
 
 // emailUnfurl is FileEmailV2 from (x, y), the pillow's width w: the
@@ -285,7 +295,7 @@ func (l *lay) emailDetails(f *richtext.File, x, y, w int) int {
 	fs.face.Weight = font.Bold
 	fs.size, fs.lineH = l.sp(16), l.dp(20)
 	fs.maxLines, fs.ellipsis = 1, true
-	l.plainFlow(fileName(f), tx, hy-l.dp(1), x+w-l.dp(20)-tx, &fs, -1)
+	l.emailTitle(f, tx, hy-l.dp(1), x+w-l.dp(20)-tx, &fs, -1)
 	ms := l.small(p.Text2)
 	ms.maxLines, ms.ellipsis = 1, true
 	l.plainFlow(fullEmailTime(e.Timestamp, time.Now()), tx, hy+l.dp(20), x+w-l.dp(20)-tx, &ms, -1)

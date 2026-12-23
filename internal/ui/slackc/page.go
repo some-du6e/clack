@@ -200,6 +200,27 @@ func (v *View) pageStyle(st *css.Style) {
 	}
 }
 
+// pageAutoHeight reports a page image whose percentage height is auto, as
+// in a browser: no ancestor gives it a height to be a percentage of. A
+// table cell stretched to its row does not (it would blow the image up).
+func (v *View) pageAutoHeight(b *box) bool {
+	if v.page == nil || b.repl != rImg || b.st.Height.Kind != css.LenFixed || b.st.Height.Pct == 0 {
+		return false
+	}
+	for p := b.parent; p != nil; p = p.parent {
+		if p.st.Display == css.DisplayInline {
+			continue // not a containing block
+		}
+		if p.st.Height.Kind != css.LenFixed {
+			return true
+		}
+		if p.st.Height.Pct == 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // withHints adds a node's presentational attributes (bgcolor, width, …)
 // where no rule set the property.
 func withHints(c *css.Cascaded, hints css.Decls) {

@@ -882,6 +882,9 @@ func (s *Server) seedCanvasShare() {
 // PDF's bytes.
 func (s *Server) filesPri(w http.ResponseWriter, r *http.Request) {
 	s.count("files-pri")
+	if s.emailPage(w, r) {
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.Path, "/files-pri/")
 	key, tail, _ := strings.Cut(rest, "/")
 	_, id, _ := strings.Cut(key, "-")

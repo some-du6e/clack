@@ -188,7 +188,11 @@ func (l *lay) fileMetaWith(files []*richtext.File, wos, x, y, w int) (int, bool)
 		l.addText(f.Uploader, &fs, k, fs.col, 0, -1, ut)
 		l.addText(" | ", &fs, k, rgba(p.Text.R, p.Text.G, p.Text.B, 0.33), 0, -1, -1)
 	}
-	l.addText(label, &fs, k, fs.col, 0, -1, -1)
+	if f := files[0]; len(files) == 1 && wos == 0 && isEmailFile(f) && f.Email.Title != nil && !expanded {
+		l.addSpans(f.Email.Title, &fs) // a collapsed email's title, its emoji as images
+	} else {
+		l.addText(label, &fs, k, fs.col, 0, -1, -1)
+	}
 	_, tw := l.flow(x, y, max(w-l.dp(24), l.dp(40)), &fs)
 	endX := x + tw
 	if n := len(l.d.lines); n > 0 {
