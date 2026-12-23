@@ -3588,7 +3588,11 @@ func (v *Activity) denseLeadingParts(gtx C, r *actRow) D {
 			return row(gtx, layout.Middle,
 				layout.Rigid(func(gtx C) D {
 					gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(r.avSize()))
-					return slackc.Component(gtx, "ActivityRowContentSenderAvatarLayout", r, (*actRow).avatarProps, (*actRow).layoutAvatar)
+					d := slackc.Component(gtx, "ActivityRowContentSenderAvatarLayout", r, (*actRow).avatarProps, (*actRow).layoutAvatar)
+					// centre the avatar, not a patched boundary's line box
+					// (taller, the avatar at its top)
+					d.Size.Y = min(d.Size.Y, gtx.Dp(r.avSize()))
+					return d
 				}),
 				hgap(8),
 				layout.Flexed(1, func(gtx C) D {
