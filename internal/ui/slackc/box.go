@@ -611,6 +611,7 @@ func inheritOnly(parent *css.Style, fg color.NRGBA) css.Style {
 
 // restyle recomputes every box's style (tree, sheet, state or env change).
 func (v *View) restyle() {
+	v.dropHosted() // under the last styleGen's box keys
 	v.styleGen++
 	e := cssEnv()
 	v.cenv = e

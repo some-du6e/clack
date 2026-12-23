@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -401,15 +402,37 @@ type labelCacheEntry struct {
 	ops  op.Ops
 	call op.CallOp
 	dims layout.Dimensions
+	// bytes is roughly what the entry keeps alive: its ops and the
+	// outlines they call
+	bytes int
 }
 
 type labelCache struct {
-	mu   sync.Mutex
-	m    map[labelCacheKey]*labelCacheEntry
-	prev map[labelCacheKey]*labelCacheEntry
+	mu    sync.Mutex
+	m     map[labelCacheKey]*labelCacheEntry
+	prev  map[labelCacheKey]*labelCacheEntry
+	bytes int // m's entries
 }
 
-const maxLabelCache = 4096
+// A generation of the label cache ends at maxLabelCache entries or
+// maxLabelCacheBytes, whichever comes first; two are kept. Bounded by
+// count only, a long session's labels held their outlines past every
+// other cache's budget: 56 MB.
+const (
+	maxLabelCache      = 4096
+	maxLabelCacheBytes = 8 << 20
+)
+
+// put adds e to the current generation (mu held).
+func (lc *labelCache) put(k labelCacheKey, e *labelCacheEntry) {
+	if len(lc.m) >= maxLabelCache || lc.bytes+e.bytes > maxLabelCacheBytes && len(lc.m) > 0 {
+		lc.prev = lc.m
+		lc.m = make(map[labelCacheKey]*labelCacheEntry, 256)
+		lc.bytes = 0
+	}
+	lc.m[k] = e
+	lc.bytes += e.bytes
+}
 
 var shaperLabelCaches sync.Map // *text.Shaper -> *labelCache
 
@@ -455,7 +478,7 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		e, ok := lc.m[key]
 		if !ok && lc.prev != nil {
 			if e, ok = lc.prev[key]; ok {
-				lc.m[key] = e
+				lc.put(key, e)
 			}
 		}
 		if ok {
@@ -518,11 +541,8 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 
 	if slots == nil {
 		lc.mu.Lock()
-		if len(lc.m) >= maxLabelCache {
-			lc.prev = lc.m
-			lc.m = make(map[labelCacheKey]*labelCacheEntry, 256)
-		}
-		lc.m[key] = entry
+		entry.bytes = opsBytes(&entry.ops) + opsBytes(&innerOps) + it.bytes + len(txt) + int(unsafe.Sizeof(*entry)+unsafe.Sizeof(key))
+		lc.put(key, entry)
 		lc.mu.Unlock()
 	}
 	entry.call.Add(gtx.Ops)
@@ -542,6 +562,7 @@ type glyphIter struct {
 	first     bool
 	baseline  int
 	slots     *slotDraw // emoji placeholders (Text's wrapping path), or nil
+	bytes     int       // the outlines painted (PathBytes)
 }
 
 func (it *glyphIter) process(g text.Glyph) bool {
@@ -608,9 +629,11 @@ func (it *glyphIter) paint(gtx layout.Context, sh *text.Shaper, g text.Glyph, li
 		// contrast under the Windows one (FillText); fallback-font runs
 		// use a shifted second fill instead of clip.Stroke tessellation.
 		if path, ok := EmboldenedShape(sh, line, it.emb); ok {
+			it.bytes += PathBytes(path, len(line))
 			FillText(gtx.Ops, it.col, path)
 		} else {
 			path := sh.Shape(line)
+			it.bytes += PathBytes(path, len(line))
 			FillText(gtx.Ops, it.col, path)
 			if it.emb > 0 {
 				s := op.Affine(f32.AffineId().Offset(f32.Pt(it.emb, 0))).Push(gtx.Ops)

@@ -20,25 +20,16 @@ import (
 // widget's own padding and text styling are its business.
 
 var wrapState struct {
-	ver   uint64
-	boxes map[*nativeStyle]*box
-	v     *View
+	v *View
 }
 
+// wrapBox is ns's box. A map of its own, keyed by element, kept elements
+// the style cache had let go, and their ancestors' trees with them.
 func wrapBox(ns *nativeStyle) *box {
-	if ver := Styles.Version(); ver != wrapState.ver || wrapState.boxes == nil {
-		wrapState.ver = ver
-		wrapState.boxes = map[*nativeStyle]*box{}
+	if ns.wrap == nil {
+		ns.wrap = &box{kind: kAnon, st: ns.style}
 	}
-	b := wrapState.boxes[ns]
-	if b == nil {
-		if len(wrapState.boxes) > 4096 {
-			wrapState.boxes = map[*nativeStyle]*box{}
-		}
-		b = &box{kind: kAnon, st: ns.style}
-		wrapState.boxes[ns] = b
-	}
-	return b
+	return ns.wrap
 }
 
 // wrapView is the View wrapNative measures and paints with.

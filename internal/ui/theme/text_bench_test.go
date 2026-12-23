@@ -59,6 +59,7 @@ func BenchmarkDrawTextUncached(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		lc.mu.Lock()
 		clear(lc.m)
+		lc.bytes = 0
 		lc.mu.Unlock()
 		ops.Reset()
 		DrawText(gtx, sh, opts, sample)

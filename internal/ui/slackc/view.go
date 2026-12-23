@@ -25,6 +25,7 @@ import (
 type View struct {
 	learnPending bool // a new tree: learn its original's insets after the next layout (reserve.go)
 	root         uint64
+	hosted       []nsKey // cached native elements under this view's boxes (dropHosted)
 	overlay      bool
 	layer        jsLayer // the overlay root as a window layer (LayoutOverlays)
 	sheet        string  // text of the tree's <style> elements, installed as "root:<id>"
@@ -481,6 +482,9 @@ func (v *View) setTree(nodes []*Node) {
 					v.prevSubs = map[subStable]*scope{}
 				}
 				v.prevSubs[id] = sc
+				// only its address is reused (sub): the replaced
+				// tree's boxes go now, not at the next tree
+				*sc = scope{v: v}
 			}
 		}
 	}
@@ -496,7 +500,10 @@ func (v *View) setTree(nodes []*Node) {
 		b.ns = ns
 		b.state = ns.st
 	}
+	clear(v.hover[:cap(v.hover)])
 	v.hover = v.hover[:0]
+	clear(v.chainBuf[:cap(v.chainBuf)])
+	v.tip = tipState{} // its box is the old tree's; the next hover sets it again
 	if b := v.byK[v.hoverK]; b != nil {
 		for x := b; x != nil; x = x.parent {
 			if x.isElem() {
@@ -528,6 +535,7 @@ func (v *View) state(b *box) *nodeState {
 
 // Close releases the view's state.
 func (v *View) Close() {
+	v.dropHosted()
 	if v.sheet != "" {
 		v.sheet = ""
 		RemoveStyle(v.sheetKey())
@@ -540,6 +548,7 @@ func (v *View) Close() {
 	v.prevSubs = nil
 	v.extra = nil
 	v.hover = nil
+	v.chainBuf, v.tip = nil, tipState{}
 	v.main = scope{v: v}
 	v.fr = frame{}
 	v.topEl = nil

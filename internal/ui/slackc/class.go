@@ -3,6 +3,7 @@ package slackc
 import (
 	"image"
 	"image/color"
+	"slices"
 	"strings"
 	"sync"
 
@@ -132,6 +133,9 @@ type nativeStyle struct {
 	trans  bool    // some transition-* declaration applies (transitions.go)
 	deco   decoProp
 	key    uint64
+	// wrap is wrapNative's box for this element (wrapBox): held here so it
+	// lives exactly as long as the element does
+	wrap   *box
 	before *css.Style
 	after  *css.Style
 	// em holds before and after computed with the element's font size set
@@ -214,6 +218,9 @@ type nativeEl struct {
 	attrV  string
 	extra  []string
 	parent css.Element
+	// view is the View whose boxes the parent chain reaches (nil: none):
+	// the cache drops such an element when that view restyles or closes
+	view *View
 }
 
 func (e *nativeEl) Tag() string { return e.def.tag }
@@ -591,6 +598,7 @@ func lookupNative(k nsKey, parent *stackEntry) *nativeStyle {
 	var pdeco decoProp
 	if parent != nil {
 		ns.el.parent = parent.el
+		ns.el.view = viewOf(parent.el)
 		ps = parent.style
 		pinh = parent.inh
 		pdeco = parent.deco
@@ -636,8 +644,58 @@ func lookupNative(k nsKey, parent *stackEntry) *nativeStyle {
 		nsCache = make(map[nsKey]*nativeStyle, maxNativeStyles/2)
 	}
 	nsCache[k] = ns
+	if v := ns.el.view; v != nil {
+		v.host(k)
+	}
 	nsMu.Unlock()
 	return ns
+}
+
+// viewOf is the View whose boxes el's ancestry reaches, or nil.
+func viewOf(el css.Element) *View {
+	switch e := el.(type) {
+	case nil:
+		return nil
+	case *box:
+		return e.v
+	case *treeKidsEl:
+		return e.v
+	case *tipSpanEl:
+		return e.tip.v
+	case *nativeEl:
+		return e.view
+	case *kidsEl:
+		return e.view
+	}
+	return viewOf(el.Parent())
+}
+
+// host records a cached element under v's boxes (nsMu held). A view that
+// never restyles lets its older half go past one cache generation.
+func (v *View) host(k nsKey) {
+	if len(v.hosted) >= maxNativeStyles {
+		half := len(v.hosted) / 2
+		for _, old := range v.hosted[:half] {
+			delete(nsCache, old)
+			delete(nsPrev, old)
+		}
+		v.hosted = slices.Delete(v.hosted, 0, half)
+	}
+	v.hosted = append(v.hosted, k)
+}
+
+// dropHosted drops the cached elements under v's boxes. Each held its
+// parent box, and through it the whole tree and the View, long after a new
+// tree or a Close had replaced them: up to two generations of dead views.
+// Their keys carry the box keys (styleGen), so none would be hit again.
+func (v *View) dropHosted() {
+	nsMu.Lock()
+	for _, k := range v.hosted {
+		delete(nsCache, k)
+		delete(nsPrev, k)
+	}
+	v.hosted = nil
+	nsMu.Unlock()
 }
 
 // Leave pops the widget pushed by Enter.
