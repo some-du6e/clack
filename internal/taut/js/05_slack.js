@@ -1140,6 +1140,18 @@ function mentionElement(m) {
   if (/^[CG]/.test(id)) return { type: 'channel', channel_id: id }
   return null
 }
+/** a message or link slug op's element (Slack's createSlugChunkFromOp): its insert is the label, attributes.slackslug says what it is */
+function slugElement(label, s, style) {
+  if (!s?.id) return null
+  const styled = (el) => (style ? { ...el, style } : el)
+  if (s.type === 'link') return styled({ type: 'link', url: s.id, ...(label !== s.id ? { text: label, truncated: true } : {}) })
+  if (s.type !== 'message') return null
+  const el = { type: 'message_mention', message_ts: s.id, channel_id: s.secondaryObjectId ?? '', text: s.url || s.secondaryObjectId || '' }
+  if (s.url) el.url = s.url
+  if (s.authorId) el.author_id = s.authorId
+  if (s.tertiaryObjectId) el.thread_ts = s.tertiaryObjectId
+  return styled(el)
+}
 /** one line's inline ops as rich_text elements */
 function inlineElements(ops) {
   const out = []
@@ -1148,6 +1160,11 @@ function inlineElements(ops) {
     const style = styleOf(a)
     if (typeof op.insert === 'string') {
       if (!op.insert) continue
+      const slug = slugElement(op.insert, a.slackslug, style)
+      if (slug) {
+        out.push(slug)
+        continue
+      }
       const mention = mentionElement(a.slackmention)
       if (mention) {
         out.push(mention)
@@ -1264,6 +1281,12 @@ function blocksToDelta(blocks) {
         case 'link':
           d.insert(e.text || e.url, cleanAttrs({ ...attrs, link: e.url }))
           break
+        case 'message_mention': {
+          const label = e.url || e.text || e.channel_id
+          const slug = { type: 'message', id: e.message_ts, label, secondaryObjectId: e.channel_id, url: e.url, authorId: e.author_id, tertiaryObjectId: e.thread_ts }
+          d.insert(label, cleanAttrs({ ...attrs, slackslug: cleanAttrs(slug) }))
+          break
+        }
         case 'emoji':
           d.insert({ slackemoji: { name: e.name, unicode: e.unicode } })
           break

@@ -190,6 +190,7 @@ type Composer struct {
 	pending       []*outgoing   // the messages sendJS is deciding on, oldest first (sendViaJS)
 	top           int           // context bar height above the box
 	ctxShowing    bool          // onIsContextBarShowing
+	barDrawn      bool          // a context bar was drawn over the box
 	sbar          scheduledBar  // the scheduled-send context bar (schedule_bar.go)
 	cmdPick       core.Command  // the command last picked from the / list
 	fbar          floatBar      // the floating formatting bar (floatbar.go)
@@ -677,6 +678,7 @@ func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
 	// (the context bar, the roadblock, MessageInput), or MessageInput for
 	// an edit. Unpatched each is a direct call.
 	c.cs = c.chromeState(gtx)
+	c.barDrawn = false
 	c.ui.prime(&c.cs)
 	// The chrome's buttons no live draw laid out are reset once per frame,
 	// after the boundary (chrome.endFrame); a measure pass doesn't count.

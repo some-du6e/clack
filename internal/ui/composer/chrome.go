@@ -142,11 +142,9 @@ type chromeState struct {
 	Key, Channel, ThreadTS, DraftID, ViewContext string
 	// Hide is the buttons plugins turned off (MessageInput's enable*
 	// flags, crBtn bits). NoBroadcast hides the "Also send to" row
-	// (dontShowBroadcastControls). SquareTop squares the box's top
-	// corners under a plugin's context bar.
+	// (dontShowBroadcastControls).
 	Hide        uint32
 	NoBroadcast bool
-	SquareTop   bool
 	// Pending: files wait in the attachments row, so the box holds
 	// Slack's .c-pending_files container (crWysiwygKids)
 	Pending bool
@@ -885,20 +883,11 @@ func (c *chrome) layoutBox(gtx layout.Context) layout.Dimensions {
 		border = red
 	}
 	ir := max(rad-bw, 0)
-	if st.SquareTop {
-		paint.FillShape(gtx.Ops, border, clip.RRect{Rect: box, SE: rad, SW: rad}.Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, p.bg, clip.RRect{Rect: box.Inset(bw), SE: ir, SW: ir}.Op(gtx.Ops))
-	} else {
-		fillRRect(gtx, box, rad, border)
-		fillRRect(gtx, box.Inset(bw), ir, p.bg)
-	}
+	fillRRect(gtx, box, rad, border)
+	fillRRect(gtx, box.Inset(bw), ir, p.bg)
 	if barH > 0 {
 		r := image.Rect(x0, bw, x1, bw+barH)
-		tr := ir
-		if st.SquareTop {
-			tr = 0
-		}
-		paint.FillShape(gtx.Ops, c.f.barBg, clip.RRect{Rect: r, NW: tr, NE: tr}.Op(gtx.Ops))
+		paint.FillShape(gtx.Ops, c.f.barBg, clip.RRect{Rect: r, NW: ir, NE: ir}.Op(gtx.Ops))
 	}
 
 	// A press anywhere on the box that no button or the editor takes

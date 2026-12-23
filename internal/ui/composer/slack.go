@@ -249,6 +249,26 @@ func kid(p slackc.Props, name string) (e slackc.Element, patched bool) {
 	return slackc.Element{Nodes: ns[first:end]}, true
 }
 
+// paneKids splits a patched pane's children into the context bar and the
+// roadblock (the composer). A plugin that replaces BaseContextBarV2 with
+// elements of its own (OwlMode's bar) leaves no slot to find it by: what
+// comes before the roadblock is the bar all the same, and drawn as part of
+// the roadblock it lost the pane's side margins and left the box's top
+// corners round under it.
+func paneKids(p slackc.Props) (bar, box slackc.Element, patched bool) {
+	box, patched = kid(p, "MessageInputRoadblock")
+	bar, _ = kid(p, "BaseContextBarV2")
+	if !patched || len(bar.Nodes) > 0 {
+		return bar, box, patched
+	}
+	for i, n := range box.Nodes {
+		if holdsSlot(n, "MessageInputRoadblock") {
+			return slackc.Element{Nodes: box.Nodes[:i]}, slackc.Element{Nodes: box.Nodes[i:]}, true
+		}
+	}
+	return bar, box, true
+}
+
 // holdsSlot reports whether n is, or wraps, a native slot named name (any
 // slot when name is ""). It doesn't look inside slots.
 func holdsSlot(n *slackc.Node, name string) bool {
@@ -446,8 +466,9 @@ func (c *Composer) layoutPaneBody(gtx layout.Context) layout.Dimensions {
 	cg.Constraints = layout.Constraints{Max: image.Pt(max(W-2*m, 0), gtx.Constraints.Max.Y)}
 	cbm := op.Record(gtx.Ops)
 	var cb layout.Dimensions
-	if e, patched := kid(p, "BaseContextBarV2"); patched {
-		cb = slackc.LayoutElement(cg, e)
+	barE, boxE, patched := paneKids(p)
+	if patched {
+		cb = slackc.LayoutElement(cg, barE)
 	} else {
 		cb = slackc.Component(cg, "BaseContextBarV2", c, (*Composer).contextBarProps, (*Composer).layoutContextBar)
 	}
@@ -467,15 +488,15 @@ func (c *Composer) layoutPaneBody(gtx layout.Context) layout.Dimensions {
 	cbCall.Add(gtx.Ops)
 	t.Pop()
 	c.top = nug + mt + max(cb.Size.Y, 0)
-	c.cs.SquareTop = cb.Size.Y > 0
+	c.barDrawn = cb.Size.Y > 0
 
 	rg := gtx
 	rg.Constraints.Max.Y = max(gtx.Constraints.Max.Y-c.top, 0)
 	rg.Constraints.Min.Y = min(rg.Constraints.Min.Y, rg.Constraints.Max.Y)
 	t = op.Offset(image.Pt(0, c.top)).Push(gtx.Ops)
 	var rd layout.Dimensions
-	if e, patched := kid(p, "MessageInputRoadblock"); patched {
-		rd = slackc.LayoutElement(rg, e)
+	if patched {
+		rd = slackc.LayoutElement(rg, boxE)
 	} else {
 		rd = slackc.Component(rg, "MessageInputRoadblock", c, (*Composer).roadblockProps, (*Composer).layoutRoadblock)
 	}
@@ -484,8 +505,9 @@ func (c *Composer) layoutPaneBody(gtx layout.Context) layout.Dimensions {
 }
 
 // BaseContextBarV2: the context bar slot between the message list and the
-// box (HaikuWarning, OwlMode). Natively empty; when a plugin draws a bar
-// the box's top corners square off under it.
+// box (HaikuWarning, OwlMode). Natively empty. The box keeps its round top
+// corners under a bar, as Slack's does: the bar's 6px filler runs
+// behind them.
 func (c *Composer) contextBarProps() slackc.Props {
 	p := c.convProps()
 	p["ariaId"] = "context_bar_" + strings.ReplaceAll(c.draftID(), ".", "_")
@@ -519,7 +541,7 @@ func (c *Composer) layoutContextBar(gtx layout.Context, p slackc.Props) layout.D
 // box last frame (BaseContextBarV2: the code channel's bar, or a plugin's
 // that said so through onIsContextBarShowing). The message list above
 // shortens its bottom spacer then (getBottomSpacerHeight).
-func (c *Composer) ContextBarShown() bool { return c.cs.SquareTop || c.ctxShowing }
+func (c *Composer) ContextBarShown() bool { return c.barDrawn || c.ctxShowing }
 
 func (c *Composer) setContextBarShowing(on bool) {
 	if c.ctxShowing != on {
