@@ -454,24 +454,6 @@ func ApplyEdit(base string, orig, runs []Run) (string, error) {
 		}
 		i = j
 	}
-	for i := 0; i < len(nu); {
-		m, ok := held[i]
-		if !ok || m.Name != "a" {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < len(nu) {
-			if n, ok := held[j]; !ok || n != m {
-				break
-			}
-			j++
-		}
-		if nu[i].start < nu[j-1].end {
-			marks = append(marks, Mark{Name: "a", Value: m.Value, Start: nu[i].start, End: nu[j-1].end})
-		}
-		i = j
-	}
 	// a mention or emoji inside a link (the editor's atom takes none):
 	// part of the stretch around it when that keeps the link, plain when
 	// the edit took the link off the text around it
@@ -497,6 +479,24 @@ func ApplyEdit(base string, orig, runs []Run) (string, error) {
 				delete(held, i)
 			}
 		}
+	}
+	for i := 0; i < len(nu); {
+		m, ok := held[i]
+		if !ok || m.Name != "a" {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(nu) {
+			if n, ok := held[j]; !ok || n != m {
+				break
+			}
+			j++
+		}
+		if nu[i].start < nu[j-1].end {
+			marks = append(marks, Mark{Name: "a", Value: m.Value, Start: nu[i].start, End: nu[j-1].end})
+		}
+		i = j
 	}
 	href := func(i int) string {
 		if h, ok := joined[i]; ok {
