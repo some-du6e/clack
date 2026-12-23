@@ -7,7 +7,6 @@ import (
 
 	"gioui.org/layout"
 
-	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 )
 
@@ -22,7 +21,8 @@ type lc struct {
 	fixedH   bool
 	fixW     float32
 	fixH     float32
-	autoMinW bool // flex: an automatic minimum width is being computed
+	autoMinW bool  // flex: an automatic minimum width is being computed
+	intr     uint8 // a table's intrinsic pass (View.intr; set by layout)
 }
 
 // lres is what a layout produces for the box itself. A native's
@@ -61,7 +61,7 @@ func (v *View) length(l css.Length, base float32) float32 {
 	if l.Kind != css.LenFixed {
 		return 0
 	}
-	if base < 0 {
+	if base < 0 || v.page != nil && base >= inf/2 {
 		base = 0
 	}
 	if l.Pct == 0 && l.Vw == 0 && l.Vh == 0 {
@@ -123,7 +123,7 @@ func (b *box) vpad() float32 { return b.pad[0] + b.pad[2] + b.bd[0] + b.bd[2] }
 // specW is the specified content width, or -1 for auto.
 func (v *View) specW(b *box, cbW float32) float32 {
 	st := &b.st
-	if !lenDef(st.Width, cbW) {
+	if !lenDef(st.Width, cbW) || v.intr != intrNone && st.Width.Pct != 0 {
 		return -1
 	}
 	w := v.length(st.Width, cbW)
@@ -149,13 +149,18 @@ func (v *View) specH(b *box, cbH float32) float32 {
 func (v *View) minMaxW(b *box, cbW float32) (float32, float32) {
 	st := &b.st
 	lo, hi := float32(0), inf
-	if lenDef(st.MinWidth, cbW) {
+	if lenDef(st.MinWidth, cbW) && (v.intr == intrNone || st.MinWidth.Pct == 0) {
 		lo = v.length(st.MinWidth, cbW)
 		if st.BoxSizing == css.BorderBox {
 			lo -= b.hpad()
 		}
 	}
-	if lenDef(st.MaxWidth, cbW) {
+	if v.intr != intrNone && (st.MaxWidth.Kind == css.LenFixed && st.MaxWidth.Pct != 0 || b.repl == rImg && st.Width.Pct != 0) {
+		// a %-capped image shrinks to anything: no min-content width
+		if v.intr == intrMin && b.repl == rImg {
+			hi = 0
+		}
+	} else if lenDef(st.MaxWidth, cbW) {
 		hi = v.length(st.MaxWidth, cbW)
 		if st.BoxSizing == css.BorderBox {
 			hi -= b.hpad()
@@ -201,8 +206,12 @@ func clampF(x, lo, hi float32) float32 {
 func (v *View) layout(b *box, c lc) {
 	measure := c.measure
 	c.measure = false
-	if b.lastOK && b.lastGen == v.layGen && b.last == c {
+	c.intr = v.intr
+	if b.lastOK && b.lastGen == v.layGen && b.last == c && (measure || !b.unplaced) {
 		b.setRes(b.lastRes)
+		if b.unplaced {
+			v.unplaced++
+		}
 		return
 	}
 	if measure {
@@ -211,12 +220,17 @@ func (v *View) layout(b *box, c lc) {
 			e := &b.mcache[i]
 			if e.gen == v.layGen && e.c == c {
 				b.setRes(e.r)
+				if b.unplaced {
+					v.unplaced++
+				}
 				return
 			}
 		}
 	}
 	c.measure = measure
+	skipped := v.unplaced
 	v.doLayout(b, c)
+	b.unplaced = v.unplaced != skipped
 	c.measure = false
 	b.last, b.lastGen, b.lastOK = c, v.layGen, true
 	b.lastRes = b.res()
@@ -269,6 +283,9 @@ func (v *View) doLayout(b *box, c lc) {
 	switch {
 	case b.repl != rNone && b.repl != rBr:
 		cw, ch = v.layoutReplaced(b, cw, ch, avail, c)
+		if w := clampF(cw, lo, hi); v.page != nil && b.repl == rImg && w < cw && v.specH(b, c.cbH) < 0 {
+			ch *= w / cw // max-width keeps the picture's shape
+		}
 		cw = clampF(cw, lo, hi)
 	case b.native:
 		cw, ch = v.layoutNative(b, cw, ch, avail, lo, hi, hlo, hhi, c)
@@ -278,6 +295,9 @@ func (v *View) doLayout(b *box, c lc) {
 		cw, ch = v.layoutFlex(b, cw, ch, avail, lo, hi, hlo, hhi, c)
 	case isGrid(st.Display):
 		cw, ch = v.layoutGrid(b, cw, ch, avail, lo, hi, c)
+	case v.page != nil && st.Display == css.DisplayTable && b.n != nil && b.n.T == "table":
+		// (display:table elsewhere stays a block: it may hold bare text)
+		cw, ch = v.layoutTable(b, cw, ch, avail, lo, hi, c)
 	case st.Display == css.DisplayTableRow:
 		cw, ch = v.layoutFlex(b, cw, ch, avail, lo, hi, hlo, hhi, c)
 	default:
@@ -286,12 +306,13 @@ func (v *View) doLayout(b *box, c lc) {
 		h := float32(0)
 		used := float32(0)
 		if cw < 0 {
+			skipped := v.unplaced
 			u, h1 := v.layoutFlow(b, avail, ch, bfc, ch < 0, true, true, c)
 			cw = clampF(u, lo, hi)
 			used = u
 			// Inline-only, start-aligned content is already laid out
 			// exactly as a second pass at the used width would.
-			if cw == u && v.inlineOnly(b) {
+			if cw == u && v.inlineOnly(b) && v.unplaced == skipped {
 				h = h1
 			} else {
 				used, h = v.layoutFlow(b, cw, ch, bfc, ch < 0, c.measure, false, c)
@@ -571,7 +592,9 @@ func (v *View) layoutReplaced(b *box, cw, ch, avail float32, c lc) (float32, flo
 		src, _ := n.AttrString("src")
 		if natW < 0 || natH < 0 {
 			if im := env().Images; im != nil && src != "" {
-				src = imgcache.PageURL(src) // a plugin's (img's paint draws it under this one)
+				src = v.imageURL(src) // img's paint draws it under this one
+			}
+			if im := env().Images; im != nil && src != "" {
 				im.Prefetch(src, 0)
 				if sz, ok := im.Size(src, 0); ok && sz.X > 0 && sz.Y > 0 {
 					iw, ih := float32(sz.X)*v.dp, float32(sz.Y)*v.dp
@@ -583,7 +606,7 @@ func (v *View) layoutReplaced(b *box, cw, ch, avail float32, c lc) (float32, flo
 					case natH < 0:
 						natH = natW * ih / iw
 					}
-				} else {
+				} else if !im.Failed(src, 0) {
 					v.pendingImg = true
 				}
 			}

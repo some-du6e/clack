@@ -19,7 +19,6 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
-	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -64,17 +63,23 @@ func (p *painter) img(b *box, r rectF) {
 	if im == nil || src == "" || r.empty() {
 		return
 	}
-	src = imgcache.PageURL(src) // a plugin's: a data: URL decodes from itself, as in Chromium
-	img, ok := im.Get(src, 0)
+	src = p.v.imageURL(src)
+	var img paint.ImageOp
+	ok := false
+	if src != "" {
+		img, ok = im.Get(src, 0)
+	}
 	if !ok {
-		if im.Failed(src, 0) {
+		// a page shows the alt text until (or unless) the picture comes
+		if src == "" || p.v.page != nil || im.Failed(src, 0) {
 			if alt, _ := b.n.AttrString("alt"); alt != "" {
 				st := &b.st
 				sh := word(p.v.face(st), alt)
 				_, _, fa, _ := p.v.metrics(st)
 				p.drawWord(sh, r.x0, r.y0+fa, p.col(st.Color), st)
 			}
-		} else {
+		}
+		if src != "" && !im.Failed(src, 0) {
 			p.v.pendingImg = true
 		}
 		return

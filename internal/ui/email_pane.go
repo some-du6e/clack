@@ -2,12 +2,14 @@ package ui
 
 import (
 	"context"
+	"html"
 	"image"
 	"image/color"
 	"strings"
 	"time"
 
 	"gioui.org/layout"
+	"gioui.org/op"
 	"gioui.org/unit"
 	"gioui.org/widget"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/messages"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/views"
 )
@@ -37,7 +40,8 @@ import (
 //     simplified_html, else the message's preview) and Attachments
 //     (richview's EmailDetails, email.go).
 //   - Body is EmailIframe's page of url_private?iframe=1 in a box of
-//     fixed height that scrolls on its own. It is white with dark text in
+//     fixed height that scrolls on its own; Clack draws files.info's HTML
+//     with its own engine (slackc.Page). It is white with dark text in
 //     either theme: the dark client sets color-scheme dark, so Chromium
 //     backs the light page's iframe with white.
 //   - A link in the body asks first when it is http(s)
@@ -90,6 +94,7 @@ func (a *App) OpenEmailFile(f *richtext.File, ch, ts string) {
 				if full.Email != nil {
 					p.full = full
 					p.view, p.body = nil, nil
+					p.closePage()
 				}
 				a.Invalidate()
 			})
@@ -110,7 +115,10 @@ type emailPane struct {
 	view  *richview.View
 
 	// the email's body, scrolling in the box view leaves for it, in the
-	// light style whatever the theme
+	// light style whatever the theme: page is its own HTML and CSS, body
+	// the blocks drawn when it has no HTML (or too much to lay out)
+	page     *slackc.Page
+	noPage   bool
 	body     *richview.View
 	bodyList layout.List
 	bodySt   *richview.Style
@@ -190,15 +198,53 @@ func (p *emailPane) Layout(gtx layout.Context) layout.Dimensions {
 }
 
 // layoutBody draws EmailIframe in the box the details view left for it:
-// a white page as tall as the box, the email scrolling in it.
+// a page as tall as the box, the email scrolling in it.
 func (p *emailPane) layoutBody(gtx layout.Context) {
 	r := p.view.EmailBodyRect()
 	f := p.file()
 	if r.Empty() || f.Email == nil {
 		return
 	}
+	if p.page == nil && !p.noPage {
+		if f.Email.HTML != "" {
+			p.page = slackc.NewPage(f.Email.HTML, p.a.OpenEmailLink)
+		}
+		p.noPage = p.page == nil
+	}
+	if p.page != nil {
+		// the canvas colour is known once the page is styled, and goes under it
+		m := op.Record(gtx.Ops)
+		at(gtx, r.Min, r.Size(), func(gtx layout.Context) layout.Dimensions {
+			return p.bodyList.Layout(gtx, 1, func(gtx layout.Context, _ int) layout.Dimensions {
+				gtx.Constraints.Min = image.Pt(gtx.Constraints.Max.X, 0)
+				return p.page.Layout(gtx)
+			})
+		})
+		call := m.Stop()
+		theme.Fill(gtx, r, p.page.Background())
+		call.Add(gtx.Ops)
+		return
+	}
+	p.layoutBlocks(gtx, r)
+}
+
+func (p *emailPane) closePage() {
+	if p.page != nil {
+		p.page.Close()
+	}
+	p.page, p.noPage = nil, false
+}
+
+// layoutBlocks is the body as blocks: an email's plain text, or HTML past
+// the page's caps.
+func (p *emailPane) layoutBlocks(gtx layout.Context, r image.Rectangle) {
 	if p.body == nil {
-		doc := richtext.Doc{Blocks: richtext.EmailBlocksOf(f.Email.HTML)}
+		e := p.file().Email
+		src := e.HTML
+		if src == "" {
+			src = "<div>" + strings.ReplaceAll(html.EscapeString(e.PlainText), "\n", "<br>") + "</div>"
+		}
+		doc := richtext.Doc{Blocks: richtext.EmailBlocksOf(src)}
 		p.body = richview.New(doc, richview.Options{EmailBody: true})
 	}
 	if p.bodySt == nil {

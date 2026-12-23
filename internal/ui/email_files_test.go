@@ -187,16 +187,17 @@ func TestEmailInbox(t *testing.T) {
 	if body == nil {
 		t.Fatal("the pane drew no email body")
 	}
-	for _, l := range append(v.LinkRects(), body.LinkRects()...) {
+	for _, l := range v.LinkRects() {
 		urls = append(urls, l.URL)
 	}
+	urls = append(urls, body.Links()...)
 	all := strings.Join(urls, " ")
 	for _, u := range []string{"https://example.com/notes", "mailto:team@build.example"} {
 		if !strings.Contains(all, u) {
 			t.Errorf("FileDetails lacks the link %s; links %q", u, urls)
 		}
 	}
-	if n := v.PlainLen() + body.PlainLen(); n < 200 {
+	if n := int(v.PlainLen()) + body.PlainLen(); n < 200 {
 		t.Errorf("FileDetails drew %d characters, want the whole email", n)
 	}
 	// under the email the Shared in section (FileShareContext:

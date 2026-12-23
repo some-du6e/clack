@@ -7,6 +7,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/richview"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
 // The email tests' reads of what the change adds (a red run replaces
@@ -39,10 +40,10 @@ func emailPaneView(a *App) *richview.View {
 	return nil
 }
 
-// emailPaneBody is the scrolling body's view, once drawn.
-func emailPaneBody(a *App) *richview.View {
+// emailPaneBody is the scrolling body's page, once drawn.
+func emailPaneBody(a *App) *slackc.Page {
 	if p, ok := a.secondary.view.(*emailPane); ok {
-		return p.body
+		return p.page
 	}
 	return nil
 }

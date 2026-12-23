@@ -23,7 +23,10 @@ import (
 // View lays out one root's host trees and keeps per-node UI state (hover,
 // focus, editors, scroll offsets) keyed by Node.K across trees.
 type View struct {
-	learnPending bool // a new tree: learn its original's insets after the next layout (reserve.go)
+	page         *pageEnv // a Page's view: an isolated document
+	intr         uint8    // a table is measuring intrinsic widths (intrMin, intrMax)
+	unplaced     uint32   // bumped where a table is sized without placing its cells
+	learnPending bool     // a new tree: learn its original's insets after the next layout (reserve.go)
 	root         uint64
 	hosted       []nsKey // cached native elements under this view's boxes (dropHosted)
 	overlay      bool
@@ -281,6 +284,9 @@ func (v *View) setMetrics(gtx layout.Context) {
 		}
 	}
 	v.vw, v.vh = float32(ws.X), float32(ws.Y)
+	if v.page != nil {
+		v.vw = float32(gtx.Constraints.Max.X) // a page's viewport is its box
+	}
 	v.maxH = gtx.Constraints.Max.Y
 }
 
@@ -395,6 +401,12 @@ func (v *View) Layout(gtx layout.Context, nodes []*Node, name string, orig Props
 		v.setTree(nodes)
 	}
 	el, st, key := stackParent()
+	if v.page != nil {
+		el, st, key = nil, nil, 0 // inherits nothing from the app
+		if w := gtx.Constraints.Max.X; w != v.page.width {
+			v.page.width, v.needStyle = w, true
+		}
+	}
 	if f := flexParent(el); f != v.topFlex {
 		v.topFlex = f
 		v.needStyle = true
@@ -413,7 +425,7 @@ func (v *View) Layout(gtx layout.Context, nodes []*Node, name string, orig Props
 		v.needStyle = true
 	}
 	v.topEl = el
-	if ver := Styles.Version(); ver != v.styleVer {
+	if ver := v.engine().Version(); ver != v.styleVer {
 		v.styleVer = ver
 		v.needStyle = true
 	}
@@ -425,7 +437,7 @@ func (v *View) Layout(gtx layout.Context, nodes []*Node, name string, orig Props
 		v.styleFont = g // the UI font changed: its tracking variables (tracking.go)
 		v.needStyle = true
 	}
-	dark := env().Theme != nil && env().Theme.Dark
+	dark := v.page == nil && env().Theme != nil && env().Theme.Dark
 	if dark != v.styleDark {
 		v.styleDark = dark
 		v.needStyle = true
@@ -680,7 +692,7 @@ func (s *scope) layout() {
 		c.shrink = true
 	}
 	if s.root.st.FontSize == 0 {
-		s.root.st = css.Initial(cssEnv().Fg)
+		s.root.st = css.Initial(v.cssEnv().Fg)
 	}
 	root.st.Display = css.DisplayBlock
 	if ps := v.topStyle; flexItems {
@@ -1230,7 +1242,7 @@ var pendingRects map[int64][4]float32
 var measuring int
 
 func (s *scope) flushRects() {
-	if bridge() == nil || measuring > 0 {
+	if bridge() == nil || measuring > 0 || s.v.page != nil {
 		return
 	}
 	// A sub scope's origin follows its host, painted after the native

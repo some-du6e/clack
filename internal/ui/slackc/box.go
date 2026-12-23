@@ -127,6 +127,13 @@ type box struct {
 	fitems             []fitem
 	flines             []fline
 
+	// a table cell's intrinsic widths (View.intrinsic), for layout intrGen
+	intrGen          uint32
+	intrMin, intrMax float32
+	// unplaced: the last layout holds a table that was only sized, so it
+	// can't stand in for a final one
+	unplaced bool
+
 	// layout caches
 	last    lc
 	lastGen uint32
@@ -617,7 +624,7 @@ func inheritOnly(parent *css.Style, fg color.NRGBA) css.Style {
 func (v *View) restyle() {
 	v.dropHosted() // under the last styleGen's box keys
 	v.styleGen++
-	e := cssEnv()
+	e := v.cssEnv()
 	v.cenv = e
 	pst := v.topStyle
 	if pst == nil {
@@ -707,7 +714,7 @@ func (v *View) computeStyle(b *box, parent *css.Style, e *css.Env) {
 		b.cursor = b.st.Cursor
 		return
 	}
-	if Styles.Empty() && len(n.Style) == 0 && !Styles.HostStyled(b) {
+	if v.page == nil && Styles.Empty() && len(n.Style) == 0 && !Styles.HostStyled(b) {
 		// No CSS anywhere: the UA style alone.
 		b.st = inheritOnly(parent, e.Fg)
 		b.set = 0
@@ -717,24 +724,26 @@ func (v *View) computeStyle(b *box, parent *css.Style, e *css.Env) {
 		v.topLayerStyle(b, e)
 		return
 	}
-	c := Styles.Cascade(b, css.PseudoNone, n.Style, *e)
+	styles := v.engine()
+	c := styles.Cascade(b, css.PseudoNone, n.Style, *e)
 	stripNative(&c, b.kind == kComp)
+	withHints(&c, n.hints)
 	b.st = css.Compute(&c, parent, *e)
 	b.set = propsOf(&c)
 	v.uaDefaults(b, &c, parent)
-	if !Styles.Empty() {
-		if bc := Styles.Cascade(b, css.PseudoBefore, nil, *e); len(bc.Decls) > 0 {
+	if !styles.Empty() {
+		if bc := styles.Cascade(b, css.PseudoBefore, nil, *e); len(bc.Decls) > 0 {
 			if s := css.Compute(&bc, &b.st, *e); s.HasContent && s.Display != css.DisplayNone {
 				b.before = v.pseudoBox(b, s)
 			}
 		}
-		if ac := Styles.Cascade(b, css.PseudoAfter, nil, *e); len(ac.Decls) > 0 {
+		if ac := styles.Cascade(b, css.PseudoAfter, nil, *e); len(ac.Decls) > 0 {
 			if s := css.Compute(&ac, &b.st, *e); s.HasContent && s.Display != css.DisplayNone {
 				b.after = v.pseudoBox(b, s)
 			}
 		}
 		if b.repl == rInput || b.repl == rTextarea {
-			if pc := Styles.Cascade(b, css.PseudoPlaceholder, nil, *e); len(pc.Decls) > 0 {
+			if pc := styles.Cascade(b, css.PseudoPlaceholder, nil, *e); len(pc.Decls) > 0 {
 				s := css.Compute(&pc, &b.st, *e)
 				b.ph = &s
 			}
@@ -828,6 +837,7 @@ func markerFor(v string, def int8) int8 {
 }
 
 func (v *View) pseudoBox(b *box, s css.Style) *box {
+	v.pageStyle(&s)
 	p := &box{kind: kPseudo, parent: b, v: v, st: s}
 	t := &box{kind: kText, parent: p, v: v, text: s.Content}
 	p.kids = []*box{t}
@@ -1174,6 +1184,7 @@ func (v *View) uaPost(b *box, c *css.Cascaded, parent *css.Style) {
 			st.Display = css.DisplayNone
 		}
 	}
+	v.pageStyle(st)
 	b.cursor = st.Cursor
 }
 

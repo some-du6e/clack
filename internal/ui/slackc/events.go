@@ -306,7 +306,7 @@ func (v *View) setState(b *box, bit css.State, on bool) {
 	if ns.st != old {
 		v.stateGen++ // withTopKids: a FlexItems parent's :has() sees its children's state
 	}
-	if ns.st != old && (!Styles.Empty() || styleHook != nil || Styles.HostStyled(b)) {
+	if ns.st != old && (v.page == nil && !Styles.Empty() || v.page != nil && v.page.stateful || styleHook != nil || Styles.HostStyled(b)) {
 		v.needStyle = true
 		v.dirtyGen++
 	}
@@ -510,7 +510,11 @@ func (v *View) click(s *scope, t *box, pe *pointer.Event, kbd bool) {
 		switch x.n.T {
 		case "a":
 			if href, ok := x.n.AttrString("href"); ok && href != "" && x.n.On["click"] == 0 {
-				followLink(href)
+				if v.page == nil {
+					followLink(href)
+				} else if v.page.open != nil {
+					v.page.open(href)
+				}
 				return
 			}
 		case "select":
@@ -936,7 +940,7 @@ func appendMods(b []byte, m key.Modifiers) []byte {
 }
 
 func (v *View) dispatchPointer(s *scope, t *box, typ string, pe *pointer.Event, button int) {
-	if t == nil || !dispatching() {
+	if t == nil || !v.dispatching() {
 		return
 	}
 	t = t.elem()
@@ -996,7 +1000,7 @@ func (v *View) dispatchThen(t *box, typ string, extra func([]byte) []byte, done 
 	if t != nil {
 		t = t.elem()
 	}
-	if t == nil || t.k() == 0 || !dispatching() {
+	if t == nil || t.k() == 0 || !v.dispatching() {
 		if done != nil {
 			done(false)
 		}
@@ -1087,7 +1091,7 @@ func (v *View) dispatchKeyAs(t *box, typ string, ke key.Event, p *EscapePress) {
 	if p != nil {
 		done = p.Answer
 	}
-	if !dispatching() {
+	if !v.dispatching() {
 		if done != nil {
 			done(false)
 		}
@@ -1108,7 +1112,7 @@ func (v *View) dispatchKeyAs(t *box, typ string, ke key.Event, p *EscapePress) {
 // dispatchChar sends keydown/keyup for a typed character (editors only
 // report text changes).
 func (v *View) dispatchChar(t *box, ch string) {
-	if !dispatching() {
+	if !v.dispatching() {
 		return
 	}
 	for _, typ := range [2]string{"keydown", "keyup"} {
