@@ -230,6 +230,7 @@ type updateState struct {
 	// shortcuts button (update_ui.go); notesRow the Preferences row's
 	// release notes link.
 	card, keys, close, notesRow widget.Clickable
+	pop                         updatePopover // the top nav button's (chrome.go)
 	// dialog is the "Restart and update Clack?" dialog, box the last
 	// updater message box ("You’re all good") and boxTitle its title.
 	dialog   *updateDialog

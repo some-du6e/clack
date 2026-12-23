@@ -7,9 +7,12 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"gioui.org/f32"
+	"gioui.org/gesture"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -299,10 +302,11 @@ func (a *App) layoutTopNav(gtx layout.Context, width int) {
 
 // layoutTopNavUpdate draws a compact circular update icon button (like T3's)
 // in the top nav bar just left of the Help (?) button whenever an update is
-// available, downloading, or ready, with a hover tooltip card.
+// available, downloading, or ready, with a hover popover.
 func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 	u := &a.update
 	if u.info.Tag == "" {
+		u.pop = updatePopover{}
 		return
 	}
 	var title, sub string
@@ -333,10 +337,12 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 		sub = "Click to retry"
 		ring = color.NRGBA{R: 0xe0, G: 0x48, B: 0x62, A: 0xff}
 	default:
+		u.pop = updatePopover{}
 		return
 	}
 	sz := gtx.Dp(26)
 	if maxX-minX < sz {
+		u.pop = updatePopover{}
 		return
 	}
 	x := maxX - sz
@@ -354,48 +360,8 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 			})
 		})
 	})
-	if btn.Hovered() {
-		m := op.Record(gtx.Ops)
-		padX, padY := gtx.Dp(14), gtx.Dp(10)
-		tw := max(a.th.Measure(gtx, 13, theme.Bold, title), a.th.Measure(gtx, 12, theme.Regular, sub))
-		noteItems := parseUpdateNotes(u.info.Notes)
-		if len(noteItems) > 0 {
-			tw = max(tw, gtx.Dp(380))
-		}
-		cw := tw + padX*2
-		lh1, lh2 := gtx.Sp(13)+gtx.Dp(5), gtx.Sp(12)+gtx.Dp(4)
-		headerH := padY + lh1 + gtx.Dp(2) + lh2
-		notesH := 0
-		var notesCall op.CallOp
-		if len(noteItems) > 0 {
-			nr := op.Record(gtx.Ops)
-			nd := a.layoutUpdateNotes(gtx, tw, gtx.Dp(380), noteItems)
-			notesCall = nr.Stop()
-			if nd > 0 {
-				notesH = gtx.Dp(12) + nd
-			}
-		}
-		ch := headerH + notesH + padY
-		cx := max(gtx.Dp(8), x+sz-cw)
-		cy := h + gtx.Dp(4)
-		crect := image.Rect(cx, cy, cx+cw, cy+ch)
-		cr := gtx.Dp(8)
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.UniformRRect(crect.Inset(-gtx.Dp(1)), cr+gtx.Dp(1)).Op(gtx.Ops))
-		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x1a, G: 0x1d, B: 0x21, A: 0xff}, clip.UniformRRect(crect, cr).Op(gtx.Ops))
-		at(gtx, image.Pt(cx+padX, cy+padY), image.Pt(tw, lh1), func(gtx layout.Context) layout.Dimensions {
-			return a.th.Label(gtx, 13, theme.Bold, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, title)
-		})
-		at(gtx, image.Pt(cx+padX, cy+padY+lh1+gtx.Dp(2)), image.Pt(tw, lh2), func(gtx layout.Context) layout.Dimensions {
-			return a.th.Label(gtx, 12, theme.Regular, color.NRGBA{R: 0xab, G: 0xab, B: 0xad, A: 0xff}, sub)
-		})
-		if notesH > 0 {
-			dy := cy + headerH + gtx.Dp(6)
-			paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.Rect{Min: image.Pt(cx+padX, dy), Max: image.Pt(cx+cw-padX, dy+max(1, gtx.Dp(1)))}.Op())
-			st := op.Offset(image.Pt(cx+padX, cy+headerH+gtx.Dp(12))).Push(gtx.Ops)
-			notesCall.Add(gtx.Ops)
-			st.Pop()
-		}
-		op.Defer(gtx.Ops, m.Stop())
+	if u.pop.update(gtx, btn.Hovered()) {
+		a.layoutUpdatePopover(gtx, rect, h, title, sub)
 	}
 	if clicked(btn) {
 		switch u.phase {
@@ -411,6 +377,161 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 			a.openPrefsSection("clack")
 		}
 	}
+}
+
+// updatePopoverGrace is how long the update popover outlives the pointer,
+// so a diagonal move from the button to the card doesn't close it.
+const updatePopoverGrace = 120 * time.Millisecond
+
+// updatePopover is the update button's hover popover: open while the
+// pointer is on the button, the card, or the gap between them.
+type updatePopover struct {
+	open         bool
+	left         time.Time // when the pointer left; zero while it's on
+	card, bridge gesture.Hover
+	list         widget.List // the release notes
+}
+
+// update reports whether the popover shows this frame.
+func (p *updatePopover) update(gtx layout.Context, onButton bool) bool {
+	// read both every frame, so neither drops an event
+	onCard := p.card.Update(gtx.Source)
+	onBridge := p.bridge.Update(gtx.Source)
+	switch {
+	case onButton || p.open && (onCard || onBridge || p.list.Scrollbar.Dragging()):
+		p.open, p.left = true, time.Time{}
+	case !p.open:
+	default:
+		if p.left.IsZero() {
+			p.left = gtx.Now
+		}
+		if end := p.left.Add(updatePopoverGrace); gtx.Now.Before(end) {
+			gtx.Execute(op.InvalidateCmd{At: end})
+		} else {
+			*p = updatePopover{} // reopens at the top of the notes
+		}
+	}
+	return p.open
+}
+
+// layoutUpdatePopover draws the card under the update button at btn, over
+// everything: the status, then the release notes, scrolling past 360dp.
+func (a *App) layoutUpdatePopover(gtx layout.Context, btn image.Rectangle, navH int, title, sub string) {
+	pop := &a.update.pop
+	m := op.Record(gtx.Ops)
+	padX, padY := gtx.Dp(14), gtx.Dp(10)
+	tw := max(a.th.Measure(gtx, 13, theme.Bold, title), a.th.Measure(gtx, 12, theme.Regular, sub))
+	noteItems := parseUpdateNotes(a.update.info.Notes)
+	if len(noteItems) > 0 {
+		tw = max(tw, gtx.Dp(380))
+	}
+	cw := tw + padX*2
+	lh1, lh2 := gtx.Sp(13)+gtx.Dp(5), gtx.Sp(12)+gtx.Dp(4)
+	headerH := padY + lh1 + gtx.Dp(2) + lh2
+	cx := max(gtx.Dp(8), btn.Max.X-cw)
+	cy := navH + gtx.Dp(4)
+
+	notesH, total := 0, 0
+	var notes []updNoteRow
+	var notesCall op.CallOp
+	if len(noteItems) > 0 {
+		notes = a.layoutUpdateNotes(gtx, tw, noteItems)
+		for _, n := range notes {
+			total += n.h
+		}
+		// shorter in a window too small for the full card
+		room := gtx.Constraints.Max.Y - cy - headerH - gtx.Dp(12) - padY - gtx.Dp(8)
+		maxH := max(min(gtx.Dp(360), room), gtx.Dp(60))
+		l := &pop.list
+		l.Axis = layout.Vertical
+		if d := l.Scrollbar.ScrollDistance(); d != 0 { // the thumb, dragged
+			l.Position.Offset += int(math.Round(float64(d * float32(total))))
+			l.Position.BeforeEnd = true
+		}
+		nr := op.Record(gtx.Ops)
+		ng := gtx
+		ng.Constraints = layout.Constraints{Max: image.Pt(tw, maxH)}
+		d := l.List.Layout(ng, len(notes), func(gtx layout.Context, i int) layout.Dimensions {
+			notes[i].call.Add(gtx.Ops)
+			return layout.Dimensions{Size: image.Pt(tw, notes[i].h)}
+		})
+		notesCall = nr.Stop()
+		notesH = d.Size.Y
+	}
+	ch := headerH + padY
+	if notesH > 0 {
+		ch += gtx.Dp(12) + notesH
+	}
+	crect := image.Rect(cx, cy, cx+cw, cy+ch)
+	cr := gtx.Dp(8)
+
+	// the gap under the button keeps the popover open and blocks nothing
+	func() {
+		defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+		slop := gtx.Dp(8)
+		defer clip.Rect(image.Rect(btn.Min.X-slop, btn.Max.Y, btn.Max.X+slop, cy)).Push(gtx.Ops).Pop()
+		pop.bridge.Add(gtx.Ops)
+	}()
+	border := crect.Inset(-gtx.Dp(1))
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.UniformRRect(border, cr+gtx.Dp(1)).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0x1a, G: 0x1d, B: 0x21, A: 0xff}, clip.UniformRRect(crect, cr).Op(gtx.Ops))
+	// the card takes the pointer: nothing under it hovers, clicks or
+	// scrolls, and the notes list inside it gets the wheel
+	area := clip.Rect(border).Push(gtx.Ops)
+	pop.card.Add(gtx.Ops)
+	at(gtx, image.Pt(cx+padX, cy+padY), image.Pt(tw, lh1), func(gtx layout.Context) layout.Dimensions {
+		return a.th.Label(gtx, 13, theme.Bold, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, title)
+	})
+	at(gtx, image.Pt(cx+padX, cy+padY+lh1+gtx.Dp(2)), image.Pt(tw, lh2), func(gtx layout.Context) layout.Dimensions {
+		return a.th.Label(gtx, 12, theme.Regular, color.NRGBA{R: 0xab, G: 0xab, B: 0xad, A: 0xff}, sub)
+	})
+	if notesH > 0 {
+		dy := cy + headerH + gtx.Dp(6)
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.Rect{Min: image.Pt(cx+padX, dy), Max: image.Pt(cx+cw-padX, dy+max(1, gtx.Dp(1)))}.Op())
+		top := cy + headerH + gtx.Dp(12)
+		st := op.Offset(image.Pt(cx+padX, top)).Push(gtx.Ops)
+		notesCall.Add(gtx.Ops)
+		st.Pop()
+		if total > notesH {
+			first := min(pop.list.Position.First, len(notes))
+			scrolled := pop.list.Position.Offset
+			for _, n := range notes[:first] {
+				scrolled += n.h
+			}
+			// in the card's right padding
+			sw := gtx.Dp(6)
+			sx := cx + cw - sw - gtx.Dp(3)
+			layoutUpdateScrollbar(gtx, &pop.list, image.Rect(sx, top, sx+sw, top+notesH), scrolled, total)
+		}
+	}
+	area.Pop()
+	op.Defer(gtx.Ops, m.Stop())
+}
+
+// layoutUpdateScrollbar draws the notes' thumb in track: view px of total,
+// scrolled px down.
+func layoutUpdateScrollbar(gtx layout.Context, l *widget.List, track image.Rectangle, scrolled, total int) {
+	view := track.Dy()
+	start := min(max(float32(scrolled)/float32(total), 0), 1)
+	end := min(float32(scrolled+view)/float32(total), 1)
+	l.Scrollbar.Update(gtx, layout.Vertical, start, end)
+	th := min(max(view*view/total, gtx.Dp(24)), view)
+	y0 := track.Min.Y + (view-th)*min(max(scrolled, 0), total-view)/(total-view)
+	thumb := image.Rect(track.Min.X, y0, track.Max.X, y0+th)
+	func() {
+		defer clip.Rect(track).Push(gtx.Ops).Pop()
+		l.Scrollbar.AddTrack(gtx.Ops)
+	}()
+	func() {
+		defer clip.Rect(thumb).Push(gtx.Ops).Pop()
+		l.Scrollbar.AddIndicator(gtx.Ops)
+		l.Scrollbar.AddDrag(gtx.Ops)
+	}()
+	col := color.NRGBA{R: 0x45, G: 0x48, B: 0x4f, A: 0xff}
+	if l.Scrollbar.IndicatorHovered() || l.Scrollbar.Dragging() {
+		col = color.NRGBA{R: 0x6b, G: 0x6f, B: 0x76, A: 0xff}
+	}
+	paint.FillShape(gtx.Ops, col, clip.UniformRRect(thumb, thumb.Dx()/2).Op(gtx.Ops))
 }
 
 // topNavSearch is the search box's x and width (px), and whether the
@@ -1048,18 +1169,23 @@ func parseUpdateNotes(raw string) []updNoteItem {
 	return out
 }
 
-// layoutUpdateNotes draws structured release notes inside width w up to maxH,
-// never clipping a line in half; omitted bullets are summarized in a footer.
-func (a *App) layoutUpdateNotes(gtx layout.Context, w, maxH int, items []updNoteItem) int {
+// updNoteRow is one laid-out release note: its drawing and height, the gap
+// above it included.
+type updNoteRow struct {
+	call op.CallOp
+	h    int
+}
+
+// layoutUpdateNotes records each release note at width w, in full.
+func (a *App) layoutUpdateNotes(gtx layout.Context, w int, items []updNoteItem) []updNoteRow {
 	colH1 := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	colH2 := color.NRGBA{R: 0x8e, G: 0x92, B: 0x99, A: 0xff}
 	colLead := color.NRGBA{R: 0xf2, G: 0xf3, B: 0xf5, A: 0xff}
 	colBody := color.NRGBA{R: 0xb5, G: 0xb7, B: 0xbc, A: 0xff}
-	colMore := color.NRGBA{R: 0x8e, G: 0x92, B: 0x99, A: 0xff}
 	indent := gtx.Dp(12)
-	footerReserve := gtx.Dp(22)
+	const tall = 1 << 20
 
-	y := 0
+	rows := make([]updNoteRow, 0, len(items))
 	for i, it := range items {
 		gap := 0
 		switch it.kind {
@@ -1077,18 +1203,18 @@ func (a *App) layoutUpdateNotes(gtx layout.Context, w, maxH int, items []updNote
 			}
 		}
 
-		var itemCall op.CallOp
 		itemH := 0
 		mr := op.Record(gtx.Ops)
+		top := op.Offset(image.Pt(0, gap)).Push(gtx.Ops)
 		switch it.kind {
 		case updNoteH1:
 			ng := gtx
-			ng.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Dp(40))}
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, tall)}
 			d := a.th.Layout(ng, theme.TextStyle{Size: 12, Weight: theme.Bold, LineHeight: 16, Color: colH1}, it.text)
 			itemH = d.Size.Y
 		case updNoteH2:
 			ng := gtx
-			ng.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Dp(36))}
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, tall)}
 			d := a.th.Layout(ng, theme.TextStyle{Size: 11, Weight: theme.Bold, LineHeight: 15, Color: colH2}, it.text)
 			itemH = d.Size.Y
 		case updNoteBullet:
@@ -1099,7 +1225,7 @@ func (a *App) layoutUpdateNotes(gtx layout.Context, w, maxH int, items []updNote
 			by := 0
 			if it.lead != "" {
 				lg := gtx
-				lg.Constraints = layout.Constraints{Max: image.Pt(bw, gtx.Dp(40))}
+				lg.Constraints = layout.Constraints{Max: image.Pt(bw, tall)}
 				st := op.Offset(image.Pt(indent, by)).Push(gtx.Ops)
 				d := a.th.Layout(lg, theme.TextStyle{Size: 12, Weight: theme.Bold, LineHeight: 16, Color: colLead}, it.lead)
 				st.Pop()
@@ -1107,49 +1233,21 @@ func (a *App) layoutUpdateNotes(gtx layout.Context, w, maxH int, items []updNote
 			}
 			if it.text != "" {
 				tg := gtx
-				tg.Constraints = layout.Constraints{Max: image.Pt(bw, gtx.Dp(100))}
+				tg.Constraints = layout.Constraints{Max: image.Pt(bw, tall)}
 				st := op.Offset(image.Pt(indent, by)).Push(gtx.Ops)
-				d := a.th.Layout(tg, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody, MaxLines: 4}, it.text)
+				d := a.th.Layout(tg, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody}, it.text)
 				st.Pop()
 				by += d.Size.Y
 			}
 			itemH = by
 		case updNotePara:
 			ng := gtx
-			ng.Constraints = layout.Constraints{Max: image.Pt(w, gtx.Dp(80))}
-			d := a.th.Layout(ng, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody, MaxLines: 4}, it.text)
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, tall)}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody}, it.text)
 			itemH = d.Size.Y
 		}
-		itemCall = mr.Stop()
-
-		// Reserve room for the "+N more" footer if items remain after this one.
-		limit := maxH
-		if i < len(items)-1 {
-			limit = maxH - footerReserve
-		}
-		if y > 0 && y+gap+itemH > limit {
-			left := 0
-			for _, rem := range items[i:] {
-				if rem.kind == updNoteBullet || rem.kind == updNotePara {
-					left++
-				}
-			}
-			if left > 0 {
-				y += gtx.Dp(6)
-				fg := gtx
-				fg.Constraints = layout.Constraints{Max: image.Pt(w, footerReserve)}
-				st := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
-				d := a.th.Layout(fg, theme.TextStyle{Size: 11, LineHeight: 15, Color: colMore}, "+"+itoa(left)+" more in release notes")
-				st.Pop()
-				y += d.Size.Y
-			}
-			break
-		}
-		y += gap
-		st := op.Offset(image.Pt(0, y)).Push(gtx.Ops)
-		itemCall.Add(gtx.Ops)
-		st.Pop()
-		y += itemH
+		top.Pop()
+		rows = append(rows, updNoteRow{call: mr.Stop(), h: gap + itemH})
 	}
-	return y
+	return rows
 }
