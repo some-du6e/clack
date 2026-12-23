@@ -2,7 +2,7 @@
 
 - Match Slack's UI, icons, shortcuts and behavior. Resolve parity questions with [ReDocumented](https://vs.izie.top/redocumented/llms.txt) and Slack's client.
 - Fix compatibility in Clack so existing Slick and Taut plugins run unchanged.
-- Trace bugs with logs and add focused regression tests using synthetic data. For live Slack access, follow [Hack Club's scraping policy](https://news.hackclub.com/news/scraping-use-policy/).
+- Trace bugs with logs and add focused regression tests using synthetic data. Never put real workspace messages, authors, handles, channel names, or custom emoji names in commits, comments, tests, PRs, or release notes — always use synthetic placeholders. For live Slack access, follow [Hack Club's scraping policy](https://news.hackclub.com/news/scraping-use-policy/).
 - Measure performance before and after each optimization on the same workload.
 - Format locally. Push conventional commits to `main`. Run builds and suites in GitHub Actions. Inspect failures with `gh run view <id> --log-failed`.
 
