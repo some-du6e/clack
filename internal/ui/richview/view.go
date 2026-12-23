@@ -448,6 +448,9 @@ func (v *View) Layout(gtx layout.Context, st *Style, h Handler) layout.Dimension
 	if v.namesChanged() {
 		v.dirty = true // a mention's plugin label changed (members.go)
 	}
+	if v.groupsChanged() {
+		v.dirty = true // the viewer joined or left a mentioned group (groups.go)
+	}
 	if v.slugsChanged() {
 		v.dirty = true // a message slug's label reads otherwise now (slugs.go)
 	}

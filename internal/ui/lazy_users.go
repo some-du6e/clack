@@ -46,6 +46,9 @@ func installMemberRead(c *core.App) {
 		}
 		return "", richview.MemberLoading // the unknown stub until "names"
 	})
+	// a group mention's highlight, read as it draws (UserGroup's
+	// isUserInGroup): usergroups.membership answers after messages convert
+	richview.SetGroupMember(c.S.InUsergroup)
 	// message slugs read their label as they draw, asking for the linked
 	// message and its sender (core/msg_slug.go)
 	richview.SetSlugRead(func(ch, ts string) (string, bool, int, bool) { return c.MessageSlugLabel(ch, ts, true) })
@@ -72,5 +75,6 @@ func uninstallMemberRead(c *core.App) {
 		richview.SetMemberRead(nil)
 		richview.SetMemberPeek(nil)
 		richview.SetSlugRead(nil)
+		richview.SetGroupMember(nil)
 	}
 }

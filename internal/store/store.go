@@ -2755,11 +2755,20 @@ func (s *Store) SetUsergroupDescription(id, desc string) {
 }
 
 // InUsergroup is richtext.UsergroupMember: whether the viewer is in group
-// id (isUserInGroup, client-boot 3HzN nc).
+// id (isUserInGroup, client-boot 3HzN nc). A deactivated group isn't
+// highlighted (UserGroup's mapStateToProps: isUserInGroup && !isDeactivated).
 func (s *Store) InUsergroup(id string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.MyGroups[id]
+	if !s.MyGroups[id] {
+		return false
+	}
+	for i := range s.Groups {
+		if s.Groups[i].ID == id {
+			return s.Groups[i].DateDelete == 0
+		}
+	}
+	return true // the list hasn't answered yet
 }
 
 // SetUsergroups installs usergroups (for <!subteam^> names and

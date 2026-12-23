@@ -399,6 +399,8 @@ type display struct {
 	// names are the user mentions laid out and the plugin labels they
 	// used (members.go)
 	names []nameUse
+	// groups are the user group mentions laid out (groups.go)
+	groups []groupUse
 	// slugs are the message slugs laid out and the labels they read
 	// (slugs.go)
 	slugs []slugUse
@@ -483,6 +485,7 @@ func (d *display) reset() {
 	d.spinners = d.spinners[:0]
 	d.pendSpins = d.pendSpins[:0]
 	d.names = d.names[:0]
+	d.groups = d.groups[:0]
 	d.slugs = d.slugs[:0]
 	d.pending = d.pending[:0]
 	d.hovers = d.hovers[:0]
@@ -927,6 +930,7 @@ func (l *lay) addSpans(spans []richtext.Span, fs *flowStyle) {
 // addSpan converts one span into items.
 func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 	p := &l.st.Palette
+	sp = l.groupSpan(sp) // the highlight follows membership as it is now
 	st := sp.Style
 	var pt uint8
 	if l.css != nil {
