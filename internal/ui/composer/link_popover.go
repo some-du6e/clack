@@ -447,7 +447,7 @@ func (p *linkPopover) Layout(gtx layout.Context) layout.Dimensions {
 	ring := theme.ButtonV2Focus(th)
 	focusRing := func(r image.Rectangle, s lpStop) {
 		if p.focus == s {
-			theme.Border(gtx, r.Inset(-gtx.Dp(2)), gtx.Dp(6), gtx.Dp(2), ring)
+			theme.Border(gtx, r.Inset(-gtx.Dp(3)), gtx.Dp(7), gtx.Dp(2), ring)
 		}
 	}
 

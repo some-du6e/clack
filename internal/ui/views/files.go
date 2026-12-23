@@ -1505,12 +1505,9 @@ func (f *Files) fileTile(gtx C, it *fileItem, size unit.Dp) D {
 
 // imgBorder is c-file_entity_thumbnail_icon--img-border's :after, a 1px
 // rgba(sk_foreground_low, .13) ring inside the tile's radius 8 (the
-// palette's Border, the same token): a 2px stroke of the tile's outline
-// clipped to the tile.
+// palette's Border, the same token).
 func imgBorder(gtx C, sz image.Point, rad int, c color.NRGBA) {
-	r := image.Rectangle{Max: sz}
-	defer clip.UniformRRect(r, rad).Push(gtx.Ops).Pop()
-	theme.Border(gtx, r, rad, 2*max(1, gtx.Dp(1)), c)
+	theme.Border(gtx, image.Rectangle{Max: sz}, rad, max(1, gtx.Dp(1)), c)
 }
 
 // tileLook is what a file's tile draws: an svgicon (art), or a 20px glyph

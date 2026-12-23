@@ -236,7 +236,10 @@ type App struct {
 	ws              workspaceState // the team menu's switcher (workspaces.go)
 	intro           *intro         // the introduction: first launch, or replayed (intro.go)
 	welcome         *intro         // the sign-in backdrop's state when no introduction runs
-	motionOverride  int            // tests: 1 reduced motion, -1 full motion, 0 the OS and Slack's setting
+	// codeKeys is the open code editor's Tab and Enter (css_editor.go),
+	// set by each frame that draws it and run first in the next
+	codeKeys       func(layout.Context)
+	motionOverride int // tests: 1 reduced motion, -1 full motion, 0 the OS and Slack's setting
 	// inert: the introduction's preview renderer (intro_preview_child.go):
 	// no Dock, taskbar or tray badge, no notification, sound or bounce
 	inert bool
@@ -998,6 +1001,10 @@ func (a *App) frame(gtx layout.Context) {
 	a.introInput(gtx) // a replayed introduction's keys come before every shortcut
 	a.hoverBegin(gtx) // before any widget reads keys (Escape)
 	a.slackcFrame(gtx)
+	if f := a.codeKeys; f != nil {
+		a.codeKeys = nil
+		f(gtx) // before any dialog takes Tab to move the focus
+	}
 	a.keys.process(gtx, a)
 	a.typeSteal(gtx) // after the shortcuts: a key they take is no typing
 	a.updateTitle()

@@ -1231,7 +1231,7 @@ func (f *Files) sectionNameInput(gtx C, st *sectionModalState) D {
 	rad := gtx.Dp(4)
 	rrect(gtx, r, rad, f.p.Bg)
 	if gtx.Focused(&st.ed) {
-		border(gtx, r.Inset(-gtx.Dp(2)), rad+gtx.Dp(2), gtx.Dp(3), f.p.Focus)
+		border(gtx, r.Inset(-gtx.Dp(3)), rad+gtx.Dp(3), gtx.Dp(3), f.p.Focus)
 		border(gtx, r, rad, max(1, gtx.Dp(1)), f.p.Link)
 	} else {
 		border(gtx, r, rad, max(1, gtx.Dp(1)), f.p.BorderStr)

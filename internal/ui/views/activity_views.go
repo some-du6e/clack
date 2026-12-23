@@ -1606,7 +1606,7 @@ func (m *actViewModal) nameField(gtx C) D {
 	rad := gtx.Dp(4)
 	rrect(gtx, r, rad, v.p.Bg)
 	if gtx.Focused(&m.ed) {
-		border(gtx, r.Inset(-gtx.Dp(2)), rad+gtx.Dp(2), gtx.Dp(3), v.p.Focus)
+		border(gtx, r.Inset(-gtx.Dp(3)), rad+gtx.Dp(3), gtx.Dp(3), v.p.Focus)
 		border(gtx, r, rad, max(1, gtx.Dp(1)), v.p.Link)
 	} else {
 		border(gtx, r, rad, max(1, gtx.Dp(1)), v.p.BorderStr)

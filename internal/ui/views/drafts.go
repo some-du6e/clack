@@ -916,7 +916,7 @@ func (d *Drafts) editBox(gtx C, e *draftsEdit) D {
 	rad := gtx.Dp(8)
 	rrect(gtx, r, rad, d.p.Bg)
 	if e.ed.Focused(gtx) {
-		border(gtx, r.Inset(-gtx.Dp(2)), rad+gtx.Dp(2), gtx.Dp(3), d.p.Focus)
+		border(gtx, r.Inset(-gtx.Dp(3)), rad+gtx.Dp(3), gtx.Dp(3), d.p.Focus)
 		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.Link)
 	} else {
 		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.BorderStr)

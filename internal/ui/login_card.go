@@ -915,8 +915,7 @@ func loginFocusRing(gtx layout.Context, f *introFrame, r image.Rectangle, rad in
 		return
 	}
 	g := max(1, int(math.Round(float64(f.df(3.5)*v))))
-	h := (g + 1) / 2 // the band is stroked on the line h outside r
-	theme.Border(gtx, r.Inset(-h), rad+h, g, loginOn(alphaMul(loginLilac, 0.5*v)))
+	theme.Border(gtx, r.Inset(-g), rad+g, g, loginOn(alphaMul(loginLilac, 0.5*v)))
 }
 
 // loginPill is the card's primary button: the introduction's white pill

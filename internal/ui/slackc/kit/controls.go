@@ -69,7 +69,7 @@ func (s *ctlPress) layout(gtx layout.Context, h *slackc.Host, radius int, w layo
 	}
 	if f {
 		g := dp(gtx, 2)
-		theme.Border(gtx, image.Rectangle{Max: d.Size}.Inset(-g), radius+g, 2*g, colorsOf(thm()).FocusRing)
+		theme.Border(gtx, image.Rectangle{Max: d.Size}.Inset(-2*g), radius+2*g, 2*g, colorsOf(thm()).FocusRing)
 	}
 	return d
 }

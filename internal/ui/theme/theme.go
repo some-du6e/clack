@@ -483,16 +483,39 @@ func rrClip(ops *op.Ops, size image.Point, radius int) clip.Op {
 	return clip.Outline{Path: CachedRRect(rr)}.Op()
 }
 
-// Border strokes a rounded rectangle outline of width w px.
+// Border draws a w px border just inside r, as a CSS border does: the
+// same width along the sides and round the corners, whatever clips at r
+// (a Clickable's area). A stroke centred on r's edge lost its outer half
+// along the sides under such a clip and kept it round the corners, so
+// every bordered button and card had thick corner "bumpers".
 //
-// A big outline's middle isn't touched: Gio draws a stroke of a rounded
-// rectangle in the bands around its hole, where it covers nothing (Gio
-// patch 42, clip.RRect.StrokeHole), when it draws at a whole-pixel offset.
+// The sides are rectangle fills and the corners one cached ring, so a big
+// outline's middle is never touched.
 func Border(gtx layout.Context, r image.Rectangle, radius, w int, c color.NRGBA) {
-	// a cached path at the origin, translated: stable op identity, so Gio
-	// tessellates the stroke once instead of every frame (see PathPen)
-	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
-	paint.FillShape(gtx.Ops, c, clip.Stroke{Path: RRectPath(r.Dx(), r.Dy(), radius), Width: float32(w)}.Op())
+	dx, dy := r.Dx(), r.Dy()
+	if w <= 0 || dx <= 0 || dy <= 0 {
+		return
+	}
+	radius = max(0, min(radius, dx/2, dy/2))
+	if 2*w >= dx || 2*w >= dy { // no hole left
+		RRect(gtx, r, radius, c)
+		return
+	}
+	k := max(radius, w) // the side of each corner's square
+	Fill(gtx, image.Rect(r.Min.X+k, r.Min.Y, r.Max.X-k, r.Min.Y+w), c)
+	Fill(gtx, image.Rect(r.Min.X+k, r.Max.Y-w, r.Max.X-k, r.Max.Y), c)
+	Fill(gtx, image.Rect(r.Min.X, r.Min.Y+k, r.Min.X+w, r.Max.Y-k), c)
+	Fill(gtx, image.Rect(r.Max.X-w, r.Min.Y+k, r.Max.X, r.Max.Y-k), c)
+	ring := cachedRing(2*k, radius, w)
+	corner := func(at, quad image.Point) {
+		defer op.Offset(at.Sub(quad)).Push(gtx.Ops).Pop()
+		defer clip.Rect(image.Rectangle{Min: quad, Max: quad.Add(image.Pt(k, k))}).Push(gtx.Ops).Pop()
+		paint.FillShape(gtx.Ops, c, clip.Outline{Path: ring}.Op())
+	}
+	corner(r.Min, image.Pt(0, 0))
+	corner(image.Pt(r.Max.X-k, r.Min.Y), image.Pt(k, 0))
+	corner(image.Pt(r.Min.X, r.Max.Y-k), image.Pt(0, k))
+	corner(image.Pt(r.Max.X-k, r.Max.Y-k), image.Pt(k, k))
 }
 
 // FillPanel fills the rounded panel rr, whose clip the caller pushed,

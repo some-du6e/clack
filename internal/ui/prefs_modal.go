@@ -472,8 +472,17 @@ func (p *prefsModal) slickPage() *slickPage {
 func (p *prefsModal) pluginsPage() *pluginsPage {
 	if p.plugins == nil {
 		p.plugins = newPluginsPage(p.a, p.tautPage(), p.selectTab)
+		p.tautPage().openCSS = p.openCustomCSS
 	}
 	return p.plugins
+}
+
+// openCustomCSS shows Themes (when there is one) with the CSS editor open.
+func (p *prefsModal) openCustomCSS() {
+	if p.a.Slick() != nil {
+		p.selectTab(themesTabID)
+	}
+	p.a.openCSSEditor()
 }
 
 // selectTab switches the dialog to a tab, as a click on it would. Old

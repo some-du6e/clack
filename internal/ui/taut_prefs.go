@@ -64,9 +64,6 @@ type tautPage struct {
 	note    string
 
 	urlEd    widget.Editor
-	cssEd    widget.Editor
-	cssInit  bool
-	cssSaved string // user.css as last loaded or saved (dirty = editor differs)
 	cfgEd    widget.Editor
 	cfgInit  bool
 	cfgSaved string
@@ -85,6 +82,7 @@ type tautPage struct {
 	slick   *slickPage              // Slick's state for Advanced (the Plugins tab's)
 	install *pluginInstaller        // Advanced > Install a plugin, for both systems
 	open    func(system, id string) // a plugin's own page, in its system (pluginsPage.openPlugin)
+	openCSS func()                  // Themes > Custom CSS (prefsModal.openCustomCSS)
 }
 
 func newTautPage(a *App) *tautPage {
@@ -371,7 +369,7 @@ func (p *tautPage) layout(gtx layout.Context) layout.Dimensions {
 		case "plugin":
 			p.pluginScreen(f, t, s)
 		case "appearance":
-			p.appearanceScreen(f, t, s)
+			p.appearanceScreen(f)
 		case "advanced":
 			p.advancedScreen(f, t, s)
 		case "about":
@@ -1284,31 +1282,31 @@ func (p *tautPage) checkRow(f *flow, k, label, subtext string, on, enabled bool,
 	f.gap(4)
 }
 
-func (p *tautPage) appearanceScreen(f *flow, t *taut.Taut, s taut.Settings) {
+// appearanceScreen is Taut's Appearance screen. Its custom CSS box is
+// Preferences > Themes > Custom CSS (css_editor.go), so this links there.
+func (p *tautPage) appearanceScreen(f *flow) {
 	cl := p.colors()
 	p.subScreen(f, "Appearance", "Plugins")
 	p.legend(f, "Custom CSS")
-	// Taut's storageNote
-	note := "Saved to `" + filepath.Join(t.Dir(), "user.css") + "`."
-	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.mrkdwn(gtx, "css.note", note, false, cl.fg2) })
-	f.gap(20) // .taut-settings__field
-	if !p.cssInit {
-		p.cssEd.SetText(s.UserCSS)
-		p.cssSaved = s.UserCSS
-		p.cssInit = true
-	}
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.input(gtx, &p.cssEd, f.w, gtx.Dp(420), "", true)
+		return p.para(gtx, 15, 22, cl.fg2, "Custom CSS is edited in one place, under Themes. CSS you already have in Taut’s user.css is there too, and still applies.")
 	})
-	f.gap(8)
-	if p.errText != "" && p.errFor == "css" {
-		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, p.errText) })
-		f.gap(8)
+	f.gap(12)
+	f.put(0, func(gtx layout.Context) layout.Dimensions {
+		d, c := p.linkButton(gtx, "css.open", "Open Custom CSS in Themes", "")
+		if c {
+			p.openCustomCSS()
+		}
+		return d
+	})
+}
+
+func (p *tautPage) openCustomCSS() {
+	if p.openCSS != nil {
+		p.openCSS()
+		return
 	}
-	p.editorBar(f, "css", "Save user.css", p.cssEd.Text() != p.cssSaved, func() {
-		css := p.cssEd.Text()
-		p.run("css", func(ctx context.Context, t *taut.Taut) error { return t.SetUserCSS(css) }, func() { p.cssSaved = css })
-	}, func() { p.cssEd.SetText(p.cssSaved); p.errText = "" })
+	p.a.openCSSEditor()
 }
 
 // advancedScreen is Taut's Advanced screen (screens.tsx AdvancedScreen):

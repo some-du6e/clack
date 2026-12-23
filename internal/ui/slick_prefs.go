@@ -1836,7 +1836,7 @@ func (p *slickPage) themes(f *flow, st slick.Settings) {
 				func(gtx layout.Context, _ int) layout.Dimensions {
 					d, c := p.btn(gtx, "csseditor", "Open CSS editor", popups.BtnOutline, popups.BtnMedium, false)
 					if c {
-						p.openCSSEditor(st.UserCSS)
+						p.a.openCSSEditor()
 					}
 					return d
 				})
@@ -1876,15 +1876,7 @@ func (p *slickPage) themeCard(gtx layout.Context, w int, t slick.ThemeCard) layo
 		theme.Fill(gtx, image.Rect(0, stripH, w, stripH+gtx.Dp(1)), cl.otlTer)
 		tcall.Add(gtx.Ops)
 		st.Pop()
-		bc := cl.otlTer
-		switch {
-		case t.Selected:
-			bc = cl.otlHgl
-			theme.Border(gtx, r.Inset(-gtx.Dp(1)), rad+gtx.Dp(1), gtx.Dp(1), cl.otlHgl)
-		case b.Hovered():
-			bc = cl.otlPry
-		}
-		theme.Border(gtx, r, rad, gtx.Dp(1), bc)
+		themeCardBorder(gtx, r, rad, t.Selected, b.Hovered(), cl)
 		return layout.Dimensions{Size: r.Max}
 	})
 	removing := false
@@ -1920,6 +1912,19 @@ func (p *slickPage) themeCard(gtx layout.Context, w int, t slick.ThemeCard) layo
 		p.pickTheme(t)
 	}
 	return d
+}
+
+// themeCardBorder is a theme card's outline: 1px, or 2px in the highlight
+// colour on the selected one.
+func themeCardBorder(gtx layout.Context, r image.Rectangle, rad int, selected, hovered bool, cl slickColors) {
+	w, c := gtx.Dp(1), cl.otlTer
+	switch {
+	case selected:
+		w, c = gtx.Dp(2), cl.otlHgl
+	case hovered:
+		c = cl.otlPry
+	}
+	theme.Border(gtx, r, rad, w, c)
 }
 
 // pickTheme selects a theme card. A theme made for one mode (Slick's
@@ -2119,44 +2124,6 @@ func fetchSlickThemes(dir string) (int, error) {
 		return 0, errors.New("no themes found")
 	}
 	return n, nil
-}
-
-// openCSSEditor is the host's CSS editor (Slick opens a separate editor
-// window): a modal with a code box that saves as you type.
-func (p *slickPage) openCSSEditor(css string) {
-	if mkModal == nil {
-		return
-	}
-	e := &widget.Editor{}
-	e.SetText(css)
-	saved := css
-	save := func() {
-		if t := e.Text(); t != saved {
-			saved = t
-			p.write(func(ctx context.Context, s *slick.Slick) error { return s.SetUserCSS(t) })
-		}
-	}
-	var last time.Time
-	body := func(gtx layout.Context) layout.Dimensions {
-		w := gtx.Constraints.Max.X
-		y := p.k.para(gtx, 13, 18, p.colors().sec, "Applied on top of the selected theme as you type. Clack applies Slack's class names, like Slick.").Size.Y + gtx.Dp(10)
-		at(gtx, image.Pt(0, y), image.Pt(w, gtx.Dp(420)), func(gtx layout.Context) layout.Dimensions {
-			return p.k.input(gtx, e, w, gtx.Dp(420), "/* your CSS */", true)
-		})
-		if e.Text() != saved {
-			if last.IsZero() {
-				last = gtx.Now
-			}
-			if gtx.Now.Sub(last) > 600*time.Millisecond {
-				save()
-				last = time.Time{}
-			} else {
-				gtx.Execute(op.InvalidateCmd{At: last.Add(650 * time.Millisecond)})
-			}
-		}
-		return layout.Dimensions{Size: image.Pt(w, y+gtx.Dp(420))}
-	}
-	p.a.ShowOverlay(mkModal(p.a, "Custom CSS", body, save))
 }
 
 // ---- Install ----

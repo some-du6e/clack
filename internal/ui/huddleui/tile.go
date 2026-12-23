@@ -138,7 +138,7 @@ func activeSpeaker(gtx C, r image.Rectangle, rad int) {
 		theme.Border(gtx, r.Inset(-px), rad+px, max(1, gtx.Dp(1)), color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: uint8(a * 255)})
 	}
 	o := gtx.Dp(3)
-	theme.Border(gtx, r.Inset(-o/2), rad+o/2, o, hudWhite)
+	theme.Border(gtx, r.Inset(-o), rad+o, o, hudWhite)
 }
 
 // micPill is .p-huddle_peer_tile__mic_overlay.
@@ -196,7 +196,7 @@ func (w *window) namePill(gtx C, sz image.Point, name string, muted, speaking bo
 // 1px ring just outside the tile.
 func tileEdge(gtx C, sz image.Point, rad int) {
 	o := max(1, gtx.Dp(1))
-	theme.Border(gtx, image.Rectangle{Max: sz}.Inset(-o/2-o%2), rad+o/2, o, tileRing)
+	theme.Border(gtx, image.Rectangle{Max: sz}.Inset(-o), rad+o, o, tileRing)
 }
 
 // pillShadow is the overlays' box-shadow: a 1px #1d1c1d21 ring.
