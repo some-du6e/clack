@@ -129,9 +129,11 @@ func TestPrefsCheckRowWraps(t *testing.T) {
 		t.Fatalf("one-line row %d px", one)
 	}
 	full := height(523, "Enable smart quotes and symbols", hint)
-	// the hint is ~1,300 px of text: at least 3 lines in a 498 px column
-	if full-one < 3*line {
-		t.Errorf("row with the hint is %d px, the label alone %d: the hint got %d px, want ≥ %d", full, one, full-one, 3*line)
+	// the hint is ~1,300 px of text: at least 3 lines in a 498 px column,
+	// which is the 2 px gap, two line pitches and the last line's glyphs
+	// (no shorter than the 15 px text)
+	if want := gtx.Dp(2) + 2*line + gtx.Sp(15); full-one < want {
+		t.Errorf("row with the hint is %d px, the label alone %d: the hint got %d px, want ≥ %d", full, one, full-one, want)
 	}
 	if narrow := height(300, "Enable smart quotes and symbols", hint); narrow <= full {
 		t.Errorf("a narrower page didn't grow the row: %d ≤ %d", narrow, full)

@@ -114,8 +114,10 @@ func TestEmojiSlotsWrap(t *testing.T) {
 	th.Images = imgs
 	gtx := testGtx(2 * 370)
 	d := th.Para(gtx, 18, 27, Regular, th.C.Fg, scream)
-	if d.Size.Y < gtx.Sp(27)*2 {
-		t.Fatalf("title didn't wrap: %v", d.Size)
+	// a wrapped line adds one 27px line-height to the one-line height
+	one := th.Para(testGtx(2*370), 18, 27, Regular, th.C.Fg, "title").Size.Y
+	if d.Size.Y < one+gtx.Sp(27) {
+		t.Fatalf("title didn't wrap: %v, one line is %d px", d.Size, one)
 	}
 	if got := imgs.asked("1f631"); got != 3 {
 		t.Fatalf("1f631 drawn %d times, want 3", got)
