@@ -432,7 +432,7 @@ func TestSlickViewChatTabs(t *testing.T) {
 	e.install("ChatTabs", nil) // thread tabs "Thread only", its default
 	// the bar "Above the chat", inside the view element (Slick ef6697432 and
 	// later default to a full-width one; older builds have no such setting,
-	// hence no error check). The full-width bar: slackc's TestChatTabsTopBar
+	// hence no error check). The full-width bar: TestSlickViewFullWidthTabBar
 	_ = e.s.SetOption(context.Background(), "ChatTabs", "barPosition", "chat")
 	e.until(5*time.Second, "ChatTabs' patches", func() bool {
 		return slackc.Patched("ClientPrimaryView") && slackc.Patched("ConnectedChannel") &&
@@ -559,6 +559,58 @@ func TestSlickViewChatTabs(t *testing.T) {
 	e.dismissOverlays()
 	e.click(ttGen)
 	e.until(5*time.Second, "a click on #general's row opening it", func() bool { return string(e.a.router.Current()) == "c/"+ttGen })
+}
+
+// ChatTabs' full-width bar (its default): above the whole workspace, over
+// the sidebar as well as the primary view, with both columns under it. The
+// plugin is a synthetic one of ChatTabs' shape, so this runs without Slick.
+func TestSlickViewFullWidthTabBar(t *testing.T) {
+	e := newSVIn(t, "")
+	sidebar, primary := e.a.sidebar.origin, e.a.primaryOrigin
+	e.installCode("TopBarShape", `// slick-plugin {"id":"TopBarShape"}
+(globalThis.__slickPlugins ??= []).push((require) => {
+var import_slick = require("$slick");
+class P extends import_slick.SlickPlugin {
+  static id = "TopBarShape";
+  static pluginName = "TopBarShape";
+  static description = "test: ChatTabs' full-width bar";
+  static requiredAPIs = [];
+  start() {
+    this.api.setStyle(".slick-chat-tabs-layout { display:contents !important; } .slick-chat-tabs { position:absolute !important; top:0; left:0; right:0; height:40px; }");
+    function Bar() {
+      const [n, set] = React.useState(0);
+      return React.createElement("div", { className: "slick-chat-tabs", "data-clicks": n, onClick: () => set(n + 1) }, "tabs");
+    }
+    this.api.patchComponent("ClientPrimaryView", (Original) => (props) =>
+      React.createElement("div", { className: "slick-chat-tabs-layout", "data-position": "top" },
+        React.createElement(Bar), React.createElement(Original, props)));
+  }
+}
+return P;
+});
+`)
+	bar := 40 // ttContext: 1px per dp
+	e.until(8*time.Second, "the columns under the bar", func() bool {
+		return e.a.sidebar.origin == sidebar.Add(image.Pt(0, bar)) && e.a.primaryOrigin == primary.Add(image.Pt(0, bar))
+	})
+	// the bar takes clicks over the sidebar and at the workspace's far end:
+	// it spans both, above their headers
+	for i, x := range []int{sidebar.X + 20, e.sz.X - 20} {
+		at := image.Pt(x, sidebar.Y+bar/2)
+		e.clickRect(image.Rectangle{Min: at.Sub(image.Pt(2, 2)), Max: at.Add(image.Pt(2, 2))})
+		e.until(5*time.Second, fmt.Sprintf("a click on the bar at x=%d", x), func() bool {
+			return e.tree(fmt.Sprintf(`"data-clicks":%d`, i+1)) != ""
+		})
+	}
+	// the sidebar under the tree laid out over it still takes clicks
+	e.click(svRandom)
+	e.until(5*time.Second, "a click on #random's row", func() bool { return string(e.a.router.Current()) == "c/"+svRandom })
+	if err := e.s.SetEnabled(context.Background(), "TopBarShape", false); err != nil {
+		t.Fatal(err)
+	}
+	e.until(8*time.Second, "the columns back at the top", func() bool {
+		return e.a.sidebar.origin == sidebar && e.a.primaryOrigin == primary
+	})
 }
 
 // BetterMessageMenu's editor (api.settings.panel, Slick #473) in the

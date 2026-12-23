@@ -15,8 +15,10 @@ package ui
 //     patch each level hands the next to JS as a child slot, so a context a
 //     plugin provides at one level reaches the levels inside it.
 //   - ClientPrimaryView > RenderedViewContents (ChatTabs: its layout
-//     around the primary view, its tab bar first inside
-//     .p-view_contents--primary), whose child is the view's body slot.
+//     around the primary view, its tab bar above the workspace or first
+//     inside .p-view_contents--primary), whose child is the view's body
+//     slot. ClientPrimaryView's tree is laid out over the whole workspace
+//     (layoutPatchedWorkspace).
 //   - ProgressiveDisclosureSuccessCoachmarkWrapper (ShowSendingBot): Clack
 //     has no coachmarks, so it is an empty point.
 //
@@ -707,6 +709,103 @@ func (a *App) layoutPrimaryView(gtx layout.Context, p slackc.Props) layout.Dimen
 	}
 	gtx.Constraints.Min = gtx.Constraints.Max
 	return slackc.Component(gtx, "RenderedViewContents", a, (*App).viewContentsProps, (*App).layoutViewContents)
+}
+
+// Slack's elements around the sidebar, primary and secondary views.
+// ChatTabs' full-width bar is positioned against the tabpanel.
+var (
+	clsWorkspaceLayout = slackc.Class("p-client_workspace__layout")
+	clsTabPanel        = slackc.Class("p-client_workspace__tabpanel", "role", "tabpanel")
+)
+
+// workspaceView is what the patched ClientPrimaryView needs to draw the
+// primary view inside a tree laid out over the whole workspace.
+type workspaceView struct {
+	ws   image.Rectangle // the workspace, in the window
+	sbW  int             // the sidebar's width
+	col  panelColumns
+	barH int // what the plugin's tree puts above the view (kept across frames)
+}
+
+// layoutPatchedWorkspace draws the primary panel under a patched
+// ClientPrimaryView, and the sidebar through sidebar, which is given the
+// height of what the plugin put above the primary view. In Slack the
+// plugin's layout div is a child of the workspace's tabpanel, beside the
+// sidebar and secondary view, so ChatTabs' full-width bar spans them all and
+// the tabpanel is padded by its height. Clack has no single tree for that:
+// the plugin's tree is laid out over the workspace, <Original> draws the
+// primary view in its column of what is left, and the sidebar goes under the
+// same height. The tree is recorded and added after the sidebar, so that the
+// plugin's menus and popovers cover it.
+func (a *App) layoutPatchedWorkspace(gtx layout.Context, ws image.Rectangle, sbW, rad int, sidebar func(barH int)) {
+	v := &a.wsView
+	v.ws, v.sbW = ws, sbW
+	v.col = a.panelColumnsFor(gtx, ws.Dx()-sbW)
+	m := op.Record(gtx.Ops)
+	// the primary panel's surface (the sidebar and the bar draw their own)
+	bg := clip.RRect{Rect: image.Rect(ws.Min.X+sbW, ws.Min.Y, ws.Max.X, ws.Max.Y), NE: rad, SE: rad}
+	if sbW == 0 {
+		bg.NW, bg.SW = rad, rad
+	}
+	func() {
+		defer bg.Push(gtx.Ops).Pop()
+		theme.FillPanel(gtx, bg, a.th.C.Bg)
+	}()
+	// until <Original> says otherwise, as high as last frame (keepBody)
+	a.primaryOrigin = ws.Min.Add(image.Pt(sbW, v.barH))
+	a.panelOrigin = a.primaryOrigin
+	rr := clip.UniformRRect(ws, rad).Push(gtx.Ops)
+	atExact(gtx, ws.Min, ws.Size(), func(gtx layout.Context) layout.Dimensions {
+		return slackc.Component(gtx, "ClientPrimaryView", a, (*App).primaryViewProps, (*App).layoutWorkspacePrimary)
+	})
+	rr.Pop()
+	tree := m.Stop()
+	sidebar(v.barH)
+	tree.Add(gtx.Ops)
+	defer clip.UniformRRect(ws, rad).Push(gtx.Ops).Pop()
+	panelOrigin := ws.Min.Add(image.Pt(sbW, v.barH))
+	panel := image.Pt(ws.Dx()-sbW, ws.Dy()-v.barH)
+	atExact(gtx, image.Pt(ws.Min.X+sbW, ws.Min.Y+v.barH), panel, func(gtx layout.Context) layout.Dimensions {
+		a.panelOrigin = panelOrigin
+		atExact(gtx, image.Point{}, image.Pt(v.col.primW, panel.Y), func(gtx layout.Context) layout.Dimensions {
+			defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+			defer a.nestPrimary(v.col)()
+			a.keepBody(gtx)
+			a.layoutShellPoints(gtx)
+			return layout.Dimensions{Size: panel}
+		})
+		a.layoutSecondaryColumn(gtx, v.col, panelOrigin)
+		return layout.Dimensions{Size: panel}
+	})
+}
+
+// nestPrimary narrows the channel's messages and composer beside a nested
+// secondary pane until the returned func runs.
+func (a *App) nestPrimary(col panelColumns) func() {
+	if !col.nested {
+		return func() {}
+	}
+	a.chBodyW = col.mainW
+	return func() { a.chBodyW = 0 }
+}
+
+// layoutWorkspacePrimary is ClientPrimaryView's <Original> in a tree laid
+// out over the workspace: the primary view, right of the sidebar, in the
+// height the plugin left.
+func (a *App) layoutWorkspacePrimary(gtx layout.Context, p slackc.Props) layout.Dimensions {
+	v := &a.wsView
+	full := v.ws.Size()
+	h := min(gtx.Constraints.Max.Y, full.Y)
+	v.barH = full.Y - h // a measuring pass is followed by the draw
+	a.primaryOrigin = v.ws.Min.Add(image.Pt(v.sbW, v.barH))
+	a.panelOrigin = a.primaryOrigin
+	w := max(min(v.col.primW, gtx.Constraints.Max.X-v.sbW), 0)
+	atExact(gtx, image.Pt(v.sbW, 0), image.Pt(w, h), func(gtx layout.Context) layout.Dimensions {
+		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+		defer a.nestPrimary(v.col)()
+		return a.layoutPrimaryView(gtx, p)
+	})
+	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h)}
 }
 
 // chatTabsTopBarStyle installs ChatTabs' full-width bar fix, only once a

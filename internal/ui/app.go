@@ -201,6 +201,7 @@ type App struct {
 	navBtns         [3]image.Rectangle // the top nav's back, forward and history buttons (window coords, as last drawn)
 	primaryOrigin   image.Point        // window position of the primary panel
 	pvOrigin        originTracker      // ClientPrimaryView's origin under a patch
+	wsView          workspaceView      // the workspace a patched ClientPrimaryView spans
 	vbOrigin        originTracker      // the primary view body's, inside a patched RenderedViewContents
 	sbMenu          sbMenus            // sidebar row menus (slick_shell.go)
 	hdrCtx          map[string]*int    // channel header title right-click tags (channel.go)
@@ -1128,46 +1129,69 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 		theme.Shadow(gtx, ws.Add(image.Pt(-gtx.Dp(2), -gtx.Dp(2))), rad, gtx.Dp(8), a.th.C.PanelShadow)
 	}
 	theme.FrameCostProbe(gtx) // tests only: moves every later path in the atlas
-	if sbW > 0 {
-		sb := image.Rect(ws.Min.X, ws.Min.Y, primary.Min.X, ws.Max.Y)
-		rr := clip.RRect{Rect: sb, NW: rad, SW: rad}
-		a.grad.draw(gtx, sz, image.Point{}, rr.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
-		a.sidebar.hover = a.ptrWin.In(sb)
-		sv := clsSidebarView.Enter(gtx, 0, 0)
-		a.th.Chrome = true
-		a.sidebar.origin = sb.Min
-		if sv.Active() {
-			func() {
-				defer rr.Push(gtx.Ops).Pop()
-				atExact(gtx, sb.Min, sb.Size(), func(gtx layout.Context) layout.Dimensions {
-					return sv.Wrap(gtx, a.layoutSidebar)
-				})
-			}()
-		} else {
-			atExact(gtx, sb.Min, sb.Size(), a.layoutSidebar)
+	// Slack's elements around the sidebar, primary and secondary views
+	wl := clsWorkspaceLayout.Enter(gtx, 0, 0)
+	tp := clsTabPanel.Enter(gtx, 0, 0)
+	// the sidebar starts under whatever a plugin put above the workspace
+	// (barH: ChatTabs' full-width tab bar)
+	sidebar := func(barH int) {
+		primary.Min.Y += barH
+		if sbW > 0 {
+			sb := image.Rect(ws.Min.X, ws.Min.Y+barH, ws.Min.X+sbW, ws.Max.Y)
+			rr := clip.RRect{Rect: sb, NW: rad, SW: rad}
+			if barH > 0 {
+				rr.NW = 0 // the bar has the workspace's top corners
+			}
+			a.grad.draw(gtx, sz, image.Point{}, rr.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
+			a.sidebar.hover = a.ptrWin.In(sb)
+			sv := clsSidebarView.Enter(gtx, 0, 0)
+			a.th.Chrome = true
+			a.sidebar.origin = sb.Min
+			if sv.Active() {
+				func() {
+					defer rr.Push(gtx.Ops).Pop()
+					atExact(gtx, sb.Min, sb.Size(), func(gtx layout.Context) layout.Dimensions {
+						return sv.Wrap(gtx, a.layoutSidebar)
+					})
+				}()
+			} else {
+				atExact(gtx, sb.Min, sb.Size(), a.layoutSidebar)
+			}
+			a.th.Chrome = false
+			sv.Leave()
 		}
-		a.th.Chrome = false
-		sv.Leave()
+	}
+	// a patched ClientPrimaryView spans the workspace (slick_shell.go), as
+	// does the slot kept free for one that hasn't rendered yet
+	spans := slackc.Patched("ClientPrimaryView") || a.prefs.PluginSlots["ClientPrimaryView"].T > 0
+	if spans {
+		a.layoutPatchedWorkspace(gtx, ws, sbW, rad, sidebar)
+	} else {
+		sidebar(0)
 	}
 	nw, sw := 0, 0
 	if sbW == 0 {
 		nw, sw = rad, rad
 	}
-	func() {
-		rr := clip.RRect{Rect: primary, NW: nw, SW: sw, NE: rad, SE: rad}
-		defer rr.Push(gtx.Ops).Pop()
-		theme.FillPanel(gtx, rr, a.th.C.Bg)
-		atExact(gtx, primary.Min, primary.Size(), a.layoutPrimary)
-	}()
-	if sbW > 0 {
-		a.layoutSidebarResize(gtx, primary.Min.X, ws.Min.Y, ws.Dy())
+	if !spans {
+		func() {
+			rr := clip.RRect{Rect: primary, NW: nw, SW: sw, NE: rad, SE: rad}
+			defer rr.Push(gtx.Ops).Pop()
+			theme.FillPanel(gtx, rr, a.th.C.Bg)
+			atExact(gtx, primary.Min, primary.Size(), a.layoutPrimary)
+		}()
 	}
+	if sbW > 0 {
+		a.layoutSidebarResize(gtx, primary.Min.X, primary.Min.Y, primary.Dy())
+	}
+	tp.Leave()
+	wl.Leave()
 	if b := a.th.C.WorkspaceBorder; b.A > 0 {
 		// Slack dark mode outlines the workspace and the sidebar/panel seam.
 		bc := theme.Over(b, a.chromeBase(ws.Min))
 		theme.Border(gtx, ws, rad, gtx.Dp(1), bc)
 		if sbW > 0 {
-			theme.Fill(gtx, image.Rect(primary.Min.X, ws.Min.Y, primary.Min.X+gtx.Dp(1), ws.Max.Y), bc)
+			theme.Fill(gtx, image.Rect(primary.Min.X, primary.Min.Y, primary.Min.X+gtx.Dp(1), ws.Max.Y), bc)
 		}
 	}
 	if splitW > 0 {
@@ -1180,34 +1204,48 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 
 // ---- primary panel ----
 
-func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
-	sz := gtx.Constraints.Max
+// panelColumns is how the primary panel's width splits between the view
+// and the secondary pane.
+type panelColumns struct {
+	secW, mainW, primW, secTop int
+	nested                     bool
+}
+
+// panelColumnsFor splits a primary panel w px wide. It reads the secondary
+// resizer's drags, so it runs before the pane is drawn.
+func (a *App) panelColumnsFor(gtx layout.Context, w int) panelColumns {
 	secW := 0
 	if a.secondary.open() && !a.bbmOn() { // the mode shows one container (bbm.go)
-		a.secondaryResizeEvents(gtx, sz.X) // its drags first: the pane follows in this frame (resizer.go)
-		secW = a.secondaryWidth(gtx, sz.X) // secondary.go
+		a.secondaryResizeEvents(gtx, w) // its drags first: the pane follows in this frame (resizer.go)
+		secW = a.secondaryWidth(gtx, w) // secondary.go
 		a.secondary.drawnW = secW
 		if a.secondary.expanded && a.secondary.kind == secCode {
-			secW = sz.X // the code channel pane's single-column mode
+			secW = w // the code channel pane's single-column mode
 		}
 	}
-	mainW := sz.X - secW
+	mainW := w - secW
 	// With nested_secondary_view (kl02 W7), Slack nests a channel's
 	// thread/profile pane inside the channel view, below its header and
 	// tabs (p-ia4_client--nested-secondary-view): the header and tabs keep
 	// the full width. Without it the pane is a full-height column.
-	nested := secW > 0 && secW < sz.X && a.nestedSecondary() && a.router.Current().Page() == "c" && (a.secondary.kind == secThread || a.secondary.kind == secProfile || a.secondary.kind == secSearch || a.secondary.kind == secCode)
+	nested := secW > 0 && secW < w && a.nestedSecondary() && a.router.Current().Page() == "c" && (a.secondary.kind == secThread || a.secondary.kind == secProfile || a.secondary.kind == secSearch || a.secondary.kind == secCode)
 	primW, secTop := mainW, 0
 	if nested {
-		primW, secTop = sz.X, gtx.Dp(theme.HeaderH)+gtx.Dp(theme.TabsH)
+		primW, secTop = w, gtx.Dp(theme.HeaderH)+gtx.Dp(theme.TabsH)
 	}
+	return panelColumns{secW: secW, mainW: mainW, primW: primW, secTop: secTop, nested: nested}
+}
+
+func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
+	sz := gtx.Constraints.Max
+	col := a.panelColumnsFor(gtx, sz.X)
 	// the panel's window origin: a.primaryOrigin becomes the body's when a
 	// plugin draws above it, the secondary pane stays at the panel's
 	panelOrigin := a.primaryOrigin
-	atExact(gtx, image.Pt(0, 0), image.Pt(primW, sz.Y), func(gtx layout.Context) layout.Dimensions {
+	atExact(gtx, image.Pt(0, 0), image.Pt(col.primW, sz.Y), func(gtx layout.Context) layout.Dimensions {
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-		if nested { // the channel's messages + composer stop at the nested pane
-			a.chBodyW = mainW
+		if col.nested { // the channel's messages + composer stop at the nested pane
+			a.chBodyW = col.mainW
 			defer func() { a.chBodyW = 0 }()
 		}
 		a.panelOrigin = panelOrigin
@@ -1216,6 +1254,15 @@ func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
 		a.layoutShellPoints(gtx)
 		return d
 	})
+	a.layoutSecondaryColumn(gtx, col, panelOrigin)
+	return layout.Dimensions{Size: sz}
+}
+
+// layoutSecondaryColumn draws the secondary pane in the primary panel,
+// whose window origin is panelOrigin.
+func (a *App) layoutSecondaryColumn(gtx layout.Context, col panelColumns, panelOrigin image.Point) {
+	sz := gtx.Constraints.Max
+	secW, mainW, secTop, nested := col.secW, col.mainW, col.secTop, col.nested
 	if secW > 0 && nested {
 		x := mainW
 		// Slack: box-shadow 0 4px 12px rgba(0,0,0,.1), no border.
@@ -1250,7 +1297,6 @@ func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
 		})
 		a.layoutSecondaryResize(gtx, x, sz.Y)
 	}
-	return layout.Dimensions{Size: sz}
 }
 
 // pageOwnsWorkspace: Slack hides the Home sidebar on these rail pages; the

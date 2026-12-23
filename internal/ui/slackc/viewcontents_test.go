@@ -103,7 +103,8 @@ func TestContentsAtRootIsTransparent(t *testing.T) {
 
 // TestChatTabsTopBar: ChatTabs' full-width bar, which the plugin positions
 // absolutely over padding it puts on an element Clack doesn't have, takes
-// its own row above ClientPrimaryView instead of covering it.
+// its own row across the workspace-wide tree, above what <Original> gets,
+// instead of covering it.
 func TestChatTabsTopBar(t *testing.T) {
 	SetStyle("test:tabs-top", `
 		.slick-chat-tabs-layout { display:contents !important; }
