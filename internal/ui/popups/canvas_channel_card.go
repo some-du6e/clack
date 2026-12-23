@@ -391,7 +391,7 @@ func (p *CanvasChannelCard) entity(gtx layout.Context, th *theme.Theme, cl *Colo
 		at(gtx, image.Pt(x, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(w, lineH)}
 			return vcenter(gtx, lineH, func(gtx layout.Context) layout.Dimensions {
-				return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg2, LineHeight: 22, MaxLines: 1}, "#")
+				return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg2, LineHeight: 22, MaxLines: 1}, "#")
 			})
 		})
 		return dp(gtx, 36)
@@ -414,7 +414,7 @@ func (p *CanvasChannelCard) entity(gtx layout.Context, th *theme.Theme, cl *Colo
 		return at(gtx, image.Pt(ix, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, nameW-ix-dp(gtx, 8)), lineH)}
 			return vcenter(gtx, lineH, func(gtx layout.Context) layout.Dimensions {
-				return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1}, cv.Name)
+				return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1}, cv.Name)
 			})
 		})
 	})

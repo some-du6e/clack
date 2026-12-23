@@ -43,6 +43,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -255,7 +256,7 @@ func (f *Files) peekEmpty(gtx C, emoji, title, desc string) D {
 		vgap(4),
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Left: 4, Right: 4}.Layout(gtx, func(gtx C) D {
-				return f.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: pp.sec, Align: text.Middle}, desc)
+				return popups.TextBox(gtx, f.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: pp.sec, Align: text.Middle}, desc)
 			})
 		}),
 	)

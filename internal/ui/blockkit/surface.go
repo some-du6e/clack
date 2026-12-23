@@ -988,8 +988,10 @@ func (s *Surface) section(gtx C, b *Block, key string, w int, st *richview.Style
 		y += d.Size.Y
 	}
 	if len(b.Fields) > 0 {
-		if y > 0 {
-			y += dp(gtx, 8)
+		// .p-section_block__fields:not(:first-child){margin-top:12px},
+		// 0 in a modal view's wrapper
+		if y > 0 && !s.modal() {
+			y += dp(gtx, 12)
 		}
 		colW := (tw - dp(gtx, 16)) / 2
 		rowY, rowH := y, 0
@@ -1057,7 +1059,11 @@ func (s *Surface) inputBlock(gtx C, b *Block, key string, w int) int {
 	if b.Optional {
 		lw += dp(gtx, 4) + measure(gtx, th, 15, theme.Regular, opt)
 	}
-	ld := at(gtx, image.Pt(0, dp(gtx, 2)), func(gtx C) D {
+	lblY := dp(gtx, 2)
+	if lw > w {
+		lblY = 0 // para's line boxes carry the 2px half-leading
+	}
+	ld := at(gtx, image.Pt(0, lblY), func(gtx C) D {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}
 		if lw > w { // a long label wraps, "(optional)" under it
 			var d D
@@ -1089,7 +1095,7 @@ func (s *Surface) inputBlock(gtx C, b *Block, key string, w int) int {
 		return d
 	})
 	if lw > w {
-		y += dp(gtx, 2) + ld.Size.Y + dp(gtx, 6)
+		y += ld.Size.Y + dp(gtx, 8) // .c-label__text padding-bottom 8
 	} else {
 		y += dp(gtx, 30)
 	}

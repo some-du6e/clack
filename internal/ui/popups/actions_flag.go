@@ -555,11 +555,15 @@ func (f *flagDialog) textarea(gtx layout.Context, th *theme.Theme, cl *Colors) l
 		if f.reason.Len() == 0 {
 			call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints.Min = image.Point{}
-				return para(gtx, th, 15, 22, theme.Regular, cl.Placeholder, f.placeholder(), 1)
+				return TextareaHint(gtx, &f.reason, func(gtx layout.Context) layout.Dimensions {
+					return para(gtx, th, 15, 22, theme.Regular, cl.Placeholder, f.placeholder(), 1)
+				})
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, &f.reason, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &f.reason, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &f.reason, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	return layout.Dimensions{Size: box.Max}
 }

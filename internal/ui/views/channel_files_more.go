@@ -456,10 +456,10 @@ func (v *ChannelFiles) sharePreview(gtx C, it *fileItem) D {
 		gtx.Constraints.Max.X = max(0, w-tx-pad)
 		return col(gtx,
 			layout.Rigid(func(gtx C) D {
-				return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, it.title())
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, it.title())
 			}),
 			layout.Rigid(func(gtx C) D {
-				return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 16, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, fileKindLabel(it))
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 16, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, fileKindLabel(it))
 			}),
 		)
 	})

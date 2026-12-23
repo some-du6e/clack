@@ -45,6 +45,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -220,7 +221,7 @@ func (v *FileShares) empty(gtx C, vh int) D {
 		m := gtx
 		m.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, 1<<20)}
 		macro := op.Record(gtx.Ops)
-		d := v.th.Layout(m, st, s)
+		d := popups.TextBox(m, v.th, st, s)
 		return d, macro.Stop()
 	}
 	td, drawT := measure(theme.TextStyle{Size: 18, Weight: wBold, Color: v.p.Text, Align: text.Middle, LineHeight: 26}, title)

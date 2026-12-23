@@ -1672,11 +1672,15 @@ func (m *InviteModal) textBox(gtx layout.Context, th *theme.Theme, cl *Colors, e
 		gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, mh)}
 		if ed.Len() == 0 {
 			call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, cl.Placeholder, ph)
+				return TextareaHint(gtx, ed, func(gtx layout.Context) layout.Dimensions {
+					return text(gtx, th, 15, theme.Regular, cl.Placeholder, ph)
+				})
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, ed, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, ed, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, ed, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	r := image.Rect(0, 0, w, maxInt(cd.Size.Y, dp(gtx, 22))+2*padY)
 	actFocusBox(gtx, cl, r, gtx.Focused(ed))

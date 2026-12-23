@@ -503,7 +503,7 @@ func (p *ChannelHoverCard) header(gtx layout.Context, th *theme.Theme, cl *Color
 		return at(gtx, image.Pt(ix, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, nameW-ix), lineH)}
 			return vcenter(gtx, lineH, func(gtx layout.Context) layout.Dimensions {
-				return th.Layout(gtx, theme.TextStyle{Size: 18, Weight: theme.Black, Color: cl.Fg, LineHeight: 22.5, MaxLines: 1}, name)
+				return TextBox(gtx, th, theme.TextStyle{Size: 18, Weight: theme.Black, Color: cl.Fg, LineHeight: 22.5, MaxLines: 1}, name)
 			})
 		})
 	})

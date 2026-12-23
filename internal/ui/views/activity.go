@@ -2239,7 +2239,7 @@ func (v *Activity) dayDivider(gtx C, t time.Time) D {
 		defer op.Offset(image.Pt(gtx.Dp(16), gtx.Dp(16))).Push(gtx.Ops).Pop()
 		g := gtx
 		g.Constraints = layout.Constraints{Max: image.Pt(max(w-gtx.Dp(32), 0), gtx.Dp(18))}
-		v.th.Layout(g, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: v.p.Sec, LineHeight: 18, MaxLines: 1}, draftsDay(t))
+		popups.TextBox(g, v.th, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: v.p.Sec, LineHeight: 18, MaxLines: 1}, draftsDay(t))
 	}()
 	return D{Size: image.Pt(w, h)}
 }
@@ -2332,7 +2332,7 @@ func (v *Activity) actEmpty(gtx C) D {
 				return layout.Inset{Bottom: 4}.Layout(gtx, func(gtx C) D { return v.centered(gtx, 16, wBold, v.p.Text, e.title) })
 			}),
 			layout.Rigid(func(gtx C) D {
-				return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Text, Align: text.Middle}, e.body)
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Text, Align: text.Middle}, e.body)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if !e.showAll {

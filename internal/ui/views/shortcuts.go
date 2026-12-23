@@ -459,7 +459,7 @@ func (v *KeyboardShortcuts) emptyRow(gtx C) D {
 			}),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Top: 4}.Layout(gtx, func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Muted, Align: text.Middle}, e.body)
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Muted, Align: text.Middle}, e.body)
 				})
 			}),
 		)

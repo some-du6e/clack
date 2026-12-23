@@ -1547,18 +1547,18 @@ func (d *DMs) dmsEmpty(gtx C) D {
 		}),
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Bottom: 4}.Layout(gtx, func(gtx C) D {
-				return d.th.Layout(gtx, theme.TextStyle{Size: 16, LineHeight: 22, Weight: wBold, Color: d.c.white, Align: text.Middle}, e.title)
+				return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 16, LineHeight: 22, Weight: wBold, Color: d.c.white, Align: text.Middle}, e.title)
 			})
 		}),
 		layout.Rigid(func(gtx C) D {
 			return layout.Inset{Bottom: 12}.Layout(gtx, func(gtx C) D {
-				return d.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.c.white, Align: text.Middle}, e.body)
+				return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.c.white, Align: text.Middle}, e.body)
 			})
 		}),
 		layout.Rigid(func(gtx C) D {
 			return d.showAll.Layout(gtx, func(gtx C) D {
 				pointerCursor(gtx)
-				ld := d.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: link, MaxLines: 1}, nsRecent.T("Show all DMs"))
+				ld := popups.TextBox(gtx, d.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: link, MaxLines: 1}, nsRecent.T("Show all DMs"))
 				if d.showAll.Hovered() {
 					fill(gtx, image.Rect(0, ld.Size.Y-gtx.Dp(3), ld.Size.X, ld.Size.Y-gtx.Dp(2)), link)
 				}
@@ -1601,7 +1601,7 @@ func (d *DMs) notice(gtx C, title, body string, btn *widget.Clickable, btnLabel 
 				layout.Rigid(func(gtx C) D { return d.centered(gtx, 15, wBold, d.c.white, title) }),
 				vgap(4),
 				layout.Rigid(func(gtx C) D {
-					return d.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Color: d.c.soft, Align: text.Middle}, body)
+					return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 13, LineHeight: 18, Color: d.c.soft, Align: text.Middle}, body)
 				}),
 				layout.Rigid(func(gtx C) D {
 					if btn == nil {

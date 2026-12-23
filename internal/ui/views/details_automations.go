@@ -27,6 +27,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/ui/openurl"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -187,7 +188,7 @@ func (d *ChannelDetails) automationsItems() []W {
 // description).
 func (d *ChannelDetails) paraCentered(gtx C, s string) D {
 	gtx.Constraints.Min.Y = 0
-	return d.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: d.p.Text, Align: text.Middle}, s)
+	return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: d.p.Text, Align: text.Middle}, s)
 }
 
 // automationRow is one WorkflowItem / AppActionItem: 18px above and below

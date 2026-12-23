@@ -1043,10 +1043,10 @@ func (v *ChannelFiles) fileRow(gtx C, it *fileItem, first, last bool) D {
 			gtx.Constraints.Max.X = tw
 			return col(gtx,
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, it.title())
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, it.title())
 				}),
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 16, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, detail)
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 16, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, detail)
 				}),
 			)
 		})
@@ -1277,13 +1277,13 @@ func (v *ChannelFiles) linkRow(gtx C, l *core.ChannelLink, first, last bool) D {
 			gtx.Constraints.Max.X = tw
 			return col(gtx,
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, primary)
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, primary)
 				}),
 				layout.Rigid(func(gtx C) D {
 					if sec == "" {
 						return D{}
 					}
-					return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, sec)
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, sec)
 				}),
 			)
 		})
@@ -1446,7 +1446,7 @@ func (v *ChannelFiles) emptyRow(gtx C, title string) D {
 		return layout.Center.Layout(gtx, func(gtx C) D {
 			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(380))
 			gtx.Constraints.Min.X = 0
-			return v.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
+			return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
 		})
 	})
 	return D{Size: image.Pt(w, h)}

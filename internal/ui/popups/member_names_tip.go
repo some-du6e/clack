@@ -192,10 +192,10 @@ func MemberNamesTip(gtx layout.Context, th *theme.Theme, items []TipName) layout
 		lines = append(lines, line)
 	}
 
-	// the line box: Gio's line for 13px at 1.25, and its baseline, where
+	// the line box of 13px at 1.25, and its baseline, where
 	// the empty inline-block bars sit
 	_, ref := record(loose(gtx, image.Pt(1<<20, 1<<20)), func(gtx layout.Context) layout.Dimensions {
-		return th.Layout(gtx, st, "A")
+		return LineBox(gtx, st.LineHeight, func(gtx layout.Context) layout.Dimensions { return th.Layout(gtx, st, "A") })
 	})
 	lh, base := ref.Size.Y, ref.Size.Y-ref.Baseline
 	widths := make([]int, len(lines))
@@ -217,7 +217,7 @@ func MemberNamesTip(gtx layout.Context, th *theme.Theme, items []TipName) layout
 				return
 			}
 			call, d := record(loose(gtx, image.Pt(1<<20, lh)), func(gtx layout.Context) layout.Dimensions {
-				return th.Layout(gtx, st, run)
+				return LineBox(gtx, st.LineHeight, func(gtx layout.Context) layout.Dimensions { return th.Layout(gtx, st, run) })
 			})
 			macroAt(gtx, call, image.Pt(x, y))
 			x += d.Size.X

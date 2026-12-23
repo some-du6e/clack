@@ -472,7 +472,7 @@ func (v *scInvites) emptyPage(gtx C, hideSteps bool) D {
 			layout.Rigid(func(gtx C) D { return d.centered(gtx, 18, wBlack, d.p.Text, nsSCHub.T("Track your invitations")) }),
 			layout.Rigid(func(gtx C) D {
 				gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(371))
-				return d.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.p.Sec, Align: text.Middle},
+				return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.p.Sec, Align: text.Middle},
 					nsSCHub.T("You’ll see the status of invitations you’ve sent and received here."))
 			}),
 			layout.Rigid(func(gtx C) D {
@@ -517,7 +517,7 @@ func (v *scInvites) receivedEmpty(gtx C) D {
 		layout.Rigid(func(gtx C) D { return d.centered(gtx, 18, wBlack, d.p.Text, nsSCHub.T("No new invitations — yet")) }),
 		layout.Rigid(func(gtx C) D {
 			gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(371))
-			return d.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.p.Sec, Align: text.Middle},
+			return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.p.Sec, Align: text.Middle},
 				nsSCHub.T("But you’re in the right place to accept them. We’ll let you know when a new one comes in."))
 		}),
 	)

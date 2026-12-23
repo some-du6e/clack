@@ -463,7 +463,7 @@ func (v *AgentTasks) header(gtx C) D {
 	}
 	dirAt(gtx, image.Pt(x, gtx.Dp(16)), func(gtx C) D {
 		gtx.Constraints.Max.X = max(0, cw-gtx.Dp(24))
-		return v.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 22, Weight: weight, Color: v.p.Text, MaxLines: 1}, nsSlackbotAI.T(AgentTasksTitle))
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 18, LineHeight: 22, Weight: weight, Color: v.p.Text, MaxLines: 1}, nsSlackbotAI.T(AgentTasksTitle))
 	})
 	return D{Size: image.Pt(w, h)}
 }
@@ -609,7 +609,7 @@ func (v *AgentTasks) taskRow(gtx C, t core.AgentTask, user string, first, last b
 	nw := min(v.th.Measure(gtx, 15, wBold, name), max(0, tw-bw))
 	dirAt(gtx, image.Pt(tx, ty), func(gtx C) D {
 		gtx.Constraints.Max.X = nw
-		return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, name)
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, name)
 	})
 	if paused { // --unpublished_badge: 10px Bold on 1.25, 14 tall, padding 1 3, radius 2, 8px after the title
 		bx := tx + nw + gtx.Dp(8)
@@ -618,13 +618,13 @@ func (v *AgentTasks) taskRow(gtx C, t core.AgentTask, user string, first, last b
 		br := image.Rect(bx, by, bx+bw-gtx.Dp(8), by+bh)
 		rrect(gtx, br, gtx.Dp(2), theme.WithAlpha(v.p.Text, 0x21))
 		dirAt(gtx, image.Pt(bx+gtx.Dp(3), by+gtx.Dp(1)), func(gtx C) D {
-			return v.th.Layout(gtx, theme.TextStyle{Size: 10, LineHeight: 12, Weight: wBold, Color: theme.WithAlpha(v.p.Text, 0xb3), MaxLines: 1}, badge)
+			return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 10, LineHeight: 12, Weight: wBold, Color: theme.WithAlpha(v.p.Text, 0xb3), MaxLines: 1}, badge)
 		})
 	}
 	desc := core.TaskScheduleText(t, v.textOpts())
 	dirAt(gtx, image.Pt(tx, ty+nameH), func(gtx C) D {
 		gtx.Constraints.Max.X = tw
-		return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: tasksSec[m], MaxLines: 1}, desc)
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: tasksSec[m], MaxLines: 1}, desc)
 	})
 
 	// the hover area, then the ActionsMenu over the text (absolute)
@@ -1034,12 +1034,12 @@ func (v *AgentTasks) emptyRow(gtx C, title, desc string, btn *widget.Clickable, 
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-						return v.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
+						return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-						return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Text, Align: text.Middle}, desc)
+						return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Text, Align: text.Middle}, desc)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
@@ -1074,10 +1074,10 @@ func (v *AgentTasks) emptyCard(gtx C) D {
 	rec := op.Record(gtx.Ops)
 	g := gtx
 	g.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, 1<<20)}
-	td := v.th.Layout(g, theme.TextStyle{Size: 22, LineHeight: 32, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
+	td := popups.TextBox(g, v.th, theme.TextStyle{Size: 22, LineHeight: 32, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
 	tcall := rec.Stop()
 	rec = op.Record(gtx.Ops)
-	bd := v.th.Layout(g, theme.TextStyle{Size: 15, LineHeight: 22, Color: tasksSec[m], Align: text.Middle}, body)
+	bd := popups.TextBox(g, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: tasksSec[m], Align: text.Middle}, body)
 	bcall := rec.Stop()
 	ch := 1 + gtx.Dp(48) + td.Size.Y + gtx.Dp(8) + bd.Size.Y + gtx.Dp(48) + 1
 	defer op.Offset(image.Pt(gtx.Dp(16), gtx.Dp(16))).Push(gtx.Ops).Pop()

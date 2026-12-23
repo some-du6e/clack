@@ -552,11 +552,15 @@ func (s *HuddleScheduleModal) descField(gtx layout.Context, th *theme.Theme, cl 
 		gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, dp(gtx, 160))}
 		if s.descEd.Len() == 0 {
 			call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, cl.Placeholder, hsDescPrompt)
+				return TextareaHint(gtx, &s.descEd, func(gtx layout.Context) layout.Dimensions {
+					return text(gtx, th, 15, theme.Regular, cl.Placeholder, hsDescPrompt)
+				})
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, &s.descEd, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &s.descEd, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &s.descEd, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	hh := maxInt(cd.Size.Y+2*padY, dp(gtx, 88))
 	at(gtx, image.Pt(0, y), func(gtx layout.Context) layout.Dimensions {

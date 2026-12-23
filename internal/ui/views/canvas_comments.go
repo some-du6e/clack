@@ -355,7 +355,7 @@ func (v *CanvasComments) header(gtx C, w, hh int) {
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(tw, hh)}
 	rec := op.Record(gtx.Ops)
-	d := v.th.Layout(g, themeText(18, 24, wBlack, v.p.Text), v.Title())
+	d := popups.TextBox(g, v.th, themeText(18, 24, wBlack, v.p.Text), v.Title())
 	call := rec.Stop()
 	t := op.Offset(image.Pt(x, (hh-line-d.Size.Y)/2)).Push(gtx.Ops)
 	call.Add(gtx.Ops)
@@ -712,12 +712,12 @@ func (v *CanvasComments) empty(gtx C) D {
 		vgap(12),
 		layout.Rigid(func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return v.th.Layout(gtx, themeTextAlign(18, 24, wBlack, v.p.Text, text.Middle), title)
+			return popups.TextBox(gtx, v.th, themeTextAlign(18, 24, wBlack, v.p.Text, text.Middle), title)
 		}),
 		vgap(8),
 		layout.Rigid(func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return v.th.Layout(gtx, themeTextAlign(15, 22, wReg, v.p.Text, text.Middle), desc)
+			return popups.TextBox(gtx, v.th, themeTextAlign(15, 22, wReg, v.p.Text, text.Middle), desc)
 		}),
 	)
 	call := rec.Stop()

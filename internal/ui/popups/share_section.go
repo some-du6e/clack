@@ -946,11 +946,15 @@ func (m *ShareSectionModal) noteField(gtx layout.Context, th *theme.Theme, cl *C
 		gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, dp(gtx, 66))}
 		if m.note.Len() == 0 {
 			call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, cl.Placeholder, nsShare.T("Here’s a shared section to keep all our channels organized."))
+				return TextareaHint(gtx, &m.note, func(gtx layout.Context) layout.Dimensions {
+					return text(gtx, th, 15, theme.Regular, cl.Placeholder, nsShare.T("Here’s a shared section to keep all our channels organized."))
+				})
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, &m.note, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &m.note, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &m.note, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	r := image.Rect(0, 0, w, maxInt(cd.Size.Y, dp(gtx, 22))+2*padY)
 	actFocusBox(gtx, cl, r, gtx.Focused(&m.note))

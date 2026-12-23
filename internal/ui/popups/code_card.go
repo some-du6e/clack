@@ -347,7 +347,7 @@ func (p *ChannelHoverCard) codeCard(gtx layout.Context, th *theme.Theme, cl *Col
 	at(gtx, image.Pt(cx, cy+titleH), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(cw, subH)}
 		return vcenter(gtx, subH, func(gtx layout.Context) layout.Dimensions {
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: codeTok(th, "content-sec"), LineHeight: 19.07, MaxLines: 1}, p.codeSubtitle())
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: codeTok(th, "content-sec"), LineHeight: 19.07, MaxLines: 1}, p.codeSubtitle())
 		})
 	})
 	y = top + rowH + dp(gtx, 8)
@@ -384,7 +384,7 @@ func (p *ChannelHoverCard) codeCard(gtx layout.Context, th *theme.Theme, cl *Col
 	if started != "" {
 		stCall, stD = record(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-pad-x), 1<<20)}
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: codeTok(th, "content-sec"), LineHeight: 19.07}, started)
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: codeTok(th, "content-sec"), LineHeight: 19.07}, started)
 		})
 	}
 	rowH = 0
@@ -516,7 +516,7 @@ func (p *ChannelHoverCard) inlineName(gtx layout.Context, th *theme.Theme, cl *C
 		d = at(gtx, image.Pt(ix, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, maxW-ix), lineH)}
 			return vcenter(gtx, lineH, func(gtx layout.Context) layout.Dimensions {
-				return th.Layout(gtx, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: cl.Fg, LineHeight: unit.Sp(float32(lineH) / gtx.Metric.PxPerDp), MaxLines: 1}, name)
+				return TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: cl.Fg, LineHeight: unit.Sp(float32(lineH) / gtx.Metric.PxPerDp), MaxLines: 1}, name)
 			})
 		})
 		d.Size.X += ix
@@ -731,13 +731,13 @@ func (p *ChannelHoverCard) joinableCard(gtx layout.Context, th *theme.Theme, cl 
 	at(gtx, image.Pt(cx, cy), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(cw, titleH)}
 		return vcenter(gtx, titleH, func(gtx layout.Context) layout.Dimensions {
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1, Wrap: gtext.WrapGraphemes}, u.Name)
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1, Wrap: gtext.WrapGraphemes}, u.Name)
 		})
 	})
 	at(gtx, image.Pt(cx, cy+titleH), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(cw, subH)}
 		return vcenter(gtx, subH, func(gtx layout.Context) layout.Dimensions {
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: codeTok(th, "content-sec"), LineHeight: 19.07, MaxLines: 1}, p.codeSubtitle())
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: codeTok(th, "content-sec"), LineHeight: 19.07, MaxLines: 1}, p.codeSubtitle())
 		})
 	})
 	y := top + rowH + dp(gtx, 8)

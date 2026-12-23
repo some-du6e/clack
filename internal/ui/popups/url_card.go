@@ -156,7 +156,7 @@ func (p *URLHoverCard) Layout(gtx layout.Context) layout.Dimensions {
 		// the URL: five lines at most, broken anywhere
 		ud := at(gtx, image.Pt(pad, pad+b+gap), func(gtx layout.Context) layout.Dimensions {
 			g := loose(gtx, image.Pt(inner, 1<<20))
-			return th.Layout(g, theme.TextStyle{Size: unit.Sp(15), Weight: theme.Regular, Color: cl.Fg, LineHeight: unit.Sp(22),
+			return TextBox(g, th, theme.TextStyle{Size: unit.Sp(15), Weight: theme.Regular, Color: cl.Fg, LineHeight: unit.Sp(22),
 				MaxLines: 5, Wrap: gtext.WrapGraphemes}, shown)
 		})
 		return layout.Dimensions{Size: image.Pt(w, pad+b+gap+ud.Size.Y+pad)}

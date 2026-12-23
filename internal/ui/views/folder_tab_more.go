@@ -412,7 +412,7 @@ func (v *FolderTab) pendingRow(gtx C, p core.PendingFolderFile, i, n int) D {
 	dirAt(gtx, image.Pt(tx, 0), func(gtx C) D {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(max(0, w-tx-gtx.Dp(12)), h)}
 		return vmid(gtx, h, func(gtx C) D {
-			return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, p.Name)
+			return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, p.Name)
 		})
 	})
 	if last {
@@ -507,7 +507,7 @@ func (v *FolderTab) kaAddButton(gtx C) D {
 		dirAt(gtx, image.Pt(gtx.Dp(8), (bh-gtx.Dp(16))/2), func(gtx C) D { return v.icon(gtx, "plus", 16, fg) })
 		dirAt(gtx, image.Pt(gtx.Dp(28), 0), func(gtx C) D {
 			return vmid(gtx, bh, func(gtx C) D {
-				return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: fg, MaxLines: 1}, label)
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: fg, MaxLines: 1}, label)
 			})
 		})
 		return D{Size: r.Max}
@@ -524,7 +524,7 @@ func (v *FolderTab) kaFooter(gtx C, sz image.Point) {
 	t := nsTabbed.T("Only channel managers can edit agent sources.")
 	tw := v.th.Measure(gtx, 13, wReg, t)
 	dirAt(gtx, image.Pt((sz.X-tw)/2, sz.Y-gtx.Dp(10)-gtx.Dp(18)), func(gtx C) D {
-		return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, t)
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, t)
 	})
 }
 

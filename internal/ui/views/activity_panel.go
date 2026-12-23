@@ -28,6 +28,7 @@ import (
 	"gioui.org/text"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -258,7 +259,7 @@ func (v *Activity) activityEmpty(gtx C) D {
 		gtx.Constraints.Max.X = min(gtx.Constraints.Max.X, gtx.Dp(320))
 		gtx.Constraints.Min.X = 0
 		gtx.Constraints.Min.Y = 0
-		return v.th.Layout(gtx, theme.TextStyle{Size: 15, Weight: wReg, Color: v.p.Muted, LineHeight: 22, Align: text.Middle},
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, Weight: wReg, Color: v.p.Muted, LineHeight: 22, Align: text.Middle},
 			nsActivity.T("Select a notification to view the details.")) // ActivityEmptyView
 	})
 }

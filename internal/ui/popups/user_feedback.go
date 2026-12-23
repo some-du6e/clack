@@ -361,11 +361,15 @@ func (m *UserFeedbackModal) areaInput(gtx layout.Context, th *theme.Theme, cl *C
 				gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, ih)}
 				if m.area.Len() == 0 {
 					call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
-						return text(gtx, th, 15, theme.Regular, cl.Placeholder, nsUserFeedback.T(ufAreaHint))
+						return TextareaHint(gtx, &m.area, func(gtx layout.Context) layout.Dimensions {
+							return text(gtx, th, 15, theme.Regular, cl.Placeholder, nsUserFeedback.T(ufAreaHint))
+						})
 					})
 					call.Add(gtx.Ops)
 				}
-				return th.Editor(gtx, &m.area, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+				return Textarea(gtx, &m.area, func(gtx layout.Context) layout.Dimensions {
+					return th.Editor(gtx, &m.area, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+				})
 			})
 		})
 		if focused {
@@ -410,7 +414,9 @@ func (m *UserFeedbackModal) textarea(gtx layout.Context, th *theme.Theme, cl *Co
 				})
 				call.Add(gtx.Ops)
 			}
-			return th.Editor(gtx, &m.text, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+			return Textarea(gtx, &m.text, func(gtx layout.Context) layout.Dimensions {
+				return th.Editor(gtx, &m.text, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+			})
 		})
 		if focused {
 			ufCount(gtx, th, cl, ufTextMax, n, w)

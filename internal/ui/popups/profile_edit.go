@@ -2316,7 +2316,9 @@ func esMultiline(gtx layout.Context, th *theme.Theme, cl *Colors, ed *widget.Edi
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, ed, 15, cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, ed, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, ed, 15, cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	return layout.Dimensions{Size: r.Max}
 }

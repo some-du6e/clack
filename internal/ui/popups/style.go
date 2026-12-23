@@ -594,7 +594,7 @@ func text(gtx layout.Context, th *theme.Theme, size float32, w font.Weight, c co
 // para draws wrapping text.
 func para(gtx layout.Context, th *theme.Theme, size, lh float32, w font.Weight, c color.NRGBA, s string, maxLines int) layout.Dimensions {
 	gtx.Constraints.Min = image.Point{}
-	return th.Layout(gtx, theme.TextStyle{Size: unit.Sp(size), Weight: w, Color: c, LineHeight: unit.Sp(lh), MaxLines: maxLines}, s)
+	return TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: w, Color: c, LineHeight: unit.Sp(lh), MaxLines: maxLines}, s)
 }
 
 // textW measures one line.

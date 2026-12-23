@@ -438,13 +438,13 @@ func (b *base) label(gtx C, size unit.Sp, w font.Weight, col color.NRGBA, s stri
 // para draws wrapping text, at most maxLines lines (0 = unlimited).
 func (b *base) para(gtx C, size, lh unit.Sp, w font.Weight, col color.NRGBA, maxLines int, s string) D {
 	gtx.Constraints.Min.Y = 0
-	return b.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Color: col, MaxLines: maxLines, LineHeight: lh}, s)
+	return popups.TextBox(gtx, b.th, theme.TextStyle{Size: size, Weight: w, Color: col, MaxLines: maxLines, LineHeight: lh}, s)
 }
 
-// centered draws one line centered in the available width.
+// centered draws text centered in the available width.
 func (b *base) centered(gtx C, size unit.Sp, w font.Weight, col color.NRGBA, s string) D {
 	gtx.Constraints.Min.Y = 0
-	return b.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Color: col, Align: text.Middle}, s)
+	return popups.TextBox(gtx, b.th, theme.TextStyle{Size: size, LineHeight: theme.SlackLineHeight(size), Weight: w, Color: col, Align: text.Middle}, s)
 }
 
 // ---- geometry helpers ----
@@ -1068,7 +1068,7 @@ func (b *base) emptyState(gtx C, icon, title, body string, btn *widget.Clickable
 				return layout.Inset{Bottom: 4}.Layout(gtx, func(gtx C) D { return b.centered(gtx, 16, wBold, b.p.Text, title) })
 			}),
 			layout.Rigid(func(gtx C) D {
-				return b.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: b.p.Text, Align: text.Middle}, body)
+				return popups.TextBox(gtx, b.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: b.p.Text, Align: text.Middle}, body)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if btn == nil {

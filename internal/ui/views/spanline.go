@@ -12,6 +12,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -77,7 +78,7 @@ func (b *base) spanLine(gtx C, spans []richtext.Span, size unit.Sp, col color.NR
 		t := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
 		g := gtx
 		g.Constraints = layout.Constraints{Max: image.Pt(tw+ell, h)}
-		b.th.Layout(g, theme.TextStyle{Size: size, Weight: w, Italic: s.Style&richtext.Italic != 0, Color: fg, MaxLines: 1, LineHeight: size * 18 / 13}, txt)
+		popups.TextBox(g, b.th, theme.TextStyle{Size: size, Weight: w, Italic: s.Style&richtext.Italic != 0, Color: fg, MaxLines: 1, LineHeight: size * 18 / 13}, txt)
 		t.Pop()
 		x += tw
 		if trunc {

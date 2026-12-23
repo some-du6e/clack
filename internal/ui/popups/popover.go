@@ -426,7 +426,7 @@ func tipGlow(th *theme.Theme) color.NRGBA {
 }
 
 // tipLinesBox draws a TooltipLines body's lines at the origin, stacked
-// and centred, 13px with an 18px line, inside tipBox's padding, and
+// and centred, 13px on .c-tooltip__tip's line-height 1.25, inside tipBox's padding, and
 // returns the box's size.
 func tipLinesBox(gtx layout.Context, th *theme.Theme, lines []TipLine, maxWidth unit.Dp) layout.Dimensions {
 	cl := colorsOf(th)
@@ -448,7 +448,7 @@ func tipLinesBox(gtx layout.Context, th *theme.Theme, lines []TipLine, maxWidth 
 			wt, col = theme.Regular, sub
 		}
 		c, d := record(loose(gtx, image.Pt(maxW, 1<<20)), func(gtx layout.Context) layout.Dimensions {
-			return para(gtx, th, 13, 18, wt, col, l.Text, 0)
+			return para(gtx, th, 13, 13*1.25, wt, col, l.Text, 0)
 		})
 		ps = append(ps, piece{c, d})
 		w = max(w, d.Size.X)
@@ -489,9 +489,9 @@ func tipBox(gtx layout.Context, th *theme.Theme, label, shortcut string, maxWidt
 		c, d := record(loose(gtx, image.Pt(maxW, 1<<20)), func(gtx layout.Context) layout.Dimensions {
 			if align != gtext.Start {
 				gtx.Constraints.Min = image.Point{}
-				return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: wt, Color: cl.TooltipText, LineHeight: 18, Align: align}, l)
+				return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: wt, Color: cl.TooltipText, LineHeight: 13 * 1.25, Align: align}, l)
 			}
-			return para(gtx, th, 13, 18, wt, cl.TooltipText, l, 0)
+			return para(gtx, th, 13, 13*1.25, wt, cl.TooltipText, l, 0)
 		})
 		ps = append(ps, piece{c, d})
 		if d.Size.X > w {

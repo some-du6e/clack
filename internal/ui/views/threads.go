@@ -1049,12 +1049,12 @@ func (v *Threads) empty(gtx C) D {
 			}),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, nsThreads.T(thrEmptyTitle))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, nsThreads.T(thrEmptyTitle))
 				})
 			}),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Sec, Align: text.Middle}, nsThreads.T(thrEmptyBody))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Sec, Align: text.Middle}, nsThreads.T(thrEmptyBody))
 				})
 			}),
 			layout.Rigid(func(gtx C) D { return v.linkButton(gtx, &v.learn, 15, nsThreads.T("Learn about threads")) }),

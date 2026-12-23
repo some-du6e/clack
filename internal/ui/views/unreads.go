@@ -1404,13 +1404,13 @@ func (v *Unreads) emptyState(gtx C) D {
 				ts := theme.TextStyle{Size: 22, LineHeight: 30, Weight: wBlack, Color: col, Align: text.Middle}
 				if filtered {
 					name := v.filterLabel()
-					return v.th.Layout(gtx, ts, "You're caught up on "+name+"!")
+					return popups.TextBox(gtx, v.th, ts, "You're caught up on "+name+"!")
 				}
 				lines := v.empty.one
 				if v.empty.two != "" {
 					lines += "\n" + v.empty.two
 				}
-				return v.th.Layout(gtx, ts, lines)
+				return popups.TextBox(gtx, v.th, ts, lines)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if !filtered {

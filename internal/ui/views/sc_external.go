@@ -885,7 +885,7 @@ func (e *scExternal) tutorial(gtx C, team string) D {
 													return layout.Inset{Bottom: 4}.Layout(gtx, func(gtx C) D { return d.centered(gtx, 12, wBold, d.p.Text, s[0]) })
 												}),
 												layout.Rigid(func(gtx C) D {
-													return d.th.Layout(gtx, theme.TextStyle{Size: 12, LineHeight: 18, Color: d.p.Muted, Align: text.Middle}, s[1])
+													return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 12, LineHeight: 18, Color: d.p.Muted, Align: text.Middle}, s[1])
 												}),
 											)
 										}))

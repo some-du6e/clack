@@ -368,7 +368,7 @@ func (o *ExternalOrg) header(gtx C, w, hh int) {
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(max(0, cx-gtx.Dp(8)-x), hh)}
 	rec := op.Record(gtx.Ops)
-	d := o.th.Layout(g, themeText(18, 24, wBlack, o.p.Text), o.Title())
+	d := popups.TextBox(g, o.th, themeText(18, 24, wBlack, o.p.Text), o.Title())
 	call := rec.Stop()
 	t := op.Offset(image.Pt(x, (hh-line-d.Size.Y)/2)).Push(gtx.Ops)
 	call.Add(gtx.Ops)

@@ -504,7 +504,7 @@ func (v *FilePicker) searchField(gtx C, w, h int) D {
 			gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, h)}
 			if v.search.Len() == 0 {
 				dirAt(gtx, image.Point{}, func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Muted, MaxLines: 1},
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Muted, MaxLines: 1},
 						v.tabs[v.sel].placeholder())
 				})
 			}
@@ -560,14 +560,14 @@ func (v *FilePicker) sidebar(gtx C, w int) D {
 					cw = v.th.Measure(gtx, 13, wt, label)
 					dirAt(gtx, image.Pt(w-gtx.Dp(16)-cw, 0), func(gtx C) D {
 						return vmid(gtx, h, func(gtx C) D {
-							return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wt, Color: cc, MaxLines: 1}, label)
+							return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wt, Color: cc, MaxLines: 1}, label)
 						})
 					})
 				}
 				dirAt(gtx, image.Pt(x, 0), func(gtx C) D {
 					gtx.Constraints = layout.Constraints{Max: image.Pt(max(0, w-x-gtx.Dp(16)-cw-gtx.Dp(4)), h)}
 					return vmid(gtx, h, func(gtx C) D {
-						return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wt, Color: fg, MaxLines: 1}, t.title)
+						return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wt, Color: fg, MaxLines: 1}, t.title)
 					})
 				})
 				return D{Size: r.Max}
@@ -592,7 +592,7 @@ func (v *FilePicker) selectButton(gtx C, c *widget.Clickable, label string) D {
 		border(gtx, r, gtx.Dp(8), max(1, gtx.Dp(1)), v.p.SegLine)
 		dirAt(gtx, image.Pt(gtx.Dp(12), 0), func(gtx C) D {
 			return vmid(gtx, h, func(gtx C) D {
-				return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: v.p.Text, MaxLines: 1}, label)
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: v.p.Text, MaxLines: 1}, label)
 			})
 		})
 		dirAt(gtx, image.Pt(gtx.Dp(12)+lw+gtx.Dp(4), (h-gtx.Dp(16))/2), func(gtx C) D { return v.icon(gtx, "caret-down", 16, v.p.Text) })
@@ -637,10 +637,10 @@ func (v *FilePicker) results(gtx C, w, h int) D {
 			gtx.Constraints = layout.Constraints{Min: image.Pt(w, 0), Max: image.Pt(w, lh)}
 			return col(gtx,
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, nsUFP.T("No results"))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, nsUFP.T("No results"))
 				}),
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Muted, Align: text.Middle},
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Muted, Align: text.Middle},
 						nsUFP.T("You may want to try adjusting your filters."))
 				}),
 			)
@@ -684,10 +684,10 @@ func (v *FilePicker) resultRow(gtx C, f core.File, i, n int) D {
 			gtx.Constraints.Max.X = tw
 			return col(gtx,
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: fg, MaxLines: 1}, fi.title())
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: fg, MaxLines: 1}, fi.title())
 				}),
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: sec, MaxLines: 1}, v.cf.fileDetail(&fi))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: sec, MaxLines: 1}, v.cf.fileDetail(&fi))
 				}),
 			)
 		})

@@ -791,11 +791,11 @@ func (s *savedBase) savedEmpty(gtx C, title, body string, btn *widget.Clickable,
 			}),
 			vgap(24),
 			layout.Rigid(func(gtx C) D {
-				return s.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: s.p.Text, Align: text.Middle}, title)
+				return popups.TextBox(gtx, s.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: s.p.Text, Align: text.Middle}, title)
 			}),
 			vgap(8),
 			layout.Rigid(func(gtx C) D {
-				return s.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: s.p.Text, Align: text.Middle}, body)
+				return popups.TextBox(gtx, s.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: s.p.Text, Align: text.Middle}, body)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if btn == nil {

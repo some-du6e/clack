@@ -93,7 +93,7 @@ func sharedTipBox(gtx layout.Context, h Host, th *theme.Theme, teams []SharedTea
 	}
 	rowW := n * (icon + gap) // each child's margin-right 4px, the last's too
 	tc, td := record(loose(gtx, image.Pt(maxW, 1<<20)), func(gtx layout.Context) layout.Dimensions {
-		return para(gtx, th, 13, 18, theme.Bold, cl.TooltipText, msg, 0)
+		return para(gtx, th, 13, 13*1.25, theme.Bold, cl.TooltipText, msg, 0)
 	})
 	w := max(rowW, td.Size.X)
 	rowTop := padY + dp(gtx, 4)

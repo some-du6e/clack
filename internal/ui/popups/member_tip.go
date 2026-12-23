@@ -92,7 +92,7 @@ func MemberTip(gtx layout.Context, h Host, userID string) layout.Dimensions {
 	d := at(gtx, image.Pt(x, padT), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(nameMax, lineH)}
 		return vcenter(gtx, lineH, func(gtx layout.Context) layout.Dimensions {
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: fg, LineHeight: 20, MaxLines: 1}, name)
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: fg, LineHeight: 20, MaxLines: 1}, name)
 		})
 	})
 	x += d.Size.X
@@ -148,7 +148,7 @@ func MemberTip(gtx layout.Context, h Host, userID string) layout.Dimensions {
 		d := at(gtx, image.Pt(x, padT), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, maxW-(x-padL)), lineH)}
 			return vcenter(gtx, lineH, func(gtx layout.Context) layout.Dimensions {
-				return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: fg, LineHeight: 20, MaxLines: 1}, sec)
+				return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: fg, LineHeight: 20, MaxLines: 1}, sec)
 			})
 		})
 		x += d.Size.X + dp(gtx, 4)

@@ -963,10 +963,12 @@ func (w *ew) layoutText(gtx C, sz image.Point) {
 		gtx.Constraints = layout.Constraints{Min: image.Pt(inner.X, 0), Max: inner}
 		if w.ed.Len() == 0 {
 			if ph := w.textPlaceholder(); ph != "" {
-				label(gtx, th, 15, theme.Regular, cl.Placeholder, ph)
+				popups.TextareaHint(gtx, w.ed, func(gtx C) D { return label(gtx, th, 15, theme.Regular, cl.Placeholder, ph) })
 			}
 		}
-		return th.Editor(gtx, w.ed, 15, cl.InputText, cl.FocusRing)
+		return popups.Textarea(gtx, w.ed, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, w.ed, 15, cl.InputText, cl.FocusRing)
+		})
 	})
 }
 

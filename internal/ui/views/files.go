@@ -1254,11 +1254,11 @@ func (f *Files) filesEmpty(gtx C, title, desc string, btn *widget.Clickable, ico
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-						return f.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: f.p.Text, Align: text.Middle}, title)
+						return popups.TextBox(gtx, f.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: f.p.Text, Align: text.Middle}, title)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
-					return f.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: f.p.Text, Align: text.Middle}, desc)
+					return popups.TextBox(gtx, f.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: f.p.Text, Align: text.Middle}, desc)
 				}),
 				layout.Rigid(func(gtx C) D {
 					if btn == nil {

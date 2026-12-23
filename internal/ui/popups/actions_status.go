@@ -1164,7 +1164,9 @@ func (s *actStatus) replyBox(gtx layout.Context, th *theme.Theme, cl *Colors, x,
 	iw := maxInt(1, w-2*px)
 	call, d := record(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Min: image.Pt(iw, 0), Max: image.Pt(iw, 1<<20)}
-		return th.Editor(gtx, &s.reply, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &s.reply, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &s.reply, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	taH := maxInt(d.Size.Y, dp(gtx, 22)) + 2*py
 	r := image.Rect(x, y, x+w, y+tbH+taH)

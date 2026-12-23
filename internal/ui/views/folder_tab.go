@@ -765,7 +765,7 @@ func (v *FolderTab) header(gtx C) D {
 
 func (v *FolderTab) titleText(gtx C, h int) D {
 	return vmid(gtx, h, func(gtx C) D {
-		return v.th.Layout(gtx, theme.TextStyle{Size: 22, LineHeight: 30, Weight: wBlack, Color: v.p.Text, MaxLines: 1}, v.Name())
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 22, LineHeight: 30, Weight: wBlack, Color: v.p.Text, MaxLines: 1}, v.Name())
 	})
 }
 
@@ -855,10 +855,10 @@ func (v *FolderTab) emptyTab(gtx C) D {
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(tw, sz.Y)}
 	m1 := op.Record(gtx.Ops)
-	t1 := v.th.Layout(g, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
+	t1 := popups.TextBox(g, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
 	c1 := m1.Stop()
 	m2 := op.Record(gtx.Ops)
-	t2 := v.th.Layout(g, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Text, Align: text.Middle}, desc)
+	t2 := popups.TextBox(g, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Text, Align: text.Middle}, desc)
 	c2 := m2.Stop()
 	y += v.emptyFolderPicture(gtx, sz.X/2, y) + gtx.Dp(4) // the picture, 4 above the empty state (folder_tab_more.go)
 	func() {
@@ -1068,13 +1068,13 @@ func (v *FolderTab) rowContents(gtx C, b core.Bookmark, o image.Point, w, h int,
 		gtx.Constraints.Max.X = tw
 		return col(gtx,
 			layout.Rigid(func(gtx C) D {
-				return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, primary)
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, primary)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if secondary == "" {
 					return D{}
 				}
-				return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, secondary)
+				return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, secondary)
 			}),
 		)
 	})
@@ -1163,10 +1163,10 @@ func (v *FolderTab) peekEmpty(gtx C) D {
 	g.Constraints = layout.Constraints{Max: image.Pt(tw, sz.Y)}
 	sec := v.lt(rgb(0x454447), rgb(0xb9babd))
 	m1 := op.Record(gtx.Ops)
-	t1 := v.th.Layout(g, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: sec, Align: text.Middle}, title)
+	t1 := popups.TextBox(g, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: sec, Align: text.Middle}, title)
 	c1 := m1.Stop()
 	m2 := op.Record(gtx.Ops)
-	t2 := v.th.Layout(g, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: sec, Align: text.Middle}, desc)
+	t2 := popups.TextBox(g, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wReg, Color: sec, Align: text.Middle}, desc)
 	c2 := m2.Stop()
 	box.Max.Y = box.Min.Y + gtx.Dp(16) + gtx.Dp(20) + gtx.Dp(8) + t1.Size.Y + t2.Size.Y + gtx.Dp(16)
 	bg := v.lt(rgb(0xf0f3fc), rgb(0x040b3d))
@@ -1203,7 +1203,7 @@ func (v *FolderTab) peekEmpty(gtx C) D {
 				dirAt(gtx, image.Pt(gtx.Dp(8), (bh-gtx.Dp(16))/2), func(gtx C) D { return v.icon(gtx, "plus", 16, rgb(0xffffff)) })
 				dirAt(gtx, image.Pt(gtx.Dp(28), 0), func(gtx C) D {
 					return vmid(gtx, bh, func(gtx C) D {
-						return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: rgb(0xffffff), MaxLines: 1}, label)
+						return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: rgb(0xffffff), MaxLines: 1}, label)
 					})
 				})
 				return D{Size: image.Pt(bw, bh)}

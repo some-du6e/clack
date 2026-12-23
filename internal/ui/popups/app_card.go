@@ -252,7 +252,7 @@ func (p *ProfileCard) appContent(gtx layout.Context, th *theme.Theme, cl *Colors
 			gtx.Constraints = layout.Constraints{Max: image.Pt(w-dp(gtx, 48), 1<<20)}
 			// .p-app_profile_card__disabled_message: foreground_max .7, italic
 			gtx.Constraints.Min = image.Point{}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Italic: true, Color: theme.WithAlpha(cl.Fg, 0xb3)}, "This app is unavailable")
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Italic: true, Color: theme.WithAlpha(cl.Fg, 0xb3)}, "This app is unavailable")
 		})
 		y += d.Size.Y + dp(gtx, 8)
 	}

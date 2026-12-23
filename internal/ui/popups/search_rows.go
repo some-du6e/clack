@@ -253,7 +253,7 @@ func (v *SearchView) fileRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 			if sp := srCanvasTitle(v.h, f); sp != nil {
 				return srTitleSpans(gtx, v.h, th, sp, 15, 22, theme.Bold, cl.Fg, tw)
 			}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1}, srFileTitle(f))
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1}, srFileTitle(f))
 		})
 		at(gtx, image.Pt(tx, top+dp(gtx, 18+2)), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(tw, dp(gtx, 15.6))}
@@ -261,7 +261,7 @@ func (v *SearchView) fileRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 			if hover {
 				return srRichLine(gtx, th, 13, 15.6, col, srFileActionParts(f), tw)
 			}
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: col, LineHeight: 15.6, MaxLines: 1},
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: col, LineHeight: 15.6, MaxLines: 1},
 				srFileDetail(v.h, f, v.q.Get("creator") != "", time.Now()))
 		})
 		return layout.Dimensions{Size: sz}
@@ -328,7 +328,7 @@ func srTitleSpans(gtx layout.Context, h Host, th *theme.Theme, spans []richtext.
 		}
 		d := at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-x), lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
+			return TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
 		})
 		x += d.Size.X
 	}
@@ -496,7 +496,7 @@ func srRichLine(gtx layout.Context, th *theme.Theme, size, lh float32, col color
 		s := pt.Text
 		d := at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-x), lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
+			return TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
 		})
 		x += d.Size.X
 	}
@@ -775,7 +775,7 @@ func (v *SearchView) chanEntity(gtx layout.Context, th *theme.Theme, cl *Colors,
 		})
 		nd = at(gtx, image.Pt(ix, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(nameMax, lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: nameCol, LineHeight: 22, MaxLines: 1}, name)
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: nameCol, LineHeight: 22, MaxLines: 1}, name)
 		})
 		if suffix { // the name's :hover underline rides with the row's
 			uy := lineH - dp(gtx, 5)
@@ -1141,14 +1141,14 @@ func (v *SearchView) personCard(gtx layout.Context, th *theme.Theme, cl *Colors,
 	if title != "" {
 		at(gtx, image.Pt(colX, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(colW, lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: srTokFgPry.of(th), LineHeight: 22, MaxLines: 1}, title)
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: srTokFgPry.of(th), LineHeight: 22, MaxLines: 1}, title)
 		})
 		y += lineH + dp(gtx, 4)
 	}
 	if pron != "" {
 		at(gtx, image.Pt(colX, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(colW, dp(gtx, 19))}
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: srTokFgMax70.of(th), LineHeight: 19, MaxLines: 1}, pron)
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: srTokFgMax70.of(th), LineHeight: 19, MaxLines: 1}, pron)
 		})
 	}
 	by := dp(gtx, 96)
@@ -1162,7 +1162,7 @@ func (v *SearchView) personCard(gtx layout.Context, th *theme.Theme, cl *Colors,
 		tx := pad + dp(gtx, 20+8)
 		at(gtx, image.Pt(tx, ly), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-tx-pad), lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: cl.Fg, LineHeight: 22, MaxLines: 1},
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: cl.Fg, LineHeight: 22, MaxLines: 1},
 				pfLocalTimeLabel(v.h, u, time.Now()))
 		})
 		by = ly + lineH + pad
@@ -1202,7 +1202,7 @@ func srBanner(gtx layout.Context, th *theme.Theme, label string, deact bool, w i
 	}
 	at(gtx, image.Pt(x, dp(gtx, 8)), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-x-dp(gtx, 16)), lh)}
-		return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: fg, LineHeight: 19, MaxLines: 1}, label)
+		return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: fg, LineHeight: 19, MaxLines: 1}, label)
 	})
 	return layout.Dimensions{Size: image.Pt(w, h)}
 }

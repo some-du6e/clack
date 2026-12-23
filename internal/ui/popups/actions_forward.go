@@ -982,11 +982,15 @@ func (f *actForward) noteField(gtx layout.Context, th *theme.Theme, cl *Colors) 
 		gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, dp(gtx, 160))}
 		if f.note.Len() == 0 {
 			call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, cl.Placeholder, nsShare.T("Add a message, if you’d like."))
+				return TextareaHint(gtx, &f.note, func(gtx layout.Context) layout.Dimensions {
+					return text(gtx, th, 15, theme.Regular, cl.Placeholder, nsShare.T("Add a message, if you’d like."))
+				})
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, &f.note, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &f.note, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &f.note, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	hh := maxInt(cd.Size.Y+2*padY, dp(gtx, 64))
 	r := image.Rect(0, 0, w, hh)

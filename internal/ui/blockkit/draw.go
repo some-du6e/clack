@@ -74,7 +74,7 @@ func label(gtx C, th *theme.Theme, size float32, w font.Weight, c color.NRGBA, s
 
 func para(gtx C, th *theme.Theme, size, lh float32, w font.Weight, c color.NRGBA, s string) D {
 	gtx.Constraints.Min = image.Point{}
-	return th.Layout(gtx, theme.TextStyle{Size: unit.Sp(size), Weight: w, Color: c, LineHeight: unit.Sp(lh)}, s)
+	return popups.TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: w, Color: c, LineHeight: unit.Sp(lh)}, s)
 }
 
 func measure(gtx C, th *theme.Theme, size float32, w font.Weight, s string) int {

@@ -426,7 +426,7 @@ func (v *ChannelPins) heading(gtx C) D {
 	w := gtx.Constraints.Max.X
 	d := dirAt(gtx, image.Pt(gtx.Dp(4), 0), func(gtx C) D {
 		gtx.Constraints.Max.X = max(0, w-gtx.Dp(4))
-		return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: v.p.Muted, MaxLines: 1},
+		return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 18, Weight: wBold, Color: v.p.Muted, MaxLines: 1},
 			nsTabbed.T("Pinned messages"))
 	})
 	h := max(gtx.Dp(24), d.Size.Y+gtx.Dp(6))
@@ -447,10 +447,10 @@ func (v *ChannelPins) empty(gtx C, gap unit.Dp, peek bool) D {
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(tw, sz.Y)}
 	m1 := op.Record(gtx.Ops)
-	t1 := v.th.Layout(g, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
+	t1 := popups.TextBox(g, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, title)
 	c1 := m1.Stop()
 	m2 := op.Record(gtx.Ops)
-	t2 := v.th.Layout(g, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Text, Align: text.Middle}, desc)
+	t2 := popups.TextBox(g, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: v.p.Text, Align: text.Middle}, desc)
 	c2 := m2.Stop()
 	h := t1.Size.Y + gtx.Dp(gap) + t2.Size.Y
 	y := int(float32(gtx.Constraints.Max.Y) * 0.15)
@@ -728,10 +728,10 @@ func (v *ChannelPins) fileItem(gtx C, it core.PinsTabItem, last bool) D {
 			gtx.Constraints.Max.X = tw
 			return col(gtx,
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, fi.title())
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: v.p.Text, MaxLines: 1}, fi.title())
 				}),
 				layout.Rigid(func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 13, LineHeight: 16, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, v.cf.fileDetail(&fi))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 13, LineHeight: 16, Weight: wReg, Color: v.p.Muted, MaxLines: 1}, v.cf.fileDetail(&fi))
 				}),
 			)
 		})
