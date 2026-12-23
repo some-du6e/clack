@@ -92,6 +92,7 @@ const (
 	actBarTop  unit.Dp = 16 // filter bar offset below the header
 	actBarH    unit.Dp = 32
 	actAvatar  unit.Dp = 28
+	actPeekAv  unit.Dp = 36
 	actDenseAv unit.Dp = 20
 	actLimit           = 20 // Slack's activity.feed limit
 )
@@ -278,8 +279,11 @@ type actRow struct {
 	// or --precedes-header), the Dense content box's middle (the hover
 	// bar's top 50%) and the parts' last layout.
 	snTop, snBottom bool
-	denseMid        int
-	dn              actDenseBox
+	// the list position the row components are told (multiProps)
+	idx                                      int
+	hasFocus, followsDivider, precedesHeader bool
+	denseMid                                 int
+	dn                                       actDenseBox
 }
 
 // actDenseBox is a Dense row's last layout in px: the leading block's
@@ -2240,9 +2244,14 @@ func (v *Activity) dayDivider(gtx C, t time.Time) D {
 	return D{Size: image.Pt(w, h)}
 }
 
+// avSize is the row's avatar: 20px Dense; Detailed is size "small" (28px),
+// "large" (36px) in the peek (ActivityRowContentMultiLine).
 func (v *Activity) avSize() unit.Dp {
-	if v.dense {
+	switch {
+	case v.dense:
 		return actDenseAv
+	case v.pk.peeking:
+		return actPeekAv
 	}
 	return actAvatar
 }
@@ -2500,6 +2509,13 @@ func (v *Activity) row(gtx C, it *core.ActivityItem, i int) D {
 	sel := v.selOK && v.selKey == key
 	focused := v.kbFocused && v.focusKey == key
 	r.v, r.it, r.key, r.unread = v, it, key, unread
+	r.idx, r.hasFocus = i, focused
+	r.followsDivider = i > 0 && i <= len(v.vis) && v.vis[i-1] < 0 && v.vis[i-1] != actVisSpacer
+	next := i + 1
+	if next < len(v.vis) && v.vis[next] == actVisSpacer {
+		next++
+	}
+	r.precedesHeader = v.isHeader(next)
 	if v.superNarrow {
 		// ActivityRowContentSingleLine's --follows-divider (the item
 		// before is a date divider or a section header) and
@@ -2590,9 +2606,39 @@ func (v *Activity) row(gtx C, it *core.ActivityItem, i int) D {
 func (r *actRow) itemShape() slackc.Props {
 	it := r.it
 	p := slackc.Props{"key": r.key, "type": it.Type, "channelId": it.Channel, "messageTs": it.TS,
-		"feedTs": it.FeedTS, "ts": it.FeedTS, "isUnread": r.unread, "isArchived": false, "isPriority": false}
-	if it.ThreadTS != "" {
-		p["threadTs"] = it.ThreadTS
+		"feedTs": it.FeedTS, "ts": it.FeedTS, "isUnread": r.unread, "isArchived": it.Archived, "isPriority": it.Priority}
+	set := func(k, s string) {
+		if s != "" {
+			p[k] = s
+		}
+	}
+	set("threadTs", it.ThreadTS)
+	// a bundle's latest and first unread messages: BetterBlock counts the
+	// blocked replies it takes off a thread's badge from minUnreadTs on
+	set("latestTs", it.LatestTS)
+	set("minUnreadTs", it.MinUnreadTS)
+	// the person behind an item without a message, where Slack's item keeps
+	// them (BetterBlock hides a blocked person's rows by these)
+	payload := func(k, field string) {
+		if it.Actor != "" {
+			p[k] = slackc.Props{field: it.Actor}
+		}
+	}
+	switch it.Type {
+	case "quietly_added_to_channel":
+		payload("quietlyAddedToChannelPayload", "inviter_user_id")
+	case "unjoined_channel_mention":
+		payload("unjoinedChannelMentionPayload", "inviter_user_id")
+	case "list_user_mentioned":
+		payload("listUserMentionPayload", "mentioned_by")
+	case "list_record_edited":
+		payload("listEditPayload", "edited_by")
+	case "list_record_assigned":
+		payload("listPayload", "assigned_by")
+	case "team_joiner_invite":
+		set("invite", it.Actor) // the joiner
+	default:
+		set("invite", it.InviteID)
 	}
 	if it.Count > 0 {
 		p["unreadCount"] = it.Count
@@ -2728,19 +2774,16 @@ func (r *actRow) itemBody(gtx C, st slackc.Styled, sel bool) D {
 	})
 }
 
-func (r *actRow) avSize() unit.Dp {
-	if r.v.dense {
-		return actDenseAv
-	}
-	return actAvatar
-}
+func (r *actRow) avSize() unit.Dp { return r.v.avSize() }
 
 // avatarProps: ActivityRowContentSenderAvatarLayout {activityItem, size,
-// density, children: the avatar}.
+// density, isCentered, children: the avatar}. Both of Slack's rows pass
+// density "dense"; size is "large" only for the peek's Detailed rows
+// (ShowSendingBot sizes its badge from it).
 func (r *actRow) avatarProps() slackc.Props {
-	size := "large"
-	if r.v.dense {
-		size = "small"
+	size := "small"
+	if r.avSize() == actPeekAv {
+		size = "large"
 	}
 	av := slackc.Props{"size": int(r.avSize()), "isInteractive": false}
 	if m := r.it.Msg; m != nil {
@@ -2751,7 +2794,7 @@ func (r *actRow) avatarProps() slackc.Props {
 			av["botId"] = m.BotID
 		}
 	}
-	return slackc.Props{"$key": r.key + "/avatar", "activityItem": r.itemShape(), "size": size, "density": r.density(),
+	return slackc.Props{"$key": r.key + "/avatar", "activityItem": r.itemShape(), "size": size, "density": "dense", "isCentered": r.v.dense,
 		"children": slackc.Child("ConnectedBaseAvatar", av, func(gtx C, _ slackc.Props) D {
 			return r.v.actAvatarOf(gtx, r.cur, r.avSize())
 		})}

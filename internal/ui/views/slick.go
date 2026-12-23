@@ -94,6 +94,9 @@ func (r *actRow) threadProps() slackc.Props {
 	p["messageTs"] = r.it.TS
 	p["threadTs"] = r.it.ThreadTS
 	p["unreadCount"] = r.it.Count
+	if r.it.MinUnreadTS != "" {
+		p["minUnreadTs"] = r.it.MinUnreadTS
+	}
 	return p
 }
 
@@ -217,17 +220,19 @@ func (r *actRow) lines(gtx C) D {
 	return slackc.Component(gtx, "ActivityRowContentMultiLine", r, (*actRow).multiProps, (*actRow).layoutMulti)
 }
 
-// multiProps: ActivityRowContentMultiLine {activityItem, itemId, index,
-// hasFocus, isFirstEntry, precedesHeader}.
+// multiProps: ActivityRowContentMultiLine / SingleLine {activityItem,
+// itemId, index, hasFocus, isFirstEntry, followsDivider, precedesHeader}.
 func (r *actRow) multiProps() slackc.Props {
 	p := r.rowBase("multi")
-	p["itemId"], p["hasFocus"], p["isFirstEntry"], p["precedesHeader"] = r.key, false, false, false
+	p["itemId"], p["index"], p["hasFocus"] = r.key, r.idx, r.hasFocus
+	p["isFirstEntry"], p["followsDivider"], p["precedesHeader"] = r.idx == 0, r.followsDivider, r.precedesHeader
 	return p
 }
 
 func (r *actRow) singleProps() slackc.Props {
 	p := r.multiProps()
 	p["$key"] = r.key + "/single"
+	p["isSuperNarrowDense"] = r.v.superNarrow
 	return p
 }
 
