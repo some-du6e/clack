@@ -539,7 +539,7 @@ func (a *App) layoutHeaderTopic(gtx layout.Context, ch string, conv *convInfo, r
 							return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: c.FgMuted, MaxLines: 1}, oneLine(conv.Topic))
 						})
 					}
-					return a.inlineSpans(gtx, spans, 13, c.FgMuted, h)
+					return a.inlineSpansEmoji(gtx, spans, 13, topicEmojiSize(gtx), c.FgMuted, h)
 				}
 				if !editable { // a read-only topic is still the hover card's button
 					return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -587,6 +587,10 @@ var (
 	hdrTopicCardShown bool
 )
 
+// topicEmojiSize is the header topic's emoji box: ModelInfoTopic formats
+// the topic with emojiSize SMALL, .c-emoji__small's 16px.
+func topicEmojiSize(gtx layout.Context) int { return gtx.Dp(16) }
+
 // headerTopicWidth is the topic line's natural width.
 func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
 	spans := a.topicSpans(conv)
@@ -594,7 +598,7 @@ func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
 		return a.th.Measure(gtx, 13, theme.Regular, oneLine(conv.Topic))
 	}
 	w := 0
-	es := gtx.Sp(13 * 18 / 13)
+	es := topicEmojiSize(gtx)
 	for _, s := range spans {
 		if s.Kind == richtext.Break {
 			break
@@ -602,7 +606,7 @@ func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
 		if s.Kind == richtext.Emoji {
 			u := a.spanEmojiURL(&s)
 			if u != "" {
-				w += es + gtx.Dp(1)
+				w += es
 				continue
 			}
 		}
@@ -631,6 +635,7 @@ func (a *App) openTopicDialog(ch string, conv *convInfo) {
 
 // inlineSpans draws rich spans on one line (topic, previews): text, links
 // and mentions as labels, emoji as images; ellipsized at the max width.
+// Emoji take no margin (Slack's .c-emoji is its size), so tiles touch.
 func (a *App) inlineSpans(gtx layout.Context, spans []richtext.Span, size unit.Sp, col color.NRGBA, h int) layout.Dimensions {
 	return a.inlineSpansEmoji(gtx, spans, size, gtx.Sp(size*18/13), col, h)
 }
@@ -656,7 +661,7 @@ func (a *App) inlineSpansEmoji(gtx layout.Context, spans []richtext.Span, size u
 					}
 					return layout.Dimensions{Size: image.Pt(es, es)}
 				})
-				x += es + gtx.Dp(1)
+				x += es
 				continue
 			}
 		}
@@ -873,7 +878,7 @@ func tabLabelSpans(label string, emoji func(name string) (url, text string, ok b
 }
 
 // spansWidth is inlineSpans' width for spans at size (emoji at 18/13 of
-// the text size plus a 1px gap).
+// the text size, with no gap).
 func (a *App) spansWidth(gtx layout.Context, spans []richtext.Span, size unit.Sp) int {
 	return a.spansWidthEmoji(gtx, spans, size, gtx.Sp(size*18/13))
 }
@@ -885,7 +890,7 @@ func (a *App) spansWidthEmoji(gtx layout.Context, spans []richtext.Span, size un
 		if s.Kind == richtext.Emoji {
 			u := a.spanEmojiURL(&s)
 			if u != "" {
-				w += es + gtx.Dp(1)
+				w += es
 				continue
 			}
 		}
