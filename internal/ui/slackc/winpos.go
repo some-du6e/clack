@@ -1,3 +1,5 @@
+//go:build !stockgio
+
 package slackc
 
 import (
