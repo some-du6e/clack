@@ -1,0 +1,90 @@
+name: tear
+# Tear (github.com/anomalyco/tear) model test of boot, reconnect and the
+# connectivity banner: cmd/tear-connect is the host, on the real core and
+# slack packages against internal/fakeslack.
+on:
+  push:
+    # evidence branches: their push runs are red by design (ci.yml)
+    branches-ignore: ["**-red", "**-red[0-9]+", "**-red[0-9]+[a-z]", "**-mut", "**-mut[0-9]+", "**-mut[0-9]+[a-z]", "**-r[0-9]+red", "**-r[0-9]+red[0-9]+", "**-r[0-9]+red[0-9]+[a-z]", "**-r[0-9]+mut", "**-r[0-9]+mut[0-9]+", "**-r[0-9]+mut[0-9]+[a-z]"]
+    paths: ["cmd/tear-connect/**", ".github/workflows/tear.yml"]
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: "trials"
+        required: false
+        default: "200"
+      seed:
+        description: "tear --seed"
+        required: false
+        default: "1"
+      masks:
+        description: "skip: pass over known bugs; run: fail on them"
+        required: false
+        default: "skip"
+      replay:
+        description: "a tpbt1_ token to replay instead of searching"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+env:
+  TEAR_VERSION: "0.4.0"
+  # the npm registry's dist.integrity of @anomaly/tear-cli-linux-x64
+  TEAR_INTEGRITY: "sha512-jzBTpsc1masrV6J4p5IB332vko6vZV2qgKeuHoR91gZh939i0VCqMh2EEHF9YRncbYrs4GyJRfkA0qeFC/d+6Q=="
+  # a step that fails an invariant waits up to 10 s for a call and 8 s for
+  # the app to settle: past tear's default 10 s per request
+  TEAR_CALL_TIMEOUT_MS: "60000"
+
+jobs:
+  connectivity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+      - name: install tear
+        run: |
+          set -euo pipefail
+          d=$(mktemp -d)
+          curl -fsSL --retry 5 --retry-all-errors -o "$d/tear.tgz" "https://registry.npmjs.org/@anomaly/tear-cli-linux-x64/-/tear-cli-linux-x64-$TEAR_VERSION.tgz"
+          got="sha512-$(openssl dgst -sha512 -binary "$d/tear.tgz" | base64 -w0)"
+          [ "$got" = "$TEAR_INTEGRITY" ] || { echo "::error::tear $TEAR_VERSION: tarball $got"; exit 1; }
+          tar -xzf "$d/tear.tgz" -C "$d" package/bin/tear
+          install -D -m 755 "$d/package/bin/tear" "$RUNNER_TEMP/bin/tear"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: build the host
+        run: go build -o "$RUNNER_TEMP/bin/tear-connect" ./cmd/tear-connect
+      - name: tear test
+        env:
+          RUNS: ${{ inputs.runs || '200' }}
+          SEED: ${{ inputs.seed || '1' }}
+          REPLAY: ${{ inputs.replay }}
+          MASKS: ${{ inputs.masks || 'skip' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$REPLAY" ]; then
+            tear test --host "$RUNNER_TEMP/bin/tear-connect" --test connectivity --replay "$REPLAY" --masks "$MASKS"
+          else
+            tear test --host "$RUNNER_TEMP/bin/tear-connect" --runs "$RUNS" --seed "$SEED" --masks "$MASKS" --progress
+          fi
+      # a test that can't fail proves nothing: with unanswered calls no longer
+      # probing the socket, tear must find the half-open socket
+      - name: the planted bug is found
+        if: ${{ !inputs.replay }}
+        run: |
+          set +e
+          tear test --host "$RUNNER_TEMP/bin/tear-connect" --plant-bug --runs 50 --seed 1 --max-trials 20 | tee "$RUNNER_TEMP/planted.txt"
+          code=${PIPESTATUS[0]}
+          if [ "$code" != 1 ] || ! grep -q 'socket-reconnects' "$RUNNER_TEMP/planted.txt"; then
+            echo "::error::planted bug: exit $code, want 1 naming socket-reconnects"; exit 1
+          fi

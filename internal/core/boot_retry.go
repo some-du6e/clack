@@ -70,6 +70,14 @@ func (a *App) ConnectionTrouble() bool {
 	return a.Realtime() && (a.C.Unanswered() && !a.RTM.Live() || a.RTM.TroubleConnecting())
 }
 
+// ConnectionBanner is the window's connectivity banner: whether it shows,
+// and whether it says the machine is offline rather than that connecting to
+// Slack is in trouble.
+func (a *App) ConnectionBanner() (offline, show bool) {
+	offline = !a.ClientOnline()
+	return offline, offline || a.ConnectionTrouble()
+}
+
 // RetryConnection is the banner's "Try now": whatever is waiting or hung,
 // boot's reads or the socket, starts again now on a new connection.
 func (a *App) RetryConnection(why string) {

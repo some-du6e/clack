@@ -1475,13 +1475,13 @@ func (a *App) undoToast() {
 
 // layoutConnBanner draws a Slack-style connectivity banner at the top of the
 // primary pane when the client is offline or connecting is in trouble
-// (core.ConnectionTrouble: not merely while the first connect is under way).
+// (core.ConnectionBanner: not merely while the first connect is under way).
 func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	if a.opts.NoRealtime || a.data == nil || a.data.core == nil || a.data.core.RTM == nil || !a.data.started {
 		return
 	}
-	offline := !a.data.core.ClientOnline()
-	if !offline && !a.data.core.ConnectionTrouble() {
+	offline, show := a.data.core.ConnectionBanner()
+	if !show {
 		return
 	}
 	if a.connRetryBtn.Clicked(gtx) {
