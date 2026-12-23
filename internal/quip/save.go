@@ -73,6 +73,10 @@ type Edit struct {
 	Reindent bool
 	Indent   int32
 	Recheck  bool
+	// EditNew made by splitting a section (Enter): that section, and its
+	// RTML before the split, whose comment anchors, links and markup the
+	// new one may carry
+	From, Held string
 }
 
 // Counters are a client session's save counters, as 7yDq keeps them for

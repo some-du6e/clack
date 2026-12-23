@@ -34,6 +34,8 @@
     {"name": "a link over text that was none takes no nolink", "in": {"base": "see <a href=\"https://example.com/f\" data-nolink=\"true\">the file</a> now", "runs": [{"text": "see "}, {"text": "the file now", "href": "https://example.com/f"}], "rtml": "see <a href=\"https://example.com/f\">the file now</a>"}, "slack": "see <a href=\"https://example.com/f\">the file now</a>"},
     {"name": "a kept control inside bold, typed beside", "in": {"base": "<b>Owner: <control id=\"temp:C:X1\"></control></b>", "runs": [{"text": "Owners: ", "bold": true}, {"control": "temp:C:X1"}], "rtml": "<b>Owners: <control id=\"temp:C:X1\"></control></b>"}, "slack": "<b>Owners: <control id=\"temp:C:X1\"></control></b>"},
     {"name": "a kept control inside italic, typed before", "in": {"base": "<i>ask <control id=\"temp:C:X1\"></control> today</i>", "runs": [{"text": "please ask ", "italic": true}, {"control": "temp:C:X1"}, {"text": " today", "italic": true}], "rtml": "<i>please ask <control id=\"temp:C:X1\"></control> today</i>"}, "slack": "<i>please ask <control id=\"temp:C:X1\"></control> today</i>"},
-    {"name": "an empty comment anchor in the section", "in": {"base": "ab<annotation id=\"z\"></annotation>cd", "runs": [{"text": "abXcd"}], "rtml": "(refused)"}, "slack": "(refused)"}
+    {"name": "an empty comment anchor kept", "in": {"base": "ab<annotation id=\"z\"></annotation>cd", "runs": [{"text": "abXcd"}], "rtml": "ab<annotation id=\"z\"></annotation>Xcd"}, "slack": "ab<annotation id=\"z\"></annotation>Xcd"},
+    {"name": "subscript kept", "in": {"base": "H<sub>2</sub>O", "runs": [{"text": "H2O!"}], "rtml": "H<sub>2</sub>O!"}, "slack": "H<sub>2</sub>O!"},
+    {"name": "superscript and font colour kept", "in": {"base": "x<sup>2</sup> <f textcolor=\"#ff0000\">red</f>", "runs": [{"text": "x2 red."}], "rtml": "x<sup>2</sup> <f textcolor=\"#ff0000\">red</f>."}, "slack": "x<sup>2</sup> <f textcolor=\"#ff0000\">red</f>."}
   ]
 }

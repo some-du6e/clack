@@ -37,9 +37,9 @@ func TestCanvasSaveTitleBlock(t *testing.T) {
 	if fc, _ := fs.Canvas(fakeslack.CanvasShared); fc.Title != old+", edited" {
 		t.Errorf("the canvas's title %q", fc.Title)
 	}
-	bold := []richtext.Span{{Kind: richtext.Text, Text: "A bold title", Style: richtext.Bold}}
-	if err := a.SaveCanvasBlock(ctx, fakeslack.CanvasShared, edit(txt(old+", edited"), bold)); !errors.Is(err, quip.ErrUnsupported) {
-		t.Errorf("a bold title: %v", err)
+	lines := []richtext.Span{{Kind: richtext.Text, Text: "Two"}, {Kind: richtext.Break}, {Kind: richtext.Text, Text: "lines"}}
+	if err := a.SaveCanvasBlock(ctx, fakeslack.CanvasShared, edit(txt(old+", edited"), lines)); !errors.Is(err, quip.ErrUnsupported) {
+		t.Errorf("a title with a line break: %v", err)
 	}
 	n := len(saves(fs))
 	if err := a.SaveCanvasDelete(ctx, fakeslack.CanvasShared, tid, txt(old+", edited")); err != nil {
@@ -57,8 +57,7 @@ func TestCanvasSaveTitleBlock(t *testing.T) {
 // A title every save's metadata can't carry yet is told, so the view keeps
 // the canvas's blocks out of the editor instead of refusing what's typed
 // in them; a control the document doesn't hold isn't in the title Slack's
-// export makes, so it doesn't stop the saves (a date does:
-// TestCanvasRichTitleDateRefused).
+// export makes, so it doesn't stop the saves.
 func TestCanvasSaveTitleSaveable(t *testing.T) {
 	a, _ := canvasApp(t)
 	loadModel(t, a, fakeslack.CanvasShared)

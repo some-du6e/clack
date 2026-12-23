@@ -70,7 +70,8 @@ func fieldsFor(e Edit) string {
 const MaxListLevel = 4
 
 // savedTags are the tags Slack's save writer (CITi's DI) writes in a
-// canvas: sub, sup and f are the canvas's disallowedFormattingTags.
+// canvas: sub, sup and f are the canvas's disallowedFormattingTags, which a
+// save carries only when the section held them.
 var savedTags = map[string]bool{"a": true, "annotation": true, "b": true, "i": true, "u": true, "del": true, "code": true}
 
 // Validate checks a save before it leaves Clack, against the model and
@@ -397,11 +398,20 @@ func (d *Doc) checkNew(u *Section, e Edit, s *Save, made map[string]*Section) er
 	if rtml != e.RTML {
 		return refuse("new section %s: not the edited RTML", id)
 	}
-	if err := d.checkRTML(id, rtml, ""); err != nil {
+	// what a split carries over: the split section's as the model holds it,
+	// else (a new section split again) as the edit says it was
+	held := ""
+	if e.From != "" {
+		held = e.Held
+		if from := d.Section(d.RealID(e.From)); from != nil {
+			held = SectionRTML(from)
+		}
+	}
+	if err := d.checkRTML(id, rtml, held); err != nil {
 		return err
 	}
-	if len(ControlIDs(rtml)) > 0 || len(AnnotationIDs(rtml)) > 0 {
-		return refuse("new section %s: a mention, emoji, date or comment anchor in a new section", id)
+	if len(ControlIDs(rtml)) > 0 || !subsetOnce(AnnotationIDs(rtml), AnnotationIDs(held)) {
+		return refuse("new section %s: a mention, emoji or date in a new section, or a comment anchor it didn't come with", id)
 	}
 	if a, ok := activityRow(u, nil); ok != (u.ActivityStackUpdate != nil) || ok && a != *u.ActivityStackUpdate {
 		return refuse("new section %s: activity row", id)
@@ -509,7 +519,8 @@ func subsetOnce(got, have []string) bool {
 
 // checkRTML holds a section's RTML to what Slack's save writer writes.
 // A link the section already held (in old) stays whatever its href:
-// Slack's writer keeps it.
+// Slack's writer keeps it. So do the sub, sup, f and empty comment anchors
+// it held.
 func (d *Doc) checkRTML(id, rtml, old string) error {
 	_, oldMarks, _ := ParseRTML(old)
 	for _, r := range rtml {
@@ -522,12 +533,15 @@ func (d *Doc) checkRTML(id, rtml, old string) error {
 		return refuse("section %s: RTML Slack can't parse (a tag inside the same tag)", id)
 	}
 	for _, m := range marks {
-		if !savedTags[m.Name] {
+		had := slices.ContainsFunc(oldMarks, func(o Mark) bool {
+			return o.Name == m.Name && o.Value == m.Value && o.Flag == m.Flag && (m.Start != m.End || o.Start == o.End)
+		})
+		if !savedTags[m.Name] && !(carried(m.Name) && had) {
 			return refuse("section %s: <%s> (Slack's writer drops it in a canvas)", id, m.Name)
 		}
-		if m.Start == m.End {
+		if m.Start == m.End && !(m.Name == "annotation" && had) {
 			// the editor's getCompactRtml loses the text after an empty
-			// mark: never send one, whatever Slack's own writer would
+			// mark: never send a new one
 			return refuse("section %s: an empty <%s> (getCompactRtml would drop the text after it)", id, m.Name)
 		}
 		if m.Name == "a" {

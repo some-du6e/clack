@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/some-du6e/clack/internal/canvas"
@@ -341,7 +342,11 @@ func controlSection(id string, x richtext.Span) (quip.Section, bool) {
 		sec.Type, sec.Content = quip.Ptr(quip.TypeSlackEmoji), &quip.Content{SlackEmoji: &quip.SlackEmoji{SlackEmojiID: quip.Ptr(quip.EmojiID(x.ID, EnterpriseID))}}
 		sec.AltRTML = quip.Ptr(":" + x.ID + ":")
 	case richtext.Date:
-		sec.Type, sec.Content = quip.Ptr(quip.TypeSlackDate), &quip.Content{SlackDate: &quip.SlackDate{DateFormat: quip.Ptr(x.Text)}}
+		d := &quip.SlackDate{DateFormat: quip.Ptr(x.Text)}
+		if ts, err := strconv.ParseInt(x.ID, 10, 64); err == nil {
+			d.UTCDateMs = quip.Ptr(ts * 1000)
+		}
+		sec.Type, sec.Content = quip.Ptr(quip.TypeSlackDate), &quip.Content{SlackDate: d}
 	default:
 		return sec, false
 	}

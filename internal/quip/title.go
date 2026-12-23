@@ -1,9 +1,13 @@
 package quip
 
 import (
+	"math"
+	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/net/html"
 )
@@ -88,7 +92,10 @@ func (d *Doc) TitleControls() TitleControls {
 func (d *Doc) SaveTitle(rtml string, edited bool) (*TitleMeta, error) {
 	meta, err := TitleMetadata(rtml, d.TitleControls())
 	title, rich := str(d.Document.Title), d.Document.TitleRichText
-	if edited || err == nil && !strings.Contains(rtml, "<") || title == "" || rich == nil || err == nil && meta.Title != title || err != nil && !titleHolds(title, rtml) {
+	// a date's text follows the saving client's locale and today's date, so
+	// another client's copy of the same title may spell it differently
+	other := err == nil && meta.Title != title && !(hasDate(meta) && titleHolds(title, rtml))
+	if edited || err == nil && !strings.Contains(rtml, "<") || title == "" || rich == nil || other || err != nil && !titleHolds(title, rtml) {
 		return meta, err
 	}
 	if err != nil {
@@ -99,6 +106,12 @@ func (d *Doc) SaveTitle(rtml string, edited bool) (*TitleMeta, error) {
 	}
 	meta.Title, meta.RichText = title, rich
 	return meta, nil
+}
+
+func hasDate(m *TitleMeta) bool {
+	return m.RichText != nil && slices.ContainsFunc(m.RichText.Elements, func(s RichTextSection) bool {
+		return slices.ContainsFunc(s.Elements, func(e RichTextBlock) bool { return str(e.Type) == "date" })
+	})
 }
 
 // titleHolds reports whether title has the title section's typed text in
@@ -142,11 +155,12 @@ func titleHolds(title, rtml string) bool {
 // its text (W77Y.extractText of the export) trimmed and cut to
 // MaxTitleLength, "Untitled" when empty; the rich text 30B3 makes of the
 // rich-text export, cut to titleRichTextMax (truncateRichTextApiPb); and
-// the emoji info. Text, formatting, links, line breaks, mentions of users
-// and channels and emoji are ported; a date, a broadcast, a usergroup, a
-// loading emoji with no name, any other control, link or markup is
-// refused. The mention labels are Slack's en-US strings ("user",
-// "channel", "private channel"): a client in another locale sends its own.
+// the emoji info. Text, formatting, links (to Slack pages too), line breaks,
+// mentions of users, usergroups and channels, emoji and dates are ported,
+// and a broadcast adds nothing, as in Slack; any other control, link or
+// markup is refused. The mention labels and dates are Slack's en-US ones
+// ("user", "channel", "private channel", "November 7th"): a client in
+// another locale sends its own.
 func TitleMetadata(rtml string, tc TitleControls) (*TitleMeta, error) {
 	if _, _, ok := ParseRTML(rtml); !ok {
 		return nil, unsupported("the title's RTML doesn't parse")
@@ -234,7 +248,7 @@ type titleHandler struct {
 	// when its href is empty or "#" (lE writes no <a> for it)
 	inLink, plainLink bool
 	linkText          strings.Builder
-	linkURL           string
+	linkURL, linkFile string
 	linkStyle         *RichTextStyle
 	linkOpen          []string
 }
@@ -319,14 +333,13 @@ func (h *titleHandler) control(id string) {
 	case sec.Deleted != nil && *sec.Deleted || c == nil:
 		h.fail("the title's control %s is deleted", id)
 	case c.SlackUser != nil:
-		// a user or a usergroup (su:S…): the rendered link's label is
-		// "user" (not for an external paste); a display name stored is
-		// the chip label, kept only under keepSlackObjectMentions
-		// a usergroup's (su:S…) label depends on whether the mention
-		// draws a link (a profile url): refused for now
+		// a user or a usergroup (su:S…), both user elements (30B3 knows no
+		// usergroup one here): the rendered link's label is "user" (not for
+		// an external paste). A display name stored is the chip label,
+		// which only keepSlackObjectMentions reads, never a canvas.
 		u := c.SlackUser
 		uid, ok := parseSlackSyncerID(str(u.SlackUserID), "su:")
-		if !ok || strings.HasPrefix(uid, "S") || str(u.DisplayName) != "" {
+		if !ok {
 			h.fail("the title's mention %s isn't one Clack saves", id)
 			return
 		}
@@ -335,7 +348,7 @@ func (h *titleHandler) control(id string) {
 	case c.SlackChannel != nil:
 		ch := c.SlackChannel
 		cid, ok := parseSlackSyncerID(str(ch.SlackChannelID), "sc:")
-		if !ok || str(ch.Name) != "" {
+		if !ok {
 			h.fail("the title's channel mention %s isn't one Clack saves", id)
 			return
 		}
@@ -359,11 +372,23 @@ func (h *titleHandler) control(id string) {
 		// a broadcast isn't allowed in a title (allowInTitles false):
 		// Slack's editor takes it out of the title when it draws it
 		// (maybeConvertToHyperlinkOnRender, an empty link, the control
-		// removed), so no save of Slack's carries one; refused, as Clack
-		// doesn't make that edit
-		h.fail("the title has a broadcast")
+		// removed), so its saves' title metadata has nothing of it
 	case c.SlackDate != nil:
-		h.fail("the title has a date")
+		// altRtml is dJkV.lC's date, 30B3's element slackDateTextElement's
+		ms := int64(0)
+		if c.SlackDate.UTCDateMs != nil {
+			ms = *c.SlackDate.UTCDateMs
+		}
+		if ms == 0 {
+			h.fail("the title's date %s is empty", id)
+			return
+		}
+		h.flush()
+		sec := ms / 1000
+		if ms%1000 < 0 {
+			sec--
+		}
+		h.add(titleDate(ms), &RichTextBlock{Type: Ptr("date"), Timestamp: Ptr(sec), Timezone: Ptr("UTC"), Format: Ptr("{date}")})
 	default:
 		h.fail("the title has a control Clack doesn't save")
 	}
@@ -381,8 +406,8 @@ func (h *titleHandler) control(id string) {
 // display url or else the stored custom_emoji_url (a loading model's is
 // {team_id "", display_name name_, display_url fallbackUrl_}); 30B3's
 // element is built from that info. A loading emoji with no stored name
-// (Slack's text then is empty: the canvas would lose the emoji from its
-// name) and a malformed id are refused.
+// takes the id's name for its text (Slack's is empty until its model
+// loads); a malformed id is refused.
 func (h *titleHandler) emojiControl(id string, e *SlackEmoji) {
 	idName, ok := parseSlackEmojiID(str(e.SlackEmojiID))
 	if !ok {
@@ -405,10 +430,6 @@ func (h *titleHandler) emojiControl(id string, e *SlackEmoji) {
 	if loaded {
 		name = str(info.DisplayName)
 	} else {
-		if name == "" {
-			h.fail("the title's emoji %s has no name, and its info isn't loaded", id)
-			return
-		}
 		info = EmojiInfo{TeamID: Ptr(""), DisplayName: Ptr(name)}
 		if u := str(e.CustomEmojiURL); u != "" {
 			info.DisplayURL = Ptr(u)
@@ -420,10 +441,38 @@ func (h *titleHandler) emojiControl(id string, e *SlackEmoji) {
 		return
 	}
 	h.flush()
-	h.add(":"+name+":", el)
+	// a loading model's altRtml has no name to give: the id's keeps the
+	// emoji in the canvas's name, as Slack's writes it once loaded
+	h.add(":"+firstOf(name, idName)+":", el)
 	if len(h.emoji) < titleEmojiMax {
 		h.emoji = append(h.emoji, info)
 	}
+}
+
+// titleDate is dJkV.lC(ms, {dynamic: false, verbose: false,
+// useExcludeYearHelper: true}) in en-US: the UTC day, without its year when
+// it's within 262080 minutes of now.
+func titleDate(ms int64) string {
+	t := time.UnixMilli(ms).UTC()
+	d := t.Day()
+	suffix := "th"
+	if d < 4 || d > 20 {
+		switch d % 10 {
+		case 1:
+			suffix = "st"
+		case 2:
+			suffix = "nd"
+		case 3:
+			suffix = "rd"
+		}
+	}
+	out := t.Month().String() + " " + strconv.Itoa(d) + suffix
+	_, off := time.UnixMilli(ms).Zone() // dateMsAdjustedForLocalTimezone
+	diff := math.Floor(float64(ms-int64(off)*1000-time.Now().UnixMilli())/6e4 + 0.5)
+	if diff > -262080 && diff < 262080 {
+		return out
+	}
+	return out + ", " + strconv.Itoa(t.Year())
 }
 
 func firstOf(a, b string) string {
@@ -553,16 +602,35 @@ func (h *titleHandler) linkStart(href string, nolink bool, fileID string) {
 		return
 	}
 	// an http(s) href passes isKeptLinkUri as it is, and 30B3's url is
-	// the href as typed (urlAsTyped); a Slack user's or channel's page
-	// is a mention, a {{ a workflow variable's
-	if nolink || fileID != "" || !(strings.HasPrefix(href, "https://") || strings.HasPrefix(href, "http://")) ||
-		strings.Contains(href, "{{") || slackUserLink.MatchString(href) || slackChannelLink.MatchString(href) ||
-		strings.Contains(strings.ToLower(href), "slack.com") { // 30B3 matches the resolved href: any other spelling of a Slack page too
+	// the href as typed (urlAsTyped); a {{ is a workflow variable's
+	if nolink || !(strings.HasPrefix(href, "https://") || strings.HasPrefix(href, "http://")) || strings.Contains(href, "{{") {
 		h.fail("the title has a link Clack doesn't save")
 		return
 	}
+	// 30B3 looks for a Slack page in the resolved href: only a spelling the
+	// browser resolves to itself is sure to match as here
+	if strings.Contains(strings.ToLower(href), "slack.com") && !resolved(href) {
+		h.fail("the title has a link to Slack spelled in a way Clack can't save")
+		return
+	}
 	h.flush()
-	h.linkURL, h.linkStyle = href, h.style()
+	h.linkURL, h.linkFile, h.linkStyle = href, fileID, h.style()
+}
+
+// resolved reports whether a browser's anchor keeps href as it is, but for
+// a slash after a bare host (which no Slack page pattern reads).
+func resolved(href string) bool {
+	u, err := url.Parse(href)
+	if err != nil || u.Host != strings.ToLower(u.Host) || u.User != nil || u.Port() != "" ||
+		strings.Contains(href, "/.") || strings.Contains(strings.ToLower(href), "%2e") {
+		return false
+	}
+	for _, r := range href {
+		if r <= ' ' || r >= 0x7f || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *titleHandler) endLink() {
@@ -572,7 +640,8 @@ func (h *titleHandler) endLink() {
 		return
 	}
 	// 30B3 takes the anchor's whole text (useTextTypeForLinks: a text
-	// element with the url), with the styles around the anchor only
+	// element with the url), with the styles around the anchor only; a file's
+	// link is a file element, a person's or channel's page a mention
 	t := html.UnescapeString(h.linkText.String())
 	h.linkText.Reset()
 	h.linkOpen = nil
@@ -580,10 +649,22 @@ func (h *titleHandler) endLink() {
 		h.fail("the title has a link with no text")
 		return
 	}
-	h.pieces = append(h.pieces, titlePiece{text: t, elem: &RichTextBlock{Type: Ptr("text"), Text: Ptr(t), URL: Ptr(h.linkURL), Style: h.linkStyle}})
+	el := &RichTextBlock{Type: Ptr("text"), Text: Ptr(t), URL: Ptr(h.linkURL)}
+	if h.linkFile != "" {
+		el = &RichTextBlock{Type: Ptr("file"), FileID: Ptr(h.linkFile), Text: Ptr(t)}
+	} else if m := slackUserLink.FindStringSubmatch(h.linkURL); m != nil {
+		el = &RichTextBlock{Type: Ptr("user"), UserID: Ptr(m[4])}
+	} else if m := slackChannelLink.FindStringSubmatch(h.linkURL); m != nil {
+		el = &RichTextBlock{Type: Ptr("channel"), ChannelID: Ptr(m[4])}
+	}
+	el.Style = h.linkStyle
+	h.pieces = append(h.pieces, titlePiece{text: t, elem: el})
 }
 
 func (h *titleHandler) formattingStart(name, attrs string, flag bool) {
+	if carried(name) {
+		return // the canvas's writer drops them (disallowedFormattingTags)
+	}
 	if titleTags[name] == nil || !flag {
 		h.fail("the title has %s markup", name)
 		return
@@ -611,7 +692,7 @@ func (h *titleHandler) markEnd(name string) bool {
 			return true
 		}
 		if titleTags[name] == nil {
-			return true // refused at its start
+			return true // dropped, or refused at its start
 		}
 		h.flush()
 		for i := len(h.open) - 1; i >= 0; i-- {

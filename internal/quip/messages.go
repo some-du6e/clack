@@ -337,7 +337,10 @@ type RichTextBlock struct {
 	Name       *string        `pb:"6"`
 	URL        *string        `pb:"7"`
 	SkinTone   *string        `pb:"8"`
+	FileID     *string        `pb:"10"`
 	Timestamp  *int64         `pb:"17"`
+	Timezone   *string        `pb:"18"`
+	Format     *string        `pb:"19"`
 	Unicode    *string        `pb:"20"`
 	DisplayURL *string        `pb:"25"`
 	Other      []byte         `pb:"extra" slack:"1-28"`
