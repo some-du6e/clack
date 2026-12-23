@@ -271,7 +271,11 @@ func (e *svEnv) dump() {
 // px here), from the rows the sidebar laid out.
 func (e *svEnv) rowPos(ch string) (f32.Point, bool) {
 	s := &e.a.sidebar
-	y := int(theme.TopNavH) + 49 + 28 + 10 // header, jump box, gap
+	top := int(theme.TopNavH)
+	if s.origin.Y > 0 {
+		top = s.origin.Y
+	}
+	y := top + 49 + 28 + 10 // header, jump box, gap
 	idx := s.shown
 	n := len(s.rows)
 	if idx != nil {
