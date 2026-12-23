@@ -215,6 +215,7 @@ func probeInterfaces() bool {
 // with a fresh gateway URL.
 func (a *App) networkChanged(why string) {
 	a.C.ResetConns()
+	a.kickBootRetry() // boot's requests on the old path (boot_retry.go)
 	if a.RTM != nil {
 		a.RTM.Reconnect(why)
 	}

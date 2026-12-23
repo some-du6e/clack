@@ -192,6 +192,8 @@ type App struct {
 	expLive   bool // experiments.getByUser answered (the disk cache's copy no longer applies)
 
 	// Realtime (Slack's websocket gateway) is opt-in; see SetRealtime.
+	retry bootRetry // boot's reads with no network (boot_retry.go)
+
 	rtMu      sync.Mutex
 	rtWant    bool               // the user turned live updates on
 	rtBooted  bool               // Boot finished; the transport may run
@@ -900,7 +902,10 @@ func (a *App) boot(ctx context.Context) error {
 	dmsAnswered := make(chan struct{}) // sidebar.dms answered (or failed), before its install waits for the counts
 	var dmsOpen map[string]bool        // its open flags (nil: it failed)
 	step("conversations", func() error {
-		convs, errConvs = a.C.Conversations(ctx)
+		errConvs = a.bootRead(ctx, true, func(ctx context.Context) (err error) {
+			convs, err = a.C.Conversations(ctx)
+			return err
+		})
 		if errConvs != nil {
 			return errConvs
 		}
@@ -948,7 +953,11 @@ func (a *App) boot(ctx context.Context) error {
 	})
 	step("counts", func() error {
 		defer close(countsIn)
-		c, err := a.C.Counts(ctx)
+		var c *slack.Counts
+		err := a.bootRead(ctx, false, func(ctx context.Context) (err error) {
+			c, err = a.C.Counts(ctx)
+			return err
+		})
 		if err != nil {
 			return err
 		}
@@ -964,7 +973,11 @@ func (a *App) boot(ctx context.Context) error {
 	})
 	step("sections", func() error {
 		defer close(sectionsIn)
-		secs, err := a.C.SectionsAll(ctx)
+		var secs []slack.Section
+		err := a.bootRead(ctx, false, func(ctx context.Context) (err error) {
+			secs, err = a.C.SectionsAll(ctx)
+			return err
+		})
 		if err != nil {
 			return err // a failed call keeps the boot data's sections
 		}
@@ -980,14 +993,20 @@ func (a *App) boot(ctx context.Context) error {
 		return nil
 	})
 	step("experiments", func() error { // every experiment check (experiments.go)
-		g, err := a.C.ExperimentAssignments(ctx)
-		if err == nil {
-			a.setExperimentAssignments(g)
-		}
-		return err
+		return a.bootRead(ctx, false, func(ctx context.Context) error {
+			g, err := a.C.ExperimentAssignments(ctx)
+			if err == nil {
+				a.setExperimentAssignments(g)
+			}
+			return err
+		})
 	})
 	step("sidebar.dms", func() error { // which DMs are open (users.conversations has no is_open)
-		dms, err := a.C.SidebarDMs(ctx)
+		var dms []slack.SidebarDM
+		err := a.bootRead(ctx, false, func(ctx context.Context) (err error) {
+			dms, err = a.C.SidebarDMs(ctx)
+			return err
+		})
 		if err == nil {
 			sidebarDMs = dms
 			dmsOpen = make(map[string]bool, len(dms))
@@ -1007,7 +1026,7 @@ func (a *App) boot(ctx context.Context) error {
 		installed("sidebar_changed")
 		return nil
 	})
-	loadPrefs := func() error {
+	loadPrefs := func(ctx context.Context) error {
 		raw, err := a.C.Prefs(ctx)
 		if err == nil {
 			a.installPrefs(raw)
@@ -1027,13 +1046,13 @@ func (a *App) boot(ctx context.Context) error {
 		}
 		return err
 	}
-	step("prefs", loadPrefs) // the theme and the sidebar rules: in the batch
+	step("prefs", func() error { return a.bootRead(ctx, false, loadPrefs) }) // the theme and the sidebar rules: in the batch
 	// What the sidebar shows besides sections: starred conversations
 	// (stars.list), and the saved set; in the batch, so the first sidebar
 	// is complete instead of the Starred section filling in afterwards.
-	step("stars", func() error { return a.loadStars(ctx) })
-	step("saved", func() error { return a.loadSaved(ctx) })
-	step("team.prefs", func() error { return a.LoadTeamPrefs(ctx) }) // teamprefs.go
+	step("stars", func() error { return a.bootRead(ctx, false, a.loadStars) })
+	step("saved", func() error { return a.bootRead(ctx, false, a.loadSaved) })
+	step("team.prefs", func() error { return a.bootRead(ctx, false, a.LoadTeamPrefs) }) // teamprefs.go
 	step("team", func() error {
 		var r struct {
 			Team struct {
@@ -1045,7 +1064,9 @@ func (a *App) boot(ctx context.Context) error {
 				EnterpriseID string          `json:"enterprise_id"`
 			} `json:"team"`
 		}
-		err := a.C.Call(ctx, "team.info", nil, &r)
+		err := a.bootRead(ctx, false, func(ctx context.Context) error {
+			return a.C.Call(ctx, "team.info", nil, &r)
+		})
 		if err == nil {
 			a.S.Lock()
 			a.S.TeamID, a.S.TeamDomain = r.Team.ID, r.Team.Domain

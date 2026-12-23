@@ -1474,21 +1474,18 @@ func (a *App) undoToast() {
 }
 
 // layoutConnBanner draws a Slack-style connectivity banner at the top of the
-// primary pane when the client is offline or the RTM socket is disconnected.
+// primary pane when the client is offline or connecting is in trouble
+// (core.ConnectionTrouble: not merely while the first connect is under way).
 func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
 	if a.opts.NoRealtime || a.data == nil || a.data.core == nil || a.data.core.RTM == nil || !a.data.started {
 		return
 	}
-	if time.Since(a.opts.Started) < 3*time.Second {
-		return
-	}
 	offline := !a.data.core.ClientOnline()
-	disconnected := !a.data.core.RTM.Connected()
-	if !offline && !disconnected {
+	if !offline && !a.data.core.ConnectionTrouble() {
 		return
 	}
 	if a.connRetryBtn.Clicked(gtx) {
-		a.data.core.RTM.Reconnect("user_banner")
+		a.data.core.RetryConnection("user_banner")
 	}
 	msg := "Trouble connecting to Slack — reconnecting…"
 	btnLabel := "Try now"

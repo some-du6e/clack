@@ -65,6 +65,16 @@ type RTM struct {
 	helloCh      chan struct{}
 	helloOK      bool
 	helloTimeout time.Duration
+	// urlTimeout bounds client.getWebSocketURL before a connect
+	urlTimeout time.Duration
+	// TroubleConnecting's state (r.mu): whether any connection ever said
+	// hello, the failed connects since the last that did and when the
+	// first of them failed; troubleAfter is how long they must have gone
+	// on once a connection had worked
+	everHello    bool
+	connectFails int
+	firstFail    ClockReading
+	troubleAfter time.Duration
 
 	// OnHello runs after every (re)connect, e.g. to resend subscriptions.
 	OnHello func()
@@ -83,7 +93,7 @@ type RTM struct {
 func (r *RTM) LastConnectFast() bool { return r.fast.Load() }
 
 func (c *Client) NewRTM() *RTM {
-	return &RTM{c: c, helloTimeout: 20 * time.Second, Events: make(chan Event, 1024), kick: make(chan struct{}, 1), dumps: stackdump.Limiter{Every: 10 * time.Minute}}
+	return &RTM{c: c, helloTimeout: 20 * time.Second, urlTimeout: rtmURLTimeout, troubleAfter: rtmTroubleAfter, Events: make(chan Event, 1024), kick: make(chan struct{}, 1), dumps: stackdump.Limiter{Every: 10 * time.Minute}}
 }
 
 // MaxRTMFails is how many failed connects in a row (none reached hello)
@@ -108,6 +118,33 @@ var (
 // client.getWebSocketURL instead. The age is wall-clock, so time asleep
 // counts.
 const ReconnectURLMaxAge = 285 * time.Second
+
+// rtmURLTimeout is Slack's socket manager's stuck-state limit (10 s,
+// _maybeStartStuckStateTimeout): a client.getWebSocketURL that hasn't
+// answered by then is given up and the default gateway dialled, rather than
+// waiting out the request's 60 s on a path that may be dead.
+const rtmURLTimeout = 10 * time.Second
+
+// rtmTroubleAfter and rtmTroubleFails are Slack's
+// _getConnectionTroubleThreshold and
+// _getConnectionAttemptCountTroubleThreshold once a connection has worked.
+const (
+	rtmTroubleAfter = 30 * time.Second
+	rtmTroubleFails = 3
+)
+
+// TroubleConnecting is Slack's socket store's troubleConnecting, which its
+// "trouble connecting" notice shows for: not merely that there is no socket
+// yet. Before any connection has worked it takes one failed connect; after,
+// three in a row spanning 30 s. A hello clears it.
+func (r *RTM) TroubleConnecting() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.everHello {
+		return r.connectFails > 0
+	}
+	return r.connectFails >= rtmTroubleFails && ReadClock().WallSince(r.firstFail) >= r.troubleAfter
+}
 
 // errStaleURL: the gateway refused the reconnect_url (Slack's
 // clearFastReconnectUrl cases). Run connects again at once with a fresh
@@ -216,6 +253,9 @@ func (s session) stable() bool { return s.hello && s.ready >= 15*time.Second }
 // those Run gave up on live updates for good.
 func (r *RTM) Run(ctx context.Context) {
 	backoff := rtmBackoffBase
+	r.mu.Lock()
+	r.connectFails = 0 // a new run (live updates turned on again)
+	r.mu.Unlock()
 	for ctx.Err() == nil && !r.c.SignedOut() {
 		attempt, cancel := context.WithCancel(ctx)
 		r.mu.Lock()
@@ -227,9 +267,17 @@ func (r *RTM) Run(ctx context.Context) {
 		r.cancelAttempt = cancel
 		r.mu.Unlock()
 		s := r.connect(attempt)
+		// Reconnect cut this attempt short: not a failure of the network's
+		kicked := attempt.Err() != nil
 		cancel()
 		r.mu.Lock()
 		r.cancelAttempt = nil
+		if !s.hello && !kicked && !errors.Is(s.err, errStaleURL) {
+			if r.connectFails == 0 {
+				r.firstFail = ReadClock()
+			}
+			r.connectFails++
+		}
 		r.mu.Unlock()
 		if ctx.Err() != nil {
 			return
@@ -275,6 +323,9 @@ func (r *RTM) Run(ctx context.Context) {
 		default:
 			log.Printf("rtm: connect failed (%v), retrying in %s", s.err, wait)
 		}
+		if !s.hello && !kicked && (connReset(s.err) || errors.Is(s.err, context.DeadlineExceeded)) {
+			r.c.ResetConns() // the next try dials afresh
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -302,8 +353,10 @@ func (r *RTM) Run(ctx context.Context) {
 // path that just went away). Core calls it when the machine wakes or its
 // network addresses change, as Chromium's network change notifier makes
 // Slack's client do. A no-op apart from forgetting the reconnect_url while
-// Run isn't running.
+// Run isn't running. The pooled API connections go too: the URL lookup
+// would otherwise reuse one from the path that went away.
 func (r *RTM) Reconnect(why string) {
+	r.c.ResetConns()
 	r.mu.Lock()
 	cancel := r.cancelAttempt
 	r.reconnectURL = ""
@@ -353,7 +406,11 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 	fast := u != ""
 	r.fast.Store(fast)
 	if u == "" {
-		u = r.c.WebSocketURL(ctx, r.fails%3 == 2) // every third failure, try the backup gateway
+		// Run has its own backoff: a held-back lookup (the request guard)
+		// would dial without the workspace's gateway routing
+		lctx, done := context.WithTimeout(NoBackoff(ctx), r.urlTimeout)
+		u = r.c.WebSocketURL(lctx, r.fails%3 == 2) // every third failure, try the backup gateway
+		done()
 	}
 	if ctx.Err() != nil {
 		s.err = ctx.Err()
@@ -603,6 +660,9 @@ func (r *RTM) connect(ctx context.Context) (s session) {
 			s.hello = true
 			helloAt = ReadClock()
 			log.Printf("rtm: connected in %s", time.Since(t0).Round(time.Millisecond))
+			r.mu.Lock()
+			r.everHello, r.connectFails = true, 0
+			r.mu.Unlock()
 			if r.OnState != nil {
 				r.OnState(true)
 			}
