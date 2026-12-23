@@ -886,7 +886,7 @@ test('crypto.subtle.digest', async () => {
   assert((await crypto.subtle.digest('SHA-384', abc)) instanceof ArrayBuffer);
   await assertThrows(() => crypto.subtle.digest('MD5', abc), 'NotSupportedError');
   await assertThrows(() => crypto.subtle.digest('SHA-256', 'str'), 'TypeError');
-  await assertThrows(() => crypto.subtle.importKey('raw', abc, 'AES-GCM', false, ['encrypt']), 'NotSupportedError');
+  await assertThrows(() => crypto.subtle.importKey('raw', abc, 'AES-GCM', false, ['encrypt']), 'DataError');
 });
 
 // ---- Storage ----
@@ -987,7 +987,6 @@ test('navigator basics', async () => {
   const sb = navigator.sendBeacon.bind(navigator);
   assertEq(sb('/relative'), true);
   assertEq(Object.prototype.toString.call(navigator), '[object Navigator]');
-  assertEq(typeof indexedDB, 'undefined');
   assertEq(typeof CompressionStream, 'function');
 });
 test('navigator.clipboard (no host clipboard in tests)', async () => {
@@ -1154,4 +1153,79 @@ test('pipeTo writes the chunk of a source that is already closed (Blob.stream())
   const parts = [];
   await new Blob([new Uint8Array([1, 2, 3])]).stream().pipeTo(new WritableStream({ write(c) { parts.push(...c); } }));
   assertEq(parts, [1, 2, 3]);
+});
+
+// ---- crypto.subtle keys ----
+test('crypto.subtle: AES-GCM round trip and tamper', async () => {
+  const usages = ['encrypt', 'decrypt'];
+  const key = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', false, usages);
+  assert(key instanceof CryptoKey);
+  assertEq([key.type, key.extractable, key.algorithm.name, key.algorithm.length], ['secret', false, 'AES-GCM', 256]);
+  const iv = new Uint8Array(12).fill(1);
+  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode('synthetic'));
+  assert(sealed instanceof ArrayBuffer);
+  assertEq(sealed.byteLength, 9 + 16);
+  assertEq(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, sealed)), 'synthetic');
+  const bad = new Uint8Array(sealed);
+  bad[0] ^= 1;
+  await assertThrows(() => crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, bad), 'OperationError');
+  await assertThrows(() => crypto.subtle.exportKey('raw', key), 'InvalidAccessError');
+  // NIST GCM test case 14: a zero key, nonce and block
+  const zero = await crypto.subtle.importKey('raw', new Uint8Array(32), 'AES-GCM', false, usages);
+  assertEq(hex(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, zero, new Uint8Array(16))),
+    'cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919');
+});
+test('crypto.subtle: ECDSA P-256 generate, export, sign, verify', async () => {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  assertEq(pair.privateKey.extractable, false);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  assertEq([jwk.kty, jwk.crv, jwk.x.length, jwk.y.length, jwk.d], ['EC', 'P-256', 43, 43, undefined]);
+  await assertThrows(() => crypto.subtle.exportKey('jwk', pair.privateKey), 'InvalidAccessError');
+  const alg = { name: 'ECDSA', hash: 'SHA-256' };
+  const data = new TextEncoder().encode('synthetic request');
+  const sig = await crypto.subtle.sign(alg, pair.privateKey, data);
+  assertEq(sig.byteLength, 64); // IEEE P1363 r || s
+  assertEq(await crypto.subtle.verify(alg, pair.publicKey, sig, data), true);
+  assertEq(await crypto.subtle.verify(alg, pair.publicKey, sig, new Uint8Array(1)), false);
+});
+
+// ---- IndexedDB (its reopen across runtimes: TestIndexedDBPersists) ----
+const idbDone = (req) => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+const idbComplete = (tx) => new Promise((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
+test('indexedDB: upgrade, put, get, delete', async () => {
+  const open = indexedDB.open('idb-basic', 1);
+  let upgrades = 0;
+  open.onupgradeneeded = () => {
+    upgrades++;
+    assertEq(open.result.objectStoreNames.contains('keys'), false);
+    open.result.createObjectStore('keys');
+  };
+  const db = await idbDone(open);
+  assertEq([upgrades, db.version, db.objectStoreNames.contains('keys')], [1, 1, true]);
+  const tx = db.transaction('keys', 'readwrite');
+  const value = { a: [1, 'two', new Date(0)], b: new Uint8Array([1, 2]), c: undefined };
+  tx.objectStore('keys').put(value, 'k');
+  await idbComplete(tx);
+  const got = await idbDone(db.transaction('keys').objectStore('keys').get('k'));
+  assertEq([got.a[1], got.a[2].getTime(), bytesOf(got.b)], ['two', 0, [1, 2]]);
+  await assertThrows(() => db.transaction('keys').objectStore('keys').put(1, 'x'), 'ReadOnlyError');
+  await assertThrows(() => db.transaction('keys', 'readwrite').objectStore('keys').put(() => {}, 'x'), 'DataCloneError');
+  const del = db.transaction('keys', 'readwrite');
+  del.objectStore('keys').delete('k');
+  await idbComplete(del);
+  assertEq(await idbDone(db.transaction('keys').objectStore('keys').get('k')), undefined);
+  const aborted = db.transaction('keys', 'readwrite');
+  aborted.objectStore('keys').put(1, 'gone');
+  aborted.abort();
+  assertEq(await idbDone(db.transaction('keys').objectStore('keys').get('gone')), undefined);
+});
+
+test('AbortSignal.any takes the first reason', async () => {
+  const a = new AbortController(), b = new AbortController();
+  const any = AbortSignal.any([a.signal, b.signal]);
+  let fired = 0;
+  any.addEventListener('abort', () => fired++);
+  b.abort('second');
+  a.abort('first');
+  assertEq([any.aborted, any.reason, fired], [true, 'second', 1]);
 });

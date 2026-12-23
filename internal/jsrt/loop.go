@@ -130,10 +130,13 @@ type Runtime struct {
 	openWarned bool
 	start      time.Time
 
-	kvs      map[string]KV
-	builtins map[string]string
-	bootTime time.Duration
-	phases   []Phase
+	kvs map[string]KV
+	// object URLs published for <img> (subtle.go), and their bytes
+	objectURLs  map[string]int
+	objectBytes int
+	builtins    map[string]string
+	bootTime    time.Duration
+	phases      []Phase
 
 	gcDepth   int    // nesting of QuickJS collections (gcEvent)
 	slowGCs   int    // slow collections not logged yet
@@ -1340,6 +1343,7 @@ func (h timerHeap) lessTimer(a, b *timer) bool {
 }
 
 func (r *Runtime) shutdown() {
+	r.dropObjectURLs()
 	for _, rt := range r.roots {
 		rt.closed = true
 	}

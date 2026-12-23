@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/emoji"
+	"github.com/some-du6e/clack/internal/localimg"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/slackasset"
@@ -3127,10 +3128,22 @@ func (s *Store) installCacheRest(d *diskCache) {
 	}
 }
 
+// keepLocalEmoji carries the emoji plugins added on this client (object
+// URLs, which no server list has) into a freshly fetched list.
+func keepLocalEmoji(dst, cur map[string]string) {
+	for k, v := range cur {
+		if localimg.IsBlob(v) {
+			dst[k] = v
+		}
+	}
+}
+
 // SetEmojiList installs a fresh emoji.list result, compacted the way the
 // disk cache stores it (see diskCache.EmojiPacked), and stamps its age.
 func (s *Store) SetEmojiList(m map[string]string) {
-	s.CustomEmoji.Set(unpackEmoji(packEmoji(m)))
+	next := unpackEmoji(packEmoji(m))
+	keepLocalEmoji(next, s.CustomEmoji.Snapshot())
+	s.CustomEmoji.Set(next)
 	s.emojiPartial.Store(false)
 	s.emojiAtMu.Lock()
 	s.emojiAt = time.Now()
@@ -3159,6 +3172,7 @@ func (s *Store) SetEmojiPacked(p string, before map[string]string) {
 			}
 		}
 	}
+	keepLocalEmoji(m, cur)
 	s.CustomEmoji.Set(m)
 	s.emojiPartial.Store(false)
 	s.emojiAtMu.Lock()
@@ -3191,7 +3205,7 @@ func packEmoji(m map[string]string) string {
 	var b strings.Builder
 	b.Grow(n)
 	for k, v := range m {
-		if strings.ContainsRune(k, '\n') || strings.ContainsRune(v, '\n') {
+		if strings.ContainsRune(k, '\n') || strings.ContainsRune(v, '\n') || localimg.IsBlob(v) { // an object URL dies with the process
 			continue
 		}
 		b.WriteString(k)

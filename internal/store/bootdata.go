@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/some-du6e/clack/internal/localimg"
 	"github.com/some-du6e/clack/internal/slack"
 )
 
@@ -202,7 +203,7 @@ func (s *Store) BootEmoji(names []string) map[string]string {
 		n = strings.Trim(n, ":")
 		for i := 0; n != "" && i < 6; i++ {
 			v, ok := m[n]
-			if !ok {
+			if !ok || localimg.IsBlob(v) { // an object URL dies with the process
 				break
 			}
 			out[n] = v

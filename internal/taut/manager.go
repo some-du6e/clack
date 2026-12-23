@@ -562,6 +562,32 @@ func (t *Taut) setSecretLocked(ctx context.Context, p *plugin, key, value string
 	return nil
 }
 
+// pluginSetSecret is window.__tautPluginManager.setPluginSecret: it stores
+// the value of a declared opt.secret option and reports whether it did. The
+// plugin restarts afterwards, not here: the call comes from its own JS.
+func (t *Taut) pluginSetSecret(_ context.Context, id, key, value string) (bool, error) {
+	unlock := t.lock(id)
+	p := t.get(id)
+	declared := false
+	if p != nil && p.meta != nil {
+		for _, o := range p.meta.Options {
+			declared = declared || o.Key == key && o.Kind.Type == "secret"
+		}
+	}
+	if declared {
+		t.data.writeSecret(secretName(p.id, key), value)
+	}
+	unlock()
+	if declared {
+		go func() {
+			if err := t.SetSecret(context.Background(), id, key, value); err != nil {
+				t.logf("taut: restart %s after it saved a secret: %v", id, err)
+			}
+		}()
+	}
+	return declared, nil
+}
+
 // Secret reads an opt.secret value (for the settings field).
 func (t *Taut) Secret(id, key string) string {
 	v, _ := t.data.readSecret(secretName(id, key))

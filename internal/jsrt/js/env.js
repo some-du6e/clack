@@ -376,6 +376,7 @@
       return v;
     }
     if (seen.has(v)) return seen.get(v);
+    if (jr.isCryptoKey?.(v)) return v; // immutable
     let out;
     const tag = Object.prototype.toString.call(v);
     switch (tag) {

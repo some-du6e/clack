@@ -215,6 +215,11 @@ func (t *Taut) installHost(r *runtime) {
 		return t.accounts(ctx, strArg(a, 0), strArg(a, 1))
 	})
 
+	// a plugin saving its own opt.secret value (a pasted token)
+	async("setPluginSecret", func(ctx context.Context, a []json.RawMessage) (any, error) {
+		return t.pluginSetSecret(ctx, strArg(a, 0), strArg(a, 1), strArg(a, 2))
+	})
+
 	// ---- thunks ----
 	sync("thunkNames", func(a []json.RawMessage) (any, error) { return t.thunks.names(), nil })
 	async("thunk", func(ctx context.Context, a []json.RawMessage) (any, error) {

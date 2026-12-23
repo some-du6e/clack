@@ -2062,6 +2062,20 @@ func (a *App) Emoji(name string) (url, text string, ok bool) { return a.S.Emoji(
 // emoji_changed): a surface that converted emoji earlier converts again.
 func (a *App) EmojiVersion() uint64 { return a.S.CustomEmoji.Version() }
 
+// UpsertEmoji is Slack's upsertEmoji: emoji added on this client only
+// (name -> image URL or "alias:name"), which messages, the picker and
+// autocomplete then draw.
+func (a *App) UpsertEmoji(m map[string]string) {
+	for name, value := range m {
+		name = strings.Trim(name, ":")
+		if name == "" || value == "" || strings.ContainsAny(name+value, "\n") {
+			continue
+		}
+		a.S.CustomEmoji.Put(name, value)
+		a.emit(Event{Type: "emoji_changed", Name: name})
+	}
+}
+
 // CustomEmoji returns the workspace's custom emoji: name -> URL or
 // "alias:other". The map must not be modified.
 func (a *App) CustomEmoji() map[string]string { return a.S.CustomEmoji.Snapshot() }

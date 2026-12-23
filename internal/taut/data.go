@@ -344,6 +344,9 @@ func (d *dataStore) localStorage(ns string) *kv {
 		d.mu.Unlock()
 		return &kv{d: d, ns: "\x00session"}
 	}
+	if ns == "indexedDB" { // jsrt's IndexedDB, in a file of its own
+		return &kv{d: d, ns: ns}
+	}
 	return &kv{d: d, ns: "localStorage"}
 }
 

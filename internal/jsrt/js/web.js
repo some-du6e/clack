@@ -1078,11 +1078,14 @@
       if (!(obj instanceof G.Blob)) throw new TypeError("Failed to execute 'createObjectURL' on 'URL': Overload resolution failed.");
       const url = 'blob:clack/' + G.crypto.randomUUID();
       blobURLs.set(url, obj);
+      // images also go to the native side, which draws <img src="blob:…">
+      const t = obj.type;
+      if (t === '' || t === 'application/octet-stream' || t.startsWith('image/')) H.objectURL(url, blobBytes(obj));
       return url;
     }
     static revokeObjectURL(url) {
       need(arguments, 1, 'revokeObjectURL', 'URL');
-      blobURLs.delete(String(url));
+      if (blobURLs.delete(String(url))) H.objectURL(String(url));
     }
     get href() { return serialize(this.#u); }
     set href(v) {
@@ -3125,7 +3128,114 @@
   };
   const INT_ARRAYS = ['Int8Array', 'Uint8Array', 'Uint8ClampedArray', 'Int16Array', 'Uint16Array', 'Int32Array', 'Uint32Array', 'BigInt64Array', 'BigUint64Array'];
   const DIGESTS = { 'SHA-1': 'SHA-1', 'SHA-256': 'SHA-256', 'SHA-384': 'SHA-384', 'SHA-512': 'SHA-512' };
-  class CryptoKey { constructor() { throw illegal(); } }
+  // CryptoKey material stays in private fields (see internal/jsrt/subtle.go
+  // for its layout): only subtle and indexedDB read it.
+  let keyMake, keyRecord;
+  class CryptoKey {
+    #type; #ext; #alg; #usages; #raw;
+    constructor(t) { if (t !== kToken) throw illegal(); }
+    static {
+      keyMake = (type, extractable, algorithm, usages, raw) => {
+        const k = new CryptoKey(kToken);
+        k.#type = type; k.#ext = !!extractable; k.#alg = algorithm; k.#usages = usages; k.#raw = raw;
+        return k;
+      };
+      keyRecord = (k) => (isObj(k) && #raw in k) ? { type: k.#type, extractable: k.#ext, algorithm: k.#alg, usages: k.#usages, raw: k.#raw } : null;
+    }
+    get type() { return this.#type; }
+    get extractable() { return this.#ext; }
+    get algorithm() { return { ...this.#alg }; }
+    get usages() { return [...this.#usages]; }
+  }
+  jr.isCryptoKey = (k) => keyRecord(k) !== null;
+  const bufOf = (v) => { const u = toBytes(v); return u.byteOffset === 0 && u.byteLength === u.buffer.byteLength ? u.buffer : u.slice().buffer; };
+  const algOf = (a) => {
+    const name = typeof a === 'string' ? a : isObj(a) && a.name !== undefined ? String(a.name) : null;
+    if (name === null) throw new TypeError('Algorithm: name: Missing or not a string');
+    const u = name.toUpperCase();
+    const known = u === 'AES-GCM' || u === 'ECDSA' ? u : DIGESTS[u];
+    if (!known) throw new DOMException('Algorithm: Unrecognized name', 'NotSupportedError');
+    return known;
+  };
+  const bytesArg = (d, what) => {
+    const b = toBytes(d);
+    if (!b) throw new TypeError(`${what} is not an ArrayBuffer or ArrayBufferView`);
+    return b.slice();
+  };
+  const usagesFor = (usages, allowed) => {
+    const list = [...usages].map(String);
+    if (list.some((u) => !allowed.includes(u))) throw new DOMException('Cannot create a key using the specified key usages.', 'SyntaxError');
+    return list;
+  };
+  const keyFor = (key, alg, usage) => {
+    const k = keyRecord(key);
+    if (!k) throw new TypeError('parameter is not of type CryptoKey');
+    if (k.algorithm.name !== alg || !k.usages.includes(usage)) throw new DOMException(`The key does not support the '${usage}' operation`, 'InvalidAccessError');
+    return k;
+  };
+  const b64u = (u8) => H.btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const p256 = { name: 'ECDSA', namedCurve: 'P-256' };
+  const needP256 = (algorithm) => {
+    if (algOf(algorithm) !== 'ECDSA' || String(algorithm.namedCurve) !== 'P-256') throw new DOMException('Only ECDSA with P-256 is supported', 'NotSupportedError');
+  };
+  const gcm = (open, algorithm, key, data) => {
+    if (algOf(algorithm) !== 'AES-GCM') throw new DOMException('Only AES-GCM is supported', 'NotSupportedError');
+    const k = keyFor(key, 'AES-GCM', open ? 'decrypt' : 'encrypt');
+    const iv = bytesArg(algorithm.iv, 'iv');
+    const aad = algorithm.additionalData === undefined ? new Uint8Array(0) : bytesArg(algorithm.additionalData, 'additionalData');
+    const tag = algorithm.tagLength === undefined ? 128 : Number(algorithm.tagLength);
+    if (![32, 64, 96, 104, 112, 120, 128].includes(tag)) throw new DOMException('Invalid tagLength', 'OperationError');
+    return bufOf(H.aesGCM(open, k.raw, iv, bytesArg(data, 'data'), aad, tag));
+  };
+  const hashData = (algorithm, data) => {
+    const hash = algOf(isObj(algorithm) ? algorithm.hash : undefined);
+    return toBytes(H.digest(hash, bytesArg(data, 'data')));
+  };
+  const SUBTLE = {
+    encrypt: (algorithm, key, data) => gcm(false, algorithm, key, data),
+    decrypt: (algorithm, key, data) => gcm(true, algorithm, key, data),
+    sign(algorithm, key, data) {
+      if (algOf(algorithm) !== 'ECDSA') throw new DOMException('Only ECDSA is supported', 'NotSupportedError');
+      const k = keyFor(key, 'ECDSA', 'sign');
+      return bufOf(H.ecSign(k.raw, hashData(algorithm, data)));
+    },
+    verify(algorithm, key, signature, data) {
+      if (algOf(algorithm) !== 'ECDSA') throw new DOMException('Only ECDSA is supported', 'NotSupportedError');
+      const k = keyFor(key, 'ECDSA', 'verify');
+      return !!H.ecVerify(k.raw, hashData(algorithm, data), bytesArg(signature, 'signature'));
+    },
+    generateKey(algorithm, extractable, usages) {
+      needP256(algorithm);
+      const list = usagesFor(usages, ['sign', 'verify']);
+      if (!list.includes('sign')) throw new DOMException('Usages cannot be empty when creating a key.', 'SyntaxError');
+      const raw = toBytes(H.ecGenerate()).slice();
+      return {
+        publicKey: keyMake('public', true, p256, list.filter((u) => u === 'verify'), raw.slice(32)),
+        privateKey: keyMake('private', extractable, p256, ['sign'], raw),
+      };
+    },
+    importKey(format, data, algorithm, extractable, usages) {
+      const alg = algOf(algorithm);
+      if (format !== 'raw' || alg !== 'AES-GCM') throw new DOMException('Unsupported key format or algorithm', 'NotSupportedError');
+      const raw = bytesArg(data, 'keyData');
+      if (raw.length !== 16 && raw.length !== 24 && raw.length !== 32) throw new DOMException('AES key data must be 128, 192 or 256 bits', 'DataError');
+      const list = usagesFor(usages, ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey']);
+      return keyMake('secret', extractable, { name: 'AES-GCM', length: raw.length * 8 }, list, raw);
+    },
+    exportKey(format, key) {
+      const k = keyRecord(key);
+      if (!k) throw new TypeError('parameter is not of type CryptoKey');
+      if (!k.extractable) throw new DOMException('key is not extractable', 'InvalidAccessError');
+      if (format === 'raw' && k.type !== 'private') return k.raw.slice().buffer;
+      if (format !== 'jwk') throw new DOMException('Unsupported export format', 'NotSupportedError');
+      const out = { ext: true, key_ops: [...k.usages] };
+      if (k.type === 'secret') return { ...out, kty: 'oct', alg: `A${k.raw.length * 8}GCM`, k: b64u(k.raw) };
+      const point = k.type === 'private' ? k.raw.subarray(32) : k.raw;
+      Object.assign(out, { kty: 'EC', crv: 'P-256', x: b64u(point.subarray(1, 33)), y: b64u(point.subarray(33, 65)) });
+      if (k.type === 'private') out.d = b64u(k.raw.subarray(0, 32));
+      return out;
+    },
+  };
   class SubtleCrypto {
     constructor(t) { if (t !== kToken) throw illegal(); }
     digest(algorithm, data) {
@@ -3148,7 +3258,16 @@
     }
   }
   for (const m of ['encrypt', 'decrypt', 'sign', 'verify', 'generateKey', 'deriveKey', 'deriveBits', 'importKey', 'exportKey', 'wrapKey', 'unwrapKey']) {
-    def(SubtleCrypto.prototype, m, { [m]() { return Promise.reject(new DOMException(`Failed to execute '${m}' on 'SubtleCrypto': Algorithm: Unrecognized name`, 'NotSupportedError')); } }[m]);
+    def(SubtleCrypto.prototype, m, { [m](...args) {
+      // the work is done now (arguments are copied before the caller can
+      // change them); the promise only settles later
+      try {
+        if (!SUBTLE[m]) throw new DOMException(`Failed to execute '${m}' on 'SubtleCrypto': Algorithm: Unrecognized name`, 'NotSupportedError');
+        return Promise.resolve(SUBTLE[m](...args));
+      } catch (e) {
+        return Promise.reject(e && e.name === 'OperationError' ? new DOMException(e.message, 'OperationError') : e);
+      }
+    } }[m]);
   }
   const subtle = new SubtleCrypto(kToken);
   class Crypto {
@@ -3182,6 +3301,377 @@
   expose('CryptoKey', CryptoKey);
   def(G, 'crypto', new Crypto(kToken));
   if (typeof Math.random !== 'function') def(Math, 'random', () => { const b = randBytes(8); return ((b[0] & 0x1f) * 2 ** 48 + b[1] * 2 ** 40 + b[2] * 2 ** 32 + b[3] * 2 ** 24 + b[4] * 2 ** 16 + b[5] * 2 ** 8 + b[6]) / 2 ** 53; });
+
+  // ---- IndexedDB ----
+  // The subset plugins use (object stores with get/put/add/delete/clear/
+  // getAll/count; no indexes or cursors), kept in the "indexedDB" storage
+  // namespace: [db] holds a database's version and stores, [db, store, key]
+  // one record. Transactions of a database run one at a time.
+  const idbGet = (k) => H.storage('indexedDB', 'get', JSON.stringify(k));
+  const idbSet = (k, v) => H.storage('indexedDB', 'set', JSON.stringify(k), v);
+  const idbDel = (k) => H.storage('indexedDB', 'del', JSON.stringify(k));
+  const idbRecords = (name, store) => {
+    const prefix = JSON.stringify([name, store]).slice(0, -1) + ',';
+    const out = [];
+    for (const k of H.storage('indexedDB', 'keys') || []) if (k.startsWith(prefix)) out.push(JSON.parse(k)[2]);
+    return out;
+  };
+  const cloneError = (what) => new DOMException(`${what} could not be cloned.`, 'DataCloneError');
+  const dataError = () => new DOMException('Data provided to an operation does not meet requirements.', 'DataError');
+
+  // values, as JSON: arrays are [tag, …], so no plain object can pass for one
+  const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return H.btoa(s); };
+  const unb64 = (s) => { const bin = H.atob(s), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8; };
+  const pack = (v, open = new Set()) => {
+    if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : ['num', String(v)];
+    if (v === undefined) return ['undef'];
+    if (typeof v === 'bigint') return ['big', String(v)];
+    if (typeof v !== 'object') throw cloneError(typeof v);
+    const key = keyRecord(v);
+    if (key) return ['key', key.type, key.extractable, key.algorithm, key.usages, b64(key.raw)];
+    if (v instanceof Date) return ['date', pack(v.getTime())];
+    if (v instanceof Blob) return ['blob', v.type, b64(blobBytes(v)), v instanceof File ? v.name : null];
+    if (v instanceof ArrayBuffer) return ['buf', b64(new Uint8Array(v))];
+    if (ArrayBuffer.isView(v)) return ['view', Object.prototype.toString.call(v).slice(8, -1), b64(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))];
+    if (open.has(v)) throw cloneError('A cyclic value');
+    open.add(v);
+    let out;
+    if (Array.isArray(v)) out = ['arr', v.map((x) => pack(x, open))];
+    else if (v instanceof Map) out = ['map', [...v].map(([k, x]) => [pack(k, open), pack(x, open)])];
+    else if (v instanceof Set) out = ['set', [...v].map((x) => pack(x, open))];
+    else {
+      const p = Object.getPrototypeOf(v);
+      if (v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || (p && p.constructor && G.Node && v instanceof G.Node)) throw cloneError('The object');
+      out = {};
+      for (const k of Object.keys(v)) Object.defineProperty(out, k, { value: pack(v[k], open), enumerable: true });
+    }
+    open.delete(v);
+    return out;
+  };
+  const unpack = (v) => {
+    if (v === null || typeof v !== 'object') return v;
+    if (!Array.isArray(v)) {
+      const o = {};
+      for (const k of Object.keys(v)) Object.defineProperty(o, k, { value: unpack(v[k]), enumerable: true, writable: true, configurable: true });
+      return o;
+    }
+    const [tag, a, b, c, d, e] = v;
+    switch (tag) {
+      case 'num': return Number(a);
+      case 'undef': return undefined;
+      case 'big': return BigInt(a);
+      case 'key': return keyMake(a, b, c, d, unb64(e));
+      case 'date': return new Date(unpack(a));
+      case 'blob': return c === null ? blobMake(unb64(b), a) : new File([unb64(b)], c, { type: a });
+      case 'buf': return unb64(a).buffer;
+      case 'view': return new G[a](unb64(b).buffer);
+      case 'arr': return a.map(unpack);
+      case 'map': return new Map(a.map(([k, x]) => [unpack(k), unpack(x)]));
+      case 'set': return new Set(a.map(unpack));
+    }
+    throw cloneError('The stored value');
+  };
+
+  // keys: numbers < dates < strings < arrays, held as their packed JSON
+  const keyRank = (k) => typeof k === 'number' && !Number.isNaN(k) ? 0 : k instanceof Date && !Number.isNaN(k.getTime()) ? 1 : typeof k === 'string' ? 2 : Array.isArray(k) ? 3 : -1;
+  const compareKeys = (a, b) => {
+    const ra = keyRank(a), rb = keyRank(b);
+    if (ra !== rb) return ra - rb;
+    if (ra === 3) {
+      for (let i = 0; i < a.length && i < b.length; i++) { const c = compareKeys(a[i], b[i]); if (c) return c; }
+      return a.length - b.length;
+    }
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  const keyText = (k) => {
+    const valid = (x) => keyRank(x) >= 0 && (!Array.isArray(x) || x.every(valid));
+    if (!valid(k)) throw dataError();
+    return JSON.stringify(pack(k));
+  };
+  const textKey = (s) => unpack(JSON.parse(s));
+
+  class IDBRequest extends EventTarget {
+    constructor(t) { if (t !== kToken) throw illegal(); super(); this.result = undefined; this.error = null; this.readyState = 'pending'; this.source = null; this.transaction = null; }
+  }
+  handlers(IDBRequest.prototype, ['success', 'error']);
+  class IDBOpenDBRequest extends IDBRequest {}
+  handlers(IDBOpenDBRequest.prototype, ['upgradeneeded', 'blocked']);
+  class IDBVersionChangeEvent extends Event {
+    constructor(type, init = {}) { super(type, init); this.oldVersion = init.oldVersion ?? 0; this.newVersion = init.newVersion ?? null; }
+  }
+  const nameList = (names) => {
+    const list = [...names].sort();
+    Object.defineProperty(list, 'contains', { value: (n) => list.includes(String(n)) });
+    Object.defineProperty(list, 'item', { value: (i) => list[i] ?? null });
+    return list;
+  };
+
+  const queues = new Map(); // database name → the transactions waiting, the running one first
+  const enqueue = (tx) => {
+    let q = queues.get(tx.db.name);
+    if (!q) queues.set(tx.db.name, (q = []));
+    q.push(tx);
+    if (q.length === 1) setTimeout(() => tx.step(), 0);
+  };
+  const dequeue = (tx) => {
+    const q = queues.get(tx.db.name);
+    q.shift();
+    if (q.length) setTimeout(() => q[0].step(), 0);
+  };
+
+  class IDBTransaction extends EventTarget {
+    #ops = []; #writes = new Map(); #state = 'active'; #names;
+    constructor(t, db, names, mode, upgrade) {
+      if (t !== kToken) throw illegal();
+      super();
+      this.db = db; this.mode = mode; this.error = null; this.#names = names;
+      this.upgrade = upgrade ?? null; // the metadata a versionchange commits
+    }
+    get objectStoreNames() { return nameList(this.upgrade ? Object.keys(this.upgrade.stores) : this.#names); }
+    get writes() { return this.#writes; }
+    objectStore(name) {
+      name = String(name);
+      if (this.#state === 'finished') throw new DOMException('The transaction has finished.', 'InvalidStateError');
+      if (!this.objectStoreNames.contains(name)) throw new DOMException('One of the specified object stores was not found.', 'NotFoundError');
+      return new IDBObjectStore(kToken, this, name);
+    }
+    request(source, run) {
+      if (this.#state !== 'active') throw new DOMException('The transaction is not active.', 'TransactionInactiveError');
+      const req = new IDBRequest(kToken);
+      req.source = source; req.transaction = this;
+      this.#ops.push({ req, run });
+      return req;
+    }
+    // step runs one request a turn, so what a handler (or an await) asks
+    // next joins the transaction before it commits
+    step() {
+      if (this.#state === 'finished') return;
+      const op = this.#ops.shift();
+      if (!op) { this.#commit(); return; }
+      let failed = null;
+      try { op.req.result = op.run(); } catch (e) { failed = e; }
+      op.req.readyState = 'done';
+      setTimeout(() => this.step(), 0);
+      if (!failed) { op.req.dispatchEvent(new Event('success')); return; }
+      op.req.error = failed;
+      const ev = new Event('error', { bubbles: true, cancelable: true });
+      op.req.dispatchEvent(ev);
+      if (!ev.defaultPrevented) this.#end(failed);
+    }
+    #commit() {
+      this.#state = 'finished';
+      try {
+        for (const [k, v] of this.#writes) { if (v === null) idbDel(JSON.parse(k)); else idbSet(JSON.parse(k), v); }
+        if (this.upgrade) idbSet([this.db.name], JSON.stringify(this.upgrade));
+      } catch (e) {
+        this.#finish('error', e);
+        return;
+      }
+      this.#finish('complete', null);
+    }
+    #finish(type, error) {
+      this.error = error;
+      dequeue(this);
+      this.dispatchEvent(new Event(type));
+    }
+    #end(error) {
+      if (this.#state === 'finished') return;
+      this.#state = 'finished';
+      const pending = this.#ops.splice(0);
+      this.#writes.clear();
+      this.error = error;
+      for (const { req } of pending) {
+        req.readyState = 'done';
+        req.error = new DOMException('The transaction was aborted.', 'AbortError');
+        req.dispatchEvent(new Event('error', { cancelable: true }));
+      }
+      if (error) this.dispatchEvent(new Event('error'));
+      this.#finish('abort', error);
+    }
+    abort() {
+      if (this.#state === 'finished') throw new DOMException('The transaction has finished.', 'InvalidStateError');
+      this.#end(null);
+    }
+    commit() { if (this.#state === 'active') this.#state = 'committing'; }
+  }
+  handlers(IDBTransaction.prototype, ['complete', 'error', 'abort']);
+
+  class IDBObjectStore {
+    #tx;
+    constructor(t, tx, name) { if (t !== kToken) throw illegal(); this.#tx = tx; this.name = name; }
+    get transaction() { return this.#tx; }
+    #meta() { return (this.#tx.upgrade ?? this.#tx.db.meta).stores[this.name]; }
+    get keyPath() { return this.#meta().keyPath; }
+    get autoIncrement() { return this.#meta().autoIncrement; }
+    #id(text) { return JSON.stringify([this.#tx.db.name, this.name, text]); }
+    #read(text) {
+      const id = this.#id(text);
+      const w = this.#tx.writes;
+      return w.has(id) ? w.get(id) : idbGet([this.#tx.db.name, this.name, text]) ?? null;
+    }
+    #keys(query) {
+      const all = new Set(idbRecords(this.#tx.db.name, this.name));
+      for (const [k, v] of this.#tx.writes) {
+        const [db, store, text] = JSON.parse(k);
+        if (db !== this.#tx.db.name || store !== this.name) continue;
+        if (v === null) all.delete(text); else all.add(text);
+      }
+      let list = [...all].map((text) => [textKey(text), text]);
+      if (query !== undefined && query !== null) { const want = keyText(query); list = list.filter(([, text]) => text === want); }
+      return list.sort((a, b) => compareKeys(a[0], b[0]));
+    }
+    #writable() {
+      if (this.#tx.mode === 'readonly') throw new DOMException('The transaction is read-only.', 'ReadOnlyError');
+    }
+    #store(value, key, unique) {
+      this.#writable();
+      const meta = this.#meta(), path = meta.keyPath;
+      let data = pack(value); // cloned now, as put() does
+      if (path !== null) {
+        if (key !== undefined) throw dataError();
+        key = value?.[path];
+      }
+      if (key === undefined && !meta.autoIncrement) throw dataError();
+      if (key !== undefined) keyText(key);
+      return this.#tx.request(this, () => {
+        let k = key;
+        if (meta.autoIncrement) {
+          const counter = [this.#tx.db.name, this.name];
+          const next = Number(this.#tx.writes.get(JSON.stringify(counter)) ?? idbGet(counter) ?? 1);
+          if (k === undefined) {
+            k = next;
+            if (path !== null) data = { ...data, [path]: k };
+          }
+          if (typeof k === 'number' && k >= next) this.#tx.writes.set(JSON.stringify(counter), String(Math.floor(k) + 1));
+        }
+        const text = keyText(k);
+        if (unique && this.#read(text) !== null) throw new DOMException('Key already exists in the object store.', 'ConstraintError');
+        this.#tx.writes.set(this.#id(text), JSON.stringify(data));
+        return k;
+      });
+    }
+    put(value, key = undefined) { return this.#store(value, key, false); }
+    add(value, key = undefined) { return this.#store(value, key, true); }
+    get(key) {
+      const text = keyText(key);
+      return this.#tx.request(this, () => { const v = this.#read(text); return v === null ? undefined : unpack(JSON.parse(v)); });
+    }
+    delete(key) {
+      this.#writable();
+      const text = keyText(key);
+      return this.#tx.request(this, () => { this.#tx.writes.set(this.#id(text), null); });
+    }
+    clear() {
+      this.#writable();
+      return this.#tx.request(this, () => { for (const [, text] of this.#keys()) this.#tx.writes.set(this.#id(text), null); });
+    }
+    count(query) { return this.#tx.request(this, () => this.#keys(query).length); }
+    getAll(query, count) {
+      return this.#tx.request(this, () => this.#keys(query).slice(0, count || undefined).map(([, text]) => unpack(JSON.parse(this.#read(text)))));
+    }
+    getAllKeys(query, count) { return this.#tx.request(this, () => this.#keys(query).slice(0, count || undefined).map(([k]) => k)); }
+  }
+
+  class IDBDatabase extends EventTarget {
+    #closed = false;
+    constructor(t, name, meta) { if (t !== kToken) throw illegal(); super(); this.name = name; this.meta = meta; this.upgrading = null; }
+    get version() { return this.meta.version; }
+    get objectStoreNames() { return nameList(Object.keys((this.upgrading?.upgrade ?? this.meta).stores)); }
+    #upgradeStores() {
+      if (!this.upgrading) throw new DOMException('The database is not running a version change transaction.', 'InvalidStateError');
+      return this.upgrading.upgrade.stores;
+    }
+    createObjectStore(name, options = {}) {
+      name = String(name);
+      const stores = this.#upgradeStores();
+      if (Object.hasOwn(stores, name)) throw new DOMException('An object store with the specified name already exists.', 'ConstraintError');
+      stores[name] = { keyPath: options?.keyPath == null ? null : String(options.keyPath), autoIncrement: !!options?.autoIncrement };
+      return new IDBObjectStore(kToken, this.upgrading, name);
+    }
+    deleteObjectStore(name) {
+      name = String(name);
+      const stores = this.#upgradeStores();
+      if (!Object.hasOwn(stores, name)) throw new DOMException('The specified object store was not found.', 'NotFoundError');
+      for (const text of idbRecords(this.name, name)) this.upgrading.writes.set(JSON.stringify([this.name, name, text]), null);
+      this.upgrading.writes.set(JSON.stringify([this.name, name]), null);
+      delete stores[name];
+    }
+    transaction(names, mode = 'readonly') {
+      if (this.#closed) throw new DOMException('The database connection is closing.', 'InvalidStateError');
+      const list = typeof names === 'string' ? [names] : [...names].map(String);
+      if (mode !== 'readonly' && mode !== 'readwrite') throw new TypeError(`Invalid transaction mode '${mode}'`);
+      if (!list.length || list.some((n) => !Object.hasOwn(this.meta.stores, n))) throw new DOMException('One of the specified object stores was not found.', 'NotFoundError');
+      const tx = new IDBTransaction(kToken, this, list, mode);
+      enqueue(tx);
+      return tx;
+    }
+    close() { this.#closed = true; }
+  }
+  handlers(IDBDatabase.prototype, ['versionchange', 'close', 'abort', 'error']);
+
+  const dbMeta = (name) => { const v = idbGet([name]); return v ? JSON.parse(v) : { version: 0, stores: {} }; };
+  class IDBFactory {
+    constructor(t) { if (t !== kToken) throw illegal(); }
+    open(name, version = undefined) {
+      need(arguments, 1, 'open', 'IDBFactory');
+      name = String(name);
+      if (version !== undefined && !(Number.isInteger(version) && version > 0)) throw new TypeError("Failed to execute 'open' on 'IDBFactory': The optional version provided must be a positive integer.");
+      const req = new IDBOpenDBRequest(kToken);
+      const done = (result, error) => {
+        req.readyState = 'done';
+        req.result = result; req.error = error; req.transaction = null;
+        req.dispatchEvent(new Event(error ? 'error' : 'success', { cancelable: !!error }));
+      };
+      setTimeout(() => {
+        let meta;
+        try { meta = dbMeta(name); } catch (e) { done(undefined, e); return; }
+        const want = version ?? (meta.version || 1);
+        if (want < meta.version) { done(undefined, new DOMException(`The requested version (${want}) is less than the existing version (${meta.version}).`, 'VersionError')); return; }
+        const db = new IDBDatabase(kToken, name, meta);
+        if (want === meta.version) { done(db, null); return; }
+        const next = { version: want, stores: { ...meta.stores } };
+        const tx = new IDBTransaction(kToken, db, [], 'versionchange', next);
+        tx.addEventListener('complete', () => { db.meta = next; db.upgrading = null; done(db, null); });
+        tx.addEventListener('abort', () => { db.upgrading = null; db.close(); done(undefined, new DOMException('The connection was aborted.', 'AbortError')); });
+        // the upgrade runs when it is the transaction's turn
+        tx.request(null, () => {}).addEventListener('success', () => {
+          db.upgrading = tx;
+          req.readyState = 'done';
+          req.result = db; req.transaction = tx;
+          req.dispatchEvent(new IDBVersionChangeEvent('upgradeneeded', { oldVersion: meta.version, newVersion: want }));
+        });
+        enqueue(tx);
+      }, 0);
+      return req;
+    }
+    deleteDatabase(name) {
+      need(arguments, 1, 'deleteDatabase', 'IDBFactory');
+      name = String(name);
+      const req = new IDBOpenDBRequest(kToken);
+      setTimeout(() => {
+        for (const store of Object.keys(dbMeta(name).stores)) {
+          for (const text of idbRecords(name, store)) idbDel([name, store, text]);
+          idbDel([name, store]);
+        }
+        idbDel([name]);
+        req.readyState = 'done';
+        req.dispatchEvent(new Event('success'));
+      }, 0);
+      return req;
+    }
+    databases() {
+      const out = [];
+      for (const k of H.storage('indexedDB', 'keys') || []) {
+        const path = JSON.parse(k);
+        if (path.length === 1) out.push({ name: path[0], version: dbMeta(path[0]).version });
+      }
+      return Promise.resolve(out);
+    }
+    cmp(a, b) { keyText(a); keyText(b); return Math.sign(compareKeys(a, b)); }
+  }
+  for (const [n, C] of Object.entries({ IDBFactory, IDBDatabase, IDBTransaction, IDBObjectStore, IDBRequest, IDBOpenDBRequest, IDBVersionChangeEvent })) expose(n, C);
+  def(G, 'indexedDB', new IDBFactory(kToken));
 
   // ---- Storage ----
   const storageNS = new WeakMap();

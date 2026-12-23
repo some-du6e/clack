@@ -72,6 +72,7 @@ var ThunkCatalogue = []ThunkSpec{
 	{"fetchAndUpsertChannelsById", "{ids, reason?}", "taut", "loading conversations through fetchRawChannelsById, as Slack's; returns {channels, resolved, missing, failedIds}"},
 	{"joinChannel", "{channelId}", "ui (join button)", "joining (core.Join)"},
 	{"openPrefsModal", "{activeSection?}", "ui (shell)", "opening Preferences"},
+	{"upsertEmoji", "[{name, value, updated}]", "taut", "adding emoji on this client only (core.UpsertEmoji)"},
 	{"enqueueHuddleToast", "{content, svgIconProps, duration}", "ui (toasts)", "a huddle toast"},
 	{"maybeFetchBackgrounds", "{huddleId}", "ui/huddleui (themes)", "huddle themes (huddles.listBackgrounds) into huddlesCanvas.backgrounds"},
 	{"startEventLog", "{}", "ui/views (huddles)", "huddle event log"},
@@ -655,6 +656,18 @@ func (tt *thunkTable) installDefaults() {
 			return nil, nil
 		},
 		"fetchRawChannelsById": t.fetchRawChannels,
+		"upsertEmoji": func(ctx context.Context, a []json.RawMessage) (any, error) {
+			var list []struct{ Name, Value string }
+			if len(a) == 0 || json.Unmarshal(a[0], &list) != nil {
+				return nil, errors.New("taut: upsertEmoji takes [{name, value}]")
+			}
+			m := make(map[string]string, len(list))
+			for _, e := range list {
+				m[e.Name] = e.Value
+			}
+			t.app.UpsertEmoji(m)
+			return nil, nil
+		},
 		// Slack's dispatches fetchRawChannelsById (PrivateChannel patches that
 		// one to name what's missing), then upserts what came back
 		"fetchAndUpsertChannelsById": func(ctx context.Context, a []json.RawMessage) (any, error) {

@@ -233,6 +233,36 @@ func (r *Runtime) installHost() {
 		_, _ = rand.Read(b)
 		return b, nil
 	})
+	def("aesGCM", func(js *Ctx, _ Value, a []Value) (any, error) {
+		// open, key, iv, data, additionalData, tagLength
+		if len(a) < 6 {
+			return nil, errOperation
+		}
+		return aesGCM(a[0].Bool(), a[1].Bytes(), a[2].Bytes(), a[3].Bytes(), a[4].Bytes(), int(a[5].Float()))
+	})
+	def("ecGenerate", func(js *Ctx, _ Value, a []Value) (any, error) {
+		return p256Generate()
+	})
+	def("ecSign", func(js *Ctx, _ Value, a []Value) (any, error) {
+		if len(a) < 2 {
+			return nil, errOperation
+		}
+		return p256Sign(a[0].Bytes(), a[1].Bytes())
+	})
+	def("ecVerify", func(js *Ctx, _ Value, a []Value) (any, error) {
+		if len(a) < 3 {
+			return nil, errOperation
+		}
+		return p256Verify(a[0].Bytes(), a[1].Bytes(), a[2].Bytes())
+	})
+	def("objectURL", func(js *Ctx, _ Value, a []Value) (any, error) {
+		if len(a) > 1 {
+			r.putObjectURL(str(a, 0), a[1].Bytes())
+		} else {
+			r.dropObjectURL(str(a, 0))
+		}
+		return nil, nil
+	})
 	def("digest", func(js *Ctx, _ Value, a []Value) (any, error) {
 		var hh hash.Hash
 		switch strings.ToUpper(strings.ReplaceAll(str(a, 0), "-", "")) {

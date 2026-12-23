@@ -1537,7 +1537,7 @@ func (c *Cache) raw(u string) ([]byte, func(), error) {
 		b, err := dataBody(d)
 		return b, nop, err
 	}
-	if localimg.Is(u) { // a file the viewer is uploading: memory only
+	if localimg.Is(u) || localimg.IsBlob(u) { // a file being uploaded, or a plugin's object URL: memory only
 		if b, ok := localimg.Get(u); ok {
 			return b, nop, nil
 		}

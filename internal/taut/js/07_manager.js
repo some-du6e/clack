@@ -386,6 +386,11 @@ T.dataPanelElement = (id) => {
   return G.React.createElement(Panel)
 }
 
+// Taut's manager, as far as plugins reach into it
+G.__tautPluginManager = {
+  setPluginSecret: (id, key, value) => go('setPluginSecret', id, key, String(value)),
+}
+
 /** Go → JS: once per runtime, after the host functions exist */
 T.init = () => {
   makeBaseAPI()
