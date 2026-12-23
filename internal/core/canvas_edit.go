@@ -1243,7 +1243,12 @@ func spansEdit(base func(string) (sectionBase, bool), sectionID string, orig, sp
 			return quip.Edit{}, fmt.Errorf("%w: a date, @-mention of a group or canvas, file or message mention", quip.ErrUnsupported)
 		}
 	}
-	tail, err := faithfulBlock(b.rtml, orig)
+	tail, hidden, err := faithfulBlock(b.rtml, orig)
+	// the section holds more than the block showed and it moved since the
+	// block opened: that's someone else's change
+	if err == nil && hidden && origSeq != 0 && b.seq != origSeq {
+		return quip.Edit{}, fmt.Errorf("%w: section %s", ErrCanvasConflict, sectionID)
+	}
 	if err != nil {
 		if origSeq != 0 && b.seq != origSeq {
 			return quip.Edit{}, fmt.Errorf("%w: section %s", ErrCanvasConflict, sectionID)
@@ -1255,31 +1260,36 @@ func spansEdit(base func(string) (sectionBase, bool), sectionID string, orig, sp
 	if err != nil {
 		return quip.Edit{}, err
 	}
+	seeded, err := spanRuns(orig, orig, ctls)
+	if err != nil {
+		return quip.Edit{}, err
+	}
 	for k := 0; k < tail; k++ { // the section's trailing line breaks stay
+		seeded = append(seeded, quip.Run{Break: true})
 		runs = append(runs, quip.Run{Break: true})
 	}
-	rtml, err := quip.ApplyRuns(b.rtml, runs)
+	rtml, err := quip.ApplyEdit(b.rtml, seeded, runs)
 	if err != nil {
 		return quip.Edit{}, err
 	}
 	return quip.Edit{Kind: quip.EditText, SectionID: sectionID, RTML: rtml, Base: b.seq}, nil
 }
 
-// faithfulBlock checks that a block shown as orig is all of a section of
-// RTML rtml: its runs (with the section's line breaks at its end, a blank
-// last line in Slack, which Clack's export drops) write the section back
-// as it is. Else an edit over the block would lose what the section holds
-// that the block doesn't show: someone else's formatting or link since, a
-// link Clack's export doesn't show (tel:, ftp:, an over-long URL), a mark
-// the editor can't hold, an empty comment anchor. It reports how many
-// trailing line breaks the block doesn't show, which an edit keeps.
-func faithfulBlock(rtml string, orig []richtext.Span) (int, error) {
+// faithfulBlock checks that an edit over a block shown as orig can keep
+// all of a section of RTML rtml: the block written back unchanged
+// (quip.ApplyEdit, with the section's line breaks at its end, a blank last
+// line in Slack, which Clack's export drops) is the section as it is. Else
+// the section holds what no edit would keep (sub, sup or font markup, an
+// empty comment anchor). tail is how many trailing line breaks the block
+// doesn't show, which an edit keeps. hidden reports that the block alone
+// doesn't say all the section holds (a tel: link, say): an edit keeps that
+// where it is, but a new section made of the block's text wouldn't have it.
+func faithfulBlock(rtml string, orig []richtext.Span) (tail int, hidden bool, err error) {
 	ctls, _ := quip.RTMLControls(rtml)
 	runs, err := spanRuns(orig, orig, ctls)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
-	tail := 0
 	if plain, ok := quip.RTMLPlain(rtml); ok {
 		tail = len(plain) - len(strings.TrimRight(plain, "\n"))
 	}
@@ -1289,10 +1299,11 @@ func faithfulBlock(rtml string, orig []richtext.Span) (int, error) {
 	for k := 0; k < tail; k++ {
 		runs = append(runs, quip.Run{Break: true})
 	}
-	if was, err := quip.ApplyRuns(rtml, runs); err != nil || !quip.SameRTML(was, rtml) {
-		return 0, fmt.Errorf("%w: the block holds formatting or links Clack's editor doesn't show", quip.ErrUnsupported)
+	if was, err := quip.ApplyEdit(rtml, runs, runs); err != nil || !quip.SameRTML(was, rtml) {
+		return 0, false, fmt.Errorf("%w: the block holds formatting Clack's editor can't keep", quip.ErrUnsupported)
 	}
-	return tail, nil
+	alone, err := quip.ApplyRuns(rtml, runs)
+	return tail, err != nil || !quip.SameRTML(alone, rtml), nil
 }
 
 // CanvasSectionSeq is the section's sequence in core's model of the canvas
@@ -1312,7 +1323,7 @@ func (a *App) CanvasSectionSeq(id, sectionID string) int64 {
 }
 
 // CanvasTitleSaveable reports whether the canvas's title is one a save can
-// send the metadata of (quip.TitleMetadata, which every save sends), and
+// send the metadata of (quip.Doc.SaveTitle, which every save sends), and
 // why not: while it isn't, no edit of the canvas saves. It's true when core
 // holds no model of the canvas yet.
 func (a *App) CanvasTitleSaveable(id string) (bool, string) {
@@ -1323,14 +1334,20 @@ func (a *App) CanvasTitleSaveable(id string) (bool, string) {
 		}
 		for _, t := range d.Sections() {
 			if t.Type != nil && *t.Type == quip.TypeTitle {
-				if _, err := quip.TitleMetadata(quip.SectionRTML(t)); err != nil {
-					ok, why = false, "the canvas's title has an emoji, a mention, a link or a line break, which Clack can't save yet"
+				if _, err := d.SaveTitle(quip.SectionRTML(t), false); err != nil {
+					ok, why = false, titleRefusal(err)
 				}
 				return
 			}
 		}
 	})
 	return ok, why
+}
+
+// titleRefusal is why a title stops every save, from quip.TitleMetadata's
+// refusal ("the title has a date").
+func titleRefusal(err error) string {
+	return strings.TrimPrefix(err.Error(), quip.ErrUnsupported.Error()+": ") + ", which Clack can't save yet"
 }
 
 // CanvasBlockEditable reports whether a block shown as spans can be edited
@@ -1378,8 +1395,8 @@ func (a *App) CanvasBlockEditable(id, sectionID string, spans []richtext.Span) (
 		if plain, pok := quip.RTMLPlain(rtml); !pok || plainCompare(plain) != plainCompare(spansPlain(spans)) {
 			return
 		}
-		if _, err := faithfulBlock(rtml, spans); err != nil {
-			ok, why = false, "formatting or links Clack can't show"
+		if _, _, err := faithfulBlock(rtml, spans); err != nil {
+			ok, why = false, "formatting Clack can't keep"
 		}
 	})
 	return ok, why
@@ -1606,7 +1623,7 @@ func (a *App) SaveCanvasSplit(ctx context.Context, id, sectionID string, orig, f
 		if err != nil {
 			return nil, err
 		}
-		if b, ok := c.base(sectionID); ok && splitMovesAnchors(b.rtml, orig, first, rest) {
+		if b, ok := c.base(sectionID); ok && splitLoses(b.rtml, orig, first, rest) {
 			return nil, fmt.Errorf("%w: %s", quip.ErrUnsupported, movesAnchors)
 		}
 		news, err := a.newBlockEdits(id, c, sectionID, rest)
@@ -1620,7 +1637,19 @@ func (a *App) SaveCanvasSplit(ctx context.Context, id, sectionID string, orig, f
 // movesAnchors is why an Enter that takes commented text out of its
 // section isn't saved: Slack's split carries the comment's anchor with the
 // text (moveComments); Clack can't yet, and the anchor would go.
-const movesAnchors = "an Enter that moves commented text into a new block"
+const movesAnchors = "an Enter that moves commented or specially linked text into a new block"
+
+// splitLoses reports whether a split would lose what the section holds:
+// a comment anchor on moved text, or formatting or links the block doesn't
+// show (faithfulBlock) on text that leaves the section, since a new
+// section is made of the block's text alone.
+func splitLoses(rtml string, orig, first []richtext.Span, rest []CanvasNewBlock) bool {
+	if _, hidden, err := faithfulBlock(rtml, orig); err == nil && hidden && len(rest) > 0 &&
+		!strings.HasPrefix(spansPlain(first), strings.TrimRight(spansPlain(orig), " \n")) {
+		return true
+	}
+	return splitMovesAnchors(rtml, orig, first, rest)
+}
 
 // splitMovesAnchors reports whether a split of a section of RTML rtml (its
 // first part kept, rest made new sections) takes characters a comment
@@ -1659,7 +1688,8 @@ func splitMovesAnchors(rtml string, orig, first []richtext.Span, rest []CanvasNe
 }
 
 // CanvasSplitMovesAnchors reports whether an Enter in block sectionID
-// (first kept, rest new blocks) would move commented text out of it, which
+// (first kept, rest new blocks) would move commented text out of it, or
+// text holding what the block doesn't show (splitLoses), which
 // SaveCanvasSplit refuses: the view asks while the text is still open.
 func (a *App) CanvasSplitMovesAnchors(id, sectionID string, orig, first []richtext.Span, rest []CanvasNewBlock) bool {
 	out := false
@@ -1668,7 +1698,7 @@ func (a *App) CanvasSplitMovesAnchors(id, sectionID string, orig, first []richte
 			return
 		}
 		if sec := d.Section(d.RealID(sectionID)); sec != nil {
-			out = splitMovesAnchors(quip.SectionRTML(sec), orig, first, rest)
+			out = splitLoses(quip.SectionRTML(sec), orig, first, rest)
 		}
 	})
 	return out
@@ -1927,10 +1957,11 @@ func untitled(rtml string) bool {
 }
 
 // plainCompare is text as two copies of a section are compared: a
-// no-break space as a space (the export and RTML may write either), the
+// no-break space as a space (the export and RTML may write either), no
+// zero-width spaces or byte order marks (Slack's writer drops them), the
 // ends trimmed.
 func plainCompare(s string) string {
-	return strings.TrimSpace(strings.ReplaceAll(s, "\u00a0", " "))
+	return strings.TrimSpace(strings.NewReplacer("\u00a0", " ", "\u200b", "", "\ufeff", "").Replace(s))
 }
 
 // CanvasTitleSection is the id of the canvas's title section.

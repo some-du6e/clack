@@ -68,34 +68,29 @@ func TestCanvasSaveSpansOthersFormatting(t *testing.T) {
 	}
 }
 
-// A link Clack's export doesn't show (tel:) isn't written away by an edit
-// of the text around it: such a block isn't opened, and its save is
-// refused.
+// A link Clack's export doesn't show (tel:) stays through an edit of the
+// text around it, and text typed inside it joins it.
 func TestCanvasSaveSpansHiddenLink(t *testing.T) {
 	const id, sec = "F0QUIPREV02", "temp:C:REV00002"
 	a, fs := oneParagraph(t, id, sec, []richtext.Span{
 		{Kind: richtext.Text, Text: "Call "},
-		{Kind: richtext.Link, Text: "the on-call line", URL: "tel:+15551234567"},
+		{Kind: richtext.Link, Text: "the on-call line", URL: "tel:+15550100"},
 		{Kind: richtext.Text, Text: " now"},
 	})
 	ctx := context.Background()
-	base := modelRTML(t, a, id, sec)
-	if base != `Call <a href="tel:+15551234567">the on-call line</a> now` {
-		t.Fatalf("the section %q", base)
-	}
 	shown := []richtext.Span{{Kind: richtext.Text, Text: "Call the on-call line now"}} // canvas.Parse drops tel:
-	if ok, why := a.CanvasBlockEditable(id, sec, shown); ok {
-		t.Errorf("the block opens (%q)", why)
+	if ok, why := a.CanvasBlockEditable(id, sec, shown); !ok {
+		t.Fatalf("the block doesn't open: %q", why)
 	}
-	err := a.SaveCanvasSpans(ctx, id, sec, shown, []richtext.Span{{Kind: richtext.Text, Text: "Call the on-call line today"}})
-	if !errors.Is(err, quip.ErrUnsupported) {
-		t.Errorf("an edit over a hidden link: %v", err)
+	if err := a.SaveCanvasSpans(ctx, id, sec, shown, []richtext.Span{{Kind: richtext.Text, Text: "Call the on-call desk line today"}}); err != nil {
+		t.Fatalf("an edit over a hidden link: %v", err)
 	}
-	if n := len(saves(fs)); n != 0 {
-		t.Errorf("%d edit-document calls", n)
+	rs := saves(fs)
+	if len(rs) != 1 {
+		t.Fatalf("%d saves", len(rs))
 	}
-	if got := modelRTML(t, a, id, sec); got != base {
-		t.Errorf("the section %q", got)
+	if got, want := quip.SectionRTML(&rs[0].Save.Sections[0]), `Call <a href="tel:+15550100">the on-call desk line</a> today`; got != want {
+		t.Errorf("wrote %q, want %q", got, want)
 	}
 }
 

@@ -116,7 +116,9 @@ func RTMLPlain(rtml string) (string, bool) {
 // the same characters (as ParseRTML writes them), line breaks and
 // controls, the same marks (name and value) over each of them, and the
 // same empty marks where they are, however the marks are cut up
-// (<b>ab</b> and <b>a</b><b>b</b> are the same).
+// (<b>ab</b> and <b>a</b><b>b</b> are the same). Zero-width spaces, byte
+// order marks and attributes on b, i, u, del and code don't count: Slack's
+// save writer drops them.
 func SameRTML(a, b string) bool {
 	if a == b {
 		return true
@@ -126,7 +128,7 @@ func SameRTML(a, b string) bool {
 	if !ok1 || !ok2 {
 		return false
 	}
-	au, bu := units(at), units(bt)
+	au, bu := written(units(at)), written(units(bt))
 	if len(au) != len(bu) {
 		return false
 	}
@@ -134,7 +136,12 @@ func SameRTML(a, b string) bool {
 		var keys []string
 		for _, m := range ms {
 			if m.Start < m.End && m.Start <= u.start && u.end <= m.End {
-				keys = append(keys, m.Name+"\x00"+m.Value)
+				v := m.Value
+				switch m.Name {
+				case "b", "i", "u", "del", "code":
+					v = ""
+				}
+				keys = append(keys, m.Name+"\x00"+v)
 			}
 		}
 		slices.Sort(keys)
@@ -148,7 +155,7 @@ func SameRTML(a, b string) bool {
 	empty := func(ms []Mark, us []unit) []string {
 		var out []string
 		for _, m := range ms {
-			if m.Start == m.End {
+			if m.Start == m.End && !droppedEmpty(m) {
 				at := len(us) // its place: the units before it
 				for i, u := range us {
 					if u.start >= m.Start {
@@ -163,6 +170,21 @@ func SameRTML(a, b string) bool {
 		return out
 	}
 	return slices.Equal(empty(am, au), empty(bm, bu))
+}
+
+// droppedEmpty reports an empty mark Slack's save writer (CITi's DI)
+// leaves out.
+func droppedEmpty(m Mark) bool {
+	switch m.Name {
+	case "b", "i", "u", "del", "code", "a":
+		return m.Start == m.End
+	}
+	return false
+}
+
+// written are the units Slack's save writer keeps.
+func written(us []unit) []unit {
+	return slices.DeleteFunc(us, func(u unit) bool { return u.s == "\u200b" || u.s == "\ufeff" })
 }
 
 // ControlMark stands for a control in RTMLPlain (U+FFFC, the object
@@ -209,10 +231,24 @@ func AnchoredUnits(rtml string) map[string]int {
 // It refuses a run naming a control the base doesn't have, or one used
 // twice.
 func ApplyRuns(base string, runs []Run) (string, error) {
+	return ApplyEdit(base, nil, runs)
+}
+
+// ApplyEdit is ApplyRuns for an editor that was seeded with orig, which
+// needn't show all the base holds (the HTML export drops a tel: link,
+// wraps one around a link's control, or spells an href its own way).
+// A character whose formatting or link the edit left as orig had it keeps
+// the base's, as Slack's editor, which holds the section itself, would;
+// text typed inside a link orig didn't show as the base has it joins it.
+// What the edit changed is the runs'. With orig nil the runs are all
+// there is.
+func ApplyEdit(base string, orig, runs []Run) (string, error) {
 	bt, bm, ok := ParseRTML(base)
 	if !ok {
 		return "", unsupported("RTML Slack can't parse")
 	}
+	// Slack's save writer drops an empty b, i, u, del, code or a
+	bm = slices.DeleteFunc(bm, droppedEmpty)
 	for _, m := range bm {
 		if m.Start == m.End {
 			// an empty mark (a comment anchor with no text): the editor's
@@ -265,7 +301,7 @@ func ApplyRuns(base string, runs []Run) (string, error) {
 			keep := m.Name == "annotation"
 			if m.Name == "a" {
 				l, ok := parseLinkValue(m.Value)
-				keep = !ok || m.Value != linkValue(l.href, false, "")
+				keep = !ok || orig != nil || m.Value != linkValue(l.href, false, "")
 			}
 			if !keep {
 				continue
@@ -317,13 +353,27 @@ func ApplyRuns(base string, runs []Run) (string, error) {
 		}
 		return false
 	}
+	inv := make([]int, len(nu)) // new unit -> its base unit, -1 when typed
+	for k := range inv {
+		inv[k] = -1
+	}
+	for bi, ni := range match {
+		if ni >= 0 {
+			inv[ni] = bi
+		}
+	}
+	was := origRuns(bu, orig) // base unit -> the orig run that showed it
 	// formatting: a mark over each stretch of units whose runs share it
 	style := func(name string, flag func(Run) bool) {
 		on := func(i int) bool {
 			if bi, ok := keptCtl[i]; ok && baseHas(name, bi) {
 				return true
 			}
-			return flag(runs[from[i]])
+			now := flag(runs[from[i]])
+			if bi := inv[i]; bi >= 0 && was != nil && was[bi] != nil && flag(*was[bi]) == now {
+				return baseHas(name, bi) // left as it was: the base's
+			}
+			return now
 		}
 		for i := 0; i < len(nu); {
 			if !on(i) {
@@ -349,15 +399,6 @@ func ApplyRuns(base string, runs []Run) (string, error) {
 	// value (nolink, a file id) when every character the stretch kept was
 	// under it, whatever was typed among them: typing inside a link
 	// extends it, as the editor's DOM extends the <a> typed in
-	inv := make([]int, len(nu)) // new unit -> its base unit, -1 when typed
-	for k := range inv {
-		inv[k] = -1
-	}
-	for bi, ni := range match {
-		if ni >= 0 {
-			inv[ni] = bi
-		}
-	}
 	baseLink := func(i int) (Mark, bool) { // the base link over new unit i's base character
 		if bi := inv[i]; bi >= 0 {
 			for _, m := range bm {
@@ -368,14 +409,123 @@ func ApplyRuns(base string, runs []Run) (string, error) {
 		}
 		return Mark{}, false
 	}
+	// held: the new units whose link is the base's, which orig didn't
+	// show as it is and the edit left alone (the zero Mark: no link)
+	held := map[int]Mark{}
+	for i := range nu {
+		bi := inv[i]
+		if bi < 0 || was == nil || was[bi] == nil || was[bi].Href != runs[from[i]].Href {
+			continue
+		}
+		m, ok := baseLink(i)
+		href := ""
+		if ok {
+			l, lok := parseLinkValue(m.Value)
+			if !lok {
+				return "", unsupported("a link Clack can't read")
+			}
+			href = l.href
+		}
+		if was[bi].Href != href || ok && !IsSafeURI(href, false) {
+			held[i] = m
+		}
+	}
+	// typed between two characters of one such link: inside it, as the
+	// DOM's <a> is extended
 	for i := 0; i < len(nu); {
-		h := runs[from[i]].Href
-		if h == "" {
+		if inv[i] >= 0 {
 			i++
 			continue
 		}
 		j := i
-		for j < len(nu) && runs[from[j]].Href == h {
+		for j < len(nu) && inv[j] < 0 {
+			j++
+		}
+		if i > 0 && j < len(nu) {
+			a, aok := held[i-1]
+			b, bok := held[j]
+			if aok && bok && a == b && a.Name == "a" {
+				for k := i; k < j; k++ {
+					if h := runs[from[k]].Href; h == "" || h == was[inv[i-1]].Href {
+						held[k] = a
+					}
+				}
+			}
+		}
+		i = j
+	}
+	for i := 0; i < len(nu); {
+		m, ok := held[i]
+		if !ok || m.Name != "a" {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(nu) {
+			if n, ok := held[j]; !ok || n != m {
+				break
+			}
+			j++
+		}
+		if nu[i].start < nu[j-1].end {
+			marks = append(marks, Mark{Name: "a", Value: m.Value, Start: nu[i].start, End: nu[j-1].end})
+		}
+		i = j
+	}
+	// a mention or emoji inside a link (the editor's atom takes none):
+	// part of the stretch around it when that keeps the link, plain when
+	// the edit took the link off the text around it
+	joined := map[int]string{}
+	for i := range nu {
+		m, ok := held[i]
+		if !ok || nu[i].ctl == "" || m.Name != "a" {
+			continue
+		}
+		l, _ := parseLinkValue(m.Value)
+		for _, k := range []int{i - 1, i + 1} {
+			if k < 0 || k >= len(nu) || nu[k].ctl != "" {
+				continue
+			}
+			if n, ok := baseLink(k); !ok || n != m {
+				continue
+			}
+			switch now := runs[from[k]].Href; {
+			case now == l.href:
+				joined[i] = l.href
+				delete(held, i)
+			case now == "" && was[inv[k]] != nil && was[inv[k]].Href == l.href:
+				delete(held, i)
+			}
+		}
+	}
+	href := func(i int) string {
+		if h, ok := joined[i]; ok {
+			return h
+		}
+		if _, ok := held[i]; ok {
+			return ""
+		}
+		return runs[from[i]].Href
+	}
+	for i := 0; i < len(nu); {
+		h := href(i)
+		if h == "" {
+			i++
+			continue
+		}
+		// two links side by side with one href and their own values
+		// (nolink, a file id) stay two
+		j := i
+		first, seen := Mark{}, false
+		for j < len(nu) && href(j) == h {
+			if m, ok := baseLink(j); ok {
+				if l, ok := parseLinkValue(m.Value); ok && l.href == h {
+					if seen && m.Value != first.Value {
+						break
+					}
+					first, seen = m, true
+				}
+			}
 			j++
 		}
 		val := linkValue(h, false, "")
@@ -398,7 +548,11 @@ func ApplyRuns(base string, runs []Run) (string, error) {
 				val = link.Value
 			}
 		}
-		if !IsSafeURI(h, false) {
+		had := func(m Mark) bool { // a link the section holds already
+			l, ok := parseLinkValue(m.Value)
+			return m.Name == "a" && ok && l.href == h
+		}
+		if !IsSafeURI(h, false) && !slices.ContainsFunc(bm, had) {
 			return "", unsupported("a link Slack wouldn't keep")
 		}
 		if nu[i].start < nu[j-1].end {
@@ -433,6 +587,41 @@ func ApplyRuns(base string, runs []Run) (string, error) {
 		return "", unsupported("marks getCompactRtml can't write")
 	}
 	return out, nil
+}
+
+// origRuns is, for each base unit, the run of orig that showed it (nil:
+// none did). nil when there's no orig.
+func origRuns(bu []unit, orig []Run) []*Run {
+	if orig == nil {
+		return nil
+	}
+	var ou []unit
+	var from []int
+	for ri, r := range orig {
+		switch {
+		case r.Control != "":
+			ou = append(ou, unit{s: `<control id="` + r.Control + `"></control>`, ctl: r.Control})
+			from = append(from, ri)
+		case r.Break:
+			ou = append(ou, unit{s: "<br>", br: true})
+			from = append(from, ri)
+		default:
+			for _, c := range r.Text {
+				if e := EscapeText(string(c), false); e != "" {
+					ou = append(ou, unit{s: e})
+					from = append(from, ri)
+				}
+			}
+		}
+	}
+	match, _ := matchUnits(bu, ou)
+	out := make([]*Run, len(bu))
+	for bi, oi := range match {
+		if oi >= 0 {
+			out[bi] = &orig[from[oi]]
+		}
+	}
+	return out
 }
 
 // matchUnits pairs base units with the new units that are the same

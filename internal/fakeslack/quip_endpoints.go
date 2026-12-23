@@ -331,12 +331,13 @@ func (cs *canvasStore) quipParcel(s *Server, req *QuipRequest, p *quip.Parcel) (
 // thread and document are the model's thread and document objects.
 func (m *quipModel) objects(c *FakeCanvas) (quip.Thread, quip.Document) {
 	title := ""
+	var rich *quip.RichTextAPI
 	if c != nil {
-		title = c.Title
+		title, rich = c.Title, c.TitleRich
 	}
 	return quip.Thread{ID: quip.Ptr(m.thread), Sequence: quip.Ptr(m.threadSeq), Title: quip.Ptr(title), DocumentID: quip.Ptr(m.doc)},
 		quip.Document{ID: quip.Ptr(m.doc), Sequence: quip.Ptr(m.docSeq), ThreadID: quip.Ptr(m.thread), Title: quip.Ptr(title),
-			MaxSectionSequence: quip.Ptr(m.maxSeq)}
+			MaxSectionSequence: quip.Ptr(m.maxSeq), TitleRichText: rich}
 }
 
 // loadAnswer is load-data's answer: the thread, the document, the live
@@ -532,23 +533,54 @@ func (cs *canvasStore) quipSave(s *Server, req *QuipRequest) (int, []byte, strin
 	}
 	// the title metadata every save sends: the title section's, after
 	// this save (Slack's extractTitleMetadata, quip.TitleMetadata)
-	titleRTML := ""
+	titleRTML, titleEdited := "", false
+	var stored []quip.EmojiInfo
 	for _, sec := range m.secs {
 		if sec.Type != nil && *sec.Type == quip.TypeTitle && (sec.Deleted == nil || !*sec.Deleted) {
 			titleRTML = quip.SectionRTML(sec)
+			if sec.Content != nil && sec.Content.Title != nil {
+				stored = sec.Content.Title.EmojiInfo
+			}
 			if b := inBundle[*sec.ID]; b != nil && b.Content != nil && b.Content.Title != nil {
-				titleRTML = quip.SectionRTML(b)
+				titleRTML, titleEdited = quip.SectionRTML(b), true
 			}
 		}
 	}
-	if want, err := quip.TitleMetadata(titleRTML); err == nil {
+	// its controls as the document holds them after this save, the
+	// emoji info Slack's last save left on it, channels as
+	// conversations.info has them
+	tc := quip.TitleControls{EmojiInfo: stored,
+		Section: func(id string) *quip.Section {
+			if b := inBundle[id]; b != nil {
+				return b
+			}
+			return m.secs[id]
+		},
+		ChannelPrivate: func(id string) (bool, bool) {
+			c, ok := s.conv(id)
+			if !ok || c.IsIM || c.IsMPIM {
+				return false, false
+			}
+			return c.IsPrivate, true
+		}}
+	// a title the save doesn't edit may go back as the document holds
+	// it, where that's of the same title or Clack can't build one
+	want, err := quip.TitleMetadata(titleRTML, tc)
+	if !titleEdited && c.TitleRich != nil && (err != nil || want.Title == c.Title) {
+		info := stored
+		if err == nil {
+			info = want.EmojiInfo
+		}
+		want, err = &quip.TitleMeta{Title: c.Title, RichText: c.TitleRich, EmojiInfo: info}, nil
+	}
+	if err == nil {
 		switch {
 		case f.Get("title") != want.Title:
 			return bad(http.StatusBadRequest, "title %q, the title section gives %q", f.Get("title"), want.Title)
 		case string(quip.Marshal(d.TitleRichText)) != string(quip.Marshal(want.RichText)):
 			return bad(http.StatusBadRequest, "title_rich_text_api isn't the title section's")
-		case len(d.TitleSlackEmojiInfo) != 0:
-			return bad(http.StatusBadRequest, "title emoji info for a title without emoji")
+		case !sameEmojiInfo(d.TitleSlackEmojiInfo, want.EmojiInfo):
+			return bad(http.StatusBadRequest, "title_slack_emoji_info isn't the title's emoji's")
 		}
 	}
 	// apply: each set field replaces the stored one; a new sequence each
@@ -614,4 +646,17 @@ func (cs *canvasStore) quipSave(s *Server, req *QuipRequest) (int, []byte, strin
 	req.Status = http.StatusOK
 	return http.StatusOK, quip.Marshal(&quip.EditAnswer{Changed: quip.Ptr(true), FinalData: &quip.DocumentData{Sections: out},
 		IsNewEditSession: quip.Ptr(first)}), ""
+}
+
+// sameEmojiInfo reports whether two emoji info lists encode the same.
+func sameEmojiInfo(a, b []quip.EmojiInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if string(quip.Marshal(&a[i])) != string(quip.Marshal(&b[i])) {
+			return false
+		}
+	}
+	return true
 }

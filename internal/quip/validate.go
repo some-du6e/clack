@@ -397,7 +397,7 @@ func (d *Doc) checkNew(u *Section, e Edit, s *Save, made map[string]*Section) er
 	if rtml != e.RTML {
 		return refuse("new section %s: not the edited RTML", id)
 	}
-	if err := d.checkRTML(id, rtml); err != nil {
+	if err := d.checkRTML(id, rtml, ""); err != nil {
 		return err
 	}
 	if len(ControlIDs(rtml)) > 0 || len(AnnotationIDs(rtml)) > 0 {
@@ -482,7 +482,7 @@ func (d *Doc) checkContent(u, server *Section, e Edit) error {
 	if rtml != e.RTML {
 		return refuse("section %s: not the edited RTML", id)
 	}
-	if err := d.checkRTML(id, rtml); err != nil {
+	if err := d.checkRTML(id, rtml, SectionRTML(server)); err != nil {
 		return err
 	}
 	// an edit may take the section's mentions, emoji, dates and comment
@@ -508,7 +508,10 @@ func subsetOnce(got, have []string) bool {
 }
 
 // checkRTML holds a section's RTML to what Slack's save writer writes.
-func (d *Doc) checkRTML(id, rtml string) error {
+// A link the section already held (in old) stays whatever its href:
+// Slack's writer keeps it.
+func (d *Doc) checkRTML(id, rtml, old string) error {
+	_, oldMarks, _ := ParseRTML(old)
 	for _, r := range rtml {
 		if r < 0x20 || r >= 0x7f && r <= 0x9f {
 			return refuse("section %s: a raw control character (escapeText takes them out)", id)
@@ -529,7 +532,8 @@ func (d *Doc) checkRTML(id, rtml string) error {
 		}
 		if m.Name == "a" {
 			l, ok := parseLinkValue(m.Value)
-			if !ok || !IsSafeURI(l.href, false) {
+			held := slices.ContainsFunc(oldMarks, func(o Mark) bool { return o.Name == "a" && o.Value == m.Value })
+			if !ok || !IsSafeURI(l.href, false) && !held {
 				return refuse("section %s: a link Slack wouldn't keep", id)
 			}
 		}
@@ -550,11 +554,11 @@ func (d *Doc) checkTitle(data *DocumentData, edits []Edit, meta *TitleMeta) erro
 	if title == nil {
 		return refuse("no title section")
 	}
-	rtml := SectionRTML(title)
+	rtml, edited := SectionRTML(title), false
 	if e, ok := find(edits, str(title.ID)); ok && e.Kind == EditText {
-		rtml = e.RTML
+		rtml, edited = e.RTML, true
 	}
-	want, err := TitleMetadata(rtml)
+	want, err := d.SaveTitle(rtml, edited)
 	if err != nil {
 		return refuse("the title: %v", err)
 	}
@@ -563,8 +567,23 @@ func (d *Doc) checkTitle(data *DocumentData, edits []Edit, meta *TitleMeta) erro
 		return refuse("title %q, the title section gives %q", meta.Title, want.Title)
 	case string(Marshal(data.TitleRichText)) != string(Marshal(want.RichText)):
 		return refuse("the title's rich text isn't the title section's")
-	case len(data.TitleSlackEmojiInfo) != len(want.EmojiInfo) || data.DocumentID != nil || len(data.Other) > 0:
+	case !sameEmojiInfo(data.TitleSlackEmojiInfo, want.EmojiInfo):
+		return refuse("the title's emoji info isn't the title section's")
+	case data.DocumentID != nil || len(data.Other) > 0:
 		return refuse("the document data carries more than the sections and the title")
 	}
 	return nil
+}
+
+// sameEmojiInfo reports whether two emoji info lists encode the same.
+func sameEmojiInfo(a, b []EmojiInfo) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if string(Marshal(&a[i])) != string(Marshal(&b[i])) {
+			return false
+		}
+	}
+	return true
 }

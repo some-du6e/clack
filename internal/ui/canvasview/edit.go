@@ -921,7 +921,7 @@ func (e *editState) finish(v *View) bool {
 			// Slack's split carries a comment's anchor with its text
 			// (moveComments); core can't yet, and the comment would lose
 			// its place
-			v.h.Toast("Clack can't move commented text into a new block yet. Undo the Enter, or press Escape again to discard your changes")
+			v.h.Toast("Clack can't move this text into a new block yet without losing its comment or formatting. Undo the Enter, or press Escape again to discard your changes")
 			s.refused = true
 			s.focus = true
 			return false
