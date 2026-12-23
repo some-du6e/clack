@@ -3,6 +3,7 @@ package richtext
 import (
 	"bytes"
 	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -819,8 +820,48 @@ func (c *builder) attachment(a *slack.Attachment) (Block, bool) {
 	for i := range a.Files {
 		blk.Children = append(blk.Children, c.fileBlock(&a.Files[i]))
 	}
+	if a.IsMsgUnfurl {
+		blk.Children = append(blk.Children, c.childAttachments(a.Children)...)
+	}
 	return blk, true
 }
+
+// childAttachments are the linked message's own attachments as its unfurl
+// card draws them under the files (BaseMessageAttachmentSlackMessage
+// renderFiles, forward_message_attachments): link unfurls (social ones
+// last), then message unfurls, then plain attachments. Hidden ones are
+// left out. They have no ID: Slack draws them with showDelete false.
+func (c *builder) childAttachments(list []slack.Attachment) []Block {
+	var links, social, msgs, plain []Block
+	for i := range list {
+		a := list[i]
+		if a.Hidden || IsWorkObject(&a) {
+			continue
+		}
+		link := !a.IsMsgUnfurl && (a.FromURL != "" || a.OriginalURL != "" || a.AppUnfurlURL != "" || a.IsAppUnfurl)
+		b, ok := c.attachment(&a)
+		if !ok || b.Att == nil {
+			continue
+		}
+		b.Att.BotID = a.BotID
+		b.Att.BotName = botName(c.r, &slack.Message{}, a.BotID)
+		b.Att.MediaKey = expandable.AttachmentKey(&a, c.msgTS, "")
+		switch {
+		case a.IsMsgUnfurl:
+			msgs = append(msgs, b)
+		case !link:
+			plain = append(plain, b)
+		case a.MediaType == "social" || socialService.MatchString(a.ServiceName):
+			social = append(social, b)
+		default:
+			links = append(links, b)
+		}
+	}
+	return append(append(append(links, social...), msgs...), plain...)
+}
+
+// socialService is sortAttachmentsForDisplay's social service names.
+var socialService = regexp.MustCompile(`(?i)twitter|bluesky|instagram`)
 
 // attachmentText is mrkdwn unless mrkdwn_in is present and omits "text".
 func (c *builder) attachmentText(a *slack.Attachment) []Block {

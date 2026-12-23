@@ -110,6 +110,23 @@ func testCard(member bool) *rt.Attachment {
 	return a
 }
 
+// InlineChannelEntity's icon sits 2px before the channel's name
+// (.c-inline_channel_icon--space{margin-right:2px}).
+func TestMsgCardChannelIconGap(t *testing.T) {
+	a := testCard(true)
+	v := layoutAt(newTestStyle(), doc(rt.Block{Kind: rt.AttachmentBlock, Att: a}), Options{}, 600)
+	name := findFrag(t, &v.d, "release")
+	for i := range v.d.frags {
+		if f := &v.d.frags[i]; f.url == iconURL+"hash" {
+			if gap := name.x - (f.x + f.w); !near(gap, 2) {
+				t.Errorf("icon to name %.1fpx, want 2", gap)
+			}
+			return
+		}
+	}
+	t.Fatal("no hash icon")
+}
+
 // cardTargets finds the card's time and context link targets.
 func cardTargets(t *testing.T, v *View, a *rt.Attachment) (tm, ctx int16) {
 	t.Helper()

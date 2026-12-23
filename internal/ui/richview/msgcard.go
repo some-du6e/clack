@@ -356,7 +356,7 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 					ic = "lock"
 				}
 				l.addIcon(ic, l.dp(13), k, p.CardFooter, -1, tg)
-				l.addPad(l.dpf(2), -1, k)
+				l.addPad(l.dpf(1), -1, k) // margin-right 2 (the icon item ends with 1px)
 				l.addText(strings.TrimPrefix(sp.Text, "#"), &cs, k, p.CardFooter, 0, -1, tg)
 			default:
 				l.addText(sp.Text, &cs, k, p.CardFooter, 0, -1, tg)

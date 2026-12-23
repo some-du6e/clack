@@ -572,6 +572,11 @@ type Attachment struct {
 	MrkdwnIn []string        `json:"mrkdwn_in"`
 	Actions  json.RawMessage `json:"actions,omitempty"`
 
+	// Children are a message unfurl's copy of the linked message's own
+	// attachments: all there is to show of a message that has no text or
+	// blocks (an app's attachment-only post).
+	Children []Attachment `json:"children,omitempty"`
+
 	// Message permalink unfurls (is_msg_unfurl): the linked message's
 	// author and where it sits (Slack's MessageAttachmentSlackMessage).
 	AuthorID           string `json:"author_id,omitempty"`

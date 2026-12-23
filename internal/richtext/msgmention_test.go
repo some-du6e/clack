@@ -240,3 +240,35 @@ func TestMessageUnfurlCardMember(t *testing.T) {
 		t.Error("a resolver without MemberNamer marked the card's member")
 	}
 }
+
+// A quoted message that is only attachments (an app's post) arrives with an
+// empty body and its content in "children": the card draws them, link
+// unfurls first, without ids (no remove button) and without hidden ones.
+func TestMessageUnfurlCardChildren(t *testing.T) {
+	var m slack.Message
+	raw := `{"ts":"2.0","text":"x","attachments":[{"id":1,"is_msg_unfurl":true,"author_id":"U1","channel_id":"C1",
+		"from_url":"https://ws.slack.com/archives/C1/p1700000000000100","ts":"1700000000.000100","children":[
+		{"id":1,"color":"36a64f","fallback":"fb","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"attached body"}}]},
+		{"id":2,"hidden":true,"text":"hidden"},
+		{"id":3,"from_url":"https://example.test/a","title":"A link","text":"preview"}]}]}`
+	if err := json.Unmarshal([]byte(raw), &m); err != nil {
+		t.Fatal(err)
+	}
+	var card Block
+	for _, b := range FromMessage(kindRes{}, &m).Blocks {
+		if b.Att != nil && b.Att.MsgCard {
+			card = b
+		}
+	}
+	if len(card.Children) != 2 {
+		t.Fatalf("children: %d %+v", len(card.Children), card.Children)
+	}
+	link, plain := card.Children[0], card.Children[1]
+	if link.Att == nil || link.Att.FromURL != "https://example.test/a" || link.Att.ID != "" {
+		t.Errorf("link unfurl first, without an id: %+v", link.Att)
+	}
+	if plain.Att == nil || !plain.Att.Kit || plain.Att.Color != "#36A64F" {
+		t.Fatalf("plain attachment: %+v", plain.Att)
+	}
+	eq(t, "body", plain.Att.Text, []Block{{Kind: Section, Spans: []Span{tx("attached body")}}})
+}
