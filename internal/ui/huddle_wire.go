@@ -103,7 +103,9 @@ func (a *App) OpenHuddleStart(entry string) {
 		a.Toast("Sign in to start a huddle")
 		return
 	}
-	a.ShowOverlay(popups.NewHuddleStartModal(a, a.sidebarConvs(), func(ch string) { a.huddles().Begin(ch, entry) }))
+	a.showOnce(singleHuddleStart, func() Overlay {
+		return popups.NewHuddleStartModal(a, a.sidebarConvs(), func(ch string) { a.huddles().Begin(ch, entry) })
+	})
 }
 
 // OpenHuddleStartWith is HuddleInviteStartModal with one of the Huddles

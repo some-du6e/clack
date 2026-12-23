@@ -395,12 +395,16 @@ type App struct {
 	teamIconShown string           // the last workspace icon URL that drew (kept while a new one loads)
 	mbar          menuBar          // the macOS menu bar's state (macmenu.go)
 
-	split       splitState    // Slack's split view (split.go)
-	pane        string        // the view container being drawn or acted on: "" main, paneSplit
-	navSrc      navSource     // the main window's container being laid out (secondary.go)
-	openVia     string        // the navigation's source for clack.log ("": its caller; navlog.go)
-	overlayPane []string      // the container each overlay was opened from (ShowOverlay)
-	clickMods   key.Modifiers // the modifiers of this frame's click (splitClick)
+	split       splitState // Slack's split view (split.go)
+	pane        string     // the view container being drawn or acted on: "" main, paneSplit
+	navSrc      navSource  // the main window's container being laid out (secondary.go)
+	openVia     string     // the navigation's source for clack.log ("": its caller; navlog.go)
+	overlayPane []string   // the container each overlay was opened from (ShowOverlay)
+	// the dialogs that open once (overlay_single.go), and Preferences' own
+	// state for a second open that names a tab
+	singles   map[string]Overlay
+	prefsDlg  *prefsModal
+	clickMods key.Modifiers // the modifiers of this frame's click (splitClick)
 
 	// secFocused: the side pane is the focused view container;
 	// splitFocus, actPaneFocus: the split view's thread is, the thread the
@@ -1397,6 +1401,7 @@ func (a *App) layoutOverlays(gtx layout.Context) {
 		a.overlays[i] = nil
 	}
 	a.overlays, a.overlayPane = live, panes
+	a.pruneSingles()
 	src := a.navSrc
 	a.navSrc = srcOverlay // a click in a modal or menu navigates from it
 	defer func() { a.navSrc = src }()

@@ -465,7 +465,7 @@ func (d *cssDialog) layout(gtx layout.Context) layout.Dimensions {
 
 // openCSSEditor opens the custom CSS dialog.
 func (a *App) openCSSEditor() {
-	if mkModal == nil {
+	if mkModal == nil || a.singleUp(singleCSS) {
 		return
 	}
 	var sf, tf *cssFile
@@ -485,7 +485,7 @@ func (a *App) openCSSEditor() {
 	if cssDialogTap != nil {
 		cssDialogTap(d)
 	}
-	a.ShowOverlay(mkModal(a, "Custom CSS", d.layout, d.close))
+	a.showOnce(singleCSS, func() Overlay { return mkModal(a, "Custom CSS", d.layout, d.close) })
 }
 
 // cssDialogTap, set by tests, sees the dialog openCSSEditor makes.

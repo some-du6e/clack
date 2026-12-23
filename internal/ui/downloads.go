@@ -190,5 +190,5 @@ func (a *App) openDownloadsModal() {
 	if a.Core() == nil {
 		return
 	}
-	a.ShowOverlay(popups.NewDownloadsModal(a))
+	a.showOnce(singleDownloads, func() Overlay { return popups.NewDownloadsModal(a) })
 }

@@ -51,7 +51,7 @@ func (a *App) openCreateChannel(section string) {
 		a.Toast("Sign in to create a channel")
 		return
 	}
-	a.ShowOverlay(mkCreateChannel(a, section))
+	a.showOnce(singleCreateChannel, func() Overlay { return mkCreateChannel(a, section) })
 }
 
 func (a *App) menuAt(anchor image.Rectangle, side int, width float32, items []MenuItem) Overlay {

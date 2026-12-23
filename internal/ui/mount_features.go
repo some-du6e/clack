@@ -236,11 +236,9 @@ func init() {
 // toggleSearch closes the current search popover when one is open; otherwise
 // it opens the main search with query.
 func (a *App) toggleSearch(query string) {
-	for i := len(a.overlays) - 1; i >= 0; i-- {
-		if p, ok := a.overlays[i].(*popups.SearchPopover); ok && !p.Dismissed() {
-			a.dismissAt(i)
-			return
-		}
+	if i := a.searchPopoverAt(); i >= 0 {
+		a.dismissAt(i)
+		return
 	}
 	a.openSearch(query)
 }

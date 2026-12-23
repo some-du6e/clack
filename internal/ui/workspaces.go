@@ -224,7 +224,7 @@ func (a *App) closeWorkspaceSwitcher() {
 // openWorkspaceSwitcher opens Slack's IA4 workspace switcher popover beside
 // anchor (the top-left rail workspace icon).
 func (a *App) openWorkspaceSwitcher(anchor image.Rectangle) {
-	if !a.canOpenWorkspaceSwitcher() {
+	if !a.canOpenWorkspaceSwitcher() || a.workspaceSwitcherOpen() {
 		return
 	}
 	if anchor.Empty() {

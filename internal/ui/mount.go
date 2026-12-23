@@ -220,6 +220,9 @@ func (a *App) menu(anchor image.Point, items []MenuItem) Overlay {
 }
 
 func (a *App) openSwitcher() {
+	if a.searchPopoverAt() >= 0 {
+		return
+	}
 	if mkSwitcher != nil {
 		a.ShowOverlay(mkSwitcher(a))
 		return
@@ -227,7 +230,24 @@ func (a *App) openSwitcher() {
 	a.Toast("Quick switcher arrives with ui-popups")
 }
 
+// toggleSwitcher is ⌘T: like ⌘K, it closes the popover when it's up.
+func (a *App) toggleSwitcher() {
+	if i := a.searchPopoverAt(); i >= 0 {
+		a.dismissAt(i)
+		return
+	}
+	a.openSwitcher()
+}
+
+// openSearch opens the search popover; one already up stays, unless a query
+// replaces it.
 func (a *App) openSearch(q string) {
+	if i := a.searchPopoverAt(); i >= 0 {
+		if q == "" {
+			return
+		}
+		a.dismissAt(i)
+	}
 	if mkSearch != nil {
 		a.ShowOverlay(mkSearch(a, q))
 		return

@@ -112,7 +112,13 @@ var (
 	clsPrefsPanel = slackc.Class("c-tabs__tab_panel p-prefs_dialog__panel", "role", "tabpanel")
 )
 
-func (a *App) openPrefs() { a.openPrefsSection("notifications") }
+// openPrefs is ⌘, and the Preferences menu items: an open dialog stays on
+// its tab.
+func (a *App) openPrefs() {
+	if !a.singleUp(singlePrefs) {
+		a.openPrefsSection("notifications")
+	}
+}
 
 // OpenPreferences opens Preferences at a section ("notifications"); views
 // call it (Activity's "See all notification settings").
@@ -138,6 +144,10 @@ func (a *App) showPrefs(section string) {
 	if section == "" {
 		section = "notifications"
 	}
+	if a.singleUp(singlePrefs) {
+		a.prefsDlg.selectTab(section)
+		return
+	}
 	if mkModal == nil {
 		a.openPrefsMenu()
 		return
@@ -161,6 +171,8 @@ func (a *App) showPrefs(section string) {
 	if pk, ok := ov.(interface{ SetPeek(func() bool) }); ok {
 		pk.SetPeek(p.peek)
 	}
+	a.prefsDlg = p
+	a.setSingle(singlePrefs, ov)
 	a.ShowOverlay(ov)
 }
 

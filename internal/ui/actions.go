@@ -177,11 +177,12 @@ func (a *App) copyChannelLink(ch string) {
 }
 
 func (a *App) setStatusPrompt() {
-	if mkStatusModal != nil {
-		a.ShowOverlay(mkStatusModal(a, false))
-		return
-	}
-	a.ShowOverlay(popups.NewSetStatusModal(a)) // the user menu's "Update your status"
+	a.showOnce(singleStatus, func() Overlay {
+		if mkStatusModal != nil {
+			return mkStatusModal(a, false)
+		}
+		return popups.NewSetStatusModal(a) // the user menu's "Update your status"
+	})
 }
 
 // openStatusFromShortcut is Slack's mod+shift+y (PG1Q):
@@ -193,11 +194,12 @@ func (a *App) openStatusFromShortcut() {
 	if c := a.Core(); c != nil && !c.PrefBool("used_custom_status_kb_shortcut", false) {
 		go func() { _ = a.writePref(context.Background(), "used_custom_status_kb_shortcut", true) }()
 	}
-	if mkStatusModal != nil {
-		a.ShowOverlay(mkStatusModal(a, true))
-		return
-	}
-	a.ShowOverlay(popups.NewSetStatusModalFromShortcut(a))
+	a.showOnce(singleStatus, func() Overlay {
+		if mkStatusModal != nil {
+			return mkStatusModal(a, true)
+		}
+		return popups.NewSetStatusModalFromShortcut(a)
+	})
 }
 
 // tautForget drops Taut's saved copy of a workspace through a running

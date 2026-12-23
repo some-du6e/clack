@@ -438,9 +438,13 @@ func containsStr(xs []string, s string) bool {
 // openShowAllHistory is openShowAllHistoryModal: every place in the
 // recents, in the History dialog.
 func (a *App) openShowAllHistory() {
+	if a.singleUp(singleHistory) { // ⌘Y is the menu bar's own key: no gate
+		return
+	}
 	a.refreshHistoryVisits()
 	d := &historyDialog{a: a, rows: a.historyDialogRows(a.historyPlaces(0))}
 	d.m = popups.NewModal(a, popups.ModalOpts{Title: "History", Width: 520, Body: d.body, Over: d.over, Flush: true})
+	a.setSingle(singleHistory, d.m)
 	a.ShowOverlay(d.m)
 }
 

@@ -175,7 +175,11 @@ const (
 
 // openInviteFromMenu is File > Invite People: the invite modal, with the
 // source Slack's click handler passes.
-func (a *App) openInviteFromMenu() { popups.OpenInviteModal(a, popups.InviteFromAppMenu) }
+func (a *App) openInviteFromMenu() {
+	if !a.singleUp(singleInvite) {
+		a.setSingle(singleInvite, popups.OpenInviteModal(a, popups.InviteFromAppMenu))
+	}
+}
 
 // fileMenuGates are getFileMenuItems' conditions, as far as Clack can
 // read them:
