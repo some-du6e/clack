@@ -590,6 +590,94 @@ func replFor(n *Node) replKind {
 // may be a stub). It returns ok=false to fall back to the cascade.
 var styleHook func(n *Node, parent *css.Style) (css.Style, bool)
 
+// slackLineHeight is Slack's body line height (sk.base), which every
+// element of a plugin's DOM inherits.
+var slackLineHeight = css.Length{Pct: 146.668}
+
+// initialStyle is the style a View's root inherits from: in the app,
+// Slack's body; in a Page, the browser's initial style.
+func (v *View) initialStyle(fg color.NRGBA) css.Style {
+	if v.page != nil {
+		return css.Initial(fg)
+	}
+	return slackInitial(fg)
+}
+
+// slackInitial is css.Initial as Slack's body passes it down.
+func slackInitial(fg color.NRGBA) css.Style {
+	s := css.Initial(fg)
+	s.LineHeight = slackLineHeight
+	return s
+}
+
+// slackBase applies Slack's sk.base element rules (slack-kit styles),
+// which replace the browser's margins and heading sizes everywhere in
+// the app's DOM: margin and padding reset to 0, then p, ul, ol 16px
+// below, lists 20px in, items 4px below, a quote 16px below and in, and
+// h1 to h4 on their own type scale.
+func (v *View) slackBase(b *box, c *css.Cascaded) {
+	st := &b.st
+	px := func(dst *css.Length, n float32, long string, short ...string) {
+		if !has(c, append(short, long)...) {
+			*dst = css.Px(n)
+		}
+	}
+	mb := func(n float32) { px(&st.Margin[2], n, "margin-bottom", "margin", "margin-block", "margin-block-end") }
+	ml := func(n float32) {
+		px(&st.Margin[3], n, "margin-left", "margin", "margin-inline", "margin-inline-start")
+	}
+	pl := func(n float32) {
+		px(&st.Padding[3], n, "padding-left", "padding", "padding-inline", "padding-inline-start")
+	}
+	head := func(size, line float32, weight int) {
+		if !has(c, "font-size", "font") {
+			st.FontSize = size
+		}
+		if !has(c, "line-height", "font") {
+			st.LineHeight = css.Length{Pct: line * 100}
+		}
+		if !has(c, "font-weight", "font") {
+			st.FontWeight = weight
+		}
+	}
+	switch b.n.T {
+	case "h1":
+		head(28, 1.2143, 900)
+	case "h2":
+		head(22, 1.36365, 900)
+	case "h3":
+		head(18, 1.33334, 900)
+	case "h4":
+		head(15, 1.46668, 400)
+	case "h5", "h6":
+		if !has(c, "font-weight", "font") {
+			st.FontWeight = 400
+		}
+	case "p":
+		mb(16)
+	case "ul", "ol":
+		mb(16)
+		ml(20)
+	case "li":
+		mb(4)
+	case "blockquote":
+		mb(16)
+		pl(16)
+	case "hr":
+		mb(16)
+	}
+}
+
+// formControl reports an element whose line-height the browser resets to
+// normal (its font shorthand), which Slack's base leaves alone.
+func formControl(t string) bool {
+	switch t {
+	case "button", "input", "select", "textarea":
+		return true
+	}
+	return false
+}
+
 // inheritOnly is the initial style with parent's inherited properties.
 func inheritOnly(parent *css.Style, fg color.NRGBA) css.Style {
 	s := css.Initial(fg)
@@ -628,7 +716,7 @@ func (v *View) restyle() {
 	v.cenv = e
 	pst := v.topStyle
 	if pst == nil {
-		v.rootStyle = css.Initial(e.Fg)
+		v.rootStyle = v.initialStyle(e.Fg)
 		pst = &v.rootStyle
 	}
 	v.main.root.st = inheritOnly(pst, e.Fg)
@@ -874,8 +962,20 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 	if !has(c, "display") {
 		st.Display = uaDisplay(t, b.repl)
 	}
+	if formControl(t) && !has(c, "line-height", "font") {
+		st.LineHeight = css.Auto
+	}
 	em := st.FontSize
+	// the browser's margins and heading sizes are a Page's only; the
+	// app's elements get Slack's (slackBase)
+	page := v.page != nil
+	if !page {
+		v.slackBase(b, c)
+	}
 	setM := func(top, bottom float32) {
+		if !page {
+			return
+		}
 		if !has(c, "margin", "margin-top", "margin-block", "margin-block-start") {
 			st.Margin[0] = css.Px(top)
 		}
@@ -889,6 +989,9 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 		}
 	}
 	size := func(f float32) {
+		if !page && len(t) == 2 && t[0] == 'h' {
+			return
+		}
 		if !has(c, "font-size", "font") {
 			ps := float32(15)
 			if parent != nil {
@@ -907,46 +1010,58 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 		}
 	case "h1":
 		size(2)
-		bold()
+		if page {
+			bold()
+		}
 		setM(0.67*em, 0.67*em)
 	case "h2":
 		size(1.5)
-		bold()
+		if page {
+			bold()
+		}
 		setM(0.83*em, 0.83*em)
 	case "h3":
 		size(1.17)
-		bold()
+		if page {
+			bold()
+		}
 		setM(em, em)
 	case "h4":
-		bold()
+		if page {
+			bold()
+		}
 		setM(1.33*em, 1.33*em)
 	case "h5":
 		size(0.83)
-		bold()
+		if page {
+			bold()
+		}
 		setM(1.67*em, 1.67*em)
 	case "h6":
 		size(0.67)
-		bold()
+		if page {
+			bold()
+		}
 		setM(2.33*em, 2.33*em)
 	case "p", "dl":
 		setM(em, em)
 	case "blockquote", "figure":
 		setM(em, em)
-		if !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
+		if page && !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
 			st.Margin[3] = css.Px(40)
 		}
-		if !has(c, "margin", "margin-right", "margin-inline", "margin-inline-end") {
+		if page && !has(c, "margin", "margin-right", "margin-inline", "margin-inline-end") {
 			st.Margin[1] = css.Px(40)
 		}
 	case "ul", "ol", "menu":
 		if parent == nil || parent.Display != css.DisplayListItem {
 			setM(em, em)
 		}
-		if !has(c, "padding", "padding-left", "padding-inline", "padding-inline-start") {
+		if page && !has(c, "padding", "padding-left", "padding-inline", "padding-inline-start") {
 			st.Padding[3] = css.Px(40)
 		}
 	case "dd":
-		if !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
+		if page && !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
 			st.Margin[3] = css.Px(40)
 		}
 	case "pre":

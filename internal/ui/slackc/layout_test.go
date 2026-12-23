@@ -274,7 +274,7 @@ func TestInlineWrap(t *testing.T) {
 			t.Errorf("line width %.1f > 70", ln.w)
 		}
 	}
-	lh := float32(15 * 1.2)
+	lh := float32(15 * 1.46668)
 	if !near(b.h, lh*float32(len(f.lines))) {
 		t.Errorf("height %.1f, want %d lines of %.1f", b.h, len(f.lines), lh)
 	}
@@ -325,7 +325,7 @@ func TestEllipsisAndClamp(t *testing.T) {
 	if n := len(b.runs[0].f.lines); n != 2 {
 		t.Errorf("clamped to %d lines", n)
 	}
-	if !near(b.h, 2*15*1.2) {
+	if !near(b.h, 2*15*1.46668) {
 		t.Errorf("clamped height %.1f", b.h)
 	}
 }

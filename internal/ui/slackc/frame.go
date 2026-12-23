@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"gioui.org/layout"
-
-	"github.com/some-du6e/clack/internal/ui/slackc/css"
 )
 
 // slackc's patched path keeps per-frame state for one UI goroutine at a
@@ -58,7 +56,7 @@ func (w *SubWindow) FrameBg(gtx layout.Context, classes string, fg, bg color.NRG
 	curClock, curPane = &w.c, ""
 	w.c.layers.begin(gtx)
 	subBg = bg
-	st := css.Initial(fg)
+	st := slackInitial(fg)
 	root := &docEl{tag: "div", class: strings.Fields(classes)}
 	stack = append(make([]stackEntry, 0, 8), stackEntry{el: root, style: &st, key: mix(hstr(fnvOff, classes) ^ uint64(fg.R)<<16 ^ uint64(fg.G)<<8 ^ uint64(fg.B))})
 	windowSize, subFrame = gtx.Constraints.Max, true

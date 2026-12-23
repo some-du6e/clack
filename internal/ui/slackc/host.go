@@ -462,7 +462,7 @@ func LayoutElementText(gtx layout.Context, e Element, t InheritText) layout.Dime
 	if c.st != nil {
 		st = *c.st
 	} else {
-		st = css.Initial(cssEnv().Fg)
+		st = slackInitial(cssEnv().Fg)
 	}
 	if t.Size > 0 {
 		st.FontSize = t.Size

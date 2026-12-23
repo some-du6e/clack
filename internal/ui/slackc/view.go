@@ -692,7 +692,7 @@ func (s *scope) layout() {
 		c.shrink = true
 	}
 	if s.root.st.FontSize == 0 {
-		s.root.st = css.Initial(v.cssEnv().Fg)
+		s.root.st = v.initialStyle(v.cssEnv().Fg)
 	}
 	root.st.Display = css.DisplayBlock
 	if ps := v.topStyle; flexItems {
@@ -1174,7 +1174,7 @@ func (v *View) layoutNodesIn(gtx layout.Context, fr *frame, nodes []*Node, paren
 			ps = &pb.st
 		}
 		if ps == nil {
-			s := css.Initial(e.Fg)
+			s := v.initialStyle(e.Fg)
 			ps = &s
 		}
 		for _, b := range x.boxes {

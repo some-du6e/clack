@@ -170,7 +170,8 @@ type tlMetrics struct {
 	lh, preLH              int
 	h1LH, headLH           int // heading line heights (h2 and h3 share headLH)
 	headMargin             int // heading bottom margin
-	dividerBox             int // the divider line box height
+	h1Top, headTop         int // heading top margins (1em of each)
+	dividerMargin          int // above and below the divider rule
 	dividerThick           int // the divider rule thickness
 	emoji                  int
 	nativeGap              int // after a standard emoji (EditorStyle.NativeEmojiGap, 1x only)
@@ -205,6 +206,10 @@ func tlMakeMetrics(m unit.Metric, st *EditorStyle) tlMetrics {
 	if lh <= 0 {
 		lh = ts * 22 / 15
 	}
+	preLine := st.PreLine
+	if preLine <= 0 {
+		preLine = lh * 18 / 22 // .ql-code-block: 12px/1.50001
+	}
 	es := st.EmojiSize
 	if es <= 0 {
 		es = unit.Dp(float32(lh))
@@ -218,39 +223,44 @@ func tlMakeMetrics(m unit.Metric, st *EditorStyle) tlMetrics {
 		ppem:     fixed.I(m.Sp(ts)),
 		codePpem: fixed.I(m.Sp(ts * 0.8)),
 		// Headings scale off the base text size: h1 18/15, h2 and h3 15/15.
-		h1Ppem:       fixed.I(m.Sp(ts * 18 / 15)),
-		h2Ppem:       fixed.I(m.Sp(ts)),
-		h3Ppem:       fixed.I(m.Sp(ts)),
-		lh:           max(m.Sp(lh), 1),
-		preLH:        max(m.Sp(lh*18/22), 1),
-		h1LH:         max(m.Sp(ts*24/15), 1),
-		headLH:       max(m.Sp(ts*22/15), 1),
-		headMargin:   max(m.Sp(ts*4/15), 1),
-		dividerBox:   max(m.Sp(ts*12/15), 1),
-		dividerThick: px1,
-		emoji:        m.Dp(es),
-		nativeGap:    gap,
-		listIndent:   m.Dp(28),
-		Dp24:         m.Dp(24),
-		Dp3:          m.Dp(3),
-		markerGap:    m.Dp(15),
-		numberGap:    m.Dp(7),
-		bulletR:      max(m.Dp(3), 2),
-		quoteBar:     m.Dp(4),
-		quoteLeft:    m.Dp(16),
-		quoteMargin:  m.Dp(4),
-		quoteListPad: m.Dp(11),
-		prePad:       m.Dp(8),
-		preMargin:    m.Dp(4),
-		preRadius:    m.Dp(4),
-		border:       px1,
-		codePadX:     m.Dp(3),
-		codeRadius:   m.Dp(3),
-		pillPadX:     m.Dp(2),
-		pillRadius:   m.Dp(3),
-		newlineW:     m.Dp(4),
-		caretW:       px1,
-		deco:         px1,
+		h1Ppem: fixed.I(m.Sp(ts * 18 / 15)),
+		h2Ppem: fixed.I(m.Sp(ts)),
+		h3Ppem: fixed.I(m.Sp(ts)),
+		lh:     max(m.Sp(lh), 1),
+		preLH:  max(m.Sp(preLine), 1),
+		// .c-texty_input--supports_opaque_blocks .ql-editor: h1 18px/1.25,
+		// h2 and h3 15px/1.5, each margin 1em 0 4px; hr margin 8px 0 around
+		// a 1px border
+		h1LH:          max(m.Sp(ts*22.5/15), 1),
+		headLH:        max(m.Sp(ts*22.5/15), 1),
+		headMargin:    max(m.Sp(ts*4/15), 1),
+		h1Top:         max(m.Sp(ts*18/15), 1),
+		headTop:       max(m.Sp(ts), 1),
+		dividerMargin: m.Dp(8),
+		dividerThick:  px1,
+		emoji:         m.Dp(es),
+		nativeGap:     gap,
+		listIndent:    m.Dp(28),
+		Dp24:          m.Dp(24),
+		Dp3:           m.Dp(3),
+		markerGap:     m.Dp(15),
+		numberGap:     m.Dp(7),
+		bulletR:       max(m.Dp(3), 2),
+		quoteBar:      m.Dp(4),
+		quoteLeft:     m.Dp(16),
+		quoteMargin:   m.Dp(4),
+		quoteListPad:  m.Dp(11),
+		prePad:        m.Dp(8),
+		preMargin:     m.Dp(4),
+		preRadius:     m.Dp(4),
+		border:        px1,
+		codePadX:      m.Dp(3),
+		codeRadius:    m.Dp(3),
+		pillPadX:      m.Dp(2),
+		pillRadius:    m.Dp(3),
+		newlineW:      m.Dp(4),
+		caretW:        px1,
+		deco:          px1,
 	}
 }
 
@@ -363,6 +373,7 @@ type tlKey struct {
 	width   int
 	metric  unit.Metric
 	ts, lh  unit.Sp
+	preLH   unit.Sp // EditorStyle.PreLine
 	es      unit.Dp
 	images  bool
 	loc     system.Locale
@@ -771,6 +782,20 @@ func (l *tlLayout) vertical() {
 		if p.quoted && rtIsList(p.kind) && (i == 0 || !l.sameQuotedList(i-1, i)) {
 			y += max(0, m.quoteMargin-pending)
 		}
+		// heading and divider margins collapse with the margin above;
+		// .ql-editor>:first-child has none
+		if isHeading(p.kind) && i > 0 {
+			top := m.headTop
+			if p.kind == Header1 {
+				top = m.h1Top
+			}
+			y += max(0, top-pending)
+		}
+		divTop := 0
+		if p.kind == Divider && i > 0 {
+			divTop = m.dividerMargin
+			y -= min(pending, divTop) // divTop is inside its line box
+		}
 		pending = 0
 		p.top = y
 		if p.kind == CodeBlock {
@@ -787,7 +812,7 @@ func (l *tlLayout) vertical() {
 			case Header2, Header3:
 				h = m.headLH
 			case Divider:
-				h = m.dividerBox
+				h = divTop + m.dividerThick + m.dividerMargin
 			}
 			for _, it := range p.items {
 				if it.box > 0 && it.r0 >= ln.a && it.r0 < ln.b {
@@ -833,6 +858,9 @@ func (l *tlLayout) vertical() {
 		if isHeading(p.kind) {
 			y += m.headMargin // 4px bottom margin below the heading
 			pending = m.headMargin
+		}
+		if p.kind == Divider {
+			pending = m.dividerMargin
 		}
 		p.bot = y
 		if p.kind == CodeBlock && !nextCode {
@@ -1096,7 +1124,7 @@ func (l *tlLayout) paintBG(gtx layout.Context, c tlColors) {
 			fillRRect(gtx, image.Rect(0, top, m.quoteBar, bot), m.quoteBar/2, c.quoteBar)
 		}
 		if p.kind == Divider {
-			y := p.top + (p.bot-p.top-m.dividerThick)/2
+			y := p.bot - m.dividerMargin - m.dividerThick
 			fillRect(gtx, image.Rect(0, y, l.width, y+m.dividerThick), c.quoteBar)
 		}
 		for li := p.l0; li < p.l1; li++ {

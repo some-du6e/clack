@@ -42,6 +42,7 @@ import (
 type EditorStyle struct {
 	Shaper                                               *text.Shaper
 	TextSize, LineHeight                                 unit.Sp // 15, 22
+	PreLine                                              unit.Sp // a code block's line; 0: 18/22 of LineHeight
 	Color, Placeholder, Selection, Caret                 color.NRGBA
 	LinkColor                                            color.NRGBA
 	CodeColor, CodeBg, CodeBorder                        color.NRGBA // inline code
@@ -1212,6 +1213,7 @@ func (e *Editor) ensureLayout() bool {
 		metric:  e.metric,
 		ts:      e.st.TextSize,
 		lh:      e.st.LineHeight,
+		preLH:   e.st.PreLine,
 		es:      e.st.EmojiSize,
 		images:  e.st.Images != nil,
 		loc:     e.loc,

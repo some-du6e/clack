@@ -1490,6 +1490,7 @@ func editorStyle(th *theme.Theme, k canvas.Kind, h Host) composer.EditorStyle {
 	c := &th.C
 	st := composer.DefaultEditorStyle(th.Shaper)
 	st.TextSize, st.LineHeight = bodySize, bodyLine
+	st.PreLine = codeLine // as render.go draws a code block
 	switch k {
 	case canvas.Heading1:
 		st.TextSize, st.LineHeight = h1Size, h1Line

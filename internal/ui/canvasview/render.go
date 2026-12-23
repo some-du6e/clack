@@ -555,7 +555,8 @@ func (v *View) spans(sp []richtext.Span) []richtext.Span {
 // margins are a block's section margins in Dp (canvas-controller CSS):
 // paragraphs 4/4 (--paragraph-margin-*), headings 28/6, 24/2, 20/2
 // (--heading-N-margin-*), a list section 8/8 (section[data-section-type=1]),
-// a blockquote 4/12 (--blockquote-margin-bottom), and everything else
+// a blockquote 4/12 (--blockquote-margin-bottom), a divider 8/8
+// (--horizontal-rule-margin-vertical), and everything else
 // .document-content .section's default 20/20.
 func margins(k canvas.Kind) (top, bottom int) {
 	switch k {
@@ -571,6 +572,8 @@ func margins(k canvas.Kind) (top, bottom int) {
 		return 8, 8
 	case canvas.Quote:
 		return 4, 12
+	case canvas.Divider:
+		return 8, 8
 	}
 	return 20, 20
 }
@@ -622,11 +625,11 @@ func (v *View) layoutBlock(gtx layout.Context, b *blk, top int) layout.Dimension
 	h := 0
 	switch k := b.b.Kind; {
 	case k == canvas.Divider:
-		// hr: 20px tall, its :before a 1px line at 50% in
+		// hr: 20px tall, its :before a 2px line at 50% - 1px in
 		// rgba(var(--quipUiColorGray10), .2)
 		ink := docText(th.Dark)
 		ink.A = 0x33
-		theme.Fill(gtx, image.Rect(0, gtx.Dp(9), w, gtx.Dp(10)), richview.Over(ink, c.Bg))
+		theme.Fill(gtx, image.Rect(0, gtx.Dp(9), w, gtx.Dp(11)), richview.Over(ink, c.Bg))
 		h = gtx.Dp(20)
 	case k.IsList():
 		h = v.layoutItem(gtx, b, w)
@@ -686,6 +689,9 @@ func (v *View) layoutBlock(gtx layout.Context, b *blk, top int) layout.Dimension
 			m.Stop()
 		} else {
 			h = b.rv.Layout(g, st, v.handler).Size.Y
+		}
+		if k.IsText() { // an empty section keeps its line
+			h = max(h, gtx.Dp(unit.Dp(lineFor(k))))
 		}
 		switch {
 		case !v.edit.canEdit(v):
