@@ -1,0 +1,122 @@
+namespace clack_blood
+
+const CREDS: str = r#"{"token":"xoxc-synthetic","cookie":"xoxd-synthetic","team_url":"https://example.slack.com/","user_id":"U000","session":"desktop","cookies":"lc=1"}"#
+
+priv fn refused(text: str) -> bool {
+    try {
+        let _ = parse_creds("creds.json", text)?
+        false
+    } catch {
+        SlackError { .. } => true
+    }
+}
+
+test "creds need a slack.com address" {
+    assert slack_origin("https://example.slack.com/")
+    assert slack_origin("https://slack.com")
+    assert !slack_origin("http://example.slack.com/")
+    assert !slack_origin("https://slack.com.evil.example/")
+    assert !slack_origin("https://evil.example/.slack.com")
+    assert !slack_origin("https://x@evil.example\\.slack.com/")
+    assert refused(r#"{"token":"xoxc-synthetic","cookie":"xoxd-synthetic","team_url":"https://evil.example/"}"#)
+}
+
+test "a DPoP-bound session is refused" {
+    assert refused(r#"{"token":"xoxc-synthetic","cookie":"xoxd-synthetic","dpop":"slack.com"}"#)
+}
+
+test "a desktop session follows rotated cookies" {
+    let c = parse_creds("creds.json", CREDS)?
+    assert cookie_header(c) == "d=xoxd-synthetic; lc=1"
+    assert take_cookies(mut c, "HTTP/1.1 200 OK\r\nset-cookie: d=xoxd-next; path=/\r\nset-cookie: d-s=2; path=/")
+    assert cookie_header(c) == "d=xoxd-next; lc=1; d-s=2"
+    assert take_cookies(mut c, "set-cookie: lc=x; Max-Age=0")
+    assert cookie_header(c) == "d=xoxd-next; d-s=2"
+}
+
+test "curl config strings are escaped" {
+    assert curl_quote("a\"b\\c") == "a\\\"b\\\\c"
+}
+
+test "Slack markup reads as text" {
+    assert plain_text("<@U000|ada> see <#C000|general> &amp; <https://example.com|this> <!here>") == "@ada see #general & this @here"
+    assert plain_text("1 < 2") == "1 < 2"
+}
+
+test "history reads oldest first" {
+    let doc = std.json.Value.parse(r#"{"messages":[{"ts":"2","user":"U2","text":"second"},{"ts":"1","user":"U1","text":"first"}]}"#)?
+    let got = parse_messages(doc)
+    assert got.len() == 2
+    assert got[0].text == "first" && got[1].text == "second"
+}
+
+test "connecting loads the first channel" {
+    let s = State.new("creds.json")
+    s.outbox.clear()
+    receive(mut s, Reply.Connected { team: "Example", channels: [Channel { id: "C000", name: "general", private: false }] })
+    assert s.connected && s.busy && s.outbox.len() == 1
+}
+
+test "the escape hatch is a request the window loop handles" {
+    let s = State.new("creds.json")
+    update(mut s, Msg.ReturnToGo)
+    assert s.want_go
+}
+
+priv fn apply(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg)
+    move cmds
+}
+
+priv fn draw_into(s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
+
+test "a long history stays under the header, newest at the bottom, and scrolls" {
+    let s = State.new("creds.json")
+    s.outbox.clear()
+    s.status = ""
+    s.busy = false
+    s.channels = [Channel { id: "C000", name: "general", private: false }]
+    for i in 0..40u64 {
+        s.messages.push(Message { ts: "$i", user: "U000", author: "ada", text: "synthetic message $i" })
+    }
+    let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_into)
+    let main = ui.key("root").child("main")
+    let .Some(header) = w.rect_of(main.child("header")) else { fail std.NotFound {} }
+    let .Some(pane) = w.rect_of(main.child("messages")) else { fail std.NotFound {} }
+    assert header.y == 0.0
+    assert pane.y > 0.0 && pane.y + pane.h <= 680.5
+    let .Some(newest) = w.rect_of(main.child("messages").index(39)) else { fail std.NotFound {} }
+    assert newest.y >= pane.y && newest.y + newest.h <= pane.y + pane.h + 0.5
+    w.input_with(mut s, .Wheel { x: pane.x + 10.0, y: pane.y + 10.0, dy: -120.0 }, draw_into, apply)
+    assert s.back == 3
+}
+
+test "rotated cookies are saved without dropping other fields" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("creds.json", std.bytes.of_str(CREDS.replace("\"user_id\"", "\"enterprise_id\":\"E000\",\"user_id\"")))?
+        let c = load_creds("creds.json")?
+        assert take_cookies(mut c, "set-cookie: d=xoxd-next; path=/")
+        save_cookies(c)?
+        let saved = load_creds("creds.json")?
+        assert saved.cookie == "xoxd-next" && saved.cookies == "lc=1" && saved.token == "xoxc-synthetic"
+        assert std.sys.Fs.read_text("creds.json")?.contains("E000")
+    }
+}
+
+test "Go Clack is started from CLACK_GO_BIN, and a missing one is reported" {
+    provide { std.sys.Host } {
+        let found = std.sys.EnvMap.from([("CLACK_GO_BIN", "/usr/bin/true")])?
+        provide { std.sys.Env.Fixed(move found) } { assert launch_go_clack() }
+        let missing = std.sys.EnvMap.from([("CLACK_GO_BIN", "/nonexistent/clack")])?
+        provide { std.sys.Env.Fixed(move missing) } { assert !launch_go_clack() }
+    }
+}
+
+test "the worker answers from its own thread when there's no sign-in" {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let env = std.sys.EnvMap.from([("CLACK_CONFIG_DIR", "/nonexistent/clack-blood")])?
+        provide { std.sys.Env.Fixed(move env) } { assert run(true, false) == 0 }
+    }
+}

@@ -1,0 +1,389 @@
+/// Go Clack's credentials and the few Slack Web API reads this client makes.
+///
+/// Requests go through the system `curl`, not Blood's own TLS. Hack Club's Grid has ended
+/// sessions everywhere over an unfamiliar TLS handshake (docs/SIGNOUT-AUDIT.md), and Blood's
+/// TLS is new and unaudited. The token and cookie reach curl on stdin, never in its arguments.
+namespace clack_blood
+
+const USER_AGENT: str = "Clack-Blood/0.1 (+https://github.com/some-du6e/clack)"
+
+/// The fields of Clack's creds.json (internal/slack/client.go, `Creds`) that reads need.
+pub struct Creds {
+    pub path: str
+    pub token: str
+    pub cookie: str
+    pub cookies: str
+    pub team_url: str
+    pub enterprise_url: str
+    pub enterprise_token: str
+    pub user_id: str
+    pub desktop: bool
+}
+
+pub struct SlackError { pub why: str }
+
+pub struct Channel {
+    pub id: str
+    pub name: str
+    pub private: bool
+}
+
+pub struct Message {
+    pub ts: str
+    pub user: str
+    pub author: str
+    pub text: str
+}
+
+priv fn jstr(v: std.json.Value, key: str) -> str {
+    let .Some(field) = v.get_view(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn jbool(v: std.json.Value, key: str) -> bool {
+    let .Some(field) = v.get_view(key) else { return false }
+    field.as_bool() ?? false
+}
+
+/// Where Go Clack keeps creds.json (cmd/clack/main.go, `configDir`), plus `CLACK_CONFIG_DIR`.
+pub fn creds_path() -> str needs { std.sys.Env } {
+    for name in ["CLACK_CONFIG_DIR", "CLACK_HOME", "YOLOSLACK_HOME"] {
+        let dir = std.sys.Env.var(name) ?? ""
+        if !dir.is_empty() { return "$dir/creds.json" }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if std.os.target_os() == 1u8 { return "$home/Library/Application Support/clack/creds.json" }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg.is_empty() { "$home/.config/clack/creds.json" } else { "$xdg/clack/creds.json" }
+}
+
+/// Only https slack.com origins may receive the token and cookie (Go's `CheckCredsHosts`).
+pub fn slack_origin(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let parts = url.split("/")
+    if parts.len() < 3 { return false }
+    let host = parts[2]
+    if host.contains("@") || host.contains(":") || host.contains("\\") || host.contains("?") || host.contains("#") { return false }
+    host == "slack.com" || host.ends_with(".slack.com")
+}
+
+priv fn one_line(s: str) -> bool { !s.contains("\n") && !s.contains("\r") }
+
+/// Reads creds.json. Errors name the problem and never quote the file.
+pub fn parse_creds(path: str, text: str) -> Creds fails { SlackError } {
+    let doc = try {
+        std.json.Value.parse(text)?
+    } catch {
+        std.json.Bad { .. } => fail SlackError { why: "creds.json isn't valid JSON." }
+    }
+    let team_url = jstr(doc, "team_url")
+    let c = Creds {
+        path: path.clone()
+        token: jstr(doc, "token")
+        cookie: jstr(doc, "cookie")
+        cookies: jstr(doc, "cookies")
+        team_url: if team_url.is_empty() { "https://slack.com/" } else { team_url }
+        enterprise_url: jstr(doc, "enterprise_url")
+        enterprise_token: jstr(doc, "enterprise_token")
+        user_id: jstr(doc, "user_id")
+        desktop: jstr(doc, "session") == "desktop"
+    }
+    if c.token.is_empty() || c.cookie.is_empty() {
+        fail SlackError { why: "creds.json has no session. Sign in with Go Clack first." }
+    }
+    if !jstr(doc, "dpop").is_empty() {
+        fail SlackError { why: "This session is bound to a DPoP key, which clack-blood can't sign with yet. Use Go Clack." }
+    }
+    if !slack_origin(c.team_url) || (!c.enterprise_url.is_empty() && !slack_origin(c.enterprise_url)) {
+        fail SlackError { why: "Refusing credentials for an address that isn't https slack.com." }
+    }
+    if !one_line(c.token) || !one_line(c.cookie) || !one_line(c.cookies) || !one_line(c.enterprise_token) {
+        fail SlackError { why: "creds.json has a line break inside a credential." }
+    }
+    c
+}
+
+pub fn load_creds(path: str) -> Creds needs { std.sys.Fs } fails { SlackError } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => fail SlackError { why: "No sign-in found at $path. Sign in with Go Clack first." }
+        std.Malformed { .. } => fail SlackError { why: "creds.json isn't text." }
+    }
+    parse_creds(path, text)?
+}
+
+/// A value inside a double-quoted curl config string.
+pub fn curl_quote(s: str) -> str {
+    s.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r")
+}
+
+priv fn config_line(mut cfg: str, key: str, value: str) {
+    cfg.push(key)
+    cfg.push(" = \"")
+    cfg.push(curl_quote(value))
+    cfg.push("\"\n")
+}
+
+/// The `Cookie` header: `d`, and for a desktop session every other cookie Slack set.
+pub fn cookie_header(c: Creds) -> str {
+    if c.desktop && !c.cookies.is_empty() { "d=${c.cookie}; ${c.cookies}" } else { "d=${c.cookie}" }
+}
+
+/// Applies a response's `Set-Cookie` lines to a desktop session, as Go's desktop.go does.
+/// Returns whether anything changed.
+pub fn take_cookies(mut c: Creds, head: str) -> bool {
+    if !c.desktop { return false }
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    for part in c.cookies.split("; ") {
+        let at = try { part.find("=")? } catch { NotFound => continue }
+        names.push(part[0..at].clone())
+        values.push(part[at + 1..].clone())
+    }
+    let changed = false
+    for line in head.lines() {
+        if line.len() < 12 || !(line.starts_with("set-cookie: ") || line.starts_with("Set-Cookie: ")) { continue }
+        let rest: str = line[12..].clone()
+        let attrs = rest.split(";")
+        let pair = attrs[0]
+        let at = try { pair.find("=")? } catch { NotFound => continue }
+        let name = pair[0..at].trim().clone()
+        let value = pair[at + 1..].trim().clone()
+        if name.is_empty() || value.len() > 4096 { continue }
+        let gone = value.is_empty() || line.contains("Max-Age=0") || line.contains("max-age=0")
+        if name == "d" {
+            if !gone && value != c.cookie {
+                c.cookie = value
+                changed = true
+            }
+            continue
+        }
+        let found = false
+        for i in 0..names.len() {
+            if names[i] != name { continue }
+            found = true
+            let next = if gone { "" } else { value.clone() }
+            if values[i] != next {
+                values[i] = next
+                changed = true
+            }
+        }
+        if !found && !gone && names.len() < 48 {
+            names.push(name)
+            values.push(value)
+            changed = true
+        }
+    }
+    if changed {
+        let joined: str = ""
+        for i in 0..names.len() {
+            if values[i].is_empty() { continue }
+            if !joined.is_empty() { joined.push("; ") }
+            joined.push(names[i])
+            joined.push("=")
+            joined.push(values[i])
+        }
+        c.cookies = joined
+    }
+    changed
+}
+
+/// Writes rotated cookies back into creds.json, keeping every other field. It leaves a file
+/// that now holds another sign-in alone.
+fn save_cookies(c: Creds) needs { std.sys.Fs } fails { SlackError } {
+    try {
+        let doc = std.json.Value.parse(std.sys.Fs.read_text(c.path)?)?
+        if jstr(doc, "token") != c.token || jstr(doc, "user_id") != c.user_id { return }
+        if doc is .Object { keys, values } {
+            let out = std.json.ObjectBuilder { keys: std.buf.new<str>(), values: std.buf.new<std.json.Value>() }
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                let value = if key == "cookie" {
+                    std.json.Value.Str { value: c.cookie.clone() }
+                } else if key == "cookies" {
+                    std.json.Value.Str { value: c.cookies.clone() }
+                } else {
+                    values.get(i).clone()
+                }
+                out.push(key, value)
+            }
+            if doc.get_view("cookies") is .None && !c.cookies.is_empty() {
+                out.push("cookies", std.json.Value.Str { value: c.cookies.clone() })
+            }
+            std.sys.Fs.write(c.path, std.bytes.of_str(out.finish().encode()))?
+        }
+    } catch {
+        std.sys.IoError { .. } => fail SlackError { why: "Slack rotated the session cookie and creds.json couldn't be saved." }
+        std.Malformed { .. } => fail SlackError { why: "creds.json isn't text." }
+        std.json.Bad { .. } => fail SlackError { why: "creds.json isn't valid JSON." }
+    }
+}
+
+priv fn run_curl(config: str) -> str needs { std.sys.Process } fails { SlackError } {
+    try {
+        let cmd = std.sys.command("curl")
+        std.sys.arg(mut cmd, "-q")
+        std.sys.arg(mut cmd, "--config")
+        std.sys.arg(mut cmd, "-")
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        if (try child.write_all(std.bytes.of_str(config))) is .Err(_) {
+            child.abort()
+            fail SlackError { why: "Couldn't run curl, which clack-blood needs to reach Slack." }
+        }
+        let out = child.close()?
+        if out.status is .Code { code } {
+            if code == 0u8 { return out.stdout.clone() }
+        }
+        fail SlackError { why: "Couldn't reach Slack." }
+    } catch {
+        std.sys.IoError { .. } => fail SlackError { why: "Couldn't run curl, which clack-blood needs to reach Slack." }
+        e => fail e
+    }
+}
+
+/// One Web API read. `ent` sends it to the Grid host with the org token.
+priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let org = ent && !c.enterprise_token.is_empty() && !c.enterprise_url.is_empty()
+    let base = if org { c.enterprise_url.clone() } else { c.team_url.clone() }
+    let slash = if base.ends_with("/") { "" } else { "/" }
+    let token = if org { c.enterprise_token.clone() } else { c.token.clone() }
+    let cfg: str = "silent\ninclude\nhttp1.1\nsuppress-connect-headers\n"
+    config_line(mut cfg, "url", "$base${slash}api/$method")
+    config_line(mut cfg, "proto", "=https")
+    config_line(mut cfg, "max-time", "15")
+    config_line(mut cfg, "user-agent", USER_AGENT)
+    config_line(mut cfg, "header", "Expect:")
+    config_line(mut cfg, "header", "Cookie: ${cookie_header(c)}")
+    config_line(mut cfg, "data-urlencode", "token=$token")
+    for p in params { config_line(mut cfg, "data-urlencode", p) }
+    let raw = run_curl(cfg)?
+    let at = try { raw.find("\r\n\r\n")? } catch { NotFound => fail SlackError { why: "Slack sent no response." } }
+    let head = raw[0..at].clone()
+    if take_cookies(mut c, head) { save_cookies(c)? }
+    let doc = try {
+        std.json.Value.parse(raw[at + 4..])?
+    } catch {
+        std.json.Bad { .. } => fail SlackError { why: "Slack's answer to $method wasn't JSON." }
+    }
+    if !jbool(doc, "ok") {
+        let code = jstr(doc, "error")
+        fail SlackError { why: "$method: $code" }
+    }
+    doc
+}
+
+/// `auth.test`: the signed-in workspace's name.
+pub fn workspace_name(mut c: Creds) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = call(mut c, "auth.test", [], false)?
+    jstr(doc, "team")
+}
+
+pub fn parse_channels(doc: std.json.Value, mut out: Vec<Channel>) -> str {
+    if doc.get_view("channels") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(ch) = list.at_view(i) else { continue }
+            out.push(Channel { id: jstr(ch, "id"), name: jstr(ch, "name"), private: jbool(ch, "is_private") })
+        }
+    }
+    let .Some(meta) = doc.get_view("response_metadata") else { return "" }
+    jstr(meta, "next_cursor")
+}
+
+/// The channels you're in, by name. Stops at ten pages.
+pub fn channels(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let out: Vec<Channel> = []
+    let cursor: str = ""
+    for _ in 0..10u64 {
+        let params: Vec<str> = ["types=public_channel,private_channel", "exclude_archived=true", "limit=200"]
+        if !cursor.is_empty() { params.push("cursor=$cursor") }
+        let doc = call(mut c, "users.conversations", params, false)?
+        cursor = parse_channels(doc, mut out)
+        if cursor.is_empty() { break }
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// Slack's `<...>` references and three entities as plain text.
+pub fn plain_text(raw: str) -> str {
+    let out: str = ""
+    let pieces = raw.split("<")
+    for i in 0..pieces.len() {
+        let piece = pieces[i]
+        if i == 0 {
+            out.push(piece)
+            continue
+        }
+        let end = try { piece.find(">")? } catch {
+            NotFound => {
+                out.push("<")
+                out.push(piece)
+                continue
+            }
+        }
+        let inner = piece[0..end].clone()
+        let parts = inner.split("|")
+        let label = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
+        if inner.starts_with("@") {
+            out.push(if label.is_empty() { "@someone" } else { "@$label" })
+        } else if inner.starts_with("#") {
+            out.push(if label.is_empty() { "#channel" } else { "#$label" })
+        } else if inner.starts_with("!") {
+            out.push(if label.is_empty() { "@${inner[1..]}" } else { label })
+        } else {
+            out.push(if label.is_empty() { inner.clone() } else { label })
+        }
+        out.push(piece[end + 1..])
+    }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// `conversations.history` comes newest first; the result reads oldest first.
+pub fn parse_messages(doc: std.json.Value) -> Vec<Message> {
+    let out: Vec<Message> = []
+    let .Some(list) = doc.get_view("messages") else { return out }
+    let n = list.len()
+    for i in 0..n {
+        let .Some(m) = list.at_view(n - 1 - i) else { continue }
+        let text = plain_text(jstr(m, "text"))
+        out.push(Message {
+            ts: jstr(m, "ts")
+            user: jstr(m, "user")
+            author: jstr(m, "username")
+            text: if text.is_empty() { "(message with no plain text)" } else { text }
+        })
+    }
+    out
+}
+
+priv fn user_name(mut c: Creds, id: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = call(mut c, "users.info", ["user=$id"], false)?
+    let .Some(user) = doc.get_view("user") else { return id.clone() }
+    if user.get_view("profile") is .Some(profile) {
+        let display = jstr(profile, "display_name")
+        if !display.is_empty() { return display }
+        let real = jstr(profile, "real_name")
+        if !real.is_empty() { return real }
+    }
+    jstr(user, "name")
+}
+
+/// The latest messages in `channel`, with authors named. Looks up at most 12 new people
+/// per load and keeps them in memory only.
+pub fn history(mut c: Creds, channel: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = call(mut c, "conversations.history", ["channel=$channel", "limit=40"], true)?
+    let out = parse_messages(doc)
+    let lookups: u64 = 0
+    for m in mut out {
+        if m.user.is_empty() { continue }
+        if !names.contains(m.user) && lookups < 12 {
+            lookups += 1
+            let id = m.user.clone()
+            let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
+            names.insert(id, found)
+        }
+        m.author = names.lookup(m.user) ?? m.user.clone()
+    }
+    out
+}

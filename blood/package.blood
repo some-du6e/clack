@@ -1,0 +1,10 @@
+/// Clack on the Blood UI toolkit: a small read-only Slack client that shares Go Clack's sign-in.
+Package {
+    name: "clack-blood"
+    toolchain: "0.0.21"
+    entry: "clack_blood.main"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+}

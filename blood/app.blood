@@ -1,0 +1,233 @@
+/// State, messages and the window.
+namespace clack_blood
+
+const BG: u32 = 0x1A1D21
+const SIDEBAR: u32 = 0x19171D
+const RAISED: u32 = 0x222529
+const BORDER: u32 = 0x35373B
+const TEXT: u32 = 0xD1D2D3
+const MUTED: u32 = 0x9A9B9D
+const SELECTED: u32 = 0x1164A3
+const WHITE: u32 = 0xFFFFFF
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Select(u64)
+    Refresh
+    Scroll { dy: f32 }
+    ReturnToGo
+}
+
+pub struct State {
+    /// Where creds.json is. Found on the main thread: the worker can't read the environment.
+    pub creds: str
+    pub team: str
+    pub channels: Vec<Channel>
+    pub selected: u64
+    pub messages: Vec<Message>
+    /// How many of the newest messages are scrolled out of view below.
+    pub back: u64
+    pub travel: f32
+    pub status: str
+    pub busy: bool
+    pub connected: bool
+    pub want_go: bool
+    pub outbox: Vec<Request>
+}
+
+pub fn State.new(creds: str) -> State {
+    State {
+        creds: creds.clone()
+        team: "Clack"
+        channels: []
+        selected: 0
+        messages: []
+        back: 0
+        travel: 0.0
+        status: ""
+        busy: true
+        connected: false
+        want_go: false
+        outbox: [Request.Connect { creds: creds.clone() }]
+    }
+}
+
+priv fn request_history(mut s: State) {
+    if s.selected >= s.channels.len() { return }
+    s.busy = true
+    s.status = ""
+    s.outbox.push(Request.History { channel: s.channels[s.selected].id.clone() })
+}
+
+pub fn update(mut s: State, move msg: Msg) {
+    match msg {
+        .Select(i) => {
+            if i < s.channels.len() && i != s.selected {
+                s.selected = i
+                s.messages = []
+                s.back = 0
+                request_history(mut s)
+            }
+        }
+        .Refresh => {
+            if s.busy { return }
+            if s.connected {
+                request_history(mut s)
+            } else {
+                s.busy = true
+                s.status = ""
+                s.outbox.push(Request.Connect { creds: s.creds.clone() })
+            }
+        }
+        .Scroll { dy } => {
+            s.travel += dy
+            while s.travel <= -40.0 {
+                s.travel += 40.0
+                if s.back + 1 < s.messages.len() { s.back += 1 }
+            }
+            while s.travel >= 40.0 {
+                s.travel -= 40.0
+                if s.back > 0 { s.back -= 1 }
+            }
+        }
+        .ReturnToGo => s.want_go = true
+    }
+}
+
+/// Synthetic content for screenshots: no sign-in and no network.
+pub fn State.demo() -> State {
+    let s = State.new("")
+    s.outbox.clear()
+    s.busy = false
+    s.connected = true
+    s.team = "Example Workspace"
+    s.channels = [
+        Channel { id: "C001", name: "announcements", private: false }
+        Channel { id: "C002", name: "general", private: false }
+        Channel { id: "C003", name: "random", private: false }
+        Channel { id: "C004", name: "secret-plans", private: true }
+    ]
+    s.selected = 1
+    s.messages = [
+        Message { ts: "1", user: "U001", author: "Ada", text: "Morning! The new build is ready to try." }
+        Message { ts: "2", user: "U002", author: "Grace", text: "Nice. Does the sidebar scroll?" }
+        Message { ts: "3", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it." }
+        Message { ts: "4", user: "U003", author: "Linus", text: "Shipping it." }
+    ]
+    s
+}
+
+pub fn receive(mut s: State, move reply: Reply) {
+    match move reply {
+        .Connected { team, channels } => {
+            s.team = team
+            s.channels = channels
+            s.selected = 0
+            s.connected = true
+            s.busy = false
+            s.status = if s.channels.is_empty() { "You aren't in any channels." } else { "" }
+            request_history(mut s)
+        }
+        .History { channel, messages } => {
+            if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
+                s.messages = messages
+                s.busy = false
+                s.status = ""
+            }
+        }
+        .Failed { why } => {
+            s.busy = false
+            s.status = why
+        }
+    }
+}
+
+priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+priv fn ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
+}
+
+priv fn button_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0), radius: 6.0, bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(BORDER))
+        border_w: 1.0, border: .Some(rgb(BORDER)), color: .Some(rgb(TEXT)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+}
+
+priv fn channel_row(mut v: ui.View<Msg>, i: u64, ch: Channel, active: bool) {
+    let fill = if active { rgb(SELECTED) } else { rgb(SIDEBAR) }
+    let row = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 5.0), bg: .Some(fill), hover_bg: .Some(if active { rgb(SELECTED) } else { rgb(RAISED) })
+    })
+    let name = ink(mut v, if active { WHITE } else { MUTED }, 14.0, ui.FACE_REGULAR)
+    let mark = if ch.private { "🔒 " } else { "# " }
+    v.row_ix(i, ui.Box { style: row }) { mut v =>
+        v.on_click(Msg.Select(i))
+        v.text("name", "$mark${ch.name}", name)
+    }
+}
+
+priv fn message_row(mut v: ui.View<Msg>, i: u64, m: Message) {
+    let who = ink(mut v, WHITE, 14.0, ui.FACE_BOLD)
+    let body = ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+    let row = v.style(ui.Style { pad: ui.Insets.xy(20.0, 6.0), hover_bg: .Some(rgb(RAISED)), bg: .Some(rgb(BG)) })
+    v.col_ix(i, ui.Box { style: row, gap: 3.0 }) { mut v =>
+        v.text("who", if m.author.is_empty() { "unknown" } else { m.author }, who)
+        v.text("body", m.text, body)
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) {
+    let root = v.style(ui.Style { bg: .Some(rgb(BG)) })
+    let side = v.style(ui.Style { bg: .Some(rgb(SIDEBAR)), clip_children: true })
+    let bar = v.style(ui.Style { pad: ui.Insets.xy(16.0, 10.0), bg: .Some(rgb(BG)) })
+    let side_bar = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
+    let line = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    let title = ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
+    let muted = ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
+    let button = button_style(mut v)
+    let pane = v.style(ui.Style { bg: .Some(rgb(BG)), clip_children: true })
+
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)
+    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
+        v.col("side", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, style: side }) { mut v =>
+            v.col("team", ui.Box { style: side_bar, gap: 10.0 }) { mut v =>
+                v.text("name", s.team, title)
+                v.button_styled("go", "Return to Go Clack", button, Msg.ReturnToGo)
+            }
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
+            v.scroll("channels", ui.Box { h: .Fill }) { mut v =>
+                for i in 0..s.channels.len() {
+                    channel_row(mut v, i, s.channels[i], i == s.selected)
+                }
+            }
+        }
+        v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line })
+        v.col("main", ui.Box { h: .Fill }) { mut v =>
+            v.row("header", ui.Box { style: bar, gap: 12.0, align: .Center }) { mut v =>
+                let heading = if s.selected < s.channels.len() { "# ${s.channels[s.selected].name}" } else { "Clack" }
+                v.text("channel", heading, title)
+                v.space()
+                v.text("sync", if s.busy { "Loading..." } else if s.connected { "Refreshes every 30 s" } else { "Not connected" }, muted)
+                v.button_styled("refresh", "Refresh", button, Msg.Refresh)
+            }
+            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
+            if !s.status.is_empty() {
+                v.row("status", ui.Box { style: bar }) { mut v => v.text("text", s.status, muted) }
+            }
+            v.col("messages", ui.Box { h: .Fill, justify: .End, style: pane }) { mut v =>
+                let shown = s.messages.len() - (if s.back < s.messages.len() { s.back } else { s.messages.len() })
+                for i in 0..shown {
+                    message_row(mut v, i, s.messages[i])
+                }
+            }
+            v.on_input { move e =>
+                match e.kind {
+                    .Wheel { dy, .. } => .Send(Msg.Scroll { dy })
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}

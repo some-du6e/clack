@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# The C compiler for Linux builds (set BLOOD_CC to this file).
+#
+# Blood 0.0.21 passes -fno-gnu-inline-asm when it compiles a fetched package's C, but its own
+# `ui` package names its desktop libraries with inline assembly, so the build fails. This drops
+# that one flag. It also points clang at wgpu-native when WGPU_PREFIX is set, and looks for
+# libwgpu_native.so beside the executable.
+set -euo pipefail
+args=()
+for a in "$@"; do
+    [ "$a" = -fno-gnu-inline-asm ] || args+=("$a")
+done
+extra=()
+if [ -n "${WGPU_PREFIX:-}" ]; then
+    extra=(-DUI_LINUX_HAS_WGPU=1 "-I$WGPU_PREFIX/include" "-L$WGPU_PREFIX/lib" '-Wl,-rpath,$ORIGIN')
+fi
+exec "${CLACK_CLANG:-clang}" -Wno-unused-command-line-argument "${extra[@]}" "${args[@]}"

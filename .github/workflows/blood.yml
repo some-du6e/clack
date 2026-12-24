@@ -1,0 +1,119 @@
+name: blood
+# Builds blood/ (clack-blood, Clack on the Blood UI toolkit) with the pinned
+# Blood release and uploads the binary.
+on:
+  push:
+    branches: [blood]
+    paths: ["blood/**", ".github/workflows/blood.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # must match `toolchain` in blood/package.blood
+  BLOOD_VERSION: "0.0.21"
+  WGPU_VERSION: "v29.0.1.1"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            host: linux-x86_64
+            blood_sha256: d04da5052614a835d88a8b8f8e6a49d1a0351bdb8d20b0428f71d397247ab53c
+            artifact: clack-blood-linux-amd64
+          - os: macos-latest
+            host: macos-arm64
+            blood_sha256: 6e9ab48ee402bbec2d22ac5fcf414ab01d2fe5faec5a52c6204df1d299245f5a
+            artifact: clack-blood-macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: blood
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: install Linux libraries
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 lld \
+            libwayland-dev libxcb1-dev libxcb-randr0-dev libxkbcommon-dev libfreetype-dev \
+            libharfbuzz-dev libfontconfig-dev libdbus-1-dev mesa-vulkan-drivers fonts-dejavu-core
+          zip="$RUNNER_TEMP/wgpu.zip"
+          curl -fsSL --retry 5 -o "$zip" \
+            "https://github.com/gfx-rs/wgpu-native/releases/download/$WGPU_VERSION/wgpu-linux-x86_64-release.zip"
+          echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $zip" | sha256sum -c -
+          unzip -q "$zip" -d "$RUNNER_TEMP/wgpu"
+          {
+            echo "WGPU_PREFIX=$RUNNER_TEMP/wgpu"
+            echo "CLACK_CLANG=clang-19"
+            echo "BLOOD_CC=$GITHUB_WORKSPACE/blood/tools/linux-cc"
+            echo "LD_LIBRARY_PATH=$RUNNER_TEMP/wgpu/lib"
+          } >> "$GITHUB_ENV"
+      - name: install Blood
+        env:
+          HOST: ${{ matrix.host }}
+          SHA256: ${{ matrix.blood_sha256 }}
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 5 -o "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-$HOST.tar.gz"
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          echo "$SHA256  $archive" | "${sum[@]}" -c -
+          mkdir "$RUNNER_TEMP/blood-toolchain"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood-toolchain"
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+      - name: blood check
+        run: |
+          blood --version
+          blood check
+      - name: blood test
+        run: blood test clack_blood_tests.blood
+      - name: blood build
+        run: blood build clack_blood.main -o clack-blood
+      - name: the binary links its renderer
+        if: runner.os == 'Linux'
+        # without the headers Blood builds a binary that can't open a window
+        run: ldd clack-blood | grep libwgpu_native
+      - name: smoke (no sign-in)
+        run: |
+          set -euo pipefail
+          out=$(CLACK_CONFIG_DIR="$RUNNER_TEMP/no-sign-in" ./clack-blood --smoke)
+          echo "$out"
+          grep -F "No sign-in found" <<<"$out"
+      - name: package
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/dist"
+          cp clack-blood "$RUNNER_TEMP/dist/"
+          if [ "$RUNNER_OS" = Linux ]; then cp "$WGPU_PREFIX/lib/libwgpu_native.so" "$RUNNER_TEMP/dist/"; fi
+          tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/${{ matrix.artifact }}.tar.gz" .
+      # synthetic content only; a runner's virtual GPU may not render, which
+      # doesn't make the binary bad, so it only warns
+      - name: screenshot
+        run: |
+          perl -e 'alarm 120; exec @ARGV' ./clack-blood --demo --headless-render "$RUNNER_TEMP/clack-blood.png" --frames 3 ||
+            echo "::warning::headless render failed on $RUNNER_OS"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ runner.temp }}/${{ matrix.artifact }}.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.artifact }}-screenshot
+          path: ${{ runner.temp }}/clack-blood.png
+          if-no-files-found: ignore

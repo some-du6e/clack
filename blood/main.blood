@@ -1,0 +1,133 @@
+/// The window loop. `serve` runs beside it in a forked task.
+namespace clack_blood
+
+/// How long the loop sleeps without input before it looks for Slack replies.
+const REPLY_WAIT_MS: u64 = 50
+
+/// How often the open channel reloads.
+const REFRESH_NS: u64 = 30_000_000_000
+
+priv fn spawn_detached(program: str) -> bool needs { std.sys.Process } {
+    let options = std.sys.SpawnOptions {
+        stdin: std.sys.StdinMode.Null
+        stdout: std.sys.Stream.Null
+        stderr: std.sys.Stream.Null
+        own_group: true
+        reset_sigpipe: true
+        detached: true
+    }
+    try {
+        let child = std.sys.spawn_io(std.sys.command(program), options)?
+        match move child.detach() {
+            .Ok(_) => true
+            .Err(failed) => {
+                let std.sys.IoDetachError { child: stuck, error: _ } = move failed
+                stuck.abort()
+                false
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Starts Go Clack in its own session: `CLACK_GO_BIN` if set, else `clack` from `PATH`, else
+/// the macOS app. False if it didn't start.
+priv fn launch_go_clack() -> bool needs { std.sys.Env, std.sys.Process } {
+    let chosen = std.sys.Env.var("CLACK_GO_BIN") ?? ""
+    if !chosen.is_empty() { return spawn_detached(chosen) }
+    if spawn_detached("clack") { return true }
+    std.os.target_os() == 1u8 && spawn_detached("/Applications/Clack.app/Contents/MacOS/clack")
+}
+
+/// Moves queued requests to the worker and applies whatever it has answered.
+priv fn pump(mut s: State, requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) -> bool {
+    while (try s.outbox.pop()).ok() is .Some(req) {
+        let _ = requests.send(move req)
+    }
+    let got = false
+    loop {
+        match move replies.try_recv() {
+            .Ok(reply) => {
+                receive(mut s, move reply)
+                got = true
+            }
+            .Err(_) => break
+        }
+    }
+    got
+}
+
+priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, demo: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Process } {
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_idle_wait_ms(REPLY_WAIT_MS)
+    let s = if demo { State.demo() } else { State.new(creds_path()) }
+    let opened = false
+    let loaded_at = std.sys.Clock.now()
+    while r.next(
+        mut s,
+        { _, mut sh => sh.window(ui.app.MAIN, "Clack (Blood)", 1000.0, 680.0) },
+        { _, st, mut v => draw(st, mut v) },
+        { mut st, move msg, mut _cmds => update(mut st, move msg) },
+    ) {
+        if !opened {
+            if !r.is_open(ui.app.MAIN) { return 2u8 }
+            opened = true
+        }
+        if s.want_go {
+            s.want_go = false
+            if launch_go_clack() { return 0u8 }
+            s.status = "Couldn't start Go Clack. Set CLACK_GO_BIN to its path."
+            r.invalidate(ui.app.MAIN)
+        }
+        let now = std.sys.Clock.now()
+        if !demo && s.connected && !s.busy && now - loaded_at >= REFRESH_NS {
+            loaded_at = now
+            update(mut s, Msg.Refresh)
+            r.invalidate(ui.app.MAIN)
+        }
+        if pump(mut s, requests, replies) { r.invalidate(ui.app.MAIN) }
+    }
+    0u8
+}
+
+/// No window: asks the worker to connect and waits for its answer. CI uses it to check that
+/// the worker runs beside the main task.
+priv fn smoke(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let _ = requests.send(Request.Connect { creds: creds_path() })
+    let line = match move replies.recv_timeout(20_000_000_000) {
+        .Ok(reply) => match reply {
+            .Connected { .. } => "connected\n"
+            .History { .. } => "history\n"
+            .Failed { why } => "failed: $why\n"
+        }
+        .Err(_) => "no reply\n"
+    }
+    let ok = line != "no reply\n"
+    try { std.sys.Stdio.write_out(line)? } catch { std.sys.IoError { .. } => return 1u8 }
+    if ok { 0u8 } else { 1u8 }
+}
+
+priv fn run(headless: bool, demo: bool) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let requests = std.sync.Channel.unbounded<Request>()
+    let replies = std.sync.Channel.unbounded<Reply>()
+    let code = scope {
+        let worker = fork { serve(requests, replies) }
+        let result = if headless { smoke(requests, replies) } else { window_loop(requests, replies, demo) }
+        requests.close()
+        worker.join_ok()
+        result
+    }
+    std.sync.Channel.release(move requests)
+    std.sync.Channel.release(move replies)
+    code
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } {
+        let args = std.os.args()
+        let first: str = if args.len() > 0 { args[0].clone() } else { "" }
+        run(first == "--smoke", first == "--demo")
+    }
+}
