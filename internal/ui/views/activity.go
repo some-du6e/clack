@@ -12,6 +12,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"log"
 	"maps"
 	"math"
 	"strconv"
@@ -678,6 +679,10 @@ func (v *Activity) watchItems() {
 				}
 				continue
 			}
+			if actMissed(ev) {
+				v.queueReread(ev.Type, shown)
+				continue
+			}
 			if ev.Type != "activity" {
 				continue
 			}
@@ -708,6 +713,44 @@ func (v *Activity) watchItems() {
 			v.h.Invalidate()
 		}
 	}()
+}
+
+// actMissed reports whether ev means entries may have come that the list
+// never heard of: a slow reconnect (zKj6's activity fetch managers,
+// markStaleAfterSlowReconnect; a fast one replays what it missed), a poll
+// with the socket off or down, or events dropped on their way here. Core
+// reads the badge's counts again then, so a list that didn't stayed old
+// under a new badge.
+func actMissed(ev core.Event) bool {
+	switch ev.Type {
+	case "connection":
+		return ev.Connected && !ev.Fast
+	case "poll", "resync":
+		return true
+	}
+	return false
+}
+
+// queueReread fetches the feed again at the next draw, once however many
+// gaps come before it (the event goroutine).
+func (v *Activity) queueReread(why string, shown bool) {
+	v.notes.mu.Lock()
+	if !v.notes.rereadQueued {
+		v.notes.rereadQueued = true
+		v.notes.fns = append(v.notes.fns, func() {
+			v.notes.mu.Lock()
+			v.notes.rereadQueued = false
+			v.notes.mu.Unlock()
+			if !(v.data.busy() && v.mode == actFresh) {
+				log.Printf("activity: reading the feed again (%s)", why)
+				v.load(actRefresh)
+			}
+		})
+	}
+	v.notes.mu.Unlock()
+	if shown {
+		v.h.Invalidate()
+	}
 }
 
 // actConvIDs reports whether ids hold a conversation's (a "names" event
@@ -3210,6 +3253,7 @@ type actNotes struct {
 	// the realtime watcher's pending passes (Activity): one each in fns
 	// however many events come before a draw
 	dirtyQueued, namesQueued bool
+	rereadQueued             bool            // queueReread's
 	members                  map[string]bool // the people "names" named since the last draw
 	// what changed under the rows' descriptions since the last draw
 	// (Activity.noteStale): members, conversations, or everything
