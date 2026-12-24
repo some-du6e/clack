@@ -1,6 +1,8 @@
 name: blood
 # Builds blood/ (clack-blood, Clack on the Blood UI toolkit) with the pinned
-# Blood release and uploads the binary.
+# Blood release and uploads the binary. On the blood branch it also publishes
+# the builds to the rolling `blood-latest` pre-release, which anyone can
+# download without signing in to GitHub.
 on:
   push:
     branches: [blood]
@@ -10,10 +12,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   # must match `toolchain` in blood/package.blood
   BLOOD_VERSION: "0.0.21"
@@ -21,6 +19,11 @@ env:
 
 jobs:
   build:
+    # a newer push cancels stale builds; per job, so it never stops a publish
+    # halfway through replacing the release's files
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}-${{ matrix.host }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -124,3 +127,66 @@ jobs:
           name: ${{ matrix.artifact }}-screenshot
           path: ${{ runner.temp }}/clack-blood.png
           if-no-files-found: ignore
+
+  publish:
+    needs: build
+    # a dispatch of any other branch builds but doesn't publish
+    if: github.ref == 'refs/heads/blood'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: blood-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write # gh release create/upload, and the blood-latest tag
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: clack-blood-macos-arm64
+          path: build
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: clack-blood-linux-amd64
+          path: build
+      # release names are Go's GOOS-GOARCH. The Linux binary doesn't start
+      # without libwgpu_native.so beside it, so that ships too.
+      - name: stage the release files
+        run: |
+          set -euo pipefail
+          mkdir mac linux dist
+          tar -xzf build/clack-blood-macos-arm64.tar.gz -C mac
+          tar -xzf build/clack-blood-linux-amd64.tar.gz -C linux
+          cp mac/clack-blood dist/clack-blood-darwin-arm64
+          cp linux/clack-blood dist/clack-blood-linux-amd64
+          cp linux/libwgpu_native.so dist/
+          cd dist
+          sha256sum clack-blood-darwin-arm64 clack-blood-linux-amd64 > SHA256SUMS.txt
+          sha256sum libwgpu_native.so >> SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: publish the `blood-latest` pre-release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag=blood-latest
+          # GitHub can refuse this token a tag on a commit whose workflow files
+          # differ from the default branch's. The files still publish then, so
+          # it only warns; the notes always name the commit they came from.
+          if gh api "repos/$GH_REPO/git/ref/tags/$tag" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/$GH_REPO/git/refs/tags/$tag" -f sha="$GITHUB_SHA" -F force=true
+          else
+            gh api -X POST "repos/$GH_REPO/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          fi || echo "::warning::could not point the $tag tag at $GITHUB_SHA"
+          notes="Rolling experimental builds of clack-blood from the blood branch.
+
+          Built from $GITHUB_SHA. On Linux, keep libwgpu_native.so beside the binary."
+          # without the tag (refused above), create puts it on the default branch
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease --latest=false --title "Blood Engine (experimental)" --notes "$notes"
+          fi
+          gh release upload "$tag" --clobber clack-blood-darwin-arm64 clack-blood-linux-amd64 libwgpu_native.so
+          # checksums last, so they never name files that aren't up yet
+          gh release upload "$tag" --clobber SHA256SUMS.txt
+          gh release edit "$tag" --prerelease --title "Blood Engine (experimental)" --notes "$notes"
