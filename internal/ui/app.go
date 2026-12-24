@@ -350,6 +350,7 @@ type App struct {
 	exitWhy          atomic.Pointer[string]     // why Run is ending, for the exit line (ExitReason)
 	bloodWaking      bool                       // a Blood Engine launch is running (blood_engine.go)
 	bloodAwake       bool                       // it started: Clack is quitting
+	bloodOmen        string                     // the card's status line
 	winMode          app.WindowMode             // the last ConfigEvent's (runFromTray leaves full screen first)
 	winPlace         bool                       // Gio places the window here (Windows, macOS): mainWindowSettings keeps its bounds (winbounds.go)
 	winSaveDue       bool                       // mainWindowSettings changed since ui.json was last written

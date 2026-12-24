@@ -51,7 +51,6 @@ type prefsModal struct {
 	verify    *verifyEmail              // Send Verification Email's state (prefs_verify_email.go)
 	themeTab  string                    // Appearance: "slack" or "custom" ("": Slack's default for the theme)
 	pcc       prefsColorsCache          // colors()
-	bloodOmen string                    // Blood Engine: why the last launch didn't happen
 	hexEd     map[string]*widget.Editor // Appearance > Custom theme hex fields
 }
 

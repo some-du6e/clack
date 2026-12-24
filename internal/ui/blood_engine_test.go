@@ -1,13 +1,21 @@
 package ui
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"image"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"gioui.org/op"
@@ -36,7 +44,8 @@ func wake(t *testing.T, a *App) (err error) {
 }
 
 // fakeBlood points the Blood Engine at a temp directory and records
-// launches and quits instead of doing them.
+// launches and quits instead of doing them. The platform has no published
+// build, so nothing is downloaded unless a test calls bloodRelease.
 func fakeBlood(t *testing.T) *bloodFake {
 	t.Helper()
 	f := &bloodFake{dir: t.TempDir()}
@@ -44,6 +53,9 @@ func fakeBlood(t *testing.T) *bloodFake {
 	t.Setenv("APPIMAGE", "")
 	exe, look, start, exit := bloodExecutable, bloodLookPath, bloodStart, bloodExit
 	t.Cleanup(func() { bloodExecutable, bloodLookPath, bloodStart, bloodExit = exe, look, start, exit })
+	base, goos, goarch := bloodBaseURL, bloodGOOS, bloodGOARCH
+	t.Cleanup(func() { bloodBaseURL, bloodGOOS, bloodGOARCH = base, goos, goarch })
+	bloodBaseURL, bloodGOOS, bloodGOARCH = "http://127.0.0.1:1", "plan9", "386"
 	bloodExecutable = func() (string, error) { return filepath.Join(f.dir, "clack"), nil }
 	bloodLookPath = func(string) (string, error) {
 		if f.onPath == "" {
@@ -74,9 +86,10 @@ func bloodBinary(t *testing.T, dir string, mode os.FileMode) string {
 
 func TestFindBlood(t *testing.T) {
 	f := fakeBlood(t)
+	config := t.TempDir()
 	check := func(want string) {
 		t.Helper()
-		got, ok := findBlood()
+		got, ok := findBlood(config)
 		if got != want || ok != (want != "") {
 			t.Errorf("findBlood() = %q, %v; want %q", got, ok, want)
 		}
@@ -84,9 +97,14 @@ func TestFindBlood(t *testing.T) {
 	check("")
 	f.onPath = filepath.Join(t.TempDir(), "on-path")
 	check(f.onPath)
-	sibling := bloodBinary(t, f.dir, 0o755) // beats PATH
+	cache := filepath.Join(config, "blood")
+	if err := os.Mkdir(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check(bloodBinary(t, cache, 0o755))     // the download beats PATH
+	sibling := bloodBinary(t, f.dir, 0o755) // beats both
 	check(sibling)
-	env := bloodBinary(t, t.TempDir(), 0o755) // beats both
+	env := bloodBinary(t, t.TempDir(), 0o755) // beats them all
 	t.Setenv("CLACK_BLOOD_BIN", env)
 	check(env)
 	t.Setenv("CLACK_BLOOD_BIN", t.TempDir()) // a directory: skipped
@@ -145,6 +163,123 @@ func TestGoClackBinInAppImage(t *testing.T) {
 	}
 }
 
+const (
+	bloodPayload = "synthetic vessel"
+	bloodLibrary = "synthetic renderer"
+)
+
+func bloodDigest(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+// bloodRelease serves a synthetic blood-latest release for goos (linux/amd64
+// or darwin/arm64), with SHA256SUMS.txt naming binSum and libSum. A status
+// other than 200 answers every request with it. hits counts requests.
+func bloodRelease(t *testing.T, goos, binSum, libSum string, status int) (hits *atomic.Int32) {
+	t.Helper()
+	hits = new(atomic.Int32)
+	arch := map[string]string{"linux": "amd64", "darwin": "arm64"}[goos]
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		switch {
+		case status != http.StatusOK:
+			w.WriteHeader(status)
+		case r.URL.Path == "/SHA256SUMS.txt":
+			fmt.Fprintf(w, "%s  clack-blood-%s-%s\n%s *libwgpu_native.so\n", binSum, goos, arch, libSum)
+		case r.URL.Path == "/clack-blood-"+goos+"-"+arch:
+			io.WriteString(w, bloodPayload)
+		case r.URL.Path == "/libwgpu_native.so":
+			io.WriteString(w, bloodLibrary)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	bloodBaseURL, bloodGOOS, bloodGOARCH = srv.URL, goos, arch
+	return hits
+}
+
+func TestWakeBloodDownloads(t *testing.T) {
+	for _, c := range []struct {
+		goos     string
+		requests int32 // the sums, the binary and on Linux its renderer
+	}{{"linux", 3}, {"darwin", 2}} {
+		t.Run(c.goos, func(t *testing.T) {
+			f := fakeBlood(t)
+			a, _, _ := fakePrefsApp(t)
+			hits := bloodRelease(t, c.goos, bloodDigest(bloodPayload), bloodDigest(bloodLibrary), http.StatusOK)
+			want := bloodCache(a.opts.ConfigDir)
+			lib := filepath.Join(filepath.Dir(want), "libwgpu_native.so")
+			launch := func(requests int32) {
+				t.Helper()
+				a.bloodAwake = false // as in the next Clack
+				n := len(f.started)
+				if err := wake(t, a); err != nil {
+					t.Fatal(err)
+				}
+				if len(f.started) != n+1 || f.started[n].bin != want || a.bloodOmen != "" {
+					t.Fatalf("launches %+v, status %q; want %s once more", f.started, a.bloodOmen, want)
+				}
+				if hits.Load() != requests {
+					t.Errorf("%d requests, want %d", hits.Load(), requests)
+				}
+			}
+			launch(c.requests)
+			if got, err := os.ReadFile(want); err != nil || string(got) != bloodPayload || !runnable(want) {
+				t.Errorf("cached %q (%v), runnable %v", got, err, runnable(want))
+			}
+			got, err := os.ReadFile(lib)
+			if c.goos == "linux" && string(got) != bloodLibrary {
+				t.Errorf("renderer %q (%v)", got, err)
+			}
+			if c.goos == "darwin" && !os.IsNotExist(err) {
+				t.Errorf("macOS fetched the Linux renderer (%v)", err)
+			}
+			launch(c.requests) // cached: nothing is asked for
+
+			if c.goos == "linux" { // half a cache is downloaded again
+				if err := os.Remove(lib); err != nil {
+					t.Fatal(err)
+				}
+				launch(2 * c.requests)
+			}
+		})
+	}
+}
+
+func TestWakeBloodDownloadFails(t *testing.T) {
+	good, bad := bloodDigest(bloodPayload), strings.Repeat("0", 64)
+	lib := bloodDigest(bloodLibrary)
+	for _, c := range []struct {
+		name           string
+		binSum, libSum string
+		status         int
+		want           error
+		says           string
+	}{
+		{"bad binary checksum", bad, lib, http.StatusOK, errBloodChecksum, bloodTainted},
+		{"bad renderer checksum", good, bad, http.StatusOK, errBloodChecksum, bloodTainted},
+		{"not found", good, lib, http.StatusNotFound, errBloodDownload, bloodUnreached},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := fakeBlood(t)
+			a, _, _ := fakePrefsApp(t)
+			bloodRelease(t, "linux", c.binSum, c.libSum, c.status)
+			if err := wake(t, a); !errors.Is(err, c.want) {
+				t.Fatalf("wake: %v, want %v", err, c.want)
+			}
+			if len(f.started) != 0 || f.exits != 0 || a.bloodAwake || a.bloodOmen != c.says {
+				t.Errorf("%d launches, %d quits, awake %v, status %q", len(f.started), f.exits, a.bloodAwake, a.bloodOmen)
+			}
+			left, err := os.ReadDir(filepath.Dir(bloodCache(a.opts.ConfigDir)))
+			if len(left) != 0 || (err != nil && !os.IsNotExist(err)) {
+				t.Errorf("left behind %v (%v)", left, err)
+			}
+		})
+	}
+}
+
 // The card draws in both modes; its switch says why nothing happened, or
 // hands over.
 func TestBloodEngineCard(t *testing.T) {
@@ -177,8 +312,8 @@ func TestBloodEngineCard(t *testing.T) {
 		}
 
 		click()
-		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != bloodMissing {
-			t.Errorf("dark %v: status %q, want the missing vessel", dark, r.Label)
+		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != "No vessel exists for plan9/386 yet." {
+			t.Errorf("dark %v: status %q, want no vessel for the platform", dark, r.Label)
 		}
 		if r, _ := find("toggle", "blood_engine"); r.On || f.exits != 0 {
 			t.Errorf("dark %v: on %v, %d quits without a binary", dark, r.On, f.exits)

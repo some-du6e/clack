@@ -1,7 +1,6 @@
 package ui
 
 import (
-	"errors"
 	"image"
 	"image/color"
 
@@ -16,8 +15,13 @@ const (
 	bloodSection = "Experimental · Blood Engine"
 	bloodTitle   = "Blood Engine"
 	bloodWarning = "Sever the Go runtime and wake the native Blood client. Your existing workspace credentials carry over; an escape hatch inside Blood brings you back."
-	bloodMissing = "The vessel is missing — place clack-blood beside Clack or in PATH to awaken it."
-	bloodFailed  = "The rite failed — clack-blood would not wake."
+
+	// the status line under the warning
+	bloodSummoning = "Summoning the vessel…"
+	bloodNoBuild   = "No vessel exists for %s/%s yet."
+	bloodUnreached = "The summoning failed — the vessel could not be fetched."
+	bloodTainted   = "The vessel was tainted — its checksum does not match. It has been destroyed."
+	bloodFailed    = "The rite failed — clack-blood would not wake."
 )
 
 // The card keeps its own colours in both modes: it is meant to look
@@ -41,7 +45,7 @@ func (p *prefsModal) bloodEngineSection(f *prefsForm) {
 }
 
 // bloodCard is the crimson card: the title and its switch, the warning,
-// and, after a failed launch, what went wrong.
+// and, while it downloads or after a failed launch, what is happening.
 func (p *prefsModal) bloodCard(f *prefsForm) {
 	gtx, a := f.gtx, p.a
 	b := p.btn("blood_engine")
@@ -62,15 +66,7 @@ func (p *prefsModal) bloodCard(f *prefsForm) {
 
 	// the click before the drawing, so this frame shows its outcome
 	if clickedNow := b.Clicked(gtx); clickedNow {
-		p.bloodOmen = ""
-		a.wakeBlood(func(err error) {
-			switch {
-			case errors.Is(err, errNoVessel):
-				p.bloodOmen = bloodMissing
-			case err != nil:
-				p.bloodOmen = bloodFailed
-			}
-		})
+		a.wakeBlood(func(error) {}) // the outcome lands in a.bloodOmen
 		a.Invalidate()
 	}
 	on := a.bloodWaking || a.bloodAwake // flipped while it launches
@@ -79,9 +75,9 @@ func (p *prefsModal) bloodCard(f *prefsForm) {
 
 	var omen op.CallOp
 	omenH := 0
-	if p.bloodOmen != "" {
-		f.record("text", "blood_engine_status", pt(p.bloodOmen), false, true)
-		omen, omenH = text(pt(p.bloodOmen), textW, theme.TextStyle{Size: 14, LineHeight: 20, Weight: theme.Bold, Color: bloodOmen})
+	if a.bloodOmen != "" {
+		f.record("text", "blood_engine_status", pt(a.bloodOmen), false, true)
+		omen, omenH = text(pt(a.bloodOmen), textW, theme.TextStyle{Size: 14, LineHeight: 20, Weight: theme.Bold, Color: bloodOmen})
 	}
 
 	headH := max(titleH, swH)
