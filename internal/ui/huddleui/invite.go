@@ -267,7 +267,7 @@ func (c *Controller) presentInvite(inv *incoming) {
 	if !dnd {
 		c.openInviteWindow(inv)
 		if !inHuddle {
-			c.ringInvite()
+			c.ringInvite(inv)
 		}
 	}
 	if c.mayNotifyHuddle(inv.Channel, dnd) {

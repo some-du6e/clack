@@ -1324,6 +1324,7 @@ func (b *backend) noteShowForeground(a *App, ev core.Event, c *convInfo) {
 				if b.core.Prefs().NoTextInNotifications {
 					text = hidden
 				}
+				note.muted = argSilent(args)
 				shown = a.notifyMessage(t, text, note)
 			}
 			return nil, nil

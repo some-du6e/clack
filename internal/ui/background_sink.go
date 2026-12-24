@@ -299,6 +299,14 @@ func (a *App) NewBGOSSink(routes *BGRoutes, dndActive func(account string) bool)
 		Slick:         func(string) BGSlickFilter { return bgPrivacyFilter{a: a} },
 		DNDActive:     dndActive,
 		SuppressSound: func() bool { return inHuddle(a) },
+		// a sound carries no message text, so the foreground's plugins may
+		// swap it (CustomSounds applies to the whole app)
+		Play: func(file string) {
+			a.bgs.pluginMu.RLock()
+			t := a.bgs.pluginTaut
+			a.bgs.pluginMu.RUnlock()
+			playSlackSound(t, file)
+		},
 		OnShown: func() {
 			a.Post(func() {
 				a.bounceDock()

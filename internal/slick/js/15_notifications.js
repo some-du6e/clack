@@ -7,7 +7,7 @@
 // is made (Electron's notice.notify, or window.Notification). Clack's toast
 // is native and reads the thunk's arguments, so the presentation is written
 // into those: title, and message (a string is shown as it is). `silent` is
-// passed on as args.silent, which Clack's sound doesn't read yet.
+// passed on as args.silent, and Clack then plays no sound.
 
 const NOTIFICATION_THUNKS = [
   'showNotification',

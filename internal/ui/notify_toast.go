@@ -71,6 +71,10 @@ type desktopNote struct {
 	// Disturb (shouldOverrideDndForMessage), its sound too (canPlaySound);
 	// prioritySound: it plays priority_desktop_sound (Mvkl Tk).
 	soundThroughDND, prioritySound bool
+	// muted: a plugin's notification hook marked it silent (Slick's
+	// present), so Clack plays no sound for it. Silent above is the
+	// payload's own, which says nothing about Clack's sound.
+	muted bool
 }
 
 // noteButton is one of actionButtons: buildNotificationActionButtons'

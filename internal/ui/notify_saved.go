@@ -9,6 +9,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/logtag"
+	"github.com/some-du6e/clack/internal/taut"
 )
 
 // A Later reminder coming due (saved_due), as Slack's client shows it
@@ -102,17 +103,49 @@ func (b *backend) savedDue(a *App, ev core.Event) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			title, _ := c.FileTitle(ctx, id)
 			cancel()
-			a.Post(func() {
-				if !a.notifyShow(nsGrowl.T("Reminder due"), title, note) {
-					ledger.Release(acct, "saved", savedKey)
-				}
-			})
+			a.Post(func() { a.showSaved(it, title, note, func() { ledger.Release(acct, "saved", savedKey) }) })
 		}()
 		return
 	}
-	if !a.notifyShow(nsGrowl.T("Reminder due"), b.savedBody(it), note) {
-		ledger.Release(acct, "saved", savedKey)
+	a.showSaved(it, b.savedBody(it), note, func() { ledger.Release(acct, "saved", savedKey) })
+}
+
+// showSaved shows a reminder through Slack's showSavedItemNotification
+// thunk, where plugins may drop or rewrite it; notShown runs when nothing
+// showed. No sound: Slack's reminder is silent. UI goroutine.
+func (a *App) showSaved(it *core.SavedItem, body string, note *desktopNote, notShown func()) {
+	title := nsGrowl.T("Reminder due")
+	args := map[string]any{"title": title, "message": body, "body": body,
+		"savedItem": map[string]any{"itemId": it.ItemID, "itemType": it.ItemType, "ts": it.TS}}
+	var msg map[string]any
+	if it.ItemType == "message" && it.Msg != nil {
+		msg = notificationMessage(a.Taut(), core.Event{Channel: it.Channel, TS: it.TS, Msg: it.Msg})
+		args["message"], args["channelId"] = msg, it.Channel
 	}
+	ran := false
+	taut.DispatchSeq(context.Background(), a.Taut(), "showSavedItemNotification", args,
+		func(_ context.Context, out map[string]any) (any, error) {
+			if t, text, ok := notificationText(out, msg, body); ok {
+				if body == "" { // message previews are off: a rewrite doesn't show either
+					text = ""
+				}
+				ran = true
+				a.Post(func() { // the thunk's native runs off the UI goroutine
+					if !a.notifyShow(t, text, note) {
+						notShown()
+					}
+				})
+			}
+			return nil, nil
+		},
+		func(_ any, err error) {
+			if err != nil {
+				log.Printf("notify: showSavedItemNotification: %v", err)
+			}
+			if !ran {
+				notShown()
+			}
+		})
 }
 
 // savedFileID is the file whose title is the reminder's content

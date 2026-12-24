@@ -417,6 +417,13 @@ func (t *Taut) PlaySound(url string) bool {
 	return true
 }
 
+// StopSound stops what PlaySound started for url (Ofe8's stop).
+func (t *Taut) StopSound(url string) {
+	if r := t.liveRuntime(); r != nil && url != "" {
+		r.post("stopSound", url)
+	}
+}
+
 // Started reports whether the JS runtime is up, without starting it.
 func (t *Taut) Started() bool {
 	t.mu.Lock()

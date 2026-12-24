@@ -2481,7 +2481,16 @@ const stopSound = named('stop', (url, { logFailure = true } = {}) => {
 defineModule('sound-playback', { Dd: getAudioElement, TQ: createAudioElement, ZH: playSound, ds: stopSound })
 // a sound the page couldn't play (a plugin swapped in a file Clack can't
 // decode): Clack plays the sound it asked for itself (Options.SoundFailed)
-T.playSound = (url) => void playSound(url, { onError: () => goOr(null, 'soundFailed', url) })
+// a play() a stop interrupted didn't fail: playing it again would undo the stop
+const soundStops = {}
+T.playSound = (url) => {
+  const stops = soundStops[url]
+  void playSound(url, { onError: () => soundStops[url] === stops && goOr(null, 'soundFailed', url) })
+}
+T.stopSound = (url) => {
+  soundStops[url] = (soundStops[url] ?? 0) + 1
+  stopSound(url, { logFailure: false })
+}
 
 Object.assign(T, {
   members,

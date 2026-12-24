@@ -18,6 +18,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/huddle"
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
+	"github.com/some-du6e/clack/internal/taut"
 )
 
 // The invite sound. Slack's playHuddleInviteSound (client-boot ws4B) plays
@@ -177,6 +178,9 @@ func PlayCDNSound(cdn string) {
 type ringState struct {
 	mu   sync.Mutex
 	stop chan struct{}
+	// page is the sound playing on the plugins' page, and on its runtime
+	page string
+	on   *taut.Taut
 }
 
 // InviteSound is the file an invite would ring with now ("" = silent):
@@ -193,12 +197,43 @@ func (c *Controller) InviteSound() string {
 	return f
 }
 
-// ringInvite plays the invite sound once. Callers checked DND and that
-// you're not in a huddle.
-func (c *Controller) ringInvite() {
+// ringInvite plays the invite sound once, through Slack's
+// playHuddleInviteSound thunk, so plugins may drop or silence it. Slack
+// passes it nothing; Clack names the invite, so a rule about its
+// conversation reaches the ring too. Callers checked DND and that you're
+// not in a huddle.
+func (c *Controller) ringInvite(inv *incoming) {
 	file := c.InviteSound()
 	if file == "" {
 		return
+	}
+	stop := make(chan struct{})
+	c.ring.mu.Lock()
+	c.stopRingLocked()
+	c.ring.stop = stop
+	c.ring.mu.Unlock()
+	tt := c.taut()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := map[string]any{"channelId": inv.Channel, "userId": inv.Sender, "callId": inv.Call}
+	_, err := taut.Dispatch(ctx, tt, "playHuddleInviteSound", args, func(_ context.Context, out map[string]any) (any, error) {
+		if silent, _ := out["silent"].(bool); !silent {
+			c.playRing(tt, file, stop)
+		}
+		return nil, nil
+	})
+	if err != nil {
+		log.Printf("huddle: playHuddleInviteSound: %v", err)
+	}
+}
+
+// playRing plays file until stop closes: on the plugins' page while they
+// run, where a plugin may swap the sound (CustomSounds), else natively.
+func (c *Controller) playRing(tt *taut.Taut, file string, stop chan struct{}) {
+	c.ring.mu.Lock()
+	defer c.ring.mu.Unlock()
+	if c.ring.stop != stop {
+		return // answered or replaced meanwhile
 	}
 	if c.Ring != nil {
 		c.Ring(file)
@@ -208,13 +243,10 @@ func (c *Controller) ringInvite() {
 	if !ok {
 		return
 	}
-	stop := make(chan struct{})
-	c.ring.mu.Lock()
-	if c.ring.stop != nil {
-		close(c.ring.stop)
+	if url := SoundURL(file); tt != nil && tt.PlaySound(url) {
+		c.ring.page, c.ring.on = url, tt
+		return
 	}
-	c.ring.stop = stop
-	c.ring.mu.Unlock()
 	go func() {
 		pcm, err := loadSound(cdn)
 		if err != nil {
@@ -236,11 +268,19 @@ func (c *Controller) ringInvite() {
 // invite stop it).
 func (c *Controller) stopRing() {
 	c.ring.mu.Lock()
+	c.stopRingLocked()
+	c.ring.mu.Unlock()
+}
+
+func (c *Controller) stopRingLocked() {
 	if c.ring.stop != nil {
 		close(c.ring.stop)
 		c.ring.stop = nil
 	}
-	c.ring.mu.Unlock()
+	if c.ring.page != "" {
+		c.ring.on.StopSound(c.ring.page)
+		c.ring.page, c.ring.on = "", nil
+	}
 }
 
 var sounds struct {

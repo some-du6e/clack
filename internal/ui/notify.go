@@ -12,6 +12,7 @@ import (
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/slick"
+	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/huddleui"
 	"github.com/some-du6e/clack/internal/ui/uipref"
@@ -72,7 +73,7 @@ func (a *App) notifyMessage(title, body string, n *desktopNote) bool {
 		return false
 	}
 	c := a.Core()
-	if c == nil || c.PrefBool("mute_sounds", false) {
+	if c == nil || c.PrefBool("mute_sounds", false) || n != nil && n.muted {
 		return true
 	}
 	// getNewMsgSoundPath: a VIP's message plays priority_desktop_sound
@@ -100,15 +101,27 @@ func (a *App) notifyMessage(title, body string, n *desktopNote) bool {
 		// maybePlayNewMsgSound plays nothing while a huddle is on
 		// (getActiveHuddleCallId, isLiveVoiceCallRunning)
 		if (throughDND || !c.DNDActive(ctx)) && soundPlayback() && !(debounce && a.soundDebounced(ch, thread)) && !inHuddle(a) {
-			// Slack's sound playback (Ofe8 play) on the plugins' page while
-			// they run, where a plugin may swap the sound (CustomSounds);
-			// else Clack plays it itself
-			if t == nil || !t.PlaySound(huddleui.SoundURL(file)) {
-				huddleui.PlaySlackSound(file)
-			}
+			playSlackSound(t, file)
 		}
 	}()
 	return true
+}
+
+// playSlackSound plays one of Slack's sounds (a pref value) through
+// Slack's sound playback (Ofe8 play) on the plugins' page while they run,
+// where a plugin may swap the sound (CustomSounds); else Clack plays it
+// itself.
+func playSlackSound(t *taut.Taut, file string) {
+	if t == nil || !t.PlaySound(huddleui.SoundURL(file)) {
+		huddleui.PlaySlackSound(file)
+	}
+}
+
+// argSilent reports whether a notification thunk's args came out of the
+// plugins' hooks marked silent.
+func argSilent(args map[string]any) bool {
+	v, _ := args["silent"].(bool)
+	return v
 }
 
 // inHuddle reports whether the viewer is in a huddle, when Slack's
@@ -235,39 +248,90 @@ func (a *App) notifyActions(n huddleui.Notification) {
 	if !a.notifyOn() {
 		return
 	}
-	a.bounceDock() // showHuddleNotification and showHuddleMissedNotification: maybeBounceDockIcon
 	body := n.Body
 	if uipref.Get().NoTextInNotifications && n.PlainBody != "" {
 		body = n.PlainBody
 	}
 	nf := a.osNotifier()
 	sl := a.Slick()
-	if n.Sound != "" { // a suggestion's desktop_sound, which the macOS app plays with it
-		go huddleui.PlaySlackSound(n.Sound)
-	}
-	if nn, ok := nf.(noteNotifier); ok && n.Channel != "" {
-		dn := a.huddleNote(n)
+	t := a.Taut()
+	var dn *desktopNote
+	nn, whole := nf.(noteNotifier)
+	if whole = whole && n.Channel != ""; whole {
+		dn = a.huddleNote(n)
 		dn.Body = body
+	}
+	account := a.noteAccount() // the account the toast was made for
+	// Slack's thunk for this alert, with the arguments Slack passes it:
+	// plugins (api.notifications) may drop it, silence it or rewrite it
+	name, args := huddleThunk(n)
+	show := func(out map[string]any) {
+		title, text := n.Title, body
+		newTitle, retitled := out["title"].(string)
+		if retitled = retitled && newTitle != args["title"]; retitled {
+			title = newTitle
+		}
+		newText, rewritten := out["body"].(string)
+		if rewritten {
+			text = newText
+		}
+		a.bounceDock() // showHuddleNotification and showHuddleMissedNotification: maybeBounceDockIcon
+		// a suggestion's desktop_sound, which the macOS app plays with it
+		if n.Sound != "" && !argSilent(out) {
+			go playSlackSound(t, n.Sound)
+		}
+		a.notificationShown()
+		if !whole {
+			a.huddleToast(nf, sl, account, title, text, n.Actions)
+			return
+		}
+		dn.Body = text
+		if retitled {
+			dn.Title = title
+		}
+		if retitled || rewritten {
+			dn.Subtitle = "" // it names the conversation
+		}
 		go func() {
 			if slickAllows(sl, dn) {
 				_ = nn.NotifyNote(dn)
 			}
 		}()
-		a.notificationShown()
-		return
 	}
+	taut.DispatchSeq(context.Background(), t, name, args, func(_ context.Context, out map[string]any) (any, error) {
+		a.Post(func() { show(out) }) // the thunk's native runs off the UI goroutine
+		return nil, nil
+	}, func(_ any, err error) {
+		if err != nil {
+			log.Printf("notify: %s: %v", name, err)
+		}
+	})
+}
+
+// huddleThunk is the Slack thunk that shows huddle alert n, and its
+// arguments as Slack passes them.
+func huddleThunk(n huddleui.Notification) (string, map[string]any) {
+	switch {
+	case n.Recommend:
+		return "showHuddleRecommendNotification", map[string]any{"channelId": n.Channel}
+	case n.Missed:
+		return "showHuddleMissedNotification", map[string]any{"title": n.Title, "content": n.Body, "channelId": n.Channel, "callId": n.Call}
+	}
+	return "showHuddleNotification", map[string]any{"channelId": n.Channel, "userId": n.User, "callId": n.Call, "notifIsFromInvite": true}
+}
+
+// huddleToast shows a huddle alert on a notifier that takes only a title,
+// a body and buttons.
+func (a *App) huddleToast(nf notifier, sl *slick.Slick, account, title, body string, acts []huddleui.NotifyAction) {
 	var keys []string
-	for _, ac := range n.Actions {
+	for _, ac := range acts {
 		keys = append(keys, ac.Key, ac.Label)
 	}
-	acts := n.Actions
-	account := a.noteAccount() // the account the toast was made for
-	a.notificationShown()
 	go func() {
-		if !slickAllows(sl, &desktopNote{Title: n.Title, Body: body, Account: account}) {
+		if !slickAllows(sl, &desktopNote{Title: title, Body: body, Account: account}) {
 			return
 		}
-		_ = nf.NotifyActions(n.Title, body, keys, func(key string) {
+		_ = nf.NotifyActions(title, body, keys, func(key string) {
 			a.Post(func() { // the open workspace decides, on the UI goroutine
 				if !a.noteForOpenWorkspace(account) {
 					log.Printf("notify: dropped a notification's button: it is from a workspace that isn't open")
