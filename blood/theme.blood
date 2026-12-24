@@ -1,0 +1,75 @@
+/// The dark shell's colours, type and metrics: Slack's dark theme in one place so the window
+/// can be re-skinned without hunting through layout code.
+namespace clack_blood
+
+// ---- surfaces -------------------------------------------------------------------------
+
+/// The outermost window chrome behind the titlebar and around the rounded shell.
+pub const CHROME: u32 = 0x121016
+/// The main message pane.
+pub const BG: u32 = 0x1A1D21
+/// The sidebar list.
+pub const SIDEBAR: u32 = 0x19171D
+/// Raised surfaces inside the shell: attachment cards and hovered message rows.
+pub const RAISED: u32 = 0x222529
+/// The sidebar's own hover fill, a touch lighter than its resting background.
+pub const SIDEBAR_HOVER: u32 = 0x27242C
+/// Hairline dividers and the inner shell's border.
+pub const BORDER: u32 = 0x35373B
+/// The active conversation pill.
+pub const SELECTED: u32 = 0x1264A3
+/// The active conversation pill's hover fill.
+pub const SELECTED_HOVER: u32 = 0x1D72B8
+/// A quieter pill behind hovered buttons in the top bar.
+pub const BAR_HOVER: u32 = 0x232028
+/// The top bar button's resting fill and border.
+pub const BAR_BUTTON: u32 = 0x1F1D24
+/// The hairline under the sidebar's workspace name.
+pub const SIDEBAR_RULE: u32 = 0x2B2A30
+
+// ---- ink ------------------------------------------------------------------------------
+
+/// Primary message and heading text.
+pub const TEXT: u32 = 0xD1D2D3
+/// Secondary text: timestamps, section headings, offline status.
+pub const MUTED: u32 = 0x9A9B9D
+pub const WHITE: u32 = 0xFFFFFF
+/// The offline indicator dot.
+pub const DANGER: u32 = 0xE01E5A
+
+// ---- metrics --------------------------------------------------------------------------
+
+/// Height of the window's top chrome bar. On macOS the traffic lights live here, so nothing
+/// else sits in the left inset.
+pub const TITLEBAR_H: f32 = 40.0
+/// Room on macOS for the red/yellow/green traffic lights.
+pub const TRAFFIC_LIGHT_INSET: f32 = 78.0
+/// The top bar's left padding on every OS: wide enough for the traffic lights and for the
+/// workspace name to sit centered clear of them and of the button on the right.
+pub const TITLEBAR_CLEAR: f32 = 140.0
+/// The sidebar's width.
+pub const SIDEBAR_W: f32 = 240.0
+/// The conversation header's height.
+pub const CHANNEL_HEADER_H: f32 = 49.0
+/// A sidebar conversation row's height. Rows are one line; long names truncate with an ellipsis.
+pub const ROW_H: f32 = 28.0
+/// The active row pill's corner radius.
+pub const ROW_RADIUS: f32 = 6.0
+/// The message avatar's side length.
+pub const AVATAR: f32 = 36.0
+/// The message body's left indent: avatar + gap, so bodies align under sender names.
+pub const BODY_INDENT: f32 = 44.0
+/// Horizontal padding inside the message pane.
+pub const PANE_PAD: f32 = 16.0
+/// Consecutive messages by one sender within this many seconds join one group.
+pub const GROUP_WINDOW_S: u64 = 300
+
+// ---- helpers --------------------------------------------------------------------------
+
+pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// Whether the window has macOS-style traffic lights over its top bar.
+pub fn mac_chrome() -> bool { std.os.target_os() == 1u8 }
+
+/// The left inset the top bar needs so nothing sits under the traffic lights.
+pub fn titlebar_inset() -> f32 { if mac_chrome() { TRAFFIC_LIGHT_INSET } else { 16.0 } }

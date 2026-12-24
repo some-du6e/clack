@@ -68,29 +68,32 @@ priv fn apply(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<M
     move cmds
 }
 
-priv fn draw_into(s: State, mut v: ui.View<Msg>) { draw(s, mut v) }
+priv fn draw_into(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } { draw(s, mut v) }
 
 test "a long history stays under the header, newest at the bottom, and scrolls" {
-    let s = State.new("creds.json")
-    s.outbox.clear()
-    s.status = ""
-    s.busy = false
-    s.channels = [Channel { id: "C000", name: "general", private: false }]
-    for i in 0..40u64 {
-        s.messages.push(Message { ts: "$i", user: "U000", author: "ada", text: "synthetic message $i" })
+    provide { std.sys.Clock.Fixed } {
+        let s = State.new("creds.json")
+        s.outbox.clear()
+        s.status = ""
+        s.busy = false
+        s.channels = [Channel { id: "C000", name: "general", private: false }]
+        for i in 0..40u64 {
+            s.messages.push(Message { ts: "$i", user: "U000", author: "ada", text: "synthetic message $i" })
+        }
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_into)
+        let main = ui.key("root").child("body").child("shell").child("main")
+        let .Some(header) = w.rect_of(main.child("header")) else { fail std.NotFound {} }
+        let .Some(pane) = w.rect_of(main.child("messages")) else { fail std.NotFound {} }
+        assert header.y == TITLEBAR_H
+        assert header.h == CHANNEL_HEADER_H
+        assert pane.y > header.y + header.h && pane.y + pane.h <= 680.5
+        let .Some(newest) = w.rect_of(main.child("messages").index(39)) else { fail std.NotFound {} }
+        assert newest.y >= pane.y && newest.y + newest.h <= pane.y + pane.h + 0.5
+        w.input_with(mut s, .Wheel { x: pane.x + 10.0, y: pane.y + 10.0, dy: -120.0 }, draw_into, apply)
+        assert s.back == 3
     }
-    let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
-    let sh = ui.FakeShell {}
-    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_into)
-    let main = ui.key("root").child("main")
-    let .Some(header) = w.rect_of(main.child("header")) else { fail std.NotFound {} }
-    let .Some(pane) = w.rect_of(main.child("messages")) else { fail std.NotFound {} }
-    assert header.y == 0.0
-    assert pane.y > 0.0 && pane.y + pane.h <= 680.5
-    let .Some(newest) = w.rect_of(main.child("messages").index(39)) else { fail std.NotFound {} }
-    assert newest.y >= pane.y && newest.y + newest.h <= pane.y + pane.h + 0.5
-    w.input_with(mut s, .Wheel { x: pane.x + 10.0, y: pane.y + 10.0, dy: -120.0 }, draw_into, apply)
-    assert s.back == 3
 }
 
 test "rotated cookies are saved without dropping other fields" {
@@ -119,4 +122,242 @@ test "the worker answers from its own thread when there's no sign-in" {
         let env = std.sys.EnvMap.from([("CLACK_CONFIG_DIR", "/nonexistent/clack-blood")])?
         provide { std.sys.Env.Fixed(move env) } { assert run(true, false) == 0 }
     }
+}
+
+test "timestamps read as Slack's 12-hour clock" {
+    // 2025-11-07 00:05, 08:40, 12:00, 13:07, 23:59 UTC
+    assert utc_clock_time("1762473900.000100") == "12:05 AM"
+    assert utc_clock_time("1762504800.000100") == "8:40 AM"
+    assert utc_clock_time("1762516800.000100") == "12:00 PM"
+    assert utc_clock_time("1762520820.000100") == "1:07 PM"
+    assert utc_clock_time("1762559940.000100") == "11:59 PM"
+    assert utc_clock_time("not-a-ts") == ""
+    provide { std.sys.Clock.Fixed } {
+        let shown = fmt_time("1762504800.000100")
+        assert shown.len() == 7 && shown.ends_with(" AM") || shown.ends_with(" PM")
+    }
+}
+
+test "consecutive messages by one sender within five minutes group" {
+    let a = Message { ts: "1762504800.000100", user: "U001", author: "Ada", text: "first" }
+    let b = Message { ts: "1762505100.000200", user: "U001", author: "Ada", text: "five minutes later" }
+    let c = Message { ts: "1762505101.000300", user: "U001", author: "Ada", text: "one second too late" }
+    let d = Message { ts: "1762504860.000400", user: "U002", author: "Grace", text: "another sender" }
+    assert should_group(a, b)
+    assert !should_group(a, c)
+    assert !should_group(a, d)
+    // Out of order and missing timestamps never group.
+    assert !should_group(b, a)
+    assert !should_group(Message { ts: "", user: "U001", author: "Ada", text: "x" }, a)
+    // Author-only messages group by author when there is no user id.
+    let x = Message { ts: "1762504800.000100", user: "", author: "Bot", text: "one" }
+    let y = Message { ts: "1762504840.000100", user: "", author: "Bot", text: "two" }
+    assert should_group(x, y)
+    assert !should_group(x, a)
+}
+
+test "initials and avatar colours are deterministic" {
+    assert initials("Ada") == "A"
+    assert initials("Grace Hopper") == "GH"
+    assert initials("  linus   torvalds  ") == "LT"
+    assert initials("") == "?"
+    assert initials("Ada") == initials("Ada")
+    assert avatar_color("U001") == avatar_color("U001")
+    assert avatar_color("") == AVATAR_FALLBACK
+    // The palette has several distinct colours for different senders.
+    let distinct: Vec<u32> = []
+    for id in ["U001", "U002", "U003", "U004", "U005", "U006", "U007", "U008", "U009", "U010"] {
+        let c = avatar_color(id)
+        if !distinct.contains(c) { distinct.push(c) }
+    }
+    assert distinct.len() >= 3u64
+}
+
+test "long labels stay on one line and truncate with an ellipsis" {
+    assert single_line("two\nlines\there") == "two lines here"
+    assert truncate("general", 24u64) == "general"
+    assert truncate("general", 4u64) == "gen…"
+    assert truncate("general", 1u64) == "…"
+    assert truncate("general", 0u64) == ""
+    // Grapheme boundaries: a multi-byte name never splits inside a scalar.
+    assert truncate("éééé", 3u64) == "éé…"
+    let long = Channel { id: "C000", name: "a-very-long-channel-name-that-would-wrap-on-two-lines", private: false }
+    let label = channel_label(long, 24u64)
+    assert std.text.grapheme_count(label) == 24u64
+    assert label.ends_with("…")
+    let dm = Channel { id: "D000", name: "Grace Hopper", private: false, kind: "im", user: "U002" }
+    assert channel_label(dm, 24u64) == "Grace Hopper"
+}
+
+priv fn demo_scene() -> ui.Scene<Msg> needs { std.sys.Clock } {
+    let s = State.demo()
+    let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w
+}
+
+test "the shell has a 40px top bar, a rounded shell, and a 240px sidebar" {
+    provide { std.sys.Clock.Fixed } {
+        let w = demo_scene()
+        let root = ui.key("root")
+        let bar = root.child("titlebar")
+        let .Some(title) = w.rect_of(bar) else { fail std.NotFound {} }
+        assert title.y == 0.0 && title.h == TITLEBAR_H
+        let .Some(go) = w.rect_of(bar.child("go")) else { fail std.NotFound {} }
+        // The escape hatch sits at the far right of the top bar, clear of the traffic lights.
+        assert go.x + go.w <= 1000.0 - 8.0 && go.x > 500.0
+        assert go.y >= 0.0 && go.y + go.h <= TITLEBAR_H
+        let .Some(team) = w.rect_of(bar.child("title")) else { fail std.NotFound {} }
+        assert team.x >= TITLEBAR_H + 100.0
+        let shell = root.child("body").child("shell")
+        let .Some(side) = w.rect_of(shell.child("side")) else { fail std.NotFound {} }
+        assert side.w == SIDEBAR_W && side.y >= TITLEBAR_H
+        let .Some(main) = w.rect_of(shell.child("main")) else { fail std.NotFound {} }
+        assert main.x > side.x + side.w - 1.0 && main.w > 600.0
+    }
+}
+
+test "sidebar rows are 28px single-line pills under Channels and Direct messages" {
+    provide { std.sys.Clock.Fixed } {
+        let w = demo_scene()
+        let sections = ui.key("root").child("body").child("shell").child("side").child("nav").child("sections")
+        assert w.rect_of(sections.child("channels-head")) is .Some(_)
+        assert w.rect_of(sections.child("dms-head")) is .Some(_)
+        // Row 1 is #general, the selected channel: it is highlighted and 28px tall.
+        let .Some(row) = w.rect_of(sections.child("row").index(1)) else { fail std.NotFound {} }
+        assert row.h == ROW_H
+        let .Some(name) = w.rect_of(sections.child("row").index(1).child("pill").child("name")) else { fail std.NotFound {} }
+        assert name.h <= ROW_H
+        // The first DM row is listed under the Direct messages header.
+        let .Some(dm_head) = w.rect_of(sections.child("dms-head")) else { fail std.NotFound {} }
+        let .Some(dm_row) = w.rect_of(sections.child("row").index(4)) else { fail std.NotFound {} }
+        assert dm_row.y > dm_head.y && dm_row.h == ROW_H
+    }
+}
+
+test "the channel header is 49px with no refresh button or interval text" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let header = ui.key("root").child("body").child("shell").child("main").child("header")
+        let .Some(r) = w.rect_of(header) else { fail std.NotFound {} }
+        assert r.h == CHANNEL_HEADER_H
+        assert w.rect_of(header.child("refresh")) is .None
+        assert w.rect_of(header.child("sync")) is .None
+        assert w.rect_of(header.child("channel")) is .Some(_)
+        // No status row in a quiet demo.
+        assert w.rect_of(ui.key("root").child("body").child("shell").child("main").child("status")) is .None
+    }
+}
+
+test "message rows show the avatar and header once per group, with the body indented" {
+    provide { std.sys.Clock.Fixed } {
+        let w = demo_scene()
+        let main = ui.key("root").child("body").child("shell").child("main")
+        let first = main.child("messages").index(0)
+        let second = main.child("messages").index(1)
+        let other = main.child("messages").index(2)
+        // First message: 36×36 avatar, sender, time, and a body aligned under the sender.
+        let .Some(avatar) = w.rect_of(first.child("line").child("avatar")) else { fail std.NotFound {} }
+        assert avatar.w == AVATAR && avatar.h == AVATAR
+        let .Some(head) = w.rect_of(first.child("line").child("content").child("head")) else { fail std.NotFound {} }
+        assert head.y == avatar.y
+        let .Some(who) = w.rect_of(first.child("line").child("content").child("head").child("who")) else { fail std.NotFound {} }
+        let .Some(when) = w.rect_of(first.child("line").child("content").child("head").child("time")) else { fail std.NotFound {} }
+        assert when.x > who.x + who.w
+        let .Some(body) = w.rect_of(first.child("line").child("content").child("line-0")) else { fail std.NotFound {} }
+        assert body.x == who.x
+        // Second message is by the same sender 60s later: grouped, no avatar or sender header.
+        assert w.rect_of(second.child("content")) is .Some(_)
+        assert w.rect_of(second.child("line")) is .None
+        let .Some(grouped_body) = w.rect_of(second.child("content").child("line-0")) else { fail std.NotFound {} }
+        assert grouped_body.x == body.x
+        let .Some(main_rect) = w.rect_of(main) else { fail std.NotFound {} }
+        assert grouped_body.x > main_rect.x + 16.0 + AVATAR - 1.0
+        // A different sender starts a new group with its own avatar.
+        let .Some(other_avatar) = w.rect_of(other.child("line").child("avatar")) else { fail std.NotFound {} }
+        assert other_avatar.h == AVATAR
+        // No message wraps onto a second line at 1000px wide.
+        let .Some(last) = w.rect_of(main.child("messages").index(4)) else { fail std.NotFound {} }
+        assert last.y + last.h <= 680.0
+    }
+}
+
+test "switching channels clears the history and resets scroll" {
+    let s = State.demo()
+    s.back = 2u64
+    update(mut s, Msg.Select(2u64))
+    assert s.selected == 2u64 && s.messages.is_empty() && s.back == 0u64 && s.outbox.len() == 1
+    receive(mut s, Reply.History { channel: "C003", messages: [Message { ts: "1762504800.000100", user: "U001", author: "Ada", text: "fresh" }] })
+    assert s.messages.len() == 1 && !s.busy
+}
+
+test "the sidebar sections collapse and reopen" {
+    let s = State.demo()
+    assert s.show_channels && s.show_dms
+    update(mut s, Msg.ToggleChannels)
+    assert !s.show_channels && s.show_dms
+    update(mut s, Msg.ToggleDms)
+    assert !s.show_channels && !s.show_dms
+    update(mut s, Msg.ToggleChannels)
+    assert s.show_channels
+}
+
+test "hovering a message row or a sidebar row highlights it" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let row = ui.key("root").child("body").child("shell").child("main").child("messages").index(2)
+        let .Some(r) = w.rect_of(row) else { fail std.NotFound {} }
+        w.input_with(mut s, ui.Input.Move { x: r.x + 20.0, y: r.y + r.h * 0.5 }, draw, apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.eph.hover == row
+        let .Some(ix) = w.slab.shown.find(row) else { fail std.NotFound {} }
+        assert (w.slab.shown.state[ix] & ui.engine.HOVER) != 0u8
+        // The row's own style carries the #222529 hover fill; no layout rebuild is needed.
+        assert w.slab.shown.style[ix].hover_bg is .Some { value } && value == rgb(RAISED)
+        let pill = ui.key("root").child("body").child("shell").child("side").child("nav").child("sections").child("row").index(2).child("pill")
+        let .Some(pr) = w.rect_of(pill) else { fail std.NotFound {} }
+        w.input_with(mut s, ui.Input.Move { x: pr.x + 20.0, y: pr.y + pr.h * 0.5 }, draw, apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.eph.hover == pill
+        let .Some(pix) = w.slab.shown.find(pill) else { fail std.NotFound {} }
+        assert (w.slab.shown.state[pix] & ui.engine.HOVER) != 0u8
+        assert w.slab.shown.style[pix].hover_bg is .Some { value } && value == rgb(SIDEBAR_HOVER)
+    }
+}
+
+test "clicking a channel selects it and the top bar button asks to return" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let pill = ui.key("root").child("body").child("shell").child("side").child("nav").child("sections").child("row").index(2).child("pill")
+        let .Some(pr) = w.rect_of(pill) else { fail std.NotFound {} }
+        click_at(mut w, mut s, mut sh, pr.x + 20.0, pr.y + pr.h * 0.5)
+        assert s.selected == 2u64 && s.messages.is_empty() && s.outbox.len() == 1
+        // The escape hatch lives in the top bar, not the sidebar.
+        assert w.rect_of(ui.key("root").child("body").child("shell").child("side").child("go")) is .None
+        let go = ui.key("root").child("titlebar").child("go")
+        let .Some(gr) = w.rect_of(go) else { fail std.NotFound {} }
+        click_at(mut w, mut s, mut sh, gr.x + gr.w * 0.5, gr.y + gr.h * 0.5)
+        assert s.want_go
+    }
+}
+
+priv fn click_at(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell, x: f32, y: f32) needs { std.sys.Clock } {
+    w.input_with(mut s, ui.Input.Move { x, y }, draw, apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, ui.Input.Down { x, y }, draw, apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+    w.input_with(mut s, ui.Input.Up { x, y }, draw, apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }

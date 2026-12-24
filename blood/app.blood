@@ -1,21 +1,16 @@
 /// State, messages and the window.
 namespace clack_blood
 
-const BG: u32 = 0x1A1D21
-const SIDEBAR: u32 = 0x19171D
-const RAISED: u32 = 0x222529
-const BORDER: u32 = 0x35373B
-const TEXT: u32 = 0xD1D2D3
-const MUTED: u32 = 0x9A9B9D
-const SELECTED: u32 = 0x1164A3
-const WHITE: u32 = 0xFFFFFF
-
 @derive(Copy, Eq)
 pub enum Msg {
     Select(u64)
     Refresh
     Scroll { dy: f32 }
     ReturnToGo
+    ToggleChannels
+    ToggleDms
+    /// A message row's hover target: a click has nothing to do yet.
+    Nop
 }
 
 pub struct State {
@@ -32,6 +27,9 @@ pub struct State {
     pub busy: bool
     pub connected: bool
     pub want_go: bool
+    /// The sidebar's two sections are open until their header is clicked.
+    pub show_channels: bool
+    pub show_dms: bool
     pub outbox: Vec<Request>
 }
 
@@ -48,6 +46,8 @@ pub fn State.new(creds: str) -> State {
         busy: true
         connected: false
         want_go: false
+        show_channels: true
+        show_dms: true
         outbox: [Request.Connect { creds: creds.clone() }]
     }
 }
@@ -66,6 +66,7 @@ pub fn update(mut s: State, move msg: Msg) {
                 s.selected = i
                 s.messages = []
                 s.back = 0
+                s.travel = 0.0
                 request_history(mut s)
             }
         }
@@ -91,6 +92,9 @@ pub fn update(mut s: State, move msg: Msg) {
             }
         }
         .ReturnToGo => s.want_go = true
+        .ToggleChannels => s.show_channels = !s.show_channels
+        .ToggleDms => s.show_dms = !s.show_dms
+        .Nop => ()
     }
 }
 
@@ -117,10 +121,11 @@ pub fn State.demo() -> State {
     ]
     s.selected = 1
     s.messages = [
-        Message { ts: "1", user: "U001", author: "Ada", text: "Morning! The new build is ready to try.", rich: demo_text("Morning! The new build is ready to try.") }
-        Message { ts: "2", user: "U002", author: "Grace", text: "Nice. Does the sidebar scroll?", rich: demo_text("Nice. Does the sidebar scroll?") }
-        Message { ts: "3", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.", rich: demo_text("It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.") }
-        Message { ts: "4", user: "U003", author: "Linus", text: "Shipping it.", rich: demo_text("Shipping it.") }
+        Message { ts: "1762504800.000100", user: "U001", author: "Ada", text: "Morning! The new build is ready to try.", rich: demo_text("Morning! The new build is ready to try.") }
+        Message { ts: "1762504860.000200", user: "U001", author: "Ada", text: "It has a real top bar and a calmer sidebar now.", rich: demo_text("It has a real top bar and a calmer sidebar now.") }
+        Message { ts: "1762504980.000300", user: "U002", author: "Grace", text: "Nice. Does the sidebar scroll?", rich: demo_text("Nice. Does the sidebar scroll?") }
+        Message { ts: "1762505100.000400", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.", rich: demo_text("It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.") }
+        Message { ts: "1762505220.000500", user: "U003", author: "Linus", text: "Shipping it.", rich: demo_text("Shipping it.") }
     ]
     s
 }
@@ -139,6 +144,8 @@ pub fn receive(mut s: State, move reply: Reply) {
         .History { channel, messages } => {
             if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
                 s.messages = messages
+                s.back = 0
+                s.travel = 0.0
                 s.busy = false
                 s.status = ""
             }
@@ -150,55 +157,191 @@ pub fn receive(mut s: State, move reply: Reply) {
     }
 }
 
-priv fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+// ---- styles ---------------------------------------------------------------------------
 
 priv fn ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.StyleId {
     v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
 }
 
-priv fn button_style(mut v: ui.View<Msg>) -> ui.StyleId {
+/// One line of text: single-line metrics so it centers vertically and ellipsizes instead of
+/// wrapping.
+priv fn one_line_ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8, align: ui.TextAlign = .Left) -> ui.StyleId {
     v.style(ui.Style {
-        pad: ui.Insets.xy(12.0, 6.0), radius: 6.0, bg: .Some(rgb(RAISED)), hover_bg: .Some(rgb(BORDER))
-        border_w: 1.0, border: .Some(rgb(BORDER)), color: .Some(rgb(TEXT)), font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+        color: .Some(rgb(color)), font: ui.Font.aligned(size, face, align), text_trim: ui.TextTrim.Cap
     })
 }
 
+// ---- top bar --------------------------------------------------------------------------
+
+priv fn titlebar_style(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 4.0), radius: 6.0
+        bg: .Some(rgb(BAR_BUTTON)), hover_bg: .Some(rgb(BAR_HOVER)), pressed_bg: .Some(rgb(BORDER))
+        border_w: 1.0, border: .Some(rgb(BORDER))
+        color: .Some(rgb(MUTED)), hover_color: .Some(rgb(WHITE))
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+}
+
+/// The 40px top bar: the workspace name centered, the escape hatch at the far right. On macOS
+/// the left inset leaves the traffic lights room of their own.
+priv fn draw_titlebar(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(CHROME)) })
+    let title = one_line_ink(mut v, WHITE, 13.0, ui.FACE_SEMIBOLD, .Center)
+    let go = titlebar_style(mut v)
+    let inset = titlebar_inset()
+    let keep_clear = if inset > TITLEBAR_CLEAR { inset } else { TITLEBAR_CLEAR }
+    // The title and the button sit side by side: the outer pads keep the title off the traffic
+    // lights and the button, so the name centers on the window and ellipsizes before the button.
+    v.row("titlebar", ui.Box {
+        w: .Fill, h: .Fixed { pt: TITLEBAR_H }, align: .Center, gap: 10.0, style: bar
+        pad: ui.Insets { left: keep_clear, top: 0.0, right: 12.0, bottom: 0.0 }
+    }) { mut v =>
+        v.text_box("title", single_line(s.team), .Fill, .Hug, title)
+        v.button_styled("go", "Return to Go Clack", go, Msg.ReturnToGo)
+    }
+}
+
+// ---- sidebar --------------------------------------------------------------------------
+
+/// A crisp 14×14 lock for private channels, drawn as a canvas so it never falls back to tofu.
+priv fn lock_glyph(mut v: ui.View<Msg>, color: u32) {
+    let ink_color = rgb(color)
+    v.canvas_static("lock", ui.Size { w: 14.0, h: 14.0 }, |mut c| {
+        let stroke = ui.canvas.StrokeStyle { width: 1.4, ink: ink_color, caps: ui.CAP_ROUND }
+        c.arc(ui.canvas.Pt.new(7.0, 6.2), 2.7, 3.14159, 6.28318, stroke)
+        c.tri_solid(ui.canvas.Pt.new(3.4, 6.2), ui.canvas.Pt.new(10.6, 6.2), ui.canvas.Pt.new(3.4, 12.2), ink_color, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(10.6, 6.2), ui.canvas.Pt.new(10.6, 12.2), ui.canvas.Pt.new(3.4, 12.2), ink_color, 0u32)
+    })
+}
+
+priv fn section_header(mut v: ui.View<Msg>, key: str, label: str, open: bool, msg: Msg) {
+    let row = v.style(ui.Style {
+        pad: ui.Insets { left: 6.0, top: 0.0, right: 8.0, bottom: 0.0 }, radius: ROW_RADIUS
+        bg: .Some(rgb(SIDEBAR)), hover_bg: .Some(rgb(SIDEBAR_HOVER))
+    })
+    let chev = one_line_ink(mut v, MUTED, 10.0, ui.FACE_REGULAR)
+    let text = one_line_ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD)
+    v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("pill", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, style: row }) { mut v =>
+            v.on_click(msg)
+            v.text("chev", if open { "▾" } else { "▸" }, chev)
+            v.text("label", label, text)
+        }
+    }
+}
+
+/// One conversation row: a 28px single-line pill, highlighted blue when active.
 priv fn channel_row(mut v: ui.View<Msg>, i: u64, ch: Channel, active: bool) {
     let fill = if active { rgb(SELECTED) } else { rgb(SIDEBAR) }
-    let row = v.style(ui.Style {
-        pad: ui.Insets.xy(16.0, 5.0), bg: .Some(fill), hover_bg: .Some(if active { rgb(SELECTED) } else { rgb(RAISED) })
+    let hover = if active { rgb(SELECTED_HOVER) } else { rgb(SIDEBAR_HOVER) }
+    let pill = v.style(ui.Style {
+        pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 0.0 }, radius: ROW_RADIUS
+        bg: .Some(fill), hover_bg: .Some(hover)
     })
-    let name = ink(mut v, if active { WHITE } else { MUTED }, 14.0, ui.FACE_REGULAR)
-    v.row_ix(i, ui.Box { style: row }) { mut v =>
-        v.on_click(Msg.Select(i))
-        v.text("name", "${ch.prefix()}${ch.display_name()}", name)
+    let name_color = if active { WHITE } else { TEXT }
+    let mark_color = if active { WHITE } else { MUTED }
+    let face = if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    let name_style = one_line_ink(mut v, name_color, 15.0, face)
+    let mark_style = one_line_ink(mut v, mark_color, 15.0, ui.FACE_MEDIUM, .Center)
+    let dm = ch.is_dm()
+    let is_private = !dm && (ch.private || ch.kind == "private" || ch.kind == "group")
+    v.col_at("row", i, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.row("pill", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, style: pill }) { mut v =>
+            v.on_click(Msg.Select(i))
+            if is_private {
+                v.col("mark", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) { mut v =>
+                    lock_glyph(mut v, mark_color)
+                }
+            } else {
+                v.text_box("mark", if dm { "@" } else { "#" }, .Fixed { pt: 14.0 }, .Hug, mark_style)
+            }
+            v.text_box("name", channel_label(ch, 24u64), .Fill, .Hug, name_style)
+        }
     }
 }
 
+/// The sidebar: workspace name, then the Channels and Direct messages sections. Long names
+/// truncate on one line; rows stay 28px tall.
+priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
+    let side = v.style(ui.Style { bg: .Some(rgb(SIDEBAR)), clip_children: true })
+    let team_row = v.style(ui.Style {
+        pad: ui.Insets { left: 14.0, top: 0.0, right: 10.0, bottom: 0.0 }
+    })
+    let team_ink = one_line_ink(mut v, WHITE, 15.0, ui.FACE_BOLD)
+    let rule = v.style(ui.Style { bg: .Some(rgb(SIDEBAR_RULE)) })
+    let nav = v.style(ui.Style { bg: .Some(rgb(SIDEBAR)) })
+    let hint = ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
+
+    v.col("side", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, style: side }) { mut v =>
+        v.row("team", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, style: team_row }) { mut v =>
+            v.text_box("name", single_line(s.team), .Fill, .Hug, team_ink)
+        }
+        v.rect("team-rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+        v.scroll("nav", ui.Box { w: .Fill, h: .Fill, style: nav }) { mut v =>
+            v.col("sections", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
+                let channels = 0u64
+                let dms = 0u64
+                for i in 0..s.channels.len() {
+                    if s.channels[i].is_dm() { dms += 1 } else { channels += 1 }
+                }
+                section_header(mut v, "channels-head", "Channels", s.show_channels, Msg.ToggleChannels)
+                if s.show_channels {
+                    if channels == 0u64 {
+                        v.col("channels-empty", ui.Box { pad: ui.Insets { left: 22.0, top: 4.0, right: 12.0, bottom: 4.0 } }) { mut v =>
+                            v.text("hint", if s.connected { "No channels yet" } else { "Loading…" }, hint)
+                        }
+                    }
+                    for i in 0..s.channels.len() {
+                        if !s.channels[i].is_dm() { channel_row(mut v, i, s.channels[i], i == s.selected) }
+                    }
+                }
+                if dms > 0u64 {
+                    v.col("dm-gap", ui.Box { h: .Fixed { pt: 6.0 } }) { mut v => () }
+                    section_header(mut v, "dms-head", "Direct messages", s.show_dms, Msg.ToggleDms)
+                    if s.show_dms {
+                        for i in 0..s.channels.len() {
+                            if s.channels[i].is_dm() { channel_row(mut v, i, s.channels[i], i == s.selected) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- messages -------------------------------------------------------------------------
+
 /// A line's text style, by what the line is for.
-priv fn line_ink(mut v: ui.View<Msg>, kind: LineKind) -> ui.StyleId {
-    match kind {
+priv fn line_ink(mut v: ui.View<Msg>, kind: LineKind, depth: u64) -> ui.StyleId {
+    let base = match kind {
         .Header => ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
         .Context => ink(mut v, MUTED, 12.0, ui.FACE_REGULAR)
-        .Quote => ink(mut v, MUTED, 14.0, ui.FACE_REGULAR)
-        .Pre => ink(mut v, TEXT, 13.0, ui.FACE_REGULAR)
-        .ListItem => ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+        .Quote => ink(mut v, MUTED, 15.0, ui.FACE_REGULAR)
+        .Pre => ink(mut v, TEXT, 13.0, ui.FACE_MONO)
+        .ListItem => ink(mut v, TEXT, 15.0, ui.FACE_REGULAR)
         .FieldTitle => ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD)
-        .FieldValue => ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+        .FieldValue => ink(mut v, TEXT, 15.0, ui.FACE_REGULAR)
         .Title => ink(mut v, WHITE, 15.0, ui.FACE_BOLD)
         .Meta => ink(mut v, MUTED, 12.0, ui.FACE_REGULAR)
-        .Body => ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+        .Body => ink(mut v, TEXT, 15.0, ui.FACE_REGULAR)
     }
+    if depth == 0u64 { return base }
+    let pad = ui.Insets { left: depth.to_f32() * 12.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    v.style(ui.Style { pad, color: .Some(v.lookup_style(base).color ?? rgb(TEXT)), font: v.lookup_style(base).font })
 }
 
 /// One attachment as a card: a colour bar, then its pretext, author, title, text, fields and
 /// footer, each on its own line.
-priv fn card_view(mut v: ui.View<Msg>, key: str, card: Card) {
+priv fn card_view(mut v: ui.View<Msg>, ix: u64, card: Card) {
     let bar = v.style(ui.Style { bg: .Some(rgb(card_color(card.color))) })
-    let body = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), bg: .Some(rgb(RAISED)) })
-    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+    let body = v.style(ui.Style { pad: ui.Insets.xy(12.0, 8.0), bg: .Some(rgb(RAISED)) })
+    let frame = v.style(ui.Style {
+        radius: 6.0, border_w: 1.0, border: .Some(rgb(BORDER)), bg: .Some(rgb(RAISED)), clip_children: true
+    })
+    v.row_ix(ix, ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: frame }) { mut v =>
         v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: bar })
-        v.col("body", ui.Box { h: .Fill, gap: 3.0, style: body }) { mut v =>
+        v.col("body", ui.Box { h: .Hug, gap: 3.0, style: body }) { mut v =>
             if !card.pretext.is_empty() {
                 v.text("pretext", card.pretext, ink(mut v, MUTED, 13.0, ui.FACE_REGULAR))
             }
@@ -209,15 +352,15 @@ priv fn card_view(mut v: ui.View<Msg>, key: str, card: Card) {
                 v.text("title", card.title, ink(mut v, WHITE, 15.0, ui.FACE_BOLD))
             }
             for i in 0..card.text.len() {
-                v.text("text", card.text[i], ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
+                v.text("text-$i", card.text[i], ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
             }
             for i in 0..card.fields.len() {
                 let f = card.fields[i]
                 if !f.title.is_empty() {
-                    v.text("field-title", f.title, ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD))
+                    v.text("field-title-$i", f.title, ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD))
                 }
                 if !f.value.is_empty() {
-                    v.text("field-value", f.value, ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
+                    v.text("field-value-$i", f.value, ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
                 }
             }
             if !card.footer.is_empty() {
@@ -256,74 +399,156 @@ priv fn card_color(color: str) -> u32 {
     BORDER
 }
 
-priv fn message_row(mut v: ui.View<Msg>, i: u64, m: Message) {
-    let who = ink(mut v, WHITE, 14.0, ui.FACE_BOLD)
-    let row = v.style(ui.Style { pad: ui.Insets.xy(20.0, 6.0), hover_bg: .Some(rgb(RAISED)), bg: .Some(rgb(BG)) })
-    v.col_ix(i, ui.Box { style: row, gap: 3.0 }) { mut v =>
-        v.text("who", if m.author.is_empty() { "unknown" } else { m.author }, who)
-        if m.rich.empty {
-            v.text("body", m.text, ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
-        } else {
-            for j in 0..m.rich.lines.len() {
-                let line = m.rich.lines[j]
-                if line.text.is_empty() { continue }
-                v.text("line", line.text, line_ink(mut v, line.kind))
-            }
+/// A message's lines and attachment cards. Attachments, images and Block Kit plug in here.
+priv fn message_body(mut v: ui.View<Msg>, m: Message) {
+    if m.rich.empty {
+        v.text("body", m.text, ink(mut v, TEXT, 15.0, ui.FACE_REGULAR))
+        return
+    }
+    for j in 0..m.rich.lines.len() {
+        let line = m.rich.lines[j]
+        if line.text.is_empty() { continue }
+        v.text("line-$j", line.text, line_ink(mut v, line.kind, line.depth))
+    }
+    if !m.rich.cards.is_empty() {
+        v.col("cards", ui.Box { w: .Fill, h: .Hug, gap: 4.0, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 0.0 } }) { mut v =>
             for j in 0..m.rich.cards.len() {
-                card_view(mut v, "card", m.rich.cards[j])
+                card_view(mut v, j, m.rich.cards[j])
             }
         }
     }
 }
 
-pub fn draw(s: State, mut v: ui.View<Msg>) {
-    let root = v.style(ui.Style { bg: .Some(rgb(BG)) })
-    let side = v.style(ui.Style { bg: .Some(rgb(SIDEBAR)), clip_children: true })
-    let bar = v.style(ui.Style { pad: ui.Insets.xy(16.0, 10.0), bg: .Some(rgb(BG)) })
-    let side_bar = v.style(ui.Style { pad: ui.Insets.xy(16.0, 12.0) })
-    let line = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
-    let title = ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
-    let muted = ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
-    let button = button_style(mut v)
-    let pane = v.style(ui.Style { bg: .Some(rgb(BG)), clip_children: true })
+/// A 36×36 rounded-square initials tile, coloured deterministically per sender.
+priv fn avatar_view(mut v: ui.View<Msg>, m: Message) {
+    let key = if m.user.is_empty() { m.author.clone() } else { m.user.clone() }
+    let name = if m.author.is_empty() { "unknown" } else { m.author.clone() }
+    let tile = v.style(ui.Style {
+        radius: 6.0, bg: .Some(rgb(avatar_color(key))), clip_children: true
+    })
+    let text = one_line_ink(mut v, WHITE, 14.0, ui.FACE_BOLD, .Center)
+    v.col("avatar", ui.Box {
+        w: .Fixed { pt: AVATAR }, h: .Fixed { pt: AVATAR }, align: .Center, justify: .Center, style: tile
+    }) { mut v =>
+        v.text_box("initials", initials(name), .Fill, .Hug, text)
+    }
+}
 
-    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)
-    v.row("root", ui.Box { h: .Fill, style: root }) { mut v =>
-        v.col("side", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fill, style: side }) { mut v =>
-            v.col("team", ui.Box { style: side_bar, gap: 10.0 }) { mut v =>
-                v.text("name", s.team, title)
-                v.button_styled("go", "Return to Go Clack", button, Msg.ReturnToGo)
-            }
-            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
-            v.scroll("channels", ui.Box { h: .Fill }) { mut v =>
-                for i in 0..s.channels.len() {
-                    channel_row(mut v, i, s.channels[i], i == s.selected)
-                }
+/// One message row. The first message of a group shows the avatar, sender and time; later
+/// messages by the same sender within five minutes show only their body, indented under the
+/// sender name. The row highlights on hover.
+priv fn message_row(mut v: ui.View<Msg>, i: u64, m: Message, grouped: bool) needs { std.sys.Clock } {
+    let row = v.style(ui.Style {
+        pad: ui.Insets { left: PANE_PAD, top: if grouped { 3.0 } else { 8.0 }, right: PANE_PAD, bottom: 3.0 }
+        bg: .Some(rgb(BG)), hover_bg: .Some(rgb(RAISED))
+    })
+    if grouped {
+        let indent = v.style(ui.Style {
+            pad: ui.Insets { left: BODY_INDENT, top: 0.0, right: 0.0, bottom: 0.0 }
+        })
+        v.col_ix(i, ui.Box { w: .Fill, h: .Hug, style: row }) { mut v =>
+            v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: indent }) { mut v =>
+                message_body(mut v, m)
             }
         }
-        v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line })
-        v.col("main", ui.Box { h: .Fill }) { mut v =>
-            v.row("header", ui.Box { style: bar, gap: 12.0, align: .Center }) { mut v =>
-                let heading = if s.selected < s.channels.len() { "${s.channels[s.selected].prefix()}${s.channels[s.selected].display_name()}" } else { "Clack" }
-                v.text("channel", heading, title)
-                v.space()
-                v.text("sync", if s.busy { "Loading..." } else if s.connected { "Refreshes every 30 s" } else { "Not connected" }, muted)
-                v.button_styled("refresh", "Refresh", button, Msg.Refresh)
-            }
-            v.rect("rule", ui.Box { h: .Fixed { pt: 1.0 }, style: line })
-            if !s.status.is_empty() {
-                v.row("status", ui.Box { style: bar }) { mut v => v.text("text", s.status, muted) }
-            }
-            v.col("messages", ui.Box { h: .Fill, justify: .End, style: pane }) { mut v =>
-                let shown = s.messages.len() - (if s.back < s.messages.len() { s.back } else { s.messages.len() })
-                for i in 0..shown {
-                    message_row(mut v, i, s.messages[i])
+        v.on_click(Msg.Nop)
+        return
+    }
+    let who = one_line_ink(mut v, WHITE, 15.0, ui.FACE_BOLD)
+    let when = one_line_ink(mut v, MUTED, 12.0, ui.FACE_REGULAR)
+    let name = if m.author.is_empty() { "unknown" } else { m.author.clone() }
+    let stamp = fmt_time(m.ts)
+    v.col_ix(i, ui.Box { w: .Fill, h: .Hug, style: row }) { mut v =>
+        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+            avatar_view(mut v, m)
+            v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
+                    v.text("who", name, who)
+                    if !stamp.is_empty() {
+                        v.text("time", stamp, when)
+                    }
                 }
+                message_body(mut v, m)
             }
-            v.on_input { move e =>
-                match e.kind {
-                    .Wheel { dy, .. } => .Send(Msg.Scroll { dy })
-                    _ => .Pass
+        }
+    }
+    v.on_click(Msg.Nop)
+}
+
+// ---- window ---------------------------------------------------------------------------
+
+/// The channel header: `# channel-name` on the left and at most a tiny status dot on the
+/// right while loading or after an error.
+priv fn draw_header(s: State, mut v: ui.View<Msg>) {
+    let bar = v.style(ui.Style {
+        pad: ui.Insets.xy(16.0, 0.0), bg: .Some(rgb(BG))
+    })
+    let heading = one_line_ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
+    let title = if s.selected < s.channels.len() {
+        let ch = s.channels[s.selected]
+        "${ch.prefix()}${ch.display_name()}"
+    } else {
+        "Clack"
+    }
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: CHANNEL_HEADER_H }, gap: 8.0, align: .Center, style: bar }) { mut v =>
+        v.text("channel", title, heading)
+        v.space()
+        if s.busy || !s.status.is_empty() {
+            let dot_color = if s.busy && s.status.is_empty() { MUTED } else { DANGER }
+            let dot = v.style(ui.Style { radius: 3.0, bg: .Some(rgb(dot_color)) })
+            v.rect("dot", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 }, style: dot })
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    let root = v.style(ui.Style { bg: .Some(rgb(CHROME)) })
+    let frame = v.style(ui.Style {
+        pad: ui.Insets { left: 8.0, top: 0.0, right: 8.0, bottom: 8.0 }
+    })
+    let shell = v.style(ui.Style {
+        radius: 8.0, border_w: 1.0, border: .Some(rgb(BORDER)), bg: .Some(rgb(BG)), clip_children: true
+    })
+    let divider = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    let rule = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    let main = v.style(ui.Style { bg: .Some(rgb(BG)), clip_children: true })
+    let pane = v.style(ui.Style { bg: .Some(rgb(BG)), clip_children: true })
+    let muted = one_line_ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
+    let status_row = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0), bg: .Some(rgb(BG)) })
+
+    v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)
+    v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
+        draw_titlebar(s, mut v)
+        v.row("body", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
+            v.row("shell", ui.Box { w: .Fill, h: .Fill, style: shell }) { mut v =>
+                draw_sidebar(s, mut v)
+                v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: divider })
+                v.col("main", ui.Box { w: .Fill, h: .Fill, style: main }) { mut v =>
+                    draw_header(s, mut v)
+                    v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+                    if !s.status.is_empty() {
+                        v.row("status", ui.Box { w: .Fill, h: .Hug, style: status_row }) { mut v =>
+                            v.text("text", s.status, muted)
+                        }
+                    }
+                    v.col("messages", ui.Box { w: .Fill, h: .Fill, justify: .End, style: pane }) { mut v =>
+                        let shown = s.messages.len() - (if s.back < s.messages.len() { s.back } else { s.messages.len() })
+                        for i in 0..shown {
+                            let grouped = i > 0u64 && should_group(s.messages[i - 1u64], s.messages[i])
+                            message_row(mut v, i, s.messages[i], grouped)
+                        }
+                        if shown == 0u64 && !s.busy {
+                            v.col("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
+                                v.text("hint", if s.connected { "No messages yet." } else { "Not connected." }, muted)
+                            }
+                        }
+                    }
+                    v.on_input { move e =>
+                        match e.kind {
+                            .Wheel { dy, .. } => .Send(Msg.Scroll { dy })
+                            _ => .Pass
+                        }
+                    }
                 }
             }
         }

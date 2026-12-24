@@ -1,0 +1,104 @@
+/// Pure presentation helpers: how a timestamp reads, which messages join one group, what an
+/// avatar shows, and how a long label shortens to one line. No window, no network.
+namespace clack_blood
+
+/// A time of day as Slack writes it: `12:34 PM`, `8:05 AM`, `12:00 AM`.
+pub fn clock_time(dt: std.time.DateTime) -> str {
+    let h = dt.time.hour
+    let m = dt.time.minute
+    let suffix = if h < 12 { "AM" } else { "PM" }
+    let h12: u64 = if h % 12 == 0 { 12u64 } else { (h % 12).to_u64() }
+    let mv = m.to_u64()
+    let mm = if mv < 10u64 { "0$mv" } else { "$mv" }
+    "$h12:$mm $suffix"
+}
+
+/// A Slack `ts` on this machine's clock as `12:34 PM`; "" when it isn't a timestamp.
+pub fn fmt_time(ts: str) -> str needs { std.sys.Clock } {
+    let .Some(stamp) = ts_timestamp(ts) else { return "" }
+    let dt = std.time.local(stamp) catch { std.sys.IoError { .. } => std.time.utc(stamp) }
+    clock_time(dt)
+}
+
+/// A Slack `ts` in UTC as `12:34 PM` — for tests and for a zone-less fallback.
+pub fn utc_clock_time(ts: str) -> str {
+    let .Some(stamp) = ts_timestamp(ts) else { return "" }
+    clock_time(std.time.utc(stamp))
+}
+
+/// Whether `next` joins the group `prev` belongs to: the same sender, both timestamped, in
+/// order, and within `GROUP_WINDOW_S` seconds of each other. A grouped message hides its
+/// avatar and sender header.
+pub fn should_group(prev: Message, next: Message) -> bool {
+    let same = if !prev.user.is_empty() || !next.user.is_empty() {
+        !prev.user.is_empty() && prev.user == next.user
+    } else {
+        !prev.author.is_empty() && prev.author == next.author
+    }
+    if !same { return false }
+    let a = ts_seconds(prev.ts)
+    let b = ts_seconds(next.ts)
+    if a == 0u64 || b == 0u64 || b < a { return false }
+    b - a <= GROUP_WINDOW_S
+}
+
+/// A pleasant, deterministic avatar colour for a user id (or author name).
+pub const AVATAR_COLORS: [u32; 8] = [
+    0xE8912D, 0x2BAC76, 0x4A9EDB, 0xE0B545, 0xCD2553, 0x9B59B6, 0x36A3A3, 0xD97757
+]
+
+/// The fallback tile colour when a message names no sender.
+pub const AVATAR_FALLBACK: u32 = 0x5B5E63
+
+pub fn avatar_color(key: str) -> u32 {
+    if key.is_empty() { return AVATAR_FALLBACK }
+    let h: u64 = 0u64
+    for i in 0..key.len() {
+        h = h.wrapping_mul(31u64).wrapping_add(key.byte(i).to_u64())
+    }
+    AVATAR_COLORS[h % 8u64]
+}
+
+/// Up to two initials from a display name: `Grace Hopper` -> `GH`, `Ada` -> `A`, blank -> `?`.
+pub fn initials(name: str) -> str {
+    let out: str = ""
+    for word in name.split_whitespace() {
+        if word.is_empty() { continue }
+        let g = std.text.next_grapheme(word, 0u64)
+        let first = word[0..g]
+        let d = std.text.decode_char(first, 0u64)
+        let up = std.text.upper_char(d.c)
+        out.push(std.text.from_scalar(up))
+        if std.text.grapheme_count(out) >= 2u64 { break }
+    }
+    if out.is_empty() { "?" } else { out }
+}
+
+/// Text folded onto one line: line breaks and tabs become single spaces.
+pub fn single_line(text: str) -> str {
+    text.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+}
+
+/// `text` on one line, cut at a grapheme boundary with an ellipsis when it has more than
+/// `max_chars` graphemes. `max_chars` of 0 is "".
+pub fn truncate(text: str, max_chars: u64) -> str {
+    if max_chars == 0u64 { return "" }
+    if std.text.grapheme_count(text) <= max_chars { return text.clone() }
+    let out: str = ""
+    let keep = if max_chars > 1u64 { max_chars - 1u64 } else { 0u64 }
+    let at: u64 = 0u64
+    let taken: u64 = 0u64
+    while taken < keep && at < text.len() {
+        let next = std.text.next_grapheme(text, at)
+        out.push(text[at..next])
+        at = next
+        taken = taken + 1u64
+    }
+    out.push("…")
+    out
+}
+
+/// A conversation's sidebar label: one line, at most `max_chars` graphemes.
+pub fn channel_label(ch: Channel, max_chars: u64) -> str {
+    truncate(single_line(ch.display_name()), max_chars)
+}
