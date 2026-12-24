@@ -76,10 +76,15 @@ jobs:
           mkdir "$RUNNER_TEMP/blood-toolchain"
           tar -xzf "$archive" -C "$RUNNER_TEMP/blood-toolchain"
           echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
-      - name: blood check
+      # package.lock pins the packages but doesn't download them, and no other
+      # command does: without this, check fails on a clean runner
+      - name: blood pkg fetch
         run: |
           blood --version
-          blood check
+          blood pkg fetch
+          git diff --exit-code package.lock
+      - name: blood check
+        run: blood check
       - name: blood test
         run: blood test clack_blood_tests.blood
       - name: blood build
