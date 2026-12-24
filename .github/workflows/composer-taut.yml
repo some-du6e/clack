@@ -25,7 +25,7 @@ on:
 # Taut is third-party code (GPLv3) built and run here: by default CI uses the
 # reviewed commit TAUT_PIN; dispatch with ref=main (or any ref) to test upstream.
 env:
-  TAUT_PIN: 6fe5123e3b4cffaa16c6dda71291ad5d82cdad37
+  TAUT_PIN: b1b9bd90466f8f60c98205c25019b1a87be6781c
 
 permissions:
   contents: read

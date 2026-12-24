@@ -16,7 +16,7 @@ on:
         default: true
 env:
   # Taut (GPLv3, third-party) commit the taut-plugins job builds; same pin as taut.yml
-  TAUT_PIN: 6fe5123e3b4cffaa16c6dda71291ad5d82cdad37
+  TAUT_PIN: b1b9bd90466f8f60c98205c25019b1a87be6781c
   QJS_VERSION: v0.18.0
   QJS_COMMIT: d7215b0ad3fc2c562e8317fd9bca058fd4863804 # quickjs-ng tag v0.18.0
   WASI_SDK_VERSION: "27"
