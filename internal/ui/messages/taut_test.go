@@ -486,17 +486,32 @@ func TestPluginShutUpSlackbot(t *testing.T) {
 	})
 }
 
+// Slackbot's custom responses lose their subtype and draw as Slackbot's
+// own messages; another sender's message with that subtype keeps it.
 func TestPluginBringBackSlackbot(t *testing.T) {
+	const ch, tsResponse, tsOther = "C0CRESP", "1700000900.000100", "1700008100.000100"
 	code := pluginFile(t, "BringBackSlackbot")
-	_, _, tt, _, h := pluginEnv(t)
+	app, _, tt, _, h := pluginEnv(t)
+	app.S.PutConv(slack.Conversation{ID: ch, Name: "custom-responses", IsChannel: true, IsMember: true, NumMembers: 3})
+	app.S.SetLatest(ch, []slack.Message{
+		{Type: "message", TS: tsResponse, User: tBot, Subtype: core.SubtypeSlackbotResponse, Text: "a synthetic custom response"},
+		{Type: "message", TS: tsOther, User: "UALICE", Subtype: core.SubtypeSlackbotResponse, Text: "a synthetic message"},
+	}, false)
 	install(t, tt, code)
-	v := NewChannelView(h, tGen)
+	v := NewChannelView(h, ch)
 	v.Preview = true
-	f := frameFn(v)
-	until(t, 5*time.Second, "the forced experiment, list still drawing", f, func() bool {
-		raw, ok := tt.View("experiments", "reskin_custom_responses")
-		return ok && strings.Contains(string(raw), `"off"`) && len(v.s.rows) >= 3
+	tint := colorsFor(h.th).CustomTint
+	until(t, 5*time.Second, "the custom response drawn as Slackbot's", frameFn(v), func() bool {
+		r, o := v.s.rows[tsResponse], v.s.rows[tsOther]
+		return r != nil && o != nil && !r.m.SlackbotCustomResponse() && !r.custom &&
+			r.nameShown == "Slackbot" && r.bgDrawn != tint
 	})
+	if r := v.s.rows[tsResponse]; !r.src.CustomResponse() {
+		t.Errorf("the source message changed: subtype %q", r.src.Subtype)
+	}
+	if o := v.s.rows[tsOther]; !o.m.SlackbotCustomResponse() {
+		t.Errorf("someone else's message lost its subtype: %q", o.m.Subtype)
+	}
 }
 
 func TestPluginUserPronouns(t *testing.T) {

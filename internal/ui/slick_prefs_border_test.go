@@ -27,7 +27,7 @@ func TestSlickFieldBordersAtRest(t *testing.T) {
 		if dark {
 			want = color.NRGBA{R: 0x79, G: 0x7c, B: 0x81, A: 0xff}
 		}
-		a.setDark(dark)
+		a.th.SetDark(dark) // a.setDark only posts the change for the next frame
 		for name, draw := range map[string]layout.Widget{
 			"select": func(gtx layout.Context) layout.Dimensions {
 				return p.sselect(gtx, "sel.test", 2*w, 2*h, "a", []slick.SelectOption{{Value: "a", Label: "Alpha"}}, false, func(string) {})
