@@ -348,7 +348,8 @@ type App struct {
 	resetPending     bool                       // a reset-window waits for the window
 	quitting         atomic.Bool                // Quit: the next close isn't runFromTray's (Slack's app.isQuitting)
 	exitWhy          atomic.Pointer[string]     // why Run is ending, for the exit line (ExitReason)
-	bloodAwake       bool                       // the Blood Engine started: Clack is quitting (blood_engine.go)
+	bloodWaking      bool                       // a Blood Engine launch is running (blood_engine.go)
+	bloodAwake       bool                       // it started: Clack is quitting
 	winMode          app.WindowMode             // the last ConfigEvent's (runFromTray leaves full screen first)
 	winPlace         bool                       // Gio places the window here (Windows, macOS): mainWindowSettings keeps its bounds (winbounds.go)
 	winSaveDue       bool                       // mainWindowSettings changed since ui.json was last written

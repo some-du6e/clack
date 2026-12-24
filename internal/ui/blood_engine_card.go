@@ -63,14 +63,17 @@ func (p *prefsModal) bloodCard(f *prefsForm) {
 	// the click before the drawing, so this frame shows its outcome
 	if clickedNow := b.Clicked(gtx); clickedNow {
 		p.bloodOmen = ""
-		if err := a.wakeBlood(); errors.Is(err, errNoVessel) {
-			p.bloodOmen = bloodMissing
-		} else if err != nil {
-			p.bloodOmen = bloodFailed
-		}
+		a.wakeBlood(func(err error) {
+			switch {
+			case errors.Is(err, errNoVessel):
+				p.bloodOmen = bloodMissing
+			case err != nil:
+				p.bloodOmen = bloodFailed
+			}
+		})
 		a.Invalidate()
 	}
-	on := a.bloodAwake
+	on := a.bloodWaking || a.bloodAwake // flipped while it launches
 	f.record("toggle", "blood_engine", pt(bloodTitle), on, true)
 	f.record("text", "blood_engine", pt(bloodWarning), false, true)
 
