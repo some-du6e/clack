@@ -1220,6 +1220,122 @@ test('indexedDB: upgrade, put, get, delete', async () => {
   assertEq(await idbDone(db.transaction('keys').objectStore('keys').get('gone')), undefined);
 });
 
+// idbSeed opens a new database whose upgrade calls make(db, transaction).
+const idbSeed = async (name, make) => {
+  const open = indexedDB.open(name, 1);
+  open.onupgradeneeded = () => make(open.result, open.transaction);
+  return idbDone(open);
+};
+const idbWalk = (req, step = (c) => c.continue()) => new Promise((resolve, reject) => {
+  const seen = [];
+  req.onerror = () => reject(req.error);
+  req.onsuccess = () => {
+    const c = req.result;
+    if (!c) return resolve(seen);
+    seen.push([c.key, c.primaryKey]);
+    step(c);
+  };
+});
+test('indexedDB: key order and IDBKeyRange', async () => {
+  const ordered = [-Infinity, 1, new Date(0), '', 'a', new Uint8Array([0]).buffer, new Uint8Array([0, 1]).buffer, [], [1], [1, 2], ['a']];
+  for (let i = 1; i < ordered.length; i++) assertEq([indexedDB.cmp(ordered[i - 1], ordered[i]), indexedDB.cmp(ordered[i], ordered[i - 1])], [-1, 1]);
+  assertEq([IDBKeyRange.only(2).includes(2), IDBKeyRange.only(2).includes(3)], [true, false]);
+  assertEq([IDBKeyRange.lowerBound(2).includes(2), IDBKeyRange.lowerBound(2, true).includes(2)], [true, false]);
+  assertEq([IDBKeyRange.upperBound(2).includes(2), IDBKeyRange.upperBound(2, true).includes(2)], [true, false]);
+  const r = IDBKeyRange.bound('a', 'c', true);
+  assertEq([r.lower, r.upper, r.lowerOpen, r.upperOpen, r.includes('a'), r.includes('c')], ['a', 'c', true, false, false, true]);
+  for (const bad of [() => IDBKeyRange.bound(2, 1), () => IDBKeyRange.bound(1, 1, true), () => IDBKeyRange.only(NaN), () => IDBKeyRange.only({})]) {
+    await assertThrows(async () => bad(), 'DataError');
+  }
+});
+test('indexedDB: indexes, unique and multiEntry', async () => {
+  const db = await idbSeed('idb-index', (db) => {
+    const s = db.createObjectStore('items', { keyPath: 'id' });
+    s.createIndex('group', 'meta.group');
+    s.createIndex('code', 'code', { unique: true });
+    s.createIndex('tags', 'tags', { multiEntry: true });
+    s.put({ id: 1, meta: { group: 'b' }, code: 'x', tags: ['red', 'blue', 'red'] });
+    s.put({ id: 2, meta: { group: 'a' }, code: 'y', tags: ['red'] });
+    s.put({ id: 3, meta: { group: 'b' }, code: 'z' });
+  });
+  const store = () => db.transaction('items').objectStore('items');
+  assertEq([...store().indexNames], ['code', 'group', 'tags']);
+  const group = store().index('group');
+  assertEq([group.name, group.keyPath, group.unique, group.multiEntry], ['group', 'meta.group', false, false]);
+  assertEq((await idbDone(store().index('group').get('b'))).id, 1);
+  assertEq(await idbDone(store().index('group').getKey('b')), 1);
+  assertEq((await idbDone(store().index('group').getAll())).map((v) => v.id), [2, 1, 3]);
+  assertEq(await idbDone(store().index('group').getAllKeys('b', 1)), [1]);
+  assertEq(await idbDone(store().index('group').count(IDBKeyRange.lowerBound('b'))), 2);
+  assertEq([await idbDone(store().index('tags').count()), await idbDone(store().index('tags').getAllKeys('red'))], [3, [1, 2]]);
+  // a taken unique key fails the request and aborts its transaction
+  const tx = db.transaction('items', 'readwrite');
+  tx.objectStore('items').put({ id: 5, code: 'w' });
+  tx.objectStore('items').add({ id: 4, code: 'x' });
+  await assertThrows(() => idbComplete(tx), 'ConstraintError');
+  assertEq(await idbDone(store().count()), 3);
+  // rewriting a record keeps its own unique key, and moves its entries
+  const tx2 = db.transaction('items', 'readwrite');
+  tx2.objectStore('items').put({ id: 1, meta: { group: 'c' }, code: 'x', tags: ['green'] });
+  const moved = idbDone(tx2.objectStore('items').index('tags').getAllKeys('red'));
+  await idbComplete(tx2);
+  assertEq(await moved, [2]);
+  assertEq(await idbDone(store().index('group').getKey('c')), 1);
+  db.close();
+  // definitions persist; deleteIndex, and a unique index over duplicates
+  const again = await idbDone(indexedDB.open('idb-index'));
+  assertEq([...again.transaction('items').objectStore('items').indexNames], ['code', 'group', 'tags']);
+  const up = indexedDB.open('idb-index', 2);
+  up.onupgradeneeded = () => {
+    const s = up.transaction.objectStore('items');
+    s.deleteIndex('code');
+    s.put({ id: 6, code: 'y' });
+    s.createIndex('code2', 'code', { unique: true });
+  };
+  await assertThrows(() => idbDone(up), 'AbortError');
+  const kept = (await idbDone(indexedDB.open('idb-index'))).transaction('items').objectStore('items');
+  assertEq([...kept.indexNames], ['code', 'group', 'tags']);
+  assertEq(await idbDone(kept.count()), 3);
+});
+test('indexedDB: cursors', async () => {
+  const db = await idbSeed('idb-cursor', (db) => {
+    const s = db.createObjectStore('s');
+    s.createIndex('g', 'g');
+    [['a', 'x'], ['b', 'y'], ['c', 'x'], ['d', 'y'], ['e', 'z']].forEach(([k, g]) => s.put({ g }, k));
+  });
+  const store = () => db.transaction('s').objectStore('s');
+  const keys = async (req, step) => (await idbWalk(req, step)).map(([k]) => k);
+  const pairs = async (req) => (await idbWalk(req)).map(([k, pk]) => k + pk);
+  assertEq(await keys(store().openCursor()), ['a', 'b', 'c', 'd', 'e']);
+  assertEq(await keys(store().openKeyCursor(IDBKeyRange.bound('b', 'd'), 'prev')), ['d', 'c', 'b']);
+  assertEq(await pairs(store().index('g').openCursor()), ['xa', 'xc', 'yb', 'yd', 'ze']);
+  assertEq(await pairs(store().index('g').openCursor(null, 'prev')), ['ze', 'yd', 'yb', 'xc', 'xa']);
+  assertEq(await pairs(store().index('g').openCursor(null, 'nextunique')), ['xa', 'yb', 'ze']);
+  assertEq(await pairs(store().index('g').openKeyCursor(null, 'prevunique')), ['ze', 'yb', 'xa']);
+  assertEq(await keys(store().openCursor(), (c) => c.continue(c.key === 'a' ? 'd' : undefined)), ['a', 'd', 'e']);
+  assertEq(await keys(store().openCursor(), (c) => c.advance(2)), ['a', 'c', 'e']);
+  assertEq(await keys(store().openCursor(null, 'prev'), (c) => c.advance(3)), ['e', 'b']);
+  assertEq(await idbDone(store().openCursor('nope')), null);
+  // update and delete while iterating
+  const tx = db.transaction('s', 'readwrite');
+  const seen = await idbWalk(tx.objectStore('s').openCursor(), (c) => {
+    if (c.value.g === 'x') c.delete();
+    else c.update({ g: c.value.g.toUpperCase() });
+    c.continue();
+    assert(c.request.readyState === 'pending');
+  });
+  assertEq(seen.length, 5);
+  await idbComplete(tx);
+  assertEq(await idbDone(store().getAllKeys()), ['b', 'd', 'e']);
+  assertEq(await idbDone(store().index('g').getAllKeys('Y')), ['b', 'd']);
+  const ro = store().openCursor();
+  const c = await idbDone(ro);
+  await assertThrows(async () => c.delete(), 'ReadOnlyError');
+  await assertThrows(async () => c.advance(0), 'TypeError');
+  await assertThrows(async () => c.continue('a'), 'DataError');
+  await assertThrows(async () => store().openCursor(null, 'sideways'), 'TypeError');
+});
+
 test('AbortSignal.any takes the first reason', async () => {
   const a = new AbortController(), b = new AbortController();
   const any = AbortSignal.any([a.signal, b.signal]);

@@ -69,6 +69,7 @@ func (t *Taut) startRuntime() (*runtime, error) {
 			}
 			return &virtualKV{base: kv, t: t}
 		},
+		MasterKey:      t.data.masterKey,
 		Log:            t.jsLog,
 		CacheDir:       t.opts.CacheDir,
 		OpenURL:        t.opts.OpenURL,

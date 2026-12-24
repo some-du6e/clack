@@ -15,7 +15,8 @@ Clack's JavaScript runtime for Taut plugins. The API contract is in `docs/PLUGIN
 | `diag.go` | `Snapshots` (what each runtime is doing, for freeze reports) and the collector's timing |
 | `jsrt.wasm` | QuickJS-NG v0.18 + glue, wasm32-wasip1 reactor (committed; rebuilt by CI) |
 | `js/env.js` | event loop APIs, console, Event/EventTarget, DOMException, structuredClone, small ES extras |
-| `js/web.js` | URL, encoding, Blob/File/FormData, streams, fetch/XHR, Abort*, crypto (subtle: digest, AES-GCM, ECDSA P-256), IndexedDB, Storage, BroadcastChannel, locks, navigator, location |
+| `js/web.js` | URL, encoding, Blob/File/FormData, streams, fetch/XHR, Abort*, crypto (subtle: digest, AES-GCM, ECDSA P-256), IndexedDB (indexes, cursors, key ranges), Storage, BroadcastChannel, locks, navigator, location |
+| `cryptokey.go` | `CryptoKey` material, sealed under `Options.MasterKey`: JS and storage only hold ciphertext |
 | `js/intl.js` | `Intl` (QuickJS-NG has none) and the `toLocale*` methods |
 | `js/dom.js` | the DOM subset, events with capture/bubble, observers, selectors, innerHTML, the host-tree serializer |
 | `js/react-host.js` | react-reconciler host config, `__clack` roots, native components, ReactDOM |

@@ -42,6 +42,11 @@ type Options struct {
 	// Storage returns the backing store for a namespace: "localStorage" or
 	// "sessionStorage". nil (or a nil KV) means an in-memory map.
 	Storage func(namespace string) KV
+	// MasterKey returns the 32-byte key that encrypts CryptoKey material, so
+	// JS and Storage only hold ciphertext. It is called until it
+	// succeeds once, on the JS goroutine, and must return the same key every time
+	// for stored CryptoKeys to stay usable. nil = a random key per runtime.
+	MasterKey func() ([]byte, error)
 	// Log receives console output. level is "log", "info", "warn", "error"
 	// or "debug". nil means log.Printf.
 	Log func(level, msg string)

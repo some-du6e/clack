@@ -1,6 +1,7 @@
 package taut
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/some-du6e/clack/internal/slack"
 )
 
 // Plugin data on disk, under Dir:
@@ -20,6 +23,8 @@ import (
 //	                          plugin's own data (Taut keeps the same)
 //	secrets.json (0600)       opt.secret values and saved accounts
 //	secrets/<namespace>.json  api.secrets (0600)
+//	keys/cryptokey.key (0600) the key that encrypts the CryptoKeys plugins
+//	                          keep in IndexedDB; no JS API reads keys/
 //
 // Clack itself never stores message contents. What a plugin chooses to
 // keep in its own storage is the plugin's data, exactly as in Taut.
@@ -239,6 +244,36 @@ func (d *dataStore) secretNames(prefix string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+// ---- the CryptoKey master key ----
+
+// masterKey reads the 32-byte key under which jsrt seals CryptoKey material,
+// making it on first use. It lives outside storage/ and the secret stores,
+// which plugins can read, and is as protected as creds.json: owner-only.
+func (d *dataStore) masterKey() ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	path := filepath.Join(d.dir, "keys", "cryptokey.key")
+	key, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if len(key) != 32 {
+		key = make([]byte, 32)
+		rand.Read(key)
+		if err := writeFileAtomic(path, key, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	// Windows ignores the mode: give it an owner-only ACL
+	if err := slack.RestrictDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	if err := slack.RestrictFile(path); err != nil {
+		return nil, err
+	}
+	return key, nil
 }
 
 // ---- writing back ----

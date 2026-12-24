@@ -233,27 +233,73 @@ func (r *Runtime) installHost() {
 		_, _ = rand.Read(b)
 		return b, nil
 	})
+	// CryptoKeys cross into JS sealed (cryptokey.go)
 	def("aesGCM", func(js *Ctx, _ Value, a []Value) (any, error) {
-		// open, key, iv, data, additionalData, tagLength
-		if len(a) < 6 {
+		open, usage := a[0].Bool(), "encrypt"
+		if open {
+			usage = "decrypt"
+		}
+		key, err := r.useKey(a[1].Bytes(), "secret", usage)
+		if err != nil {
+			return nil, err
+		}
+		return aesGCM(open, key, a[2].Bytes(), a[3].Bytes(), a[4].Bytes(), int(a[5].Float()))
+	})
+	def("aesImport", func(js *Ctx, _ Value, a []Value) (any, error) {
+		k := cryptoKey{Type: "secret", Extractable: a[1].Bool(), Raw: a[0].Bytes()}
+		if err := json.Unmarshal([]byte(str(a, 2)), &k.Usages); err != nil {
 			return nil, errOperation
 		}
-		return aesGCM(a[0].Bool(), a[1].Bytes(), a[2].Bytes(), a[3].Bytes(), a[4].Bytes(), int(a[5].Float()))
+		return r.sealKey(k)
 	})
+	// ecGenerate returns the sealed public or private half of a new pair
 	def("ecGenerate", func(js *Ctx, _ Value, a []Value) (any, error) {
-		return p256Generate()
+		raw, err := p256Generate()
+		if err != nil {
+			return nil, err
+		}
+		pub := cryptoKey{Type: "public", Extractable: true, Raw: raw[32:]}
+		priv := cryptoKey{Type: "private", Extractable: a[0].Bool(), Usages: []string{"sign"}, Raw: raw}
+		if err := json.Unmarshal([]byte(str(a, 1)), &pub.Usages); err != nil {
+			return nil, errOperation
+		}
+		sealedPub, err := r.sealKey(pub)
+		if err != nil {
+			return nil, err
+		}
+		sealedPriv, err := r.sealKey(priv)
+		if err != nil {
+			return nil, err
+		}
+		out := js.NewObject()
+		_ = out.Set("publicKey", sealedPub)
+		_ = out.Set("privateKey", sealedPriv)
+		return out, nil
 	})
 	def("ecSign", func(js *Ctx, _ Value, a []Value) (any, error) {
-		if len(a) < 2 {
-			return nil, errOperation
+		key, err := r.useKey(a[0].Bytes(), "private", "sign")
+		if err != nil {
+			return nil, err
 		}
-		return p256Sign(a[0].Bytes(), a[1].Bytes())
+		return p256Sign(key, a[1].Bytes())
 	})
 	def("ecVerify", func(js *Ctx, _ Value, a []Value) (any, error) {
-		if len(a) < 3 {
-			return nil, errOperation
+		key, err := r.useKey(a[0].Bytes(), "public", "verify")
+		if err != nil {
+			return nil, err
 		}
-		return p256Verify(a[0].Bytes(), a[1].Bytes(), a[2].Bytes())
+		return p256Verify(key, a[1].Bytes(), a[2].Bytes())
+	})
+	def("keyInfo", func(js *Ctx, _ Value, a []Value) (any, error) {
+		k, err := r.openKey(a[0].Bytes())
+		if err != nil {
+			return nil, err
+		}
+		b, err := json.Marshal(map[string]any{"type": k.Type, "extractable": k.Extractable, "usages": k.Usages, "bytes": len(k.Raw)})
+		return string(b), err
+	})
+	def("keyExport", func(js *Ctx, _ Value, a []Value) (any, error) {
+		return r.exportKey(a[0].Bytes())
 	})
 	def("objectURL", func(js *Ctx, _ Value, a []Value) (any, error) {
 		if len(a) > 1 {
@@ -529,6 +575,9 @@ func (r *Runtime) kv(ns string) KV {
 		k = NewMemKV()
 	}
 	r.kvs[ns] = k
+	if ns == "indexedDB" {
+		r.sealStoredKeys(k)
+	}
 	return k
 }
 

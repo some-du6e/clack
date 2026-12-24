@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"container/heap"
 	"context"
+	"crypto/cipher"
 	"fmt"
 	"log"
 	"runtime"
@@ -130,7 +131,8 @@ type Runtime struct {
 	openWarned bool
 	start      time.Time
 
-	kvs map[string]KV
+	kvs  map[string]KV
+	seal cipher.AEAD // under Options.MasterKey, for CryptoKeys (cryptokey.go)
 	// object URLs published for <img> (subtle.go), and their bytes
 	objectURLs  map[string]int
 	objectBytes int
@@ -184,6 +186,11 @@ func New(opts Options) (*Runtime, error) {
 	if r.initErr != nil {
 		r.Close()
 		return nil, r.initErr
+	}
+	if opts.MasterKey != nil {
+		// seal clear-text CryptoKeys an earlier Clack stored before any
+		// script can read the storage (cryptokey.go)
+		r.Post(func(*Ctx) { r.kv("indexedDB") })
 	}
 	return r, nil
 }

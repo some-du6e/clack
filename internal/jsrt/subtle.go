@@ -13,9 +13,9 @@ import (
 	"github.com/some-du6e/clack/internal/localimg"
 )
 
-// The native halves of crypto.subtle (js/web.js). Keys are bytes JS holds in
-// CryptoKey's private fields: an AES key as is, a P-256 public key as the
-// uncompressed point (65 bytes) and a private one as d (32) then that point.
+// The native halves of crypto.subtle (js/web.js). Key bytes stay in Go
+// (cryptokey.go): an AES key as is, a P-256 public key as the uncompressed
+// point (65 bytes) and a private one as d (32) then that point.
 
 var errOperation = &JSError{Name: "OperationError", Message: "The operation failed for an operation-specific reason"}
 

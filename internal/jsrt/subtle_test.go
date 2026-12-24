@@ -1,6 +1,8 @@
 package jsrt
 
 import (
+	"bytes"
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -11,7 +13,9 @@ import (
 // survive into a new runtime over the same storage.
 func TestIndexedDBPersists(t *testing.T) {
 	kvs := map[string]KV{}
+	master := bytes.Repeat([]byte{7}, 32)
 	storage := func(o *Options) {
+		o.MasterKey = func() ([]byte, error) { return master, nil }
 		o.Storage = func(ns string) KV {
 			if kvs[ns] == nil {
 				kvs[ns] = NewMemKV()
@@ -53,6 +57,51 @@ func TestIndexedDBPersists(t *testing.T) {
 		return [priv.extractable, await crypto.subtle.verify(alg, pub, old, data), await crypto.subtle.verify(alg, pub, fresh, data)].join()`)
 	if got != `"false,true,true"` {
 		t.Errorf("after reopening: %s", got)
+	}
+}
+
+// TestStoredKeysSealed: a key's bytes are neither in storage nor readable
+// by editing what is, and a clear-text key stored earlier is sealed.
+func TestStoredKeysSealed(t *testing.T) {
+	kv := NewMemKV()
+	raw := bytes.Repeat([]byte{0xa5}, 32)
+	clear := base64.StdEncoding.EncodeToString(raw)
+	kv.Set(`["old"]`, `{"version":1,"stores":{"keys":{"keyPath":null,"autoIncrement":false}}}`)
+	kv.Set(`["old","keys","\"k\""]`, `["key","secret",false,{"name":"AES-GCM","length":256},["encrypt","decrypt"],"`+clear+`"]`)
+	master := bytes.Repeat([]byte{7}, 32)
+	options := func(o *Options) {
+		o.MasterKey = func() ([]byte, error) { return master, nil }
+		o.Storage = func(string) KV { return kv }
+	}
+	run := func() string {
+		r := newTest(t, options)
+		defer r.Close()
+		if _, err := r.Eval("t.js", `globalThis.run = async () => {
+			const done = (req) => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error) })
+			const db = await done(indexedDB.open('old'))
+			const key = await done(db.transaction('keys').objectStore('keys').get('k'))
+			const iv = new Uint8Array(12)
+			const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, iv)
+			const exported = await crypto.subtle.exportKey('raw', key).then(() => 'exported', (e) => e.name)
+			return [key.extractable, sealed.byteLength, exported].join()
+		}`); err != nil {
+			t.Fatal(err)
+		}
+		out, err := r.Call(t.Context(), "run")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	for range 2 { // the run that seals it, then a restart
+		if got := run(); got != `"false,28,InvalidAccessError"` {
+			t.Errorf("the stored key: %s", got)
+		}
+		for _, name := range kv.Keys() {
+			if v, _ := kv.Get(name); strings.Contains(v, clear) {
+				t.Errorf("%s still holds the key in clear", name)
+			}
+		}
 	}
 }
 
