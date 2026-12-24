@@ -81,9 +81,7 @@ func (b *base) viewUser(u core.User) core.User {
 	if mf.RealName != "" {
 		u.RealName = mf.RealName
 	}
-	if mf.Avatar != "" {
-		u.Avatar, u.Avatar192, u.Avatar512 = mf.Avatar, mf.Avatar, mf.Avatar
-	}
+	u.Avatar, u.Avatar192, u.Avatar512 = mf.Avatars(u.Avatar, u.Avatar192, u.Avatar512)
 	u.StatusText = mf.StatusText
 	if mf.StatusEmoji != u.StatusEmoji {
 		u.StatusEmoji, u.StatusEmojiURL = mf.StatusEmoji, ""

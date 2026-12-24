@@ -22,7 +22,7 @@ import (
 // pane): header 49 tall, "Profile" 18/900, close 28x28 radius 8. Avatar
 // 256x256 radius 8 centered 16px below the header; name 22/900 with an
 // "Edit" link (15/700 #1264a3) on the right for yourself; title 18px;
-// link/info rows 38 apart (presence dot + "Active", clock + local time);
+// presence dot + "Active" and clock + local time rows;
 // buttons 36 tall radius 8 15/700 sharing the row ([Message] [Huddle ▾]
 // [VIP] [⋮], own: [Set a status] [View as ▾] [⋮]); then the profile
 // sections (profile_sections.go).
@@ -33,6 +33,15 @@ import (
 // empty line with just Edit), Title (18px, line-height 1.5), pronouns ·
 // name pronunciation, the add links for yourself, then presence, status
 // and local time, then the action row.
+//
+// Its spacing is Slack's CSS: the name's line starts 12 under the avatar
+// (the section's 16px padding, .p-r_member_profile__name margin-top -4);
+// name (22/30), title (18/27) and pronouns (15/22) stack flush; the BioRows
+// follow 12 below (margin_top_75), 22px lines each with 8 under it
+// (margin_bottom_50; an empty row's margin collapses away); the action row
+// is 12 under that, the last row's 8 collapsed into it (margin_top_75). An
+// add link has 16 above and below (margin_top_100 margin_bottom_100),
+// collapsed with its neighbours' margins.
 
 // ProfileView is the full profile shown in the secondary pane.
 type ProfileView struct {
@@ -48,6 +57,7 @@ type ProfileView struct {
 	editBtn, pronBtn, nameSndBtn widget.Clickable
 
 	paneW   int             // last laid-out width (px)
+	spans   pfBioSpans      // the header's rows as last laid out
 	moreBox image.Rectangle // kebab rect in pane coords (last frame)
 	hudBox  image.Rectangle // Huddle button rect in pane coords (last frame)
 
@@ -69,6 +79,12 @@ type ProfileView struct {
 	viewingBox          image.Rectangle // the "Viewing As" button, pane coords
 	shieldTag           int
 	lastFrame           time.Time // gtx.Now of the last Layout (the overlay's liveness)
+}
+
+// pfBioSpans is where the header's rows were last laid out, in the body's
+// y (px): top and bottom in X and Y, zero for a row not drawn.
+type pfBioSpans struct {
+	avatar, name, title, pronouns, presence, status, clock, buttons image.Point
 }
 
 // SecondaryBacker is a Host whose secondary pane has a back stack: the
@@ -210,7 +226,9 @@ func (v *ProfileView) clicks(gtx layout.Context, u core.User, ok, self bool) {
 func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u core.User, ok, self bool, w int) layout.Dimensions {
 	pad := dp(gtx, 16)
 	inner := maxInt(1, w-2*pad)
-	rowH := dp(gtx, 38)
+	line := dp(gtx, 22)                       // a 15px text line
+	rowGap, bioGap := dp(gtx, 8), dp(gtx, 12) // margin_bottom_50, margin_top_75
+	v.spans = pfBioSpans{}
 	y := 0
 	if ok && v.preview != pfPreviewNone {
 		y += v.previewBar(gtx, th, cl, w, y)
@@ -234,6 +252,7 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 		}
 		return pfImage(gtx, v.h, pfAvatarURL(u, true), avDp, 8)
 	})
+	v.spans.avatar = image.Pt(y, y+av)
 	y += av + pad
 
 	if !ok {
@@ -251,6 +270,7 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 	hdata := pfHeaderDataOf(hd)
 
 	// name (real_name) and Edit for yourself
+	y -= dp(gtx, 4)
 	editW := 0
 	if edit { // Name's Edit link: !preview && isSelf
 		editW = textW(gtx, th, 15, theme.Bold, "Edit")
@@ -281,6 +301,7 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 			return ctl.LayoutNameSound(gtx, &v.recBtn, "profile", v.id, rec)
 		})
 	}
+	v.spans.name = image.Pt(y, y+dp(gtx, 30))
 	y += dp(gtx, 30)
 
 	// title (.p-r_member_profile__subtitle: 18px, line-height 1.5)
@@ -289,9 +310,9 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
 			return para(gtx, th, 18, 27, theme.Regular, cl.Fg, u.Title, 0)
 		})
+		v.spans.title = image.Pt(y, y+d.Size.Y)
 		y += d.Size.Y
 	}
-	y += dp(gtx, 4)
 
 	// pronouns · name pronunciation, then the add links (yourself). The
 	// pronunciation link needs the workspace's Name Pronunciation (or
@@ -307,27 +328,30 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 	if v.secs.done && v.secs.err != nil {
 		addSound = true // no sections (RimetoProfileLegacyData): offer it
 	}
-	if edit && addSound { // NamePronunciationAddLink: the link alone (EditAudioButton is Edit profile's)
-		at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
-			return pfLinkRow(gtx, th, cl, &v.nameSndBtn, "Add name pronunciation", rowH)
+	if len(pron) > 0 { // .break_word: the body's 15/22 in the text colour
+		d := at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
+			return para(gtx, th, 15, 22, theme.Regular, cl.Fg, strings.Join(pron, " · "), 0)
 		})
-		y += rowH
+		v.spans.pronouns = image.Pt(y, y+d.Size.Y)
+		y += d.Size.Y
 	}
-	if len(pron) > 0 {
+	gap := 0 // the margin still owed below the last thing drawn
+	addLink := func(c *widget.Clickable, label string) {
+		y += pad
 		at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, rowH)}
-			return vcenter(gtx, rowH, func(gtx layout.Context) layout.Dimensions {
-				return para(gtx, th, 15, 22, theme.Regular, cl.Fg2, strings.Join(pron, " · "), 1)
-			})
+			return pfLinkRow(gtx, th, cl, c, label, line)
 		})
-		y += rowH
+		y += line
+		gap = pad
+	}
+	if edit && addSound { // NamePronunciationAddLink: the link alone (EditAudioButton is Edit profile's)
+		addLink(&v.nameSndBtn, "Add name pronunciation")
 	}
 	if edit && pfBlank(u.Pronouns) {
-		at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
-			return pfLinkRow(gtx, th, cl, &v.pronBtn, "Add pronouns", rowH)
-		})
-		y += rowH
+		addLink(&v.pronBtn, "Add pronouns")
 	}
+	gap = maxInt(gap, bioGap)
 
 	// presence, then status (RimetoProfileBio's BioRows)
 	// unknown presence reads as Away, like Slack; RimetoProfileBio (boot-
@@ -337,34 +361,44 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 		if v.preview == pfPreviewExternal { // FakeExternalPreviewPresence: userType external
 			pu.External = true
 		}
+		y += gap
 		d := at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
-			return v.presence(gtx, th, pu, rowH)
+			return v.presence(gtx, th, pu, line)
 		})
-		y += maxInt(rowH, d.Size.Y)
+		h := maxInt(line, d.Size.Y)
+		v.spans.presence = image.Pt(y, y+h)
+		y += h
+		gap = rowGap
 	}
 
 	// status
 	if pfHasStatus(u, gtx.Now) {
-		y += dp(gtx, 8)
+		y += gap
 		d := at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
 			return pfStatusLine(gtx, &v.status, v.h, th, cl, u, 15, 22, 20)
 		})
-		y += d.Size.Y + dp(gtx, 8)
+		v.spans.status = image.Pt(y, y+d.Size.Y)
+		y += d.Size.Y
+		gap = rowGap
 	}
 
 	// local time
 	if pfHasClock(u) {
-		at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, rowH)}
-			return v.localTime(gtx, th, cl, u, rowH)
+		y += gap
+		d := at(gtx, image.Pt(pad, y), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
+			return v.localTime(gtx, th, cl, u, line)
 		})
-		y += rowH
+		h := maxInt(line, d.Size.Y)
+		v.spans.clock = image.Pt(y, y+h)
+		y += h
+		gap = rowGap
 	}
 
 	// buttons
-	y += dp(gtx, 12)
+	y += maxInt(gap, bioGap)
 	var specs []pfBtnSpec
 	if edit {
 		specs = []pfBtnSpec{
@@ -390,6 +424,7 @@ func (v *ProfileView) body(gtx layout.Context, th *theme.Theme, cl *Colors, u co
 		}
 		return rd
 	})
+	v.spans.buttons = image.Pt(by, by+d.Size.Y)
 	y += d.Size.Y + pad
 
 	// sections: Contact information, People, About me, …

@@ -1341,14 +1341,38 @@ func decodeMember(raw json.RawMessage) *MemberFields {
 		return nil
 	}
 	return &MemberFields{Name: firstNonEmpty(u.Profile.DisplayName, u.RealName, u.Name), RealName: firstNonEmpty(u.RealName, u.Profile.RealName),
-		DisplayName: u.Profile.DisplayName, Avatar: firstNonEmpty(u.Profile.Image72, u.Profile.Image48), StatusText: u.Profile.StatusText,
+		DisplayName: u.Profile.DisplayName, Avatar: firstNonEmpty(u.Profile.Image72, u.Profile.Image48),
+		Avatar192: u.Profile.Image192, Avatar512: u.Profile.Image512, StatusText: u.Profile.StatusText,
 		StatusEmoji: u.Profile.StatusEmoji, Raw: raw}
 }
 
 // MemberFields are the parts of a patched member the UI draws.
 type MemberFields struct {
 	Name, RealName, DisplayName, Avatar, StatusText, StatusEmoji string
+	Avatar192, Avatar512                                         string // image_192, image_512
 	Raw                                                          json.RawMessage
+}
+
+// Avatars is a member's three pictures (image_72, image_192, image_512)
+// as the patched member has them, given the unpatched ones. A size the
+// patched member lacks or left alone keeps the unpatched picture, unless
+// a plugin swapped the image_72: then that one stands in, so the old face
+// doesn't show through. Slack's profile pane reads image_512, never an
+// upscaled image_72.
+func (f MemberFields) Avatars(a72, a192, a512 string) (string, string, string) {
+	if f.Avatar == "" {
+		return a72, a192, a512
+	}
+	pick := func(patched, orig string) string {
+		switch {
+		case patched != "" && patched != orig:
+			return patched
+		case f.Avatar != a72:
+			return f.Avatar
+		}
+		return orig
+	}
+	return f.Avatar, pick(f.Avatar192, a192), pick(f.Avatar512, a512)
 }
 
 // ChannelView is channel id as plugins present it (PrivateChannel…).

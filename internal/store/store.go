@@ -1007,7 +1007,8 @@ const SlackSystemUserID = "USLACK"
 
 // AvatarURL is u's picture for a slot of size px: the profile image that
 // covers it, else the ca.slack-edge.com picture of avatar_hash under
-// avatarTeam, else Slack's default. viewerTeam is the viewer's team.
+// avatarTeam, else the largest smaller image (image_192, image_72, then
+// image_48), else Slack's default. viewerTeam is the viewer's team.
 //
 // The Slack system user (USLACK, the DM apps post Slack's own notices in)
 // is Slack's logo at every size: getMemberProfileImage (client-boot 6Knt)
@@ -1030,6 +1031,13 @@ func AvatarURL(u *slack.User, size int, viewerTeam string) string {
 	}
 	if p.AvatarHash != "" {
 		return "https://ca.slack-edge.com/" + avatarTeam(u, viewerTeam) + "-" + u.ID + "-" + p.AvatarHash + "-" + strconv.Itoa(size)
+	}
+	// no picture that covers the slot: the largest there is, not image_48
+	if size > 192 && p.Image192 != "" {
+		return p.Image192
+	}
+	if size > 72 && p.Image72 != "" {
+		return p.Image72
 	}
 	if p.Image48 != "" {
 		return p.Image48
