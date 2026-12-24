@@ -9,7 +9,6 @@ import (
 	"errors"
 	"log"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -22,7 +21,7 @@ const bloodName = "clack-blood"
 // Tests replace these, so no test spawns a process or quits.
 var (
 	bloodExecutable = os.Executable
-	bloodLookPath   = exec.LookPath
+	bloodLookPath   = desktop.FindProgram
 	bloodStart      = desktop.StartDetached
 	bloodExit       = func(a *App) { a.QuitBecause("handed over to the Blood Engine") }
 )
@@ -77,20 +76,10 @@ func goClackBin() (string, error) {
 	return exe, nil
 }
 
-// bloodCommand is clack-blood's launch: it reuses creds.json from
-// CLACK_CONFIG_DIR and relaunches CLACK_GO_BIN to escape.
-func bloodCommand(bin, goBin, configDir string) *exec.Cmd {
-	c := exec.Command(bin)
-	c.Env = append(os.Environ(), "CLACK_GO_BIN="+goBin, "CLACK_CONFIG_DIR="+absPath(configDir))
-	return c
-}
-
-// wakeBlood starts clack-blood and quits Clack. On an error nothing has
-// started and Clack stays.
-func (a *App) wakeBlood() error {
-	if a.bloodAwake { // already handed over, the window is closing
-		return nil
-	}
+// launchBlood finds and starts clack-blood, which reuses creds.json from
+// CLACK_CONFIG_DIR and relaunches CLACK_GO_BIN to escape. It reads the
+// disk and execs: never on the UI goroutine.
+func launchBlood(configDir string, flush func()) error {
 	bin, ok := findBlood()
 	if !ok {
 		return errNoVessel
@@ -100,14 +89,33 @@ func (a *App) wakeBlood() error {
 		return err
 	}
 	// Blood reads creds.json as it starts: the latest cookies go first
-	if a.opts.FlushSession != nil {
-		a.opts.FlushSession()
+	if flush != nil {
+		flush()
 	}
-	if err := bloodStart(bloodCommand(bin, goBin, a.opts.ConfigDir)); err != nil {
-		log.Printf("blood engine: %v", err)
-		return err
+	return bloodStart(bin, "CLACK_GO_BIN="+goBin, "CLACK_CONFIG_DIR="+absPath(configDir))
+}
+
+// wakeBlood launches clack-blood off the UI goroutine, then quits Clack.
+// done runs on the UI goroutine with the outcome; on an error nothing has
+// started and Clack stays. UI goroutine only.
+func (a *App) wakeBlood(done func(error)) {
+	if a.bloodWaking || a.bloodAwake { // one launch at a time
+		return
 	}
-	a.bloodAwake = true
-	bloodExit(a)
-	return nil
+	a.bloodWaking = true
+	configDir, flush := a.opts.ConfigDir, a.opts.FlushSession
+	go func() {
+		err := launchBlood(configDir, flush)
+		a.Post(func() {
+			a.bloodWaking = false
+			done(err)
+			a.Invalidate()
+			if err == nil {
+				a.bloodAwake = true
+				bloodExit(a)
+			} else if !errors.Is(err, errNoVessel) {
+				log.Printf("blood engine: %v", err)
+			}
+		})
+	}()
 }

@@ -14,12 +14,25 @@ import (
 	"gioui.org/widget"
 )
 
+type bloodLaunch struct {
+	bin string
+	env []string
+}
+
 type bloodFake struct {
 	dir     string // holds the pretend Clack executable
 	onPath  string // what the PATH lookup finds ("": nothing)
-	started []*exec.Cmd
+	started []bloodLaunch
 	fail    error
 	exits   int
+}
+
+// wake runs one launch to its end and returns its outcome.
+func wake(t *testing.T, a *App) (err error) {
+	t.Helper()
+	a.wakeBlood(func(e error) { err = e })
+	waitFor(t, a, "the launch", func() bool { return !a.bloodWaking })
+	return err
 }
 
 // fakeBlood points the Blood Engine at a temp directory and records
@@ -38,8 +51,8 @@ func fakeBlood(t *testing.T) *bloodFake {
 		}
 		return f.onPath, nil
 	}
-	bloodStart = func(c *exec.Cmd) error {
-		f.started = append(f.started, c)
+	bloodStart = func(bin string, env ...string) error {
+		f.started = append(f.started, bloodLaunch{bin, env})
 		return f.fail
 	}
 	bloodExit = func(*App) { f.exits++ }
@@ -94,31 +107,32 @@ func TestWakeBlood(t *testing.T) {
 		}
 		flushed++
 	}
-	if err := a.wakeBlood(); !errors.Is(err, errNoVessel) || f.exits != 0 || len(f.started) != 0 {
+	if err := wake(t, a); !errors.Is(err, errNoVessel) || f.exits != 0 || len(f.started) != 0 {
 		t.Fatalf("with no binary: %v, %d launches, %d quits", err, len(f.started), f.exits)
 	}
 	bin := bloodBinary(t, f.dir, 0o755)
-	if err := a.wakeBlood(); err != nil {
+	if err := wake(t, a); err != nil {
 		t.Fatal(err)
 	}
 	if len(f.started) != 1 || f.exits != 1 || flushed != 1 {
 		t.Fatalf("%d launches, %d quits, %d flushes, want one of each", len(f.started), f.exits, flushed)
 	}
 	c := f.started[0]
-	if c.Path != bin {
-		t.Errorf("launched %q, want %q", c.Path, bin)
+	if c.bin != bin {
+		t.Errorf("launched %q, want %q", c.bin, bin)
 	}
 	for _, kv := range []string{
 		"CLACK_GO_BIN=" + filepath.Join(f.dir, "clack"),
 		"CLACK_CONFIG_DIR=" + a.opts.ConfigDir,
 	} {
-		if !slices.Contains(c.Env, kv) {
+		if !slices.Contains(c.env, kv) {
 			t.Errorf("environment lacks %s", kv)
 		}
 	}
 	// a second click while the window closes starts nothing more
-	if err := a.wakeBlood(); err != nil || len(f.started) != 1 {
-		t.Errorf("second wake: %v, %d launches", err, len(f.started))
+	a.wakeBlood(func(error) { t.Error("a second launch ran") })
+	if a.bloodWaking || len(f.started) != 1 {
+		t.Errorf("second wake: waking %v, %d launches", a.bloodWaking, len(f.started))
 	}
 }
 
@@ -155,8 +169,14 @@ func TestBloodEngineCard(t *testing.T) {
 		if _, ok := find("text", "blood_engine_status"); ok {
 			t.Errorf("dark %v: a status before any click", dark)
 		}
+		click := func() {
+			t.Helper()
+			p.clicks["blood_engine"].Click()
+			pageRows(t, a, p, clackTabID)
+			waitFor(t, a, "the launch", func() bool { return !a.bloodWaking })
+		}
 
-		p.clicks["blood_engine"].Click()
+		click()
 		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != bloodMissing {
 			t.Errorf("dark %v: status %q, want the missing vessel", dark, r.Label)
 		}
@@ -166,7 +186,7 @@ func TestBloodEngineCard(t *testing.T) {
 
 		bloodBinary(t, f.dir, 0o755)
 		f.fail = errors.New("synthetic start failure")
-		p.clicks["blood_engine"].Click()
+		click()
 		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != bloodFailed {
 			t.Errorf("dark %v: status %q, want the failed rite", dark, r.Label)
 		}
@@ -175,7 +195,7 @@ func TestBloodEngineCard(t *testing.T) {
 		}
 
 		f.fail = nil
-		p.clicks["blood_engine"].Click()
+		click()
 		if r, _ := find("toggle", "blood_engine"); !r.On || f.exits != 1 {
 			t.Errorf("dark %v: on %v, %d quits after waking", dark, r.On, f.exits)
 		}
