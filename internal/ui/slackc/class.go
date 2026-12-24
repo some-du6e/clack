@@ -1109,6 +1109,23 @@ func (s Styled) pseudoStyle(gtx layout.Context, after bool, em float32) *css.Sty
 	return st
 }
 
+// WrapPicture is Wrap for an image native (an avatar) that has drawn a
+// CSS background-image as its picture (BackgroundImage), rounded by radius:
+// the image isn't painted a second time behind it, and a rule's colour,
+// border and shadow follow radius unless the rule sets border-radius.
+// Painted again, at its own size and square, Custom Slackbot's picture
+// showed round the avatar's corners as a blue phone case.
+func (s Styled) WrapPicture(gtx layout.Context, radius unit.Dp, w layout.Widget) layout.Dimensions {
+	if s.s == nil || !s.Active() {
+		return w(gtx)
+	}
+	b := wrapBox(s.s)
+	old := b.st.Background.Image
+	b.st.Background.Image = ""
+	defer func() { b.st.Background.Image = old }()
+	return s.WrapRounded(gtx, radius, w)
+}
+
 // WrapRounded is Wrap for a native that rounds its own box (a menu, a
 // popover, a modal card) as Slack's own stylesheet rounds the element
 // (.c-menu{border-radius:4px}, .c-sk-modal{border-radius:8px}): a rule's

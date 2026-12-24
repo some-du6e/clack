@@ -1936,7 +1936,7 @@ func dirErr(err error) string {
 func dirSplitBtn(b *base, gtx C, main, caret *widget.Clickable, label string, menu func(gtx C, sz image.Point)) D {
 	h, mw, cw := gtx.Dp(36), gtx.Dp(80), gtx.Dp(41)
 	rad := gtx.Dp(8)
-	bw := float32(max(1, gtx.Dp(1)))
+	bw := max(1, gtx.Dp(1))
 	part := func(c *widget.Clickable, x, w int, rr clip.RRect, inner W) {
 		dirAt(gtx, image.Pt(x, 0), func(gtx C) D {
 			gtx.Constraints = layout.Exact(image.Pt(w, h))
@@ -1947,12 +1947,14 @@ func dirSplitBtn(b *base, gtx C, main, caret *widget.Clickable, label string, me
 					bg = b.p.ReadFill
 				}
 				paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-				paint.FillShape(gtx.Ops, b.p.BorderStr, clip.Stroke{Path: theme.CachedRRect(rr), Width: bw}.Op())
+				theme.BorderRRect(gtx, rr, bw, b.p.BorderStr)
 				return layout.Center.Layout(gtx, inner)
 			})
 		})
 	}
-	part(main, 0, mw, clip.RRect{Rect: image.Rect(0, 0, mw, h), NW: rad, SW: rad}, func(gtx C) D {
+	// the label part's right border falls outside its clip: the caret
+	// part's left one is the only divider
+	part(main, 0, mw, clip.RRect{Rect: image.Rect(0, 0, mw+bw, h), NW: rad, SW: rad}, func(gtx C) D {
 		return b.label(gtx, 15, wBold, b.p.Text, label)
 	})
 	part(caret, mw, cw, clip.RRect{Rect: image.Rect(0, 0, cw, h), NE: rad, SE: rad}, func(gtx C) D {
@@ -2258,7 +2260,7 @@ func dirRowShape(b *base, gtx C, sz image.Point, first, last bool) {
 		paint.FillShape(gtx.Ops, flatten(argb(0x0f000000), b.p.ReadFill), sh.Op(gtx.Ops))
 	}
 	paint.FillShape(gtx.Ops, b.p.Surface, rr.Op(gtx.Ops))
-	paint.FillShape(gtx.Ops, dirListBorder(b), clip.Stroke{Path: theme.CachedRRect(rr), Width: float32(max(1, gtx.Dp(1)))}.Op())
+	theme.BorderRRect(gtx, rr, max(1, gtx.Dp(1)), dirListBorder(b))
 }
 
 // dirTabStrip draws Slack's c-tabs: text-width tabs, padding 8px 0 (h 32),

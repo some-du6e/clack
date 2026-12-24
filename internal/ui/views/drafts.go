@@ -1923,7 +1923,11 @@ func (d *Drafts) sentRow(gtx C, m *core.Message, first, last bool) D {
 				bg = d.p.ReadFill
 			}
 			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-			paint.FillShape(gtx.Ops, d.p.CardLine, clip.Stroke{Path: theme.CachedRRect(rr), Width: float32(max(1, gtx.Dp(1)))}.Op())
+			bw := max(1, gtx.Dp(1))
+			if !last { // the next row's top border is the only divider
+				rr.Rect.Max.Y += bw
+			}
+			theme.BorderRRect(gtx, rr, bw, d.p.CardLine)
 			call.Add(gtx.Ops)
 			return dims
 		})

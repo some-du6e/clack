@@ -111,12 +111,15 @@ func (r *row) layoutTeamAvatar(gtx layout.Context, p slackc.Props, s int) layout
 		return layout.Dimensions{Size: size}
 	}
 	if st.Active() {
-		// The plugin background paints behind the rounded team icon.
-		// Clip both layers so the square background cannot show through.
-		defer clip.UniformRRect(image.Rectangle{Max: size}, avatarRadius(s)).Push(gtx.Ops).Pop()
-		return st.Wrap(gtx, draw)
+		return st.WrapPicture(gtx, avatarRadiusDp(gtx, s), draw)
 	}
 	return draw(gtx)
+}
+
+// avatarRadiusDp is avatarRadius for a px box as the CSS radius WrapPicture
+// takes.
+func avatarRadiusDp(gtx layout.Context, px int) unit.Dp {
+	return unit.Dp(float32(avatarRadius(px)) / gtx.Metric.PxPerDp)
 }
 
 // drawTeamIcon is BaseTeamIcon: the picture in the avatar's rounded square

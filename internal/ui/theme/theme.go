@@ -588,6 +588,19 @@ func Image(gtx layout.Context, img paint.ImageOp, size image.Point, radius int) 
 	return layout.Dimensions{Size: size}
 }
 
+// BorderRRect is Border for a panel with its own radius at each corner
+// (the first and last rows of a list, the ends of a split button): a
+// stroke twice as wide on rr's edge, clipped to rr, so the same w px show
+// along the sides and round the corners whatever else clips at rr.
+func BorderRRect(gtx layout.Context, rr clip.RRect, w int, c color.NRGBA) {
+	if w <= 0 || rr.Rect.Empty() {
+		return
+	}
+	path := CachedRRect(rr)
+	defer clip.Outline{Path: path}.Op().Push(gtx.Ops).Pop()
+	paint.FillShape(gtx.Ops, c, clip.Stroke{Path: path, Width: float32(2 * w)}.Op())
+}
+
 // Placeholder draws the neutral tile shown while an image loads.
 func (t *Theme) Placeholder(gtx layout.Context, size image.Point, radius int) layout.Dimensions {
 	RRect(gtx, image.Rectangle{Max: size}, radius, t.C.Skeleton)

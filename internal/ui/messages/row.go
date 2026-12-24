@@ -1069,7 +1069,7 @@ func (r *row) avatarSlotProps() slackc.Props {
 
 func (r *row) baseAvatarProps() slackc.Props {
 	p := slackc.Props{"$key": r.ts, "msg": r.message(), "userId": r.m.User, "showCard": true, "isMpdm": false, "isAppOrBotJoiner": false,
-		"children": []any{slackc.Child("ConnectedBaseAvatar", r.avatarProps(), r.layoutAvatar)}}
+		"children": []any{slackc.ChildBox("ConnectedBaseAvatar", r.avatarProps(), r.layoutAvatar)}}
 	if r.m.BotID != "" {
 		p["botId"] = r.m.BotID
 	}
@@ -1679,7 +1679,9 @@ func (r *row) layoutBaseMessageAvatar(gtx layout.Context, p slackc.Props) layout
 	if r.m.System {
 		return r.systemGlyph(gtx, r.rc, 0)
 	}
-	return slackc.Component(gtx, "ConnectedBaseAvatar", r, (*row).avatarProps, (*row).layoutAvatar)
+	// the avatar paints its own box (ComponentBox, ChildBox): painted by
+	// the "@" box too, a rule's background was a square behind it
+	return slackc.ComponentBox(gtx, "ConnectedBaseAvatar", r, (*row).avatarProps, (*row).layoutAvatar)
 }
 
 // layoutAvatar is the row's ConnectedBaseAvatar (className
@@ -1717,7 +1719,7 @@ func (r *row) layoutAvatar(gtx layout.Context, p slackc.Props) layout.Dimensions
 	size := image.Pt(s, s)
 	gtx.Constraints = layout.Exact(size)
 	if st.Active() {
-		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return r.avatarButton(gtx, url, size) })
+		return st.WrapPicture(gtx, avatarRadiusDp(gtx, s), func(gtx layout.Context) layout.Dimensions { return r.avatarButton(gtx, url, size) })
 	}
 	return r.avatarButton(gtx, url, size)
 }
