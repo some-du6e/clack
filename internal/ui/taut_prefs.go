@@ -161,7 +161,7 @@ func (p *tautPage) run(busy string, f func(ctx context.Context, t *taut.Taut) er
 // ---- colors and drawing primitives (the Preferences dialog's tokens) ----
 
 type tpColors struct {
-	fg, fg2, fg3, link, err, warn, border, borderHover, check, checkBorder, bg, hover, pillBg, pillFg, focus, codeBg color.NRGBA
+	fg, fg2, fg3, link, err, warn, border, borderHover, check, checkBorder, bg, hover, pillBg, pillFg, focus, codeBg, offFill color.NRGBA
 }
 
 // colors are Clack's plugin pages' colours, the Slack tokens the rest of
@@ -178,9 +178,11 @@ func (p *tautPage) colors() tpColors {
 	if th.Dark {
 		cl.borderHover, cl.checkBorder, cl.hover = o(rgbaT(0xd1d2d3, .5)), o(rgbaT(0xd1d2d3, .5)), o(rgbaT(0xd1d2d3, .04))
 		cl.pillBg, cl.pillFg, cl.codeBg = o(rgbaT(0x1d9bd1, .15)), rgbT(0x1d9bd1), o(rgbaT(0xd1d2d3, .04))
+		cl.offFill = o(rgbaT(0xd1d2d3, .06))
 	} else {
 		cl.borderHover, cl.checkBorder, cl.hover = o(rgbaT(0x1d1c1d, .5)), o(rgbaT(0x1d1c1d, .5)), o(rgbaT(0x1d1c1d, .04))
 		cl.pillBg, cl.pillFg, cl.codeBg = o(rgbaT(0x1d9bd1, .1)), rgbT(0x1264a3), o(rgbaT(0x1d1c1d, .04))
+		cl.offFill = o(rgbaT(0x1d1c1d, .06))
 	}
 	return cl
 }
@@ -520,7 +522,7 @@ func (p *tautPage) optionField(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut
 				theme.RRect(gtx, r, gtx.Dp(8), bg)
 				theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), cl.border)
 			} else {
-				theme.RRect(gtx, r, gtx.Dp(8), p.a.th.OnBg(rgbaT(0x1d1c1d, .06)))
+				theme.RRect(gtx, r, gtx.Dp(8), cl.offFill)
 			}
 			col := cl.fg
 			if !o.Set {

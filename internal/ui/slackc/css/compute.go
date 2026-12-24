@@ -504,6 +504,10 @@ func copyProp(prop string, cx *cctx, src *Style) {
 		st.AlignSelf = src.AlignSelf
 	case "align-content":
 		st.AlignContent = src.AlignContent
+	case "justify-items":
+		st.JustifyItems = src.JustifyItems
+	case "justify-self":
+		st.JustifySelf = src.JustifySelf
 	case "row-gap":
 		st.RowGap = src.RowGap
 	case "column-gap":
@@ -979,8 +983,13 @@ func (cx *cctx) apply(prop, v string) bool {
 			st.AlignContent = a
 		}
 	case "justify-items", "justify-self":
-		_, ok := parseAlign(cs, prop)
-		return ok || k == "legacy" || k == "left" || k == "right"
+		a, ok := parseAlign(cs, prop)
+		if prop == "justify-items" {
+			st.JustifyItems = a
+		} else {
+			st.JustifySelf = a
+		}
+		return ok || k == "legacy"
 	case "row-gap", "column-gap":
 		var l Length
 		if k == "normal" {

@@ -111,7 +111,8 @@ const (
 	WrapReverse
 )
 
-// Align covers justify-content, align-items, align-self and align-content.
+// Align covers justify-content, justify-items, justify-self, align-items,
+// align-self and align-content.
 type Align uint8
 
 const (
@@ -374,6 +375,8 @@ type Style struct {
 	AlignItems     Align // AlignAuto = normal (stretch)
 	AlignSelf      Align // AlignAuto = inherit from parent's align-items
 	AlignContent   Align
+	JustifyItems   Align // grid only; AlignAuto = normal (stretch)
+	JustifySelf    Align // AlignAuto = the parent's justify-items
 	RowGap, ColGap Length
 	FlexGrow       float32
 	FlexShrink     float32

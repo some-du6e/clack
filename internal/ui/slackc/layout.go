@@ -294,7 +294,7 @@ func (v *View) doLayout(b *box, c lc) {
 		// flow with clamped lines, like Chrome.
 		cw, ch = v.layoutFlex(b, cw, ch, avail, lo, hi, hlo, hhi, c)
 	case isGrid(st.Display):
-		cw, ch = v.layoutGrid(b, cw, ch, avail, lo, hi, c)
+		cw, ch = v.layoutGrid(b, cw, ch, avail, lo, hi, hlo, hhi, c)
 	case v.page != nil && st.Display == css.DisplayTable && b.n != nil && b.n.T == "table":
 		// (display:table elsewhere stays a block: it may hold bare text)
 		cw, ch = v.layoutTable(b, cw, ch, avail, lo, hi, c)

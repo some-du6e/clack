@@ -349,12 +349,12 @@ func (p *slickPage) box(gtx layout.Context, k string, w, h int, content layout.W
 			bg = p.a.th.C.BgHover
 		}
 		theme.RRect(gtx, r, gtx.Dp(4), bg)
-		theme.Border(gtx, r, gtx.Dp(4), gtx.Dp(1), p.a.th.OnBg(rgbaT(0x1d1c1d, .3)))
+		pc := p.k.pcc.get(p.a.th) // an outline button: otl-sec
+		theme.Border(gtx, r, gtx.Dp(4), gtx.Dp(1), pc.on(p.a.th, pc.outline))
 	}, func(gtx layout.Context) layout.Dimensions {
 		at(gtx, image.Pt(gtx.Dp(10), 0), image.Pt(w-gtx.Dp(20), h), content)
 		return layout.Dimensions{Size: image.Pt(w, h)}
 	})
-	_ = cl
 	return d, clicked(b)
 }
 
@@ -364,16 +364,12 @@ func (p *slickPage) sinput(gtx layout.Context, e *widget.Editor, w, h, padL int,
 	r := image.Rect(0, 0, w, h)
 	rad := gtx.Dp(8)
 	theme.RRect(gtx, r, rad, cl.base)
-	bc := p.a.th.OnBg(rgbaT(0x1d1c1d, .3))
-	if p.a.th.Dark {
-		bc = p.a.th.OnBg(rgbaT(0xd1d2d3, .3))
-	}
 	if gtx.Focused(e) {
 		// .c-input_text:focus: the 1px and 5px box-shadows outside the
 		// box (in the panel's padding), the border transparent
 		popups.FocusRingColors(gtx, cl.otlHgl, theme.WithAlpha(cl.otlHgl, 0x4d), r, rad)
 	} else {
-		richview.StrokeRRect(gtx.Ops, r, rad, gtx.Dp(1), bc) // a CSS border: inside the box
+		richview.StrokeRRect(gtx.Ops, r, rad, gtx.Dp(1), p.k.colors().border) // a CSS border: inside the box
 	}
 	size := unit.Sp(15)
 	if h < gtx.Dp(34) {
@@ -414,11 +410,8 @@ func (p *slickPage) sselect(gtx layout.Context, k string, w, h int, cur string, 
 	d := clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
 		r := image.Rect(0, 0, w, h)
 		theme.RRect(gtx, r, gtx.Dp(8), cl.base)
-		bc := p.a.th.OnBg(rgbaT(0x1d1c1d, .3))
-		if b.Hovered() && !disabled {
-			bc = cl.otlPry
-		}
-		theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), bc)
+		// .c-select_button: otl-pry, no hover change
+		theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), p.k.colors().border)
 		fg := cl.pry
 		if disabled {
 			fg = cl.ter

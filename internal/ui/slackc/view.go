@@ -700,6 +700,7 @@ func (s *scope) layout() {
 		root.st.Display = css.DisplayFlex
 		root.st.FlexDirection, root.st.FlexWrap = ps.FlexDirection, ps.FlexWrap
 		root.st.JustifyContent, root.st.AlignItems, root.st.AlignContent = ps.JustifyContent, ps.AlignItems, ps.AlignContent
+		root.st.JustifyItems = ps.JustifyItems
 		root.st.RowGap, root.st.ColGap = ps.RowGap, ps.ColGap
 	} else if ps := &s.src; hostBox {
 		root.st.Display = css.DisplayFlex
@@ -708,6 +709,7 @@ func (s *scope) layout() {
 		}
 		root.st.FlexDirection, root.st.FlexWrap = ps.FlexDirection, ps.FlexWrap
 		root.st.JustifyContent, root.st.AlignItems, root.st.AlignContent = ps.JustifyContent, ps.AlignItems, ps.AlignContent
+		root.st.JustifyItems = ps.JustifyItems
 		root.st.RowGap, root.st.ColGap, root.st.GridColumns = ps.RowGap, ps.ColGap, ps.GridColumns
 	}
 	root.lastOK = false
@@ -1104,7 +1106,7 @@ func sameStyleShallow(a, b *css.Style) bool {
 	return a.Color == b.Color && a.FontSize == b.FontSize && a.FontWeight == b.FontWeight && a.Italic == b.Italic &&
 		a.LineHeight == b.LineHeight && a.WhiteSpace == b.WhiteSpace && a.TextAlign == b.TextAlign &&
 		a.FontFamily == b.FontFamily && a.LetterSpacing == b.LetterSpacing && a.Display == b.Display &&
-		a.FlexDirection == b.FlexDirection && a.AlignItems == b.AlignItems && a.JustifyContent == b.JustifyContent &&
+		a.FlexDirection == b.FlexDirection && a.AlignItems == b.AlignItems && a.JustifyContent == b.JustifyContent && a.JustifyItems == b.JustifyItems &&
 		a.ColGap == b.ColGap && a.RowGap == b.RowGap && a.TextTransform == b.TextTransform && a.Cursor == b.Cursor &&
 		a.FlexWrap == b.FlexWrap && a.AlignContent == b.AlignContent && a.GridColumns == b.GridColumns && a.LineClamp == b.LineClamp
 }
