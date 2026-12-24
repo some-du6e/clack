@@ -299,8 +299,9 @@ priv fn run_curl(config: str) -> str needs { std.sys.Process } fails { SlackErro
     }
 }
 
-/// One Web API read. `ent` sends it to the Grid host with the org token.
-priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+/// A form-encoded Web API call's curl config. The token is the first form field; the remaining
+/// `params` are `name=value` pairs encoded by curl so values with `&` or `=` survive.
+pub fn api_form_config(c: Creds, method: str, params: Vec<str>, ent: bool) -> str {
     let org = ent && !c.enterprise_token.is_empty() && !c.enterprise_url.is_empty()
     let base = if org { c.enterprise_url.clone() } else { c.team_url.clone() }
     let slash = if base.ends_with("/") { "" } else { "/" }
@@ -314,12 +315,111 @@ priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json
     config_line(mut cfg, "header", "Cookie: ${cookie_header(c)}")
     config_line(mut cfg, "data-urlencode", "token=$token")
     for p in params { config_line(mut cfg, "data-urlencode", p) }
+    cfg
+}
+
+/// A JSON Web API call's curl config: `Content-Type: application/json`, with the token and the
+/// body's fields in one JSON object. The whole config reaches curl on stdin, so a message with
+/// quotes or newlines is escaped once (by `json_string`) and never touched by a shell.
+pub fn api_json_config(c: Creds, method: str, body: str, ent: bool) -> str {
+    let org = ent && !c.enterprise_token.is_empty() && !c.enterprise_url.is_empty()
+    let base = if org { c.enterprise_url.clone() } else { c.team_url.clone() }
+    let slash = if base.ends_with("/") { "" } else { "/" }
+    let token = if org { c.enterprise_token.clone() } else { c.token.clone() }
+    let cfg: str = "silent\ninclude\nhttp1.1\nsuppress-connect-headers\n"
+    config_line(mut cfg, "url", "$base${slash}api/$method")
+    config_line(mut cfg, "proto", "=https")
+    config_line(mut cfg, "max-time", "15")
+    config_line(mut cfg, "user-agent", USER_AGENT)
+    config_line(mut cfg, "header", "Expect:")
+    config_line(mut cfg, "header", "Content-Type: application/json; charset=utf-8")
+    config_line(mut cfg, "header", "Cookie: ${cookie_header(c)}")
+    config_line(mut cfg, "data", json_post_body(token, body))
+    cfg
+}
+
+/// The JSON body for a POST: `token` plus the already-encoded JSON object's fields, without
+/// its outer braces. `body` must be a JSON object; anything else is refused.
+pub fn json_post_body(token: str, body: str) -> str {
+    let inner = body.trim()
+    if !inner.starts_with("{") || !inner.ends_with("}") { return "{}" }
+    let fields = inner[1..inner.len() - 1].trim()
+    let head = "{\"token\":${json_string(token)}"
+    if fields.is_empty() { return "$head}" }
+    "$head,$fields}"
+}
+
+/// Splits a raw `curl -i` response into its header block and body. No separator (or an empty
+/// response) yields an empty head and the whole text as the body.
+pub fn split_response(raw: str) -> (str, str) {
+    let at = try { raw.find("\r\n\r\n")? } catch {
+        NotFound => return ("", raw.clone())
+    }
+    (raw[0..at].clone(), raw[at + 4..].clone())
+}
+
+/// A JSON-encoded string literal, quotes included. Delegates to the std JSON writer so
+/// control characters, quotes and backslashes in message text can't break the object around it.
+pub fn json_string(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, s, std.json.PutStrOptions {})
+    try {
+        out.to_str()?
+    } catch {
+        std.Malformed { .. } => "\"\""
+    }
+}
+
+/// The JSON body of `chat.postMessage` for `channel` and `text` (both JSON-encoded).
+pub fn post_message_body(channel: str, text: str) -> str {
+    "{\"channel\":${json_string(channel)},\"text\":${json_string(text)}}"
+}
+
+/// Parses `chat.postMessage`'s answer: the created message's `ts` (preferring `message.ts`,
+/// then the top-level `ts`). On `ok: false` the Slack error code is the failure.
+pub fn parse_post_reply(doc: std.json.Value) -> str fails { SlackError } {
+    if !jbool(doc, "ok") {
+        let code = jstr(doc, "error")
+        if code.is_empty() {
+            fail SlackError { why: "chat.postMessage failed." }
+        }
+        fail SlackError { why: "Couldn't send: ${post_error_text(code)}" }
+    }
+    let ts = if doc.get_view("message") is .Some(m) { jstr(m, "ts") } else { "" }
+    if !ts.is_empty() { return ts }
+    let top = jstr(doc, "ts")
+    if top.is_empty() {
+        fail SlackError { why: "Slack accepted the message but returned no timestamp." }
+    }
+    top
+}
+
+/// A Slack `chat.postMessage` error code as a sentence a person can read.
+pub fn post_error_text(code: str) -> str {
+    if code == "not_in_channel" { return "You aren't in that conversation anymore." }
+    if code == "channel_not_found" { return "That conversation doesn't exist anymore." }
+    if code == "is_archived" { return "That conversation is archived." }
+    if code == "msg_too_long" { return "That message is too long for Slack." }
+    if code == "no_text" { return "Type something first." }
+    if code == "invalid_auth" || code == "not_authed" { return "Slack signed you out. Sign in with Go Clack again." }
+    if code == "ratelimited" { return "Slack is rate limiting. Try again in a moment." }
+    if code == "missing_scope" { return "This session can't post in that conversation." }
+    if code == "restricted_action" { return "Slack doesn't allow posting here." }
+    if code == "invalid_arguments" { return "Slack didn't like that request." }
+    "$code"
+}
+
+/// One Web API read. `ent` sends it to the Grid host with the org token.
+priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let cfg = api_form_config(c, method, params, ent)
     let raw = run_curl(cfg)?
-    let at = try { raw.find("\r\n\r\n")? } catch { NotFound => fail SlackError { why: "Slack sent no response." } }
-    let head = raw[0..at].clone()
+    let (head, body) = split_response(raw)
+    if head.is_empty() && body.is_empty() {
+        fail SlackError { why: "Slack sent no response." }
+    }
     if take_cookies(mut c, head) { save_cookies(c)? }
     let doc = try {
-        std.json.Value.parse(raw[at + 4..])?
+        std.json.Value.parse(body)?
     } catch {
         std.json.Bad { .. } => fail SlackError { why: "Slack's answer to $method wasn't JSON." }
     }
@@ -328,6 +428,24 @@ priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json
         fail SlackError { why: "$method: $code" }
     }
     doc
+}
+
+/// `chat.postMessage`: sends `text` to `channel` and returns the new message's `ts`.
+/// On a Slack error the failure reads as a sentence (`Couldn't send: ...`).
+pub fn post_message(mut c: Creds, channel: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    if channel.is_empty() { fail SlackError { why: "No conversation is open." } }
+    if text.trim().is_empty() { fail SlackError { why: "Type something first." } }
+    let body = post_message_body(channel, text)
+    let cfg = api_json_config(c, "chat.postMessage", body, true)
+    let raw = run_curl(cfg)?
+    let (head, response) = split_response(raw)
+    if take_cookies(mut c, head) { save_cookies(c)? }
+    let doc = try {
+        std.json.Value.parse(response)?
+    } catch {
+        std.json.Bad { .. } => fail SlackError { why: "Slack's answer to chat.postMessage wasn't JSON." }
+    }
+    parse_post_reply(doc)?
 }
 
 /// `auth.test`: the signed-in workspace's name.
@@ -545,4 +663,47 @@ pub fn history_named(mut c: Creds, channel: str, mut names: Map<str, str>) -> Ve
 /// The latest messages in `channel`, with authors named (the simpler entry point).
 pub fn history(mut c: Creds, channel: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     history_named(mut c, channel, mut names)?
+}
+
+/// `conversations.history` after `oldest`, oldest first: the messages that arrived since the
+/// last poll. `inclusive=false` keeps the message at `oldest` itself out, so nothing repeats.
+/// Returns [] when there is nothing new or `oldest` is empty (the first load does a full read).
+pub fn history_since(mut c: Creds, channel: str, oldest: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    if oldest.is_empty() { return [] }
+    let params: Vec<str> = ["channel=$channel", "limit=200", "oldest=$oldest", "inclusive=false"]
+    let doc = call(mut c, "conversations.history", params, true)?
+    // New messages usually come from people already in `names`; a burst of strangers gets
+    // named on the next full load rather than costing a lookup each here.
+    let lookups: u64 = 0
+    if doc.get_view("messages") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(m) = list.at_view(i) else { continue }
+            let user = jstr(m, "user")
+            if user.is_empty() || names.contains(user) { continue }
+            if lookups < 4 {
+                lookups += 1
+                let id = user.clone()
+                let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
+                names.insert(id, found)
+            }
+        }
+    }
+    let table = Names {}
+    names.for_each { k, v =>
+        if k.starts_with("#") {
+            table.channels.insert(k[1..].clone(), v.clone())
+        } else {
+            table.users.insert(k.clone(), v.clone())
+        }
+    }
+    let out = parse_messages_with(doc, table)
+    for m in mut out {
+        if m.user.is_empty() { continue }
+        if names.lookup(m.user) is .Some(found) {
+            m.author = found.clone()
+        } else if m.author.is_empty() {
+            m.author = m.user.clone()
+        }
+    }
+    out
 }

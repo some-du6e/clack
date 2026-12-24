@@ -3,15 +3,28 @@ namespace clack_blood
 
 pub enum Request {
     Connect { creds: str }
+    /// A full load of the latest 40 messages (opening a conversation, or ⌘R).
     History { channel: str }
     /// `conversations.history` for an id the sidebar doesn't list (the Messages view).
     HistoryNamed { channel: str }
+    /// `conversations.history` with `oldest=<since>&inclusive=false`: only messages after the
+    /// one the window already shows.
+    Since { channel: str, since: str }
+    /// `chat.postMessage` for `channel`.
+    Post { channel: str, text: str }
 }
 
 pub enum Reply {
     Connected { team: str, channels: Vec<Channel> }
     History { channel: str, messages: Vec<Message> }
+    /// Messages newer than the window's last one; may be empty.
+    Newer { channel: str, messages: Vec<Message> }
+    /// `chat.postMessage` succeeded: `ts` is the created message's timestamp.
+    Sent { channel: str, ts: str }
+    /// A read or connect failed (the composer shows `PostFailed` instead).
     Failed { why: str }
+    /// `chat.postMessage` failed; the composer keeps the draft and shows `why`.
+    PostFailed { channel: str, why: str }
 }
 
 priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) -> Reply needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
@@ -33,6 +46,20 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
             if session.is_empty() { fail SlackError { why: "Not connected." } }
             let messages = history_named(mut session[0], channel, mut names)?
             Reply.History { channel: channel.clone(), messages }
+        }
+        .Since { channel, since } => {
+            if session.is_empty() { fail SlackError { why: "Not connected." } }
+            let messages = history_since(mut session[0], channel, since, mut names)?
+            Reply.Newer { channel: channel.clone(), messages }
+        }
+        .Post { channel, text } => {
+            if session.is_empty() { fail SlackError { why: "Not connected." } }
+            let sent = try {
+                post_message(mut session[0], channel, text)?
+            } catch {
+                SlackError { why } => return Reply.PostFailed { channel: channel.clone(), why: why.clone() }
+            }
+            Reply.Sent { channel: channel.clone(), ts: sent }
         }
     }
 }

@@ -1,0 +1,165 @@
+/// The message composer: Slack's dark box at the bottom of the pane, and the little state
+/// machine behind it. Pure presentation and bookkeeping: `worker.blood` does the network.
+namespace clack_blood
+
+// ---- colours (Slack's dark composer) --------------------------------------------------
+
+/// The composer box's fill.
+pub const COMPOSER_BG: u32 = 0x222529
+/// The composer box's hairline border.
+pub const COMPOSER_BORDER: u32 = 0x565856
+/// The Send button's fill and its hover fill.
+pub const SEND_BG: u32 = 0x007A5A
+pub const SEND_HOVER: u32 = 0x148567
+/// The Send button's ink.
+pub const SEND_INK: u32 = 0xFFFFFF
+/// The error banner's fill and ink.
+pub const ERROR_BG: u32 = 0x5A1B22
+pub const ERROR_INK: u32 = 0xFDA4AF
+
+/// The composer box's height.
+pub const COMPOSER_H: f32 = 44.0
+/// The room around the box inside the pane.
+pub const COMPOSER_PAD: f32 = 12.0
+
+/// The draft, what to call the open conversation, and why the last send failed.
+pub struct ComposerState {
+    pub draft: str = ""
+    /// What the box says while it's empty: `Message #general`, `Message @Ada`.
+    pub placeholder: str = ""
+    /// Why the last send failed; cleared on the next successful send.
+    pub error: str = ""
+    /// Whether a send is waiting on the worker.
+    pub sending: bool = false
+}
+
+pub fn ComposerState.new(placeholder: str) -> ComposerState {
+    ComposerState { draft: "", placeholder: placeholder.clone(), error: "", sending: false }
+}
+
+/// `Message #general` or `Message @Ada`, as Slack's placeholder reads. A private channel gets
+/// the lock prefix Slack shows in the header.
+pub fn composer_placeholder(ch: Channel) -> str {
+    if ch.is_dm() { return "Message @${ch.display_name()}" }
+    if ch.private || ch.kind == "private" || ch.kind == "group" {
+        return "Message 🔒 ${ch.name}"
+    }
+    "Message #${ch.name}"
+}
+
+/// The placeholder for whatever is selected; "" before the first conversation loads.
+pub fn composer_placeholder_of(s: State) -> str {
+    if s.selected >= s.channels.len() { return "" }
+    composer_placeholder(s.channels[s.selected])
+}
+
+/// Why a draft can't be sent: "" when it can.
+pub fn draft_problem(draft: str) -> str {
+    let text = draft.trim()
+    if text.is_empty() { return "" }
+    if text.len() > 40_000 { return "That message is too long for Slack." }
+    ""
+}
+
+/// Whether Send would do anything with this draft.
+pub fn can_send(s: ComposerState) -> bool {
+    !s.sending && !s.draft.trim().is_empty() && s.draft.trim().len() <= 40_000
+}
+
+/// Typing: the field hands back its whole value.
+pub fn ComposerState.typed(mut s: ComposerState, text: str) {
+    s.draft = text.clone()
+}
+
+/// Enter or Send. Returns the text to post, or "" when there is nothing to send. A draft that
+/// can't go stays put, with the reason shown.
+pub fn ComposerState.submit(mut s: ComposerState) -> str {
+    if s.sending { return "" }
+    let problem = draft_problem(s.draft)
+    if !problem.is_empty() {
+        s.error = problem
+        return ""
+    }
+    let text = s.draft.trim().clone()
+    if text.is_empty() { return "" }
+    s.sending = true
+    s.error = ""
+    text
+}
+
+/// `chat.postMessage` succeeded: the draft goes away and the box is ready for the next one.
+pub fn ComposerState.sent(mut s: ComposerState) {
+    s.sending = false
+    s.draft = ""
+    s.error = ""
+}
+
+/// `chat.postMessage` failed: the draft stays so nothing typed is lost, and the reason shows.
+pub fn ComposerState.failed(mut s: ComposerState, why: str) {
+    s.sending = false
+    s.error = why.clone()
+}
+
+/// A different conversation: a draft typed for the old one would go to the wrong place, so it
+/// is cleared along with the error.
+pub fn ComposerState.retarget(mut s: ComposerState, placeholder: str) {
+    s.placeholder = placeholder.clone()
+    s.draft = ""
+    s.error = ""
+    s.sending = false
+}
+
+// ---- drawing ---------------------------------------------------------------------------
+
+priv fn composer_ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
+}
+
+/// The composer at the bottom of the message pane: an error banner when the last send failed,
+/// then the box itself. The field is a plain `View.field` keyed `draft`, so a click focuses it
+/// and Enter/Send (handled by `app.blood`'s key bindings) posts it.
+pub fn composer_view(s: State, mut v: ui.View<Msg>) {
+    let wrap = v.style(ui.Style { bg: .Some(rgb(BG)) })
+    let field_id = v.scope_id().child("draft")
+    let box_style = v.style(ui.Style {
+        radius: 8.0, border_w: 1.0, border: .Some(rgb(COMPOSER_BORDER)), bg: .Some(rgb(COMPOSER_BG))
+        focus_for: field_id
+        pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }
+    })
+    let field_style = v.style(ui.Style {
+        color: .Some(rgb(TEXT)), font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+    })
+    let send_style = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 6.0), radius: 6.0
+        bg: .Some(rgb(if can_send(s.composer) { SEND_BG } else { COMPOSER_BORDER }))
+        hover_bg: .Some(rgb(if can_send(s.composer) { SEND_HOVER } else { COMPOSER_BORDER }))
+        pressed_bg: .Some(rgb(SEND_BG))
+        color: .Some(rgb(SEND_INK))
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let banner_style = v.style(ui.Style {
+        radius: 6.0, bg: .Some(rgb(ERROR_BG))
+        pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 }
+    })
+    let error_ink = composer_ink(mut v, ERROR_INK, 13.0, ui.FACE_REGULAR)
+
+    v.col("composer", ui.Box {
+        w: .Fill, h: .Hug, gap: 6.0, style: wrap
+        pad: ui.Insets { left: PANE_PAD, top: 0.0, right: PANE_PAD, bottom: COMPOSER_PAD }
+    }) { mut v =>
+        if !s.composer.error.is_empty() {
+            v.col("error", ui.Box { w: .Fill, h: .Hug, style: banner_style }) { mut v =>
+                v.text("text", s.composer.error, error_ink)
+            }
+        }
+        v.row("box", ui.Box { w: .Fill, h: .Fixed { pt: COMPOSER_H }, gap: 6.0, align: .Center, style: box_style }) { mut v =>
+            // The field draws its own label as a hint while empty (`Message #general`); a
+            // read-only-looking hint node beside it would sit under the text once there's a draft.
+            v.field("draft", s.composer.placeholder, s.composer.draft, ui.FieldSpec { style: field_style }, |move text| Msg.Draft { text: move text })
+            // Enter sends only while the composer field has focus, so Enter on another button
+            // (Return to Go Clack) still presses that button.
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send)
+            v.button_styled("send", if s.composer.sending { "Sending…" } else { "Send" }, send_style, Msg.Send)
+        }
+    }
+}

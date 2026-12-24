@@ -91,6 +91,9 @@ test "a long history stays under the header, newest at the bottom, and scrolls" 
         assert pane.y > header.y + header.h && pane.y + pane.h <= 680.5
         let .Some(newest) = w.rect_of(main.child("messages").index(39)) else { fail std.NotFound {} }
         assert newest.y >= pane.y && newest.y + newest.h <= pane.y + pane.h + 0.5
+        // The composer sits below the message pane; the wheel over the pane scrolls it.
+        let .Some(composer) = w.rect_of(main.child("composer")) else { fail std.NotFound {} }
+        assert composer.y >= pane.y + pane.h - 0.5 && composer.y + composer.h <= 680.5
         w.input_with(mut s, .Wheel { x: pane.x + 10.0, y: pane.y + 10.0, dy: -120.0 }, draw_into, apply)
         assert s.back == 3
     }

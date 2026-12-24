@@ -1,7 +1,6 @@
 /// State, messages and the window.
 namespace clack_blood
 
-@derive(Copy, Eq)
 pub enum Msg {
     Select(u64)
     Refresh
@@ -11,6 +10,12 @@ pub enum Msg {
     ToggleDms
     /// A message row's hover target: a click has nothing to do yet.
     Nop
+    /// The composer's field changed.
+    Draft { text: str }
+    /// Enter in the composer or the Send button.
+    Send
+    /// The incremental poll timer fired: fetch anything newer than `latest_ts`.
+    Poll
 }
 
 pub struct State {
@@ -31,6 +36,15 @@ pub struct State {
     pub show_channels: bool
     pub show_dms: bool
     pub outbox: Vec<Request>
+    /// The bottom-of-pane composer: draft, placeholder and any send error.
+    pub composer: ComposerState
+    /// The newest message `ts` the open conversation shows; "" before the first load.
+    pub latest_ts: str
+    /// Whether an incremental `Since` request is already in flight.
+    pub polling: bool
+    /// Message `ts`es sent from here whose optimistic placeholder is still showing; the first
+    /// `Newer` reply that carries the real message replaces it.
+    pub pending: Vec<str>
 }
 
 pub fn State.new(creds: str) -> State {
@@ -49,6 +63,10 @@ pub fn State.new(creds: str) -> State {
         show_channels: true
         show_dms: true
         outbox: [Request.Connect { creds: creds.clone() }]
+        composer: ComposerState.new("")
+        latest_ts: ""
+        polling: false
+        pending: []
     }
 }
 
@@ -59,6 +77,93 @@ priv fn request_history(mut s: State) {
     s.outbox.push(Request.History { channel: s.channels[s.selected].id.clone() })
 }
 
+/// Whether `ts` is a Slack timestamp (digits, optional `.` and more digits).
+priv fn ts_shape(ts: str) -> bool {
+    if ts.is_empty() { return false }
+    let dot = false
+    let digits = 0u64
+    for i in 0..ts.len() {
+        let b = ts.byte(i)
+        if b >= '0' && b <= '9' {
+            digits += 1
+            continue
+        }
+        if b == '.' && !dot && digits > 0u64 {
+            dot = true
+            continue
+        }
+        return false
+    }
+    digits > 0u64
+}
+
+priv fn ts_frac(ts: str) -> str {
+    let at = try { ts.find(".")? } catch { NotFound => return "" }
+    let frac = ts[at + 1..].clone()
+    // Pad to six digits so "1.2" (1.2) sorts after "1.15" (1.15) as Slack intends.
+    while frac.len() < 6u64 { frac.push("0") }
+    frac
+}
+
+priv fn ts_int(ts: str) -> str {
+    let at = try { ts.find(".")? } catch { NotFound => return ts.clone() }
+    ts[0..at].clone()
+}
+
+/// Numeric order of two Slack `ts` strings: `.Less` when `a` is older than `b`.
+pub fn ts_order(a: str, b: str) -> Ordering {
+    let ai = ts_int(a)
+    let bi = ts_int(b)
+    if ai.len() != bi.len() { return if ai.len() < bi.len() { .Less } else { .Greater } }
+    let c = ai.cmp(bi)
+    if !(c is .Equal) { return c }
+    ts_frac(a).cmp(ts_frac(b))
+}
+
+/// Whether `ts` is a well-formed Slack timestamp (digits, optional `.` and more digits).
+pub fn valid_ts(ts: str) -> bool { ts_shape(ts) }
+
+/// Appends `newer` messages that the window doesn't have yet (deduplicated by `ts`) and keeps
+/// the list oldest first. Returns how many were added.
+pub fn merge_newer(mut existing: Vec<Message>, move newer: Vec<Message>) -> u64 {
+    let seen = Set.new<str>()
+    for m in existing {
+        let _ = seen.insert(m.ts.clone())
+    }
+    let added: u64 = 0u64
+    for i in 0..newer.len() {
+        let ts = newer[i].ts.clone()
+        if ts.is_empty() || seen.contains(ts) { continue }
+        let _ = seen.insert(ts)
+        existing.push(newer[i].clone())
+        added += 1
+    }
+    if added > 0u64 {
+        existing.sort_by { a, b => ts_order(a.ts, b.ts) }
+    }
+    added
+}
+
+/// The newest valid `ts` in `messages`, or "" when there is none.
+pub fn latest_ts_of(messages: Vec<Message>) -> str {
+    let best: str = ""
+    for m in messages {
+        if !ts_shape(m.ts) { continue }
+        if best.is_empty() || ts_order(best, m.ts) is .Less {
+            best = m.ts.clone()
+        }
+    }
+    best
+}
+
+/// Keeps the viewport on the same messages after `added` new ones arrive at the bottom: if the
+/// user is scrolled up (`back > 0`), the new messages sit below the fold; at the bottom
+/// (`back == 0`) the new ones show straight away.
+pub fn keep_scroll(back: u64, added: u64) -> u64 {
+    if added == 0u64 || back == 0u64 { return back }
+    back + added
+}
+
 pub fn update(mut s: State, move msg: Msg) {
     match msg {
         .Select(i) => {
@@ -67,6 +172,10 @@ pub fn update(mut s: State, move msg: Msg) {
                 s.messages = []
                 s.back = 0
                 s.travel = 0.0
+                s.latest_ts = ""
+                s.polling = false
+                s.pending.clear()
+                s.composer.retarget(composer_placeholder_of(s))
                 request_history(mut s)
             }
         }
@@ -95,7 +204,27 @@ pub fn update(mut s: State, move msg: Msg) {
         .ToggleChannels => s.show_channels = !s.show_channels
         .ToggleDms => s.show_dms = !s.show_dms
         .Nop => ()
+        .Draft { text } => s.composer.typed(text)
+        .Send => {
+            let text = s.composer.submit()
+            if text.is_empty() { return }
+            if s.selected >= s.channels.len() {
+                s.composer.failed("No conversation is open.")
+                return
+            }
+            s.outbox.push(Request.Post { channel: s.channels[s.selected].id.clone(), text })
+        }
+        .Poll => request_since(mut s)
     }
+}
+
+/// Asks the worker for messages newer than the newest one shown. Nothing is requested before
+/// the first full load, or while a poll is already out.
+pub fn request_since(mut s: State) {
+    if !s.connected || s.polling || s.busy { return }
+    if s.selected >= s.channels.len() || s.latest_ts.is_empty() { return }
+    s.polling = true
+    s.outbox.push(Request.Since { channel: s.channels[s.selected].id.clone(), since: s.latest_ts.clone() })
 }
 
 /// A synthetic message's rich text, built the way a real one is decoded.
@@ -127,6 +256,8 @@ pub fn State.demo() -> State {
         Message { ts: "1762505100.000400", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.", rich: demo_text("It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.") }
         Message { ts: "1762505220.000500", user: "U003", author: "Linus", text: "Shipping it.", rich: demo_text("Shipping it.") }
     ]
+    s.latest_ts = latest_ts_of(s.messages)
+    s.composer = ComposerState.new(composer_placeholder_of(s))
     s
 }
 
@@ -139,19 +270,59 @@ pub fn receive(mut s: State, move reply: Reply) {
             s.connected = true
             s.busy = false
             s.status = if s.channels.is_empty() { "You aren't in any channels." } else { "" }
+            s.composer.retarget(composer_placeholder_of(s))
             request_history(mut s)
         }
         .History { channel, messages } => {
             if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
+                s.latest_ts = latest_ts_of(messages)
                 s.messages = messages
                 s.back = 0
                 s.travel = 0.0
                 s.busy = false
+                s.polling = false
                 s.status = ""
             }
         }
+        .Newer { channel, messages } => {
+            s.polling = false
+            if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
+                // Replace our optimistic placeholder with Slack's real message where they match.
+                for i in 0..s.pending.len() {
+                    let want = s.pending[i].clone()
+                    for j in 0..messages.len() {
+                        if messages[j].ts != want { continue }
+                        for k in 0..s.messages.len() {
+                            if s.messages[k].ts == want { s.messages[k] = messages[j].clone() }
+                        }
+                    }
+                }
+                s.pending.clear()
+                let added = merge_newer(mut s.messages, move messages)
+                if added > 0u64 {
+                    // Follow the conversation only when already at the bottom.
+                    s.back = keep_scroll(s.back, added)
+                    s.latest_ts = latest_ts_of(s.messages)
+                }
+            }
+        }
+        .Sent { channel, ts } => {
+            s.composer.sent()
+            // Show it right away, then fetch it (and anything else new) to pick up the
+            // author's real name and rich text from Slack.
+            if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
+                let mine = Message { ts: ts.clone(), user: "", author: "You", text: "(sending…)" }
+                let _ = merge_newer(mut s.messages, [mine])
+                s.pending.push(ts)
+                s.latest_ts = latest_ts_of(s.messages)
+                s.polling = false
+                request_since(mut s)
+            }
+        }
+        .PostFailed { channel: _, why } => s.composer.failed(why)
         .Failed { why } => {
             s.busy = false
+            s.polling = false
             s.status = why
         }
     }
@@ -215,7 +386,7 @@ priv fn lock_glyph(mut v: ui.View<Msg>, color: u32) {
     })
 }
 
-priv fn section_header(mut v: ui.View<Msg>, key: str, label: str, open: bool, msg: Msg) {
+priv fn section_header(mut v: ui.View<Msg>, key: str, label: str, open: bool, move msg: Msg) {
     let row = v.style(ui.Style {
         pad: ui.Insets { left: 6.0, top: 0.0, right: 8.0, bottom: 0.0 }, radius: ROW_RADIUS
         bg: .Some(rgb(SIDEBAR)), hover_bg: .Some(rgb(SIDEBAR_HOVER))
@@ -224,7 +395,7 @@ priv fn section_header(mut v: ui.View<Msg>, key: str, label: str, open: bool, ms
     let text = one_line_ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD)
     v.col(key, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.row("pill", ui.Box { w: .Fill, h: .Fill, gap: 6.0, align: .Center, style: row }) { mut v =>
-            v.on_click(msg)
+            v.on_click(move msg)
             v.text("chev", if open { "▾" } else { "▸" }, chev)
             v.text("label", label, text)
         }
@@ -297,7 +468,7 @@ priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
                     }
                 }
                 if dms > 0u64 {
-                    v.col("dm-gap", ui.Box { h: .Fixed { pt: 6.0 } }) { mut v => () }
+                    v.col("dm-gap", ui.Box { h: .Fixed { pt: 6.0 } }) { mut _v => () }
                     section_header(mut v, "dms-head", "Direct messages", s.show_dms, Msg.ToggleDms)
                     if s.show_dms {
                         for i in 0..s.channels.len() {
@@ -543,12 +714,15 @@ pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
                             }
                         }
                     }
+                    // The wheel over the messages scrolls them (`on_input` binds to the pane).
                     v.on_input { move e =>
                         match e.kind {
                             .Wheel { dy, .. } => .Send(Msg.Scroll { dy })
                             _ => .Pass
                         }
                     }
+                    v.rect("composer-rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+                    composer_view(s, mut v)
                 }
             }
         }

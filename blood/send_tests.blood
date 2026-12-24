@@ -1,0 +1,455 @@
+namespace clack_blood
+
+// Sending, the composer and incremental polling. All fixtures are synthetic.
+
+const SEND_CREDS: str = r#"{"token":"xoxc-synthetic","cookie":"xoxd-synthetic","team_url":"https://example.slack.com/","user_id":"U000","session":"desktop","cookies":"lc=1"}"#
+const SEND_ORG_CREDS: str = r#"{"token":"xoxc-synthetic","cookie":"xoxd-synthetic","team_url":"https://example.slack.com/","enterprise_url":"https://example.enterprise.slack.com/","enterprise_token":"xoxc-org-synthetic","user_id":"U000"}"#
+
+priv fn cfg_creds(text: str) -> Creds fails { std.NotFound } {
+    try { parse_creds("creds.json", text)? } catch { SlackError { .. } => fail std.NotFound {} }
+}
+
+priv fn synthetic_msg(ts: str, user: str, author: str, text: str) -> Message {
+    let doc = std.json.Value.parse("{\"text\":${json_string(text)}}") catch { std.json.Bad { .. } => std.json.Value.Null }
+    Message { ts: ts.clone(), user: user.clone(), author: author.clone(), text: text.clone(), rich: rich_message(doc, Names.new()) }
+}
+
+priv fn reply_of(text: str) -> std.json.Value fails { std.NotFound } {
+    try { std.json.Value.parse(text)? } catch { std.json.Bad { .. } => fail std.NotFound {} }
+}
+
+// ---- chat.postMessage request building -------------------------------------------------
+
+test "the postMessage body JSON-encodes channel and text" {
+    assert post_message_body("C000", "hello") == r#"{"channel":"C000","text":"hello"}"#
+    assert json_string("a\"b\\c") == r#""a\"b\\c""#
+    assert json_string("line\nbreak\tend") == r#""line\nbreak\tend""#
+    let bell = json_string("bell\u{0007}")
+    assert bell.starts_with("\"bell\\u0007")
+    // Non-ASCII passes through as UTF-8, not escaped.
+    assert json_string("café ☕") == "\"café ☕\""
+    let body = post_message_body("C000", "say \"hi\" & <@U000>")
+    let doc = reply_of(body)?
+    assert doc.get_view("channel").is_some()
+    let .Some(ch) = doc.get_view("channel") else { fail std.NotFound {} }
+    let .Some(tx) = doc.get_view("text") else { fail std.NotFound {} }
+    assert ch.as_str() == .Some("C000")
+    assert tx.as_str() == .Some("say \"hi\" & <@U000>")
+}
+
+test "the JSON body carries the token ahead of the encoded fields" {
+    let body = json_post_body("xoxc-synthetic", post_message_body("C000", "hi"))
+    assert body == r#"{"token":"xoxc-synthetic","channel":"C000","text":"hi"}"#
+    assert json_post_body("tok\"en", "{}") == r#"{"token":"tok\"en"}"#
+    assert json_post_body("tok", "not json") == "{}"
+}
+
+test "the postMessage curl config posts JSON to the right host with cookies" {
+    let c = cfg_creds(SEND_CREDS)?
+    let cfg = api_json_config(c, "chat.postMessage", post_message_body("C000", "hi"), true)
+    assert cfg.contains("url = \"https://example.slack.com/api/chat.postMessage\"\n")
+    assert cfg.contains("proto = \"=https\"\n")
+    assert cfg.contains("header = \"Content-Type: application/json; charset=utf-8\"\n")
+    assert cfg.contains("header = \"Cookie: d=xoxd-synthetic; lc=1\"\n")
+    assert cfg.contains("data = \"{\\\"token\\\":\\\"xoxc-synthetic\\\",\\\"channel\\\":\\\"C000\\\",\\\"text\\\":\\\"hi\\\"}\"\n")
+    // The token and cookie are never in the curl argv: the whole config goes over stdin.
+    assert !cfg.contains("Authorization")
+}
+
+test "an enterprise session posts to the Grid host with the org token" {
+    let c = cfg_creds(SEND_ORG_CREDS)?
+    let cfg = api_json_config(c, "chat.postMessage", post_message_body("C000", "hi"), true)
+    assert cfg.contains("url = \"https://example.enterprise.slack.com/api/chat.postMessage\"\n")
+    assert cfg.contains("xoxc-org-synthetic")
+    let team = api_json_config(c, "chat.postMessage", post_message_body("C000", "hi"), false)
+    assert team.contains("url = \"https://example.slack.com/api/chat.postMessage\"\n")
+    assert !team.contains("xoxc-org-synthetic")
+}
+
+test "a raw curl response splits into head and body" {
+    let raw = "HTTP/1.1 200 OK\r\nset-cookie: d=xoxd-next; path=/\r\n\r\n{\"ok\":true}"
+    let (head, body) = split_response(raw)
+    assert head.starts_with("HTTP/1.1 200 OK")
+    assert head.contains("set-cookie: d=xoxd-next")
+    assert body == "{\"ok\":true}"
+    let (h2, b2) = split_response("no separator")
+    assert h2.is_empty() && b2 == "no separator"
+}
+
+test "form-encoded reads still build their config the same way" {
+    let c = cfg_creds(SEND_CREDS)?
+    let cfg = api_form_config(c, "conversations.history", ["channel=C000", "limit=40"], true)
+    assert cfg.contains("url = \"https://example.slack.com/api/conversations.history\"\n")
+    assert cfg.contains("data-urlencode = \"token=xoxc-synthetic\"\n")
+    assert cfg.contains("data-urlencode = \"channel=C000\"\n")
+    assert cfg.contains("data-urlencode = \"limit=40\"\n")
+}
+
+// ---- chat.postMessage response parsing -------------------------------------------------
+
+test "a successful postMessage reply yields the message ts" {
+    let doc = reply_of(r#"{"ok":true,"channel":"C000","ts":"1762509999.000100","message":{"type":"message","ts":"1762509999.000100","text":"hi"}}"#)?
+    assert (try { parse_post_reply(doc)? } catch { SlackError { why } => why.clone() }) == "1762509999.000100"
+    // A reply with only the top-level ts still works.
+    let top = reply_of(r#"{"ok":true,"ts":"1762509999.000200"}"#)?
+    assert (try { parse_post_reply(top)? } catch { SlackError { why } => why.clone() }) == "1762509999.000200"
+}
+
+test "a failed postMessage reply reports Slack's error as a sentence" {
+    let doc = reply_of(r#"{"ok":false,"error":"not_in_channel"}"#)?
+    let why = try { parse_post_reply(doc)? } catch { SlackError { why } => why.clone() }
+    assert why == "Couldn't send: You aren't in that conversation anymore."
+    let unknown = reply_of(r#"{"ok":false,"error":"some_new_error"}"#)?
+    let msg = try { parse_post_reply(unknown)? } catch { SlackError { why } => why.clone() }
+    assert msg == "Couldn't send: some_new_error"
+    let empty = reply_of(r#"{"ok":false}"#)?
+    let bare = try { parse_post_reply(empty)? } catch { SlackError { why } => why.clone() }
+    assert bare == "chat.postMessage failed."
+    let no_ts = reply_of(r#"{"ok":true}"#)?
+    let missing = try { parse_post_reply(no_ts)? } catch { SlackError { why } => why.clone() }
+    assert missing == "Slack accepted the message but returned no timestamp."
+}
+
+test "known Slack error codes read plainly" {
+    assert post_error_text("channel_not_found") == "That conversation doesn't exist anymore."
+    assert post_error_text("is_archived") == "That conversation is archived."
+    assert post_error_text("msg_too_long") == "That message is too long for Slack."
+    assert post_error_text("invalid_auth") == "Slack signed you out. Sign in with Go Clack again."
+    assert post_error_text("ratelimited") == "Slack is rate limiting. Try again in a moment."
+    assert post_error_text("mystery") == "mystery"
+}
+
+test "post_message refuses an empty channel or text before touching the network" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        let c = cfg_creds(SEND_CREDS)?
+        assert try { post_message(mut c, "", "hi")? } catch { SlackError { why } => why.clone() } == "No conversation is open."
+        assert try { post_message(mut c, "C000", "   ")? } catch { SlackError { why } => why.clone() } == "Type something first."
+    }
+}
+
+test "history_since with no oldest makes no request" {
+    provide { std.sys.MemFs, std.sys.SystemProcess } {
+        let c = cfg_creds(SEND_CREDS)?
+        let names: Map<str, str> = Map.new()
+        let got = history_since(mut c, "C000", "", mut names) catch { SlackError { .. } => fail std.NotFound {} }
+        assert got.is_empty()
+    }
+}
+
+// ---- composer state transitions --------------------------------------------------------
+
+test "the placeholder names the conversation the Slack way" {
+    let ch = Channel { id: "C000", name: "general", private: false }
+    assert composer_placeholder(ch) == "Message #general"
+    let dm = Channel { id: "D000", name: "Ada", private: false, kind: "im", user: "U001" }
+    assert composer_placeholder(dm) == "Message @Ada"
+    let priv_ch = Channel { id: "C001", name: "secret", private: true, kind: "private" }
+    assert composer_placeholder(priv_ch).contains("secret")
+}
+
+test "an empty or blank draft is ignored on submit" {
+    let c = ComposerState.new("Message #general")
+    assert !can_send(c)
+    assert c.submit().is_empty()
+    assert !c.sending && c.error.is_empty()
+    c.typed("   \t ")
+    assert !can_send(c)
+    assert c.submit().is_empty()
+    assert !c.sending && c.error.is_empty()
+}
+
+test "submit takes the trimmed draft and locks while sending" {
+    let c = ComposerState.new("Message #general")
+    c.typed("  hello team  ")
+    assert can_send(c)
+    let sent = c.submit()
+    assert sent == "hello team"
+    assert c.sending && c.error.is_empty()
+    assert !can_send(c)
+    // A second Enter while the first is still in flight does nothing.
+    assert c.submit().is_empty()
+    // The draft stays until Slack confirms it.
+    assert c.draft == "  hello team  "
+}
+
+test "sent clears the draft and failed keeps it with the reason" {
+    let c = ComposerState.new("Message #general")
+    c.typed("first try")
+    assert c.submit() == "first try"
+    c.failed("Couldn't send: Slack is rate limiting. Try again in a moment.")
+    assert !c.sending && c.draft == "first try"
+    assert c.error == "Couldn't send: Slack is rate limiting. Try again in a moment."
+    // Retrying clears the error as soon as the new attempt is accepted.
+    assert c.submit() == "first try"
+    assert c.sending && c.error.is_empty()
+    c.sent()
+    assert !c.sending && c.draft.is_empty() && c.error.is_empty()
+    assert !can_send(c)
+}
+
+test "an over-long draft stays put and explains itself" {
+    let c = ComposerState.new("Message #general")
+    let long = ""
+    for _ in 0..40001u64 { long.push("a") }
+    c.typed(long)
+    assert c.submit().is_empty()
+    assert !c.sending && c.error == "That message is too long for Slack."
+    assert c.draft.len() == 40001u64
+}
+
+test "switching conversations clears the draft and error" {
+    let c = ComposerState.new("Message #general")
+    c.typed("half written")
+    assert c.submit() == "half written"
+    c.failed("Couldn't send: That conversation is archived.")
+    c.retarget("Message #random")
+    assert c.placeholder == "Message #random"
+    assert c.draft.is_empty() && c.error.is_empty() && !c.sending
+}
+
+// ---- app wiring: send, sent, post failed, incremental poll -----------------------------
+
+priv fn connected_state() -> State {
+    let s = State.new("creds.json")
+    s.outbox.clear()
+    s.connected = true
+    s.busy = false
+    s.channels = [
+        Channel { id: "C000", name: "general", private: false }
+        Channel { id: "C001", name: "random", private: false }
+    ]
+    s.selected = 0
+    s.composer.retarget(composer_placeholder_of(s))
+    s
+}
+
+test "sending queues chat.postMessage for the open channel" {
+    let s = connected_state()
+    update(mut s, Msg.Draft { text: "hello from the test" })
+    assert s.composer.draft == "hello from the test"
+    update(mut s, Msg.Send)
+    assert s.outbox.len() == 1
+    match s.outbox[0] {
+        .Post { channel, text } => {
+            assert channel == "C000" && text == "hello from the test"
+        }
+        _ => fail std.NotFound {}
+    }
+    assert s.composer.sending && s.composer.draft == "hello from the test"
+}
+
+test "a Sent reply clears the composer and fetches the real message" {
+    let s = connected_state()
+    s.messages = [synthetic_msg("1762504800.000100", "U001", "Ada", "first")]
+    s.latest_ts = latest_ts_of(s.messages)
+    update(mut s, Msg.Draft { text: "mine" })
+    update(mut s, Msg.Send)
+    s.outbox.clear()
+    receive(mut s, Reply.Sent { channel: "C000", ts: "1762504900.000200" })
+    assert !s.composer.sending && s.composer.draft.is_empty()
+    // The optimistic row shows at once, and a Since poll goes out for the real one.
+    assert s.messages.len() == 2 && s.messages[1].ts == "1762504900.000200"
+    assert s.messages[1].author == "You"
+    assert s.latest_ts == "1762504900.000200"
+    assert s.outbox.len() == 1
+    match s.outbox[0] {
+        .Since { channel, since } => assert channel == "C000" && since == "1762504900.000200"
+        _ => fail std.NotFound {}
+    }
+    // The poll's answer replaces the placeholder rather than duplicating it.
+    receive(mut s, Reply.Newer { channel: "C000", messages: [synthetic_msg("1762504900.000200", "U000", "Me", "mine")] })
+    assert s.messages.len() == 2
+    assert s.messages[1].author == "Me" && s.messages[1].text == "mine"
+    assert s.messages[1].user == "U000"
+}
+
+test "a failed send keeps the draft and shows the reason" {
+    let s = connected_state()
+    update(mut s, Msg.Draft { text: "keep me" })
+    update(mut s, Msg.Send)
+    receive(mut s, Reply.PostFailed { channel: "C000", why: "Couldn't send: That conversation is archived." })
+    assert !s.composer.sending
+    assert s.composer.draft == "keep me"
+    assert s.composer.error == "Couldn't send: That conversation is archived."
+}
+
+test "polling asks for messages newer than the latest shown" {
+    let s = connected_state()
+    // Nothing to ask for before the first history load.
+    update(mut s, Msg.Poll)
+    assert s.outbox.is_empty() && !s.polling
+    s.messages = [synthetic_msg("1762504800.000100", "U001", "Ada", "first")]
+    s.latest_ts = latest_ts_of(s.messages)
+    update(mut s, Msg.Poll)
+    assert s.polling && s.outbox.len() == 1
+    match s.outbox[0] {
+        .Since { channel, since } => assert channel == "C000" && since == "1762504800.000100"
+        _ => fail std.NotFound {}
+    }
+    // A second Poll while one is in flight doesn't stack another request.
+    s.outbox.clear()
+    update(mut s, Msg.Poll)
+    assert s.outbox.is_empty() && s.polling
+    receive(mut s, Reply.Newer { channel: "C000", messages: [] })
+    assert !s.polling
+}
+
+// ---- incremental merge and ordering ----------------------------------------------------
+
+test "newer messages append in timestamp order and duplicates are dropped" {
+    let existing: Vec<Message> = [
+        synthetic_msg("1762504800.000100", "U001", "Ada", "one")
+        synthetic_msg("1762504860.000200", "U001", "Ada", "two")
+    ]
+    let newer: Vec<Message> = [
+        synthetic_msg("1762504860.000200", "U001", "Ada", "two") // already shown
+        synthetic_msg("1762504980.000400", "U002", "Grace", "four")
+        synthetic_msg("1762504920.000300", "U002", "Grace", "three")
+        synthetic_msg("1762504980.000400", "U002", "Grace", "four again")
+    ]
+    let added = merge_newer(mut existing, move newer)
+    assert added == 2
+    assert existing.len() == 4
+    assert existing[0].text == "one" && existing[1].text == "two"
+    assert existing[2].text == "three" && existing[3].text == "four"
+}
+
+test "Slack timestamps compare numerically, not as strings" {
+    assert ts_order("9.000100", "10.000100") is .Less
+    assert ts_order("10.000100", "9.000100") is .Greater
+    assert ts_order("1.15", "1.2") is .Less
+    assert ts_order("1.200000", "1.2") is .Equal
+    assert ts_order("1762504800.000100", "1762504800.000100") is .Equal
+    let existing: Vec<Message> = [synthetic_msg("9.000100", "U001", "Ada", "nine")]
+    let added = merge_newer(mut existing, [synthetic_msg("10.000100", "U001", "Ada", "ten")])
+    assert added == 1 && existing[0].ts == "9.000100" && existing[1].ts == "10.000100"
+}
+
+test "latest_ts_of picks the newest well-formed timestamp" {
+    assert latest_ts_of([]) == ""
+    assert latest_ts_of([
+        synthetic_msg("1762504800.000100", "U001", "Ada", "a")
+        synthetic_msg("not-a-ts", "U001", "Ada", "b")
+        synthetic_msg("1762504900.000050", "U002", "Grace", "c")
+    ]) == "1762504900.000050"
+}
+
+test "the viewport follows new messages only when already at the bottom" {
+    assert keep_scroll(0u64, 2u64) == 0u64
+    assert keep_scroll(3u64, 2u64) == 5u64
+    assert keep_scroll(3u64, 0u64) == 3u64
+}
+
+test "a Newer reply merges without resetting scroll and ignores other channels" {
+    let s = connected_state()
+    s.messages = [
+        synthetic_msg("1762504800.000100", "U001", "Ada", "one")
+        synthetic_msg("1762504860.000200", "U001", "Ada", "two")
+    ]
+    s.latest_ts = latest_ts_of(s.messages)
+    s.back = 1u64
+    s.polling = true
+    receive(mut s, Reply.Newer { channel: "C000", messages: [synthetic_msg("1762504920.000300", "U002", "Grace", "three")] })
+    assert !s.polling
+    assert s.messages.len() == 3 && s.messages[2].text == "three"
+    // Scrolled up by one, so the new message sits below the fold: the same rows stay on screen.
+    assert s.back == 2u64
+    assert s.latest_ts == "1762504920.000300"
+    // A reply for a channel that isn't open leaves the history alone.
+    s.polling = true
+    receive(mut s, Reply.Newer { channel: "C001", messages: [synthetic_msg("1762504980.000400", "U002", "Grace", "other")] })
+    assert !s.polling
+    assert s.messages.len() == 3 && s.latest_ts == "1762504920.000300"
+}
+
+test "switching channels clears the poll cursor and the pending send" {
+    let s = connected_state()
+    s.messages = [synthetic_msg("1762504800.000100", "U001", "Ada", "one")]
+    s.latest_ts = latest_ts_of(s.messages)
+    s.polling = true
+    s.pending.push("1762504900.000200")
+    update(mut s, Msg.Draft { text: "typed for general" })
+    update(mut s, Msg.Select(1u64))
+    assert s.messages.is_empty() && s.latest_ts.is_empty() && !s.polling
+    assert s.pending.is_empty()
+    assert s.composer.draft.is_empty()
+    assert s.composer.placeholder == "Message #random"
+}
+
+// ---- composer widget -------------------------------------------------------------------
+
+priv fn send_apply(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move msg)
+    move cmds
+}
+
+priv fn send_draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } { draw(s, mut v) }
+
+priv fn click(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell, x: f32, y: f32) needs { std.sys.Clock } {
+    w.input_with(mut s, ui.Input.Move { x, y }, send_draw, send_apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, send_draw)
+    w.input_with(mut s, ui.Input.Down { x, y }, send_draw, send_apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, send_draw)
+    w.input_with(mut s, ui.Input.Up { x, y }, send_draw, send_apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, send_draw)
+}
+
+test "the composer sits under the messages, focuses on click and sends with Enter" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        s.outbox.clear()
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, send_draw)
+        let main = ui.key("root").child("body").child("shell").child("main")
+        let .Some(pane) = w.rect_of(main.child("messages")) else { fail std.NotFound {} }
+        let .Some(comp) = w.rect_of(main.child("composer")) else { fail std.NotFound {} }
+        let .Some(box) = w.rect_of(main.child("composer").child("box")) else { fail std.NotFound {} }
+        let .Some(draft) = w.rect_of(main.child("composer").child("box").child("draft")) else { fail std.NotFound {} }
+        let .Some(send_btn) = w.rect_of(main.child("composer").child("box").child("send")) else { fail std.NotFound {} }
+        // The box is 44px high, below the message pane and inside the window.
+        assert box.h == COMPOSER_H
+        assert comp.y >= pane.y + pane.h - 0.5
+        assert box.y >= comp.y && box.y + box.h <= comp.y + comp.h + 0.5
+        assert draft.x >= box.x && draft.x + draft.w <= send_btn.x + 0.5
+        assert send_btn.x + send_btn.w <= box.x + box.w + 0.5
+        // No error banner while things are fine.
+        assert w.rect_of(main.child("composer").child("error")) is .None
+
+        // Clicking the field focuses it; typing updates the draft.
+        click(mut w, mut s, mut sh, draft.x + 20.0, draft.y + draft.h * 0.5)
+        assert w.eph.focus == main.child("composer").child("box").child("draft")
+        w.input_with(mut s, ui.Input.Commit { text: "hello there" }, send_draw, send_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, send_draw)
+        assert s.composer.draft == "hello there"
+        // Enter posts to the worker for the selected channel (#general is C002).
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, send_draw, send_apply)
+        assert s.composer.sending
+        assert s.outbox.len() == 1
+        match s.outbox[0] {
+            .Post { channel, text } => assert channel == "C002" && text == "hello there"
+            _ => fail std.NotFound {}
+        }
+    }
+}
+
+test "a send failure shows the error banner above the box and keeps the draft" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        s.outbox.clear()
+        update(mut s, Msg.Draft { text: "hello" })
+        update(mut s, Msg.Send)
+        receive(mut s, Reply.PostFailed { channel: "C002", why: "Couldn't send: That conversation is archived." })
+        assert s.composer.draft == "hello"
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, send_draw)
+        let comp = ui.key("root").child("body").child("shell").child("main").child("composer")
+        let .Some(err) = w.rect_of(comp.child("error")) else { fail std.NotFound {} }
+        let .Some(box) = w.rect_of(comp.child("box")) else { fail std.NotFound {} }
+        assert err.h > 0.0 && err.y + err.h <= box.y + 0.5
+        assert box.y + box.h <= 680.5
+    }
+}
