@@ -3821,17 +3821,22 @@ func (r *row) systemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 		y += dp(gtx, 4)
 		y += r.huddleJoinButton(gtx, rc, hm, image.Pt(cx, y))
 	}
-	if len(m.Reactions) > 0 {
-		y += dp(gtx, 4)
-		y += r.reactionBar(gtx, image.Pt(cx, y), image.Point{}, cw)
-		y += dp(gtx, 4)
-	} else {
-		r.reactRects = r.reactRects[:0]
-	}
 	if rc.hiddenUser {
 		// shown anyway (hiddenSystem): HiddenMessageBody's break and
 		// "Hide message" under the system message
 		y += r.systemHideLink(gtx, cx, y)
+	}
+	// .container__OsSxI's padding-bottom 4px, then
+	// .c-message__body--automated:after's 4px block
+	y += dp(gtx, 4) + dp(gtx, 4)
+	if len(m.Reactions) > 0 {
+		// .c-message_kit__reaction_bar--system_message { margin-top: -4px },
+		// then the pills' and the bar's 4px bottom margins
+		y -= dp(gtx, 4)
+		y += r.reactionBar(gtx, image.Pt(cx, y), image.Point{}, cw)
+		y += dp(gtx, mt.reactGap) + dp(gtx, mt.reactBottom)
+	} else {
+		r.reactRects = r.reactRects[:0]
 	}
 	if !rc.thread && (m.ThreadTS == "" || m.ThreadTS == m.TS) && r.replyBarWanted(m.ReplyCount) {
 		d := at(gtx, cx, y, func(gtx layout.Context) layout.Dimensions {
@@ -3841,7 +3846,8 @@ func (r *row) systemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 		y += d.Size.Y
 	}
 	content := rec.Stop()
-	h := y + dp(gtx, 8)
+	// the gutter's bottom padding and the column's negative margin cancel
+	h := y
 	r.paintRowFill(gtx, image.Pt(w, h), sysBg) // MessageBackground's: the hover, the jump highlight
 	content.Add(gtx.Ops)
 	r.height = h
