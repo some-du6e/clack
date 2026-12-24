@@ -8,6 +8,7 @@ package ui
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -31,6 +32,9 @@ const (
 	bloodMaxBinary = 200 << 20
 	bloodMaxSums   = 1 << 20
 	bloodTimeout   = 10 * time.Minute // per file, body included
+	// how long SHA256SUMS.txt may take when there is a cached copy to
+	// launch instead
+	bloodCheckTimeout = 8 * time.Second
 )
 
 // bloodAssets are the platforms clack-blood is published for.
@@ -90,6 +94,15 @@ func findBlood(configDir string) (string, bool) {
 	return "", false
 }
 
+// isBloodCache reports whether findBlood's bin is the downloaded copy, and
+// not one CLACK_BLOOD_BIN names.
+func isBloodCache(configDir, bin string) bool {
+	if p := os.Getenv("CLACK_BLOOD_BIN"); p != "" && absPath(p) == bin {
+		return false
+	}
+	return configDir != "" && bin == bloodCache(configDir)
+}
+
 // bloodLibsBeside reports whether a downloaded clack-blood has what it needs
 // to start: on Linux, its renderer beside it (the build's rpath is $ORIGIN).
 func bloodLibsBeside(bin string) bool {
@@ -127,11 +140,12 @@ func goClackBin() (string, error) {
 	return exe, nil
 }
 
-// downloadBlood fetches this platform's clack-blood (and on Linux its
-// renderer) into the cache, keeping them only if every file matches its line
-// in the release's SHA256SUMS.txt. summoning is called once there is
-// something to fetch.
-func downloadBlood(configDir string, summoning func()) (string, error) {
+// syncBlood brings the cached clack-blood (and on Linux its renderer) up to
+// this platform's blood-latest: each file whose SHA-256 differs from its line
+// in the release's SHA256SUMS.txt is downloaded, and replaces the cached one
+// only once every download matches. cached says there is a copy to fall back
+// on, so the sums get bloodCheckTimeout. omen is told what the card should say.
+func syncBlood(configDir string, cached bool, omen func(string)) (string, error) {
 	asset, ok := bloodAssets[bloodGOOS+"/"+bloodGOARCH]
 	if !ok {
 		return "", errNoVessel
@@ -139,10 +153,18 @@ func downloadBlood(configDir string, summoning func()) (string, error) {
 	if configDir == "" {
 		return "", fmt.Errorf("%w: no config directory", errBloodDownload)
 	}
-	summoning()
+	sumsTimeout := bloodTimeout
+	if cached {
+		sumsTimeout = bloodCheckTimeout
+		omen(bloodChecking)
+	} else {
+		omen(bloodSummoning)
+	}
 	client := &http.Client{Transport: tlsfp.Mixed, Timeout: bloodTimeout}
+	ctx, cancel := context.WithTimeout(context.Background(), sumsTimeout)
+	defer cancel()
 	var sums bytes.Buffer
-	if err := fetchBlood(client, "SHA256SUMS.txt", &sums, bloodMaxSums); err != nil {
+	if err := fetchBlood(ctx, client, "SHA256SUMS.txt", &sums, bloodMaxSums); err != nil {
 		return "", err
 	}
 	dst := bloodCache(configDir)
@@ -151,35 +173,57 @@ func downloadBlood(configDir string, summoning func()) (string, error) {
 		return "", fmt.Errorf("%w: %w", errBloodDownload, err)
 	}
 	// the binary goes last: once it is there, so is what it needs
-	type file struct{ asset, dst, tmp string }
+	type file struct{ asset, dst, want, tmp string }
 	files := []file{{asset: asset, dst: dst}}
 	if bloodGOOS == "linux" {
 		files = []file{{asset: bloodWGPU, dst: filepath.Join(dir, bloodWGPU)}, files[0]}
 	}
+	stale := files[:0]
+	for _, f := range files {
+		if f.want, ok = bloodSum(sums.Bytes(), f.asset); !ok {
+			return "", fmt.Errorf("%w: no entry for %s", errBloodChecksum, f.asset)
+		}
+		// a binary that lost its execute bit is fetched again
+		if !bloodMatches(f.dst, f.want) || (f.dst == dst && !runnable(dst)) {
+			stale = append(stale, f)
+		}
+	}
+	if len(stale) == 0 {
+		return dst, nil
+	}
+	omen(bloodSummoning)
 	// after the renames there is nothing left to remove
 	defer func() {
-		for _, f := range files {
+		for _, f := range stale {
 			if f.tmp != "" {
 				os.Remove(f.tmp)
 			}
 		}
 	}()
-	for i, f := range files {
-		want, ok := bloodSum(sums.Bytes(), f.asset)
-		if !ok {
-			return "", fmt.Errorf("%w: no entry for %s", errBloodChecksum, f.asset)
-		}
+	for i, f := range stale {
 		var err error
-		if files[i].tmp, err = fetchBloodFile(client, f.asset, dir, want); err != nil {
+		if stale[i].tmp, err = fetchBloodFile(client, f.asset, dir, f.want); err != nil {
 			return "", err
 		}
 	}
-	for _, f := range files {
+	for _, f := range stale {
 		if err := os.Rename(f.tmp, f.dst); err != nil {
 			return "", fmt.Errorf("%w: %w", errBloodDownload, err)
 		}
 	}
 	return dst, nil
+}
+
+// bloodMatches reports whether the file at path has the SHA-256 want.
+func bloodMatches(path, want string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := sha256.New()
+	_, err = io.Copy(h, f)
+	return err == nil && strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want)
 }
 
 // fetchBloodFile downloads name to an executable temporary file in dir and
@@ -196,7 +240,7 @@ func fetchBloodFile(client *http.Client, name, dir, want string) (path string, e
 		}
 	}()
 	h := sha256.New()
-	if err := fetchBlood(client, name, io.MultiWriter(tmp, h), bloodMaxBinary); err != nil {
+	if err := fetchBlood(context.Background(), client, name, io.MultiWriter(tmp, h), bloodMaxBinary); err != nil {
 		return "", err
 	}
 	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), want) {
@@ -216,8 +260,12 @@ func fetchBloodFile(client *http.Client, name, dir, want string) (path string, e
 
 // fetchBlood copies the release file name into w, refusing anything but a
 // 200 of at most limit bytes.
-func fetchBlood(client *http.Client, name string, w io.Writer, limit int64) error {
-	resp, err := client.Get(bloodBaseURL + "/" + name)
+func fetchBlood(ctx context.Context, client *http.Client, name string, w io.Writer, limit int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, bloodBaseURL+"/"+name, nil)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errBloodDownload, err)
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errBloodDownload, err)
 	}
@@ -247,14 +295,21 @@ func bloodSum(sums []byte, name string) (string, bool) {
 }
 
 // launchBlood finds (or downloads) and starts clack-blood, which reuses
-// creds.json from CLACK_CONFIG_DIR and relaunches CLACK_GO_BIN to escape. It
-// reads the disk, the network and execs: never on the UI goroutine.
-func launchBlood(configDir string, flush, summoning func()) error {
+// creds.json from CLACK_CONFIG_DIR and relaunches CLACK_GO_BIN to escape. The
+// downloaded copy is updated first, and launched as it is if that fails; a
+// clack-blood the user put somewhere is left alone. It reads the disk, the
+// network and execs: never on the UI goroutine.
+func launchBlood(configDir string, flush func(), omen func(string)) error {
 	bin, ok := findBlood(configDir)
-	if !ok {
+	switch {
+	case !ok:
 		var err error
-		if bin, err = downloadBlood(configDir, summoning); err != nil {
+		if bin, err = syncBlood(configDir, false, omen); err != nil {
 			return err
+		}
+	case isBloodCache(configDir, bin):
+		if _, err := syncBlood(configDir, true, omen); err != nil && !errors.Is(err, errNoVessel) {
+			log.Printf("blood engine: launching the cached copy, not updated: %v", err)
 		}
 	}
 	goBin, err := goClackBin()
@@ -268,8 +323,8 @@ func launchBlood(configDir string, flush, summoning func()) error {
 	return bloodStart(bin, "CLACK_GO_BIN="+goBin, "CLACK_CONFIG_DIR="+absPath(configDir))
 }
 
-// wakeBlood launches clack-blood off the UI goroutine, downloading it first
-// if need be, then quits Clack.
+// wakeBlood launches clack-blood off the UI goroutine, downloading or
+// updating it first if need be, then quits Clack.
 // done runs on the UI goroutine with the outcome; on an error nothing has
 // started and Clack stays. UI goroutine only.
 func (a *App) wakeBlood(done func(error)) {
@@ -280,8 +335,11 @@ func (a *App) wakeBlood(done func(error)) {
 	a.bloodOmen = ""
 	configDir, flush := a.opts.ConfigDir, a.opts.FlushSession
 	go func() {
-		err := launchBlood(configDir, flush, func() {
-			a.Post(func() { a.bloodOmen = bloodSummoning })
+		err := launchBlood(configDir, flush, func(omen string) {
+			a.Post(func() {
+				a.bloodOmen = omen
+				a.Invalidate()
+			})
 		})
 		a.Post(func() {
 			a.bloodWaking = false

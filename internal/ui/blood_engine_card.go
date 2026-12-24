@@ -17,6 +17,7 @@ const (
 	bloodWarning = "Sever the Go runtime and wake the native Blood client. Your existing workspace credentials carry over; an escape hatch inside Blood brings you back."
 
 	// the status line under the warning
+	bloodChecking  = "Checking the vessel…"
 	bloodSummoning = "Summoning the vessel…"
 	bloodNoBuild   = "No vessel exists for %s/%s yet."
 	bloodUnreached = "The summoning failed — the vessel could not be fetched."
@@ -45,7 +46,7 @@ func (p *prefsModal) bloodEngineSection(f *prefsForm) {
 }
 
 // bloodCard is the crimson card: the title and its switch, the warning,
-// and, while it downloads or after a failed launch, what is happening.
+// and, while it checks or downloads or after a failed launch, what is happening.
 func (p *prefsModal) bloodCard(f *prefsForm) {
 	gtx, a := f.gtx, p.a
 	b := p.btn("blood_engine")

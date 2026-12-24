@@ -236,13 +236,13 @@ func TestWakeBloodDownloads(t *testing.T) {
 			if c.goos == "darwin" && !os.IsNotExist(err) {
 				t.Errorf("macOS fetched the Linux renderer (%v)", err)
 			}
-			launch(c.requests) // cached: nothing is asked for
+			launch(c.requests + 1) // cached: only the sums are asked for
 
-			if c.goos == "linux" { // half a cache is downloaded again
+			if c.goos == "linux" { // the missing half is downloaded again
 				if err := os.Remove(lib); err != nil {
 					t.Fatal(err)
 				}
-				launch(2 * c.requests)
+				launch(c.requests + 3) // the sums and the renderer
 			}
 		})
 	}
@@ -275,6 +275,117 @@ func TestWakeBloodDownloadFails(t *testing.T) {
 			left, err := os.ReadDir(filepath.Dir(bloodCache(a.opts.ConfigDir)))
 			if len(left) != 0 || (err != nil && !os.IsNotExist(err)) {
 				t.Errorf("left behind %v (%v)", left, err)
+			}
+		})
+	}
+}
+
+// bloodCached puts a downloaded clack-blood and its renderer in the cache.
+func bloodCached(t *testing.T, configDir, bin, lib string) (binPath, libPath string) {
+	t.Helper()
+	binPath = bloodCache(configDir)
+	libPath = filepath.Join(filepath.Dir(binPath), bloodWGPU)
+	if err := os.MkdirAll(filepath.Dir(binPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binPath, []byte(bin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(libPath, []byte(lib), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return binPath, libPath
+}
+
+func TestWakeBloodUpdatesCache(t *testing.T) {
+	const oldBin, oldLib = "synthetic old vessel", "synthetic old renderer"
+	good, lib := bloodDigest(bloodPayload), bloodDigest(bloodLibrary)
+	bad := strings.Repeat("0", 64)
+	for _, c := range []struct {
+		name             string
+		haveBin, haveLib string
+		binSum, libSum   string
+		status           int
+		wantBin, wantLib string
+		requests         int32
+	}{
+		{"current", bloodPayload, bloodLibrary, good, lib, http.StatusOK, bloodPayload, bloodLibrary, 1},
+		{"new binary", oldBin, bloodLibrary, good, lib, http.StatusOK, bloodPayload, bloodLibrary, 2},
+		{"new renderer", bloodPayload, oldLib, good, lib, http.StatusOK, bloodPayload, bloodLibrary, 2},
+		{"both new", oldBin, oldLib, good, lib, http.StatusOK, bloodPayload, bloodLibrary, 3},
+		{"no sums", oldBin, oldLib, good, lib, http.StatusNotFound, oldBin, oldLib, 1},
+		{"bad update", oldBin, oldLib, bad, lib, http.StatusOK, oldBin, oldLib, 3},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := fakeBlood(t)
+			a, _, _ := fakePrefsApp(t)
+			hits := bloodRelease(t, "linux", c.binSum, c.libSum, c.status)
+			bin, so := bloodCached(t, a.opts.ConfigDir, c.haveBin, c.haveLib)
+			if err := wake(t, a); err != nil {
+				t.Fatal(err)
+			}
+			if len(f.started) != 1 || f.started[0].bin != bin || f.exits != 1 || a.bloodOmen != "" {
+				t.Fatalf("launches %+v, %d quits, status %q", f.started, f.exits, a.bloodOmen)
+			}
+			for path, want := range map[string]string{bin: c.wantBin, so: c.wantLib} {
+				if got, err := os.ReadFile(path); err != nil || string(got) != want {
+					t.Errorf("%s holds %q (%v), want %q", filepath.Base(path), got, err, want)
+				}
+			}
+			if !runnable(bin) {
+				t.Error("the cached binary can't be run")
+			}
+			if hits.Load() != c.requests {
+				t.Errorf("%d requests, want %d", hits.Load(), c.requests)
+			}
+			if left, err := filepath.Glob(filepath.Join(filepath.Dir(bin), "*.part")); err != nil || len(left) != 0 {
+				t.Errorf("left behind %v (%v)", left, err)
+			}
+		})
+	}
+}
+
+// With GitHub out of reach the cached copy still launches.
+func TestWakeBloodOffline(t *testing.T) {
+	f := fakeBlood(t) // bloodBaseURL refuses connections
+	a, _, _ := fakePrefsApp(t)
+	bloodGOOS, bloodGOARCH = "linux", "amd64"
+	bin, _ := bloodCached(t, a.opts.ConfigDir, bloodPayload, bloodLibrary)
+	if err := wake(t, a); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.started) != 1 || f.started[0].bin != bin || f.exits != 1 {
+		t.Fatalf("launches %+v, %d quits", f.started, f.exits)
+	}
+}
+
+// Only the downloaded copy is updated, not one the user chose.
+func TestWakeBloodLeavesOwnBinaries(t *testing.T) {
+	for _, where := range []string{"env", "env naming the cache", "sibling", "path"} {
+		t.Run(where, func(t *testing.T) {
+			f := fakeBlood(t)
+			a, _, _ := fakePrefsApp(t)
+			hits := bloodRelease(t, "linux", bloodDigest(bloodPayload), bloodDigest(bloodLibrary), http.StatusOK)
+			var want string
+			switch where {
+			case "env":
+				bloodCached(t, a.opts.ConfigDir, "synthetic old vessel", bloodLibrary)
+				want = bloodBinary(t, t.TempDir(), 0o755)
+				t.Setenv("CLACK_BLOOD_BIN", want)
+			case "env naming the cache":
+				want, _ = bloodCached(t, a.opts.ConfigDir, "synthetic old vessel", bloodLibrary)
+				t.Setenv("CLACK_BLOOD_BIN", want)
+			case "sibling":
+				want = bloodBinary(t, f.dir, 0o755)
+			case "path":
+				want = bloodBinary(t, t.TempDir(), 0o755)
+				f.onPath = want
+			}
+			if err := wake(t, a); err != nil {
+				t.Fatal(err)
+			}
+			if len(f.started) != 1 || f.started[0].bin != want || hits.Load() != 0 {
+				t.Fatalf("launches %+v after %d requests, want %s after none", f.started, hits.Load(), want)
 			}
 		})
 	}
