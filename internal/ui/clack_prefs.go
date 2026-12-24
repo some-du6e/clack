@@ -20,15 +20,18 @@ var clackNav = navExtra{id: clackTabID, label: AppName, icon: "clack-logo"}
 // so either branch can merge first. nil: the slot stays empty.
 var clackIntroRow func(p *prefsModal, f *prefsForm)
 
-// clackPage is the Clack tab: three rows at most, no headings or notes
+// clackPage is the Clack tab: three calm rows at most, no headings or notes
 // (Karim, 2026-11-10: "keep the settings thing calm, 3 max"). Updates
 // (one row: automatic download, the step, its button), Replay
 // introduction. Live updates have no switch: they're always on, as in
 // Slack (realtime.go). Troubleshooting (logs, Copy Diagnostics,
-// freeze reports) is Help > Troubleshooting (appmenu.go).
+// freeze reports) is Help > Troubleshooting (appmenu.go). The one
+// exception is the experimental Blood Engine card at the bottom
+// (blood_engine_card.go), which is deliberately not calm.
 func (p *prefsModal) clackPage(f *prefsForm) {
 	p.updatesSection(f) // update_check.go
 	if clackIntroRow != nil {
 		clackIntroRow(p, f)
 	}
+	p.bloodEngineSection(f)
 }
