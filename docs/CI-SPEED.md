@@ -788,3 +788,27 @@ at 197 of 600 s), but internal/ui's tests grew ~140 s in the 4.5 h of
 trains that day: when a binary passes 20 min in full-test or 7 in
 linux-test, raise `--split`, which costs no job, and refresh the times
 (`test-shard.py times`, from a run's test-shard-* or full-test artifacts).
+
+## The 12-minute ci (2026-12-24)
+
+Measured: ci run 51518776200 (12m13s after queueing) and release run
+51521337206 (15m21s tag to published). The setup-go cache restored in every
+job checked; the time was in a few long jobs.
+
+| job | before | what took the time | change | expected |
+|---|---|---|---|---|
+| windows-applog | 12m13 | Gio frame cost on WARP, 360 s (`TestFrameCostPixels` 274 s) | that step is its own job, windows-applog-d3d | 6 and 7 min |
+| windows-idle | 11m54 | video, inline player and window memory, 330 s, after the idle frames | those three moved to windows-scroll (2m36) | 6.5 and 8.5 min |
+| macos-idle | 10m36 | idle CPU, idle frames, then the real-window tests | caret cost and video frames moved to macos-metal | 9.5 min (metal 9) |
+| linux-race-taut | 10m31 | internal/taut under -race, 585 s in one binary | two parts, every other test each | 6 min |
+| linux-test (rest), release test (rest) | 7m47, 7m52 | every package but ui and messages | `--rest --part K/2`, packed by `REST_SECONDS` | 5 min |
+| macos-appkit | 8m50 | ran a release-style build nothing in it used | the build moved to macos | 8 min (macos 8.5) |
+| release macos | queued 7 min | 5 macOS slots: ci's four, go-cache's seed, other workflows | go-cache's seeds queue 3 min later | about 4 min sooner |
+
+No test or check was removed. Expected, not yet measured: ci's longest job
+about 9.5 min (macos-idle), a release about 9-11 min.
+
+Going much lower needs work this change doesn't do. There are four ci macOS
+jobs against a cap of five, so a fifth would take the slot a release needs.
+linux-gio (8 min), linux-idle (7 min) and the test shards (5-6 min) would be
+next after macOS.

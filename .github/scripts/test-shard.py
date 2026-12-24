@@ -3,7 +3,7 @@
 the split dropped nothing.
 
   test-shard.py run  --heavy PKG,PKG --shard K/N [--split M] [--times FILE] --out DIR
-  test-shard.py run  --heavy PKG,PKG --rest      --out DIR
+  test-shard.py run  --heavy PKG,PKG --rest [--part K/N] --out DIR
   test-shard.py full --heavy PKG,PKG --split N [--times FILE] [--timeout D] --out DIR
   test-shard.py check [--baseline FILE.jsonl] DIR...
   test-shard.py times [--heavy PKG,PKG] DIR... > .github/test-times.json
@@ -16,7 +16,8 @@ each into the shard with the least so far, so the shards take about as
 long; a test with no recorded time counts as its package's median.
 Without it they are hashed by name. Every shard computes the same split
 from the same test lists and file. --rest runs every other package of
-`go list ./...` whole. Each run writes DIR/shard.json (the package list,
+`go list ./...` whole; --part K/N runs one of N parts of them, packed by
+REST_SECONDS. Each run writes DIR/shard.json (the package list,
 the heavy packages' test lists, this shard's share) and DIR/*.jsonl
 (`go test -json`). `times` reads shard DIRs (test-shard-* artifacts) and
 prints their tests' times, averaged over the DIRs that ran each.
@@ -55,6 +56,37 @@ import threading
 import zlib
 
 TOP = re.compile(r'^(Test|Fuzz|Example)\w*$')
+
+# the slow packages outside the heavy ones, seconds in linux-test's rest
+# shard (ci run 51518776200), to split --rest into even parts; a package
+# not listed counts as 2 s. Only balance depends on it: every package
+# lands in exactly one part whatever it says.
+REST_SECONDS = {
+    'internal/ui/popups': 182, 'internal/core': 173, 'internal/taut': 142,
+    'internal/ui/views': 127, 'internal/ui/composer': 79, 'internal/jsrt': 74,
+    'internal/imgcache': 58, 'internal/ui/canvasview': 53, 'internal/ui/huddleui': 38,
+    'internal/media': 34, 'internal/huddle': 24, 'internal/ui/blockkit': 23,
+    'internal/ui/inspect': 22, 'internal/ui/theme': 20, 'internal/slack': 17,
+    'internal/ui/videoplayer': 15, 'internal/ui/listview': 13,
+}
+
+
+def rest_part(rest, part):
+    """part 'K/N' of the rest packages: slowest first, each into the least
+    loaded part, the same split in every job"""
+    k, n = (int(x) for x in part.split('/'))
+    if not 1 <= k <= n:
+        raise SystemExit(f'bad --part {part}')
+
+    def secs(p):
+        return REST_SECONDS.get(p.split('/clack/', 1)[-1], 2)
+
+    load, parts = [0] * n, [[] for _ in range(n)]
+    for p in sorted(rest, key=lambda p: (-secs(p), p)):
+        i = min(range(n), key=lambda i: (load[i], i))
+        parts[i].append(p)
+        load[i] += secs(p)
+    return sorted(parts[k - 1])
 
 
 def go_list():
@@ -145,9 +177,11 @@ def plan(pkgs, heavy, lists, times, shard, extra):
     another shard's test of the same name), or one for the rest"""
     meta = {'packages': pkgs, 'heavy': heavy}
     jobs = []
-    if shard == 'rest':
-        meta['shard'] = 'rest'
+    if shard == 'rest' or shard.startswith('rest '):
+        meta['shard'] = shard
         rest = [p for p in pkgs if p not in heavy]
+        if shard != 'rest':
+            rest = rest_part(rest, shard.split()[1])
         meta['rest'] = rest
         jobs.append(('rest', ['go', 'test', '-json', '-count=1', *extra, *rest]))
         return meta, jobs
@@ -237,7 +271,7 @@ def run(args):
         missing = [p for p in heavy if p not in pkgs]
         if missing:
             raise SystemExit(f'heavy packages not in go list ./...: {missing}')
-        meta, jobs = plan(pkgs, heavy, {}, None, 'rest', [])
+        meta, jobs = plan(pkgs, heavy, {}, None, f'rest {args.part}' if args.part else 'rest', [])
     else:
         pkgs, heavy, lists, times = setup(args)
         m = args.split or 1
@@ -376,13 +410,15 @@ def check(args):
     if not shards:
         raise SystemExit('no shards')
     pkgs, heavy = shards[0][1]['packages'], shards[0][1]['heavy']
-    rest = [s for s in shards if s[1]['shard'] == 'rest']
-    split = [s for s in shards if s[1]['shard'] != 'rest']
+    rest = [s for s in shards if s[1]['shard'].startswith('rest')]
+    split = [s for s in shards if not s[1]['shard'].startswith('rest')]
     for d, meta, _, _ in shards:
         if meta['packages'] != pkgs or meta['heavy'] != heavy:
             errs.append(f'{d}: a different package list from {shards[0][0]}')
-    if len(rest) != 1:
-        errs.append(f'{len(rest)} rest shards, want 1')
+    parts = sorted(s[1]['shard'] for s in rest)
+    want_parts = ['rest'] if len(rest) == 1 else [f'rest {k}/{len(rest)}' for k in range(1, len(rest) + 1)]
+    if parts != want_parts:
+        errs.append(f'rest shards {parts}, want {want_parts or "1"}')
     ns = {s[1]['n'] for s in split}
     if len(ns) != 1:
         errs.append(f'shards disagree on N: {sorted(ns)}')
@@ -398,11 +434,11 @@ def check(args):
             owned.setdefault(p, []).append(meta['shard'])
         for key, c in tests.items():
             total[key] = total.get(key, 0) + c
-            if meta['shard'] != 'rest' and key[1] not in meta['assigned'].get(key[0], []):
+            if not meta['shard'].startswith('rest') and key[1] not in meta['assigned'].get(key[0], []):
                 errs.append(f'{meta["shard"]} ran {key[0]} {key[1]}, which is not its share')
     for p in pkgs:
-        want = [s[1]['shard'] for s in split if s[1]['assigned'].get(p)] if p in heavy else ['rest']
-        if sorted(owned.get(p, [])) != sorted(want):
+        want = [s[1]['shard'] for s in split if s[1]['assigned'].get(p)] if p in heavy else [s[1]['shard'] for s in rest if p in s[1]['rest']]
+        if not want or sorted(owned.get(p, [])) != sorted(want):
             errs.append(f'{p} finished in shards {sorted(owned.get(p, []))}, want {sorted(want)}')
     for p in heavy:
         lists = {json.dumps(s[1]['lists'][p]) for s in split}
@@ -462,6 +498,7 @@ def main():
     g = r.add_mutually_exclusive_group(required=True)
     g.add_argument('--shard')
     g.add_argument('--rest', action='store_true')
+    r.add_argument('--part', help='with --rest: K/N of its packages')
     r.add_argument('--split', type=int, help='run the shard as M shares of its own (shards (K-1)M+1..KM of NM)')
     r.add_argument('--times')
     r.add_argument('--out', required=True)

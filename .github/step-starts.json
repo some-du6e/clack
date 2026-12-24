@@ -95,10 +95,6 @@
    ]
   },
   "windows-applog": {
-   "Gio frame cost on Direct3D 11 (WARP)": [
-    1.2,
-    6.8
-   ],
    "OS file drops (IDropTarget across processes, WM_DROPFILES)": [
     7.8,
     7.9
@@ -136,14 +132,16 @@
     7.9
    ]
   },
+  "windows-applog-d3d": {
+   "Gio frame cost on Direct3D 11 (WARP)": [
+    1.2,
+    6.8
+   ]
+  },
   "windows-idle": {
    "idle frames (TestIdleFrames, TestHuddleWindowIdleFrames)": [
     0.9,
     6.5
-   ],
-   "partial frames' memory on a 1918x1080 window (TestRealWindowMemory)": [
-    10.2,
-    12.2
    ],
    "quiet frames and the caret's partial frames on the real window (TestRealWindowQuietFrames, TestRealWindowCaretCost)": [
     6.5,

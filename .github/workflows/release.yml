@@ -39,7 +39,7 @@ env:
   GO_WINRES_VERSION: v0.3.3
 
 jobs:
-  # Same tests as ci.yml, sharded across 5 runners like ci's linux-test (~4m
+  # Same tests as ci.yml, sharded across 6 runners like ci's linux-test (~4m
   # instead of ~14m on one runner), on the same runner image (the 22.04 package
   # builders below lay out text 1px differently in internal/ui/slackc).
   test:
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4, rest]
+        shard: [1/4, 2/4, 3/4, 4/4, rest 1/2, rest 2/2]
     runs-on: ubuntu-latest
     timeout-minutes: 15 # budget, min (sharded like ci's linux-test, ~4m per shard): docs/CI-SPEED.md
     permissions:
@@ -100,7 +100,7 @@ jobs:
           git fetch -q --depth=1 origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:.github/scripts/test-shard.py" > "$RUNNER_TEMP/test-shard.py"
           git show "$GITHUB_SHA:.github/test-times.json" > "$RUNNER_TEMP/test-times.json"
-          if [ "$SHARD" = rest ]; then set -- --rest; else set -- --shard "$SHARD" --split 2 --times "$RUNNER_TEMP/test-times.json"; fi
+          case $SHARD in rest*) set -- --rest --part "${SHARD#rest }" ;; *) set -- --shard "$SHARD" --split 2 --times "$RUNNER_TEMP/test-times.json" ;; esac
           python3 "$RUNNER_TEMP/test-shard.py" run --heavy "$HEAVY" "$@" --out "$RUNNER_TEMP/shard"
 
   linux:

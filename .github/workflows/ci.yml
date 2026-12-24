@@ -160,7 +160,7 @@ jobs:
   # .github/test-times.json: about 4 min of each package's tests per shard
   # when packing began, 7.2 min of internal/ui's and 1.5 of messages' at
   # the 2026-11-23 refresh; hashed by name they ran 2.4 to 6.8 min), every
-  # other package in the rest shard. Each shard runs as two shares of its
+  # other package in the two rest shards (one took 7.8 min). Each shard runs as two shares of its
   # own (--split 2: 8 shares, two test binaries per heavy package a job,
   # at once), so each binary has half the time under Go's 10 min default
   # -timeout, which internal/ui's quarter neared at 433 s. linux-coverage
@@ -173,7 +173,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/4, 2/4, 3/4, 4/4, rest]
+        shard: [1/4, 2/4, 3/4, 4/4, rest 1/2, rest 2/2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -193,7 +193,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           HEAVY: github.com/some-du6e/clack/internal/ui,github.com/some-du6e/clack/internal/ui/messages
         run: |
-          if [ "$SHARD" = rest ]; then set -- --rest; else set -- --shard "$SHARD" --split 2 --times .github/test-times.json; fi
+          case $SHARD in rest*) set -- --rest --part "${SHARD#rest }" ;; *) set -- --shard "$SHARD" --split 2 --times .github/test-times.json ;; esac
           python3 .github/scripts/test-shard.py run --heavy "$HEAVY" "$@" --out "$RUNNER_TEMP/shard"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -421,7 +421,7 @@ jobs:
       # of one depth on one atlas page, the sub-pixel path cache key, GL's
       # attribute query; patch 46: a frame's damage, sticky atlas places
       # (the pixels: gpu/headless's TestClack* and theme's
-      # TestFrameCostPixels below, and the macos-idle and windows-applog
+      # TestFrameCostPixels below, and the macos-metal and windows-applog-d3d
       # jobs' Gio frame cost steps on Metal and Direct3D 11)
       - name: Gio frame cost (vendored gioui.org/op/clip, gpu)
         if: ${{ !cancelled() }}
@@ -451,7 +451,7 @@ jobs:
       # Gio patch 51: an external image (a texture something else made, as
       # a video decoder's frame) asks once per paint shown, wraps once per
       # key, draws its still without one (the renderer's uploads; the real
-      # devices' pixels are windows-applog's and macos's)
+      # devices' pixels are windows-applog-d3d's and macos's)
       - name: Gio live and external images and what a frame was asked for (vendored gioui.org/op/paint, gpu, app)
         if: ${{ !cancelled() }}
         run: go test -count=1 -v -run 'TestLiveImageOp|TestDrawOpsLiveImage|TestDrawOpsExternal|TestFrameEventAsked$|TestReplayKeeps' gioui.org/op/paint gioui.org/gpu gioui.org/app gioui.org/io/input
@@ -630,6 +630,14 @@ jobs:
     if: ${{ !inputs.only || startsWith('linux-race-taut', inputs.only) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15 # budget, min (p95 6.9): docs/CI-SPEED.md
+    name: linux-race-taut (${{ matrix.part }}/2)
+    # internal/taut alone ran 585 s under the race detector: each part takes
+    # every other top-level test of the binary's own list, so between them
+    # they run each once
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -645,10 +653,20 @@ jobs:
       - name: gio deps
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
       - name: plugins start in parallel with boot (race detector; the JS engine is one wasm instance)
+        env:
+          PART: ${{ matrix.part }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dump-before-budget.sh" 12 & wd=$!
           trap 'kill $wd 2>/dev/null' EXIT
-          go test -race -count=1 -timeout 12m ./internal/taut ./internal/slick # under the 15 min budget, so a hang's dump prints
+          set -eo pipefail
+          # XF_OFF: a proof run judges the tests, not their listing
+          XF_OFF=1 go test -race -list . ./internal/taut > "$RUNNER_TEMP/taut.list"
+          run=$(grep -E '^(Test|Fuzz|Example)' "$RUNNER_TEMP/taut.list" | awk -v p="$PART" 'NR % 2 == p % 2' | paste -sd'|')
+          test -n "$run"
+          rc=0
+          go test -race -count=1 -timeout 12m -run "^($run)\$" ./internal/taut || rc=1 # under the 15 min budget, so a hang's dump prints
+          if [ "$PART" = 2 ]; then go test -race -count=1 -timeout 12m ./internal/slick || rc=1; fi
+          exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
@@ -740,7 +758,7 @@ jobs:
       # draws the last frame's ops again, without a layout; patch 46: a
       # caret's blink is a partial frame of its pixels, at a fraction of a
       # whole frame's draws and CPU; the same on Metal and Direct3D are the
-      # macos-idle and windows-idle jobs'
+      # macos-idle, macos-metal and windows-idle jobs'
       - name: quiet frames and the caret's partial frames on the real window (TestRealWindowQuietFrames, TestRealWindowCaretCost, Xvfb)
         if: ${{ !cancelled() }}
         env:
@@ -803,7 +821,7 @@ jobs:
   # the log file on Windows: %LOCALAPPDATA% paths, renames while rotating;
   # the OS hooks, the clipboard, OS file drops, typed text, the reply box gap,
   # the frameless window's title bar.
-  # The windows-applog steps run in four windows-* jobs, each on its own
+  # The windows-applog steps run in five windows-* jobs, each on its own
   # runner and desktop session; the steps that change the runner's
   # registry, shell and Notification Center state (windows-shell) keep
   # their order.
@@ -853,25 +871,6 @@ jobs:
         env:
           CLACK_WINDOWS_WER_TESTS: "1" # TestCrashRecordForRealEvent: a child's fail-fast, read back through wevtutil
         run: go test -count=1 -v ./internal/applog
-      # Gio patches 37-44 on Direct3D 11 (WARP): the state caches change no
-      # pixel, the window's drawing held to the old way (theme's
-      # TestFrameCostPixels), shared layer pages, sub-pixel paths, atlas
-      # pages; patch 46: partial frames are the whole frame's pixels, the
-      # frame texture's copy included (TestClackPartial*); patch 51: a
-      # shader resource view the device made, drawn as an external image,
-      # gives an ImageOp's pixels, wrapped once per key, a new key damaging
-      # only its op; linux-gio runs them on llvmpipe, macos-idle on Metal
-      - name: Gio frame cost on Direct3D 11 (WARP)
-        if: ${{ !cancelled() }}
-        shell: bash
-        env:
-          CGO_ENABLED: "0"
-          CLACK_PIXEL_TESTS: "1"
-        run: |
-          go test -count=1 -v -timeout 15m -run '^(TestClackAtlasShrinks|TestClackAtlasShrinksUsedNowAndThen|TestClackAtlasGrowKeepsSize|TestClackStateCacheIdentical|TestClackLayerPages|TestClackSubPixelCache|TestClackSplitsUnderTransform|TestClackPartialFrames|TestClackPartialSameOps|TestClackPartialDamageRects|TestClackPartialSpinner|TestClackExternalImage|TestClackExternalKeys|TestClackExternalPartial|TestClackSetSize|TestClackRollbackKeys|TestClackWindowOutlivesAnother)$' gioui.org/gpu/headless
-          go test -count=1 -v -timeout 10m -run '^(TestFrameCostPixels|TestFrameCostSeams)$' ./internal/ui/theme
-          # rings drawn whole on Direct3D (Karim's Windows): ringAt, the intro's check badge, the spinner
-          go test -count=1 -v -timeout 10m -run '^TestRingSeam' ./internal/ui
       # Go's monotonic clock counts sleep on Windows; awake reads
       # QueryUnbiasedInterruptTime instead (jsrt deadlines, freeze watchdog)
       - name: awake clock (QueryUnbiasedInterruptTime)
@@ -1076,6 +1075,46 @@ jobs:
         shell: pwsh
         run: |
           Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001,1026; StartTime=(Get-Date).AddHours(-2)} -MaxEvents 20 -ErrorAction SilentlyContinue | Format-List TimeCreated,Id,ProviderName,Message | Out-String -Width 400
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # windows-applog's Gio frame cost, on a runner of its own: 6 of that job's
+  # 12 min (ui/theme's TestFrameCostPixels alone 274 s on WARP)
+  windows-applog-d3d:
+    if: ${{ !inputs.only || startsWith('windows-applog-d3d', inputs.only) }}
+    runs-on: windows-latest
+    timeout-minutes: 23 # budget, min (p95 8): docs/CI-SPEED.md
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      # Gio patches 37-44 on Direct3D 11 (WARP): the state caches change no
+      # pixel, the window's drawing held to the old way (theme's
+      # TestFrameCostPixels), shared layer pages, sub-pixel paths, atlas
+      # pages; patch 46: partial frames are the whole frame's pixels, the
+      # frame texture's copy included (TestClackPartial*); patch 51: a
+      # shader resource view the device made, drawn as an external image,
+      # gives an ImageOp's pixels, wrapped once per key, a new key damaging
+      # only its op; linux-gio runs them on llvmpipe, macos-idle on Metal
+      - name: Gio frame cost on Direct3D 11 (WARP)
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          CLACK_PIXEL_TESTS: "1"
+        run: |
+          go test -count=1 -v -timeout 15m -run '^(TestClackAtlasShrinks|TestClackAtlasShrinksUsedNowAndThen|TestClackAtlasGrowKeepsSize|TestClackStateCacheIdentical|TestClackLayerPages|TestClackSubPixelCache|TestClackSplitsUnderTransform|TestClackPartialFrames|TestClackPartialSameOps|TestClackPartialDamageRects|TestClackPartialSpinner|TestClackExternalImage|TestClackExternalKeys|TestClackExternalPartial|TestClackSetSize|TestClackRollbackKeys|TestClackWindowOutlivesAnother)$' gioui.org/gpu/headless
+          go test -count=1 -v -timeout 10m -run '^(TestFrameCostPixels|TestFrameCostSeams)$' ./internal/ui/theme
+          # rings drawn whole on Direct3D (Karim's Windows): ringAt, the intro's check badge, the spinner
+          go test -count=1 -v -timeout 10m -run '^TestRingSeam' ./internal/ui
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
@@ -1546,7 +1585,7 @@ jobs:
   windows-scroll:
     if: ${{ !inputs.only || startsWith('windows-scroll', inputs.only) }}
     runs-on: windows-latest
-    timeout-minutes: 15 # budget, min (p95 3.9): docs/CI-SPEED.md
+    timeout-minutes: 22 # budget, min (p95 8, with video and memory): docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1587,6 +1626,70 @@ jobs:
           go test -count=1 -v ./internal/ui/autoscroll || rc=1
           go test -count=1 -v -timeout 8m -run '^(TestAutoscrollWindow|TestAutoscrollInClack)$' ./internal/ui || rc=1
           exit $rc
+      # From windows-idle, which ran 12 min beside this job's 2.5: video
+      # playback, the inline player and the window's memory
+      # Video playback's backend (internal/media/mf): the fixtures played
+      # by Media Foundation into a headless Gio window (Direct3D 11 on the
+      # Basic Render Driver), with cgo, which the steps above leave off
+      - name: video playback (Media Foundation, internal/media/...)
+        if: ${{ !cancelled() }}
+        env:
+          CGO_ENABLED: "1"
+          CLACK_MEDIA_TESTS: "1"
+        run: go test -count=1 -v -timeout 7m ./internal/media/...
+      # The inline player on the real window: Media Foundation plays
+      # #files-gallery's video in App.Run's own window (quiet frames, its
+      # partial frames inside the tile, nothing while paused)
+      - name: the inline video player on the real window (TestRealWindowVideoFrames, Media Foundation)
+        if: ${{ !cancelled() }}
+        env:
+          CGO_ENABLED: "1"
+          CLACK_MEDIA_TESTS: "1"
+          CLACK_REAL_WINDOW_TESTS: "1"
+        run: go test -count=1 -v -timeout 5m -run '^TestRealWindowVideoFrames$' ./internal/ui
+      # patch 46's memory on Karim's window (a 1918x1080 client area at 1x,
+      # his light custom theme, a thread open), with partial frames and
+      # without, a process each, three pairs: the pairs' median difference
+      # is the frame texture and the clear texture (TestRealWindowMemory).
+      # The runner's display is 1024x768 until it's set
+      # (Set-DisplayResolution, else ChangeDisplaySettings).
+      - name: partial frames' memory on a 1918x1080 window (TestRealWindowMemory)
+        if: ${{ !cancelled() }}
+        env:
+          CGO_ENABLED: "0"
+          CLACK_REAL_WINDOW_TESTS: "1"
+        run: |
+          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+            try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Set-DisplayResolution: $_" }
+          } else {
+            Add-Type @'
+          using System; using System.Runtime.InteropServices;
+          public class ClackDisplay {
+            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+            public struct DEVMODE {
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+              public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
+              public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
+              public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
+              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+              public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
+              public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
+            }
+            [DllImport("user32.dll")] public static extern int EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+            [DllImport("user32.dll")] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+            public static int Set(int w, int h) {
+              DEVMODE dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(dm);
+              EnumDisplaySettings(null, -1, ref dm);
+              dm.dmPelsWidth = w; dm.dmPelsHeight = h; dm.dmFields = 0x80000 | 0x100000;
+              return ChangeDisplaySettings(ref dm, 0);
+            }
+          }
+          '@
+            Write-Host "ChangeDisplaySettings: $([ClackDisplay]::Set(1920, 1080))"
+          }
+          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "the display: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+          go test -count=1 -v -timeout 5m -run '^TestRealWindowMemory$' ./internal/ui
       # a test binary that printed PASS and still failed crashed as it
       # exited (windows-shell's gioui.org/app, train-161's push ci
       # 45018881337: no panic, no exit status): Windows Error Reporting
@@ -1650,68 +1753,6 @@ jobs:
           CGO_ENABLED: "0"
           CLACK_REAL_WINDOW_TESTS: "1"
         run: go test -count=1 -v -timeout 8m -run '^(TestRealWindowQuietFrames|TestRealWindowCaretCost)$' ./internal/ui
-      # Video playback's backend (internal/media/mf): the fixtures played
-      # by Media Foundation into a headless Gio window (Direct3D 11 on the
-      # Basic Render Driver), with cgo, which the steps above leave off
-      - name: video playback (Media Foundation, internal/media/...)
-        if: ${{ !cancelled() }}
-        env:
-          CGO_ENABLED: "1"
-          CLACK_MEDIA_TESTS: "1"
-        run: go test -count=1 -v -timeout 7m ./internal/media/...
-      # The inline player on the real window: Media Foundation plays
-      # #files-gallery's video in App.Run's own window (quiet frames, its
-      # partial frames inside the tile, nothing while paused)
-      - name: the inline video player on the real window (TestRealWindowVideoFrames, Media Foundation)
-        if: ${{ !cancelled() }}
-        env:
-          CGO_ENABLED: "1"
-          CLACK_MEDIA_TESTS: "1"
-          CLACK_REAL_WINDOW_TESTS: "1"
-        run: go test -count=1 -v -timeout 5m -run '^TestRealWindowVideoFrames$' ./internal/ui
-      # patch 46's memory on Karim's window (a 1918x1080 client area at 1x,
-      # his light custom theme, a thread open), with partial frames and
-      # without, a process each, three pairs: the pairs' median difference
-      # is the frame texture and the clear texture (TestRealWindowMemory).
-      # The runner's display is 1024x768 until it's set
-      # (Set-DisplayResolution, else ChangeDisplaySettings).
-      - name: partial frames' memory on a 1918x1080 window (TestRealWindowMemory)
-        if: ${{ !cancelled() }}
-        env:
-          CGO_ENABLED: "0"
-          CLACK_REAL_WINDOW_TESTS: "1"
-        run: |
-          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
-            try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Write-Host "Set-DisplayResolution: $_" }
-          } else {
-            Add-Type @'
-          using System; using System.Runtime.InteropServices;
-          public class ClackDisplay {
-            [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
-            public struct DEVMODE {
-              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
-              public short dmSpecVersion, dmDriverVersion, dmSize, dmDriverExtra; public int dmFields;
-              public int dmPositionX, dmPositionY, dmDisplayOrientation, dmDisplayFixedOutput;
-              public short dmColor, dmDuplex, dmYResolution, dmTTOption, dmCollate;
-              [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
-              public short dmLogPixels; public int dmBitsPerPel, dmPelsWidth, dmPelsHeight, dmDisplayFlags, dmDisplayFrequency;
-              public int dmICMMethod, dmICMIntent, dmMediaType, dmDitherType, dmReserved1, dmReserved2, dmPanningWidth, dmPanningHeight;
-            }
-            [DllImport("user32.dll")] public static extern int EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
-            [DllImport("user32.dll")] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
-            public static int Set(int w, int h) {
-              DEVMODE dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(dm);
-              EnumDisplaySettings(null, -1, ref dm);
-              dm.dmPelsWidth = w; dm.dmPelsHeight = h; dm.dmFields = 0x80000 | 0x100000;
-              return ChangeDisplaySettings(ref dm, 0);
-            }
-          }
-          '@
-            Write-Host "ChangeDisplaySettings: $([ClackDisplay]::Set(1920, 1080))"
-          }
-          Add-Type -AssemblyName System.Windows.Forms
-          Write-Host "the display: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
-          go test -count=1 -v -timeout 5m -run '^TestRealWindowMemory$' ./internal/ui
       # a test binary that printed PASS and still failed crashed as it
       # exited (windows-shell's gioui.org/app, train-161's push ci
       # 45018881337: no panic, no exit status): Windows Error Reporting
@@ -1903,11 +1944,20 @@ jobs:
       # restart and a quit Apple Event ended Clack with no exit line). A
       # signed-out Clack.app with a bundle id of its own, its own
       # CLACK_HOME and log directory, is quit as the Dock quits it (a quit
+      - name: build
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o dist/clack-darwin-arm64 ./cmd/clack
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: clack-darwin-arm64
+          path: dist/clack-darwin-arm64
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
   # Second half of macos (quit Apple Event, wake/sleep, notification click,
-  # keys/paste, window place, launch budget, and release build), run in
+  # keys/paste, window place and launch budget), run in
   # parallel with macos to cut wall-clock CI time nearly in half.
   macos-appkit:
     if: ${{ !inputs.only || startsWith('macos-appkit', inputs.only) }}
@@ -2092,15 +2142,6 @@ jobs:
         with:
           name: launch-budget-macos
           path: ${{ runner.temp }}/launch/out
-      - name: build
-        if: ${{ !cancelled() }}
-        run: |
-          mkdir -p dist
-          CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o dist/clack-darwin-arm64 ./cmd/clack
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: clack-darwin-arm64
-          path: dist/clack-darwin-arm64
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
@@ -2158,11 +2199,25 @@ jobs:
         env:
           CLACK_MEDIA_TESTS: "1"
         run: go test -count=1 -v -timeout 14m ./internal/media/...
+      # From macos-idle, the longest macOS job
+      - name: the caret's partial frames and the inline video player on the real window (TestRealWindowCaretCost, TestRealWindowVideoFrames)
+        if: ${{ !cancelled() }}
+        run: |
+          set +e
+          rc=0
+          go test -c -o "$RUNNER_TEMP/ui-real.test" ./internal/ui || exit 1
+          cd internal/ui
+          # Gio patch 46 on Metal: a caret's blink is a partial frame
+          CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-real.test" -test.v -test.count=1 -test.timeout 10m -test.run '^TestRealWindowCaretCost$' || rc=1
+          # the inline video player (AVFoundation) on the real window
+          CLACK_MACOS_WINDOW_TESTS=1 CLACK_MEDIA_TESTS=1 "$RUNNER_TEMP/ui-real.test" -test.v -test.count=1 -test.timeout 10m -test.run '^TestRealWindowVideoFrames$' || rc=1
+          exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
   # Idle on the real macOS window (TestMacIdleCPU), idle frames
-  # (TestIdleFrames), quiet frames (TestRealWindowQuietFrames).
+  # (TestIdleFrames), quiet frames (TestRealWindowQuietFrames); the caret's
+  # cost and the video player's real window are macos-metal's.
   macos-idle:
     if: ${{ !inputs.only || startsWith('macos-idle', inputs.only) }}
     runs-on: macos-latest
@@ -2199,10 +2254,6 @@ jobs:
           # Gio patch 35 and ui's quiet frames on Metal: a frame only an
           # animated emoji asked for draws the last frame's ops again
           CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-idle.test" -test.v -test.count=1 -test.timeout 10m -test.run '^TestRealWindowQuietFrames$' || rc=1
-          # Gio patch 46 on Metal: a caret's blink is a partial frame
-          CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-idle.test" -test.v -test.count=1 -test.timeout 10m -test.run '^TestRealWindowCaretCost$' || rc=1
-          # the inline video player (AVFoundation) on the real window
-          CLACK_MACOS_WINDOW_TESTS=1 CLACK_MEDIA_TESTS=1 "$RUNNER_TEMP/ui-idle.test" -test.v -test.count=1 -test.timeout 10m -test.run '^TestRealWindowVideoFrames$' || rc=1
           exit $rc
       # a hung group's output, if its budget stopped the job before Go did
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -2233,6 +2284,7 @@ jobs:
       - linux-idle
       - windows
       - windows-applog
+      - windows-applog-d3d
       - windows-shell
       - windows-scroll
       - windows-idle

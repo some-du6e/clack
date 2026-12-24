@@ -33,7 +33,19 @@ env:
   GIO_DEPS: libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config
 
 jobs:
+  # A release pushes its tag seconds after main. The account runs 5 macOS
+  # jobs at once and this macOS seed held one for 12 min, so the release's
+  # macos job waited (run 51521337206: 7 min). Queue the seeds after it.
+  yield:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - if: github.event_name == 'push'
+        run: sleep 180
+
   seed:
+    needs: yield
     # main only: the entries a branch can restore are main's (a dispatch on
     # a branch, or ui's push, would build into a scope nobody else reads)
     if: github.ref == 'refs/heads/main'
