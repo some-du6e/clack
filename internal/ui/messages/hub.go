@@ -1352,7 +1352,7 @@ func sameExceptDoc(a, b *core.Message) bool {
 // view of a message every viewRefresh: the fields a view change shows in.
 func sameView(a, b *core.Message) bool {
 	if a.Text != b.Text || a.EditedTS != b.EditedTS || a.ReplyCount != b.ReplyCount || a.LatestReply != b.LatestReply ||
-		a.Pinned != b.Pinned || a.Pending != b.Pending || len(a.Reactions) != len(b.Reactions) ||
+		a.Pinned != b.Pinned || a.Pending != b.Pending || a.Subtype != b.Subtype || len(a.Reactions) != len(b.Reactions) ||
 		len(a.Doc.Blocks) != len(b.Doc.Blocks) || a.Name != b.Name || a.Avatar != b.Avatar {
 		return false
 	}
