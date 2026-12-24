@@ -334,7 +334,7 @@ func slackElements(spans []richtext.Span) []any {
 			for _, f := range [...]struct {
 				bit  richtext.Style
 				name string
-			}{{richtext.Bold, "bold"}, {richtext.Italic, "italic"}, {richtext.Strike, "strike"}, {richtext.Code, "code"}, {richtext.Underline, "underline"}, {richtext.Highlight, "highlight"}} {
+			}{{richtext.Bold, "bold"}, {richtext.Italic, "italic"}, {richtext.Strike, "strike"}, {richtext.Code, "code"}, {richtext.Underline, "underline"}, {richtext.Highlight, "clientHighlight"}} {
 				if s&f.bit != 0 {
 					st[f.name] = true
 				}

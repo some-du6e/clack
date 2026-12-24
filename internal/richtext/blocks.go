@@ -277,7 +277,10 @@ func (b *bk) style() (st Style, unlink bool) {
 	if m["underline"] {
 		st |= Underline
 	}
-	if m["highlight"] || m["client_highlight"] {
+	// WithFormattingStyles (boot-shared 06eU) reads clientHighlight, else
+	// client_highlight. A message can also carry a plain "highlight" (stored
+	// with its text), which Slack draws as nothing.
+	if on, ok := m["clientHighlight"]; on || (!ok && m["client_highlight"]) {
 		st |= Highlight
 	}
 	return st, m["unlink"]

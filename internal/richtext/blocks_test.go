@@ -17,7 +17,7 @@ func TestRichTextInline(t *testing.T) {
 	d := blocksMsg(t, `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
 		{"type":"text","text":"hi "},
 		{"type":"text","text":"bold","style":{"bold":true}},
-		{"type":"text","text":" all","style":{"bold":true,"italic":true,"strike":true,"underline":true,"highlight":true}},
+		{"type":"text","text":" all","style":{"bold":true,"italic":true,"strike":true,"underline":true,"client_highlight":true}},
 		{"type":"link","url":"https://x.test","text":"code link","style":{"code":true}},
 		{"type":"link","url":"https://x.test/bare"},
 		{"type":"link","url":"https://y.test","text":"plain","style":{"unlink":true}},
@@ -54,6 +54,28 @@ func TestRichTextInline(t *testing.T) {
 	eq(t, "rich inline", d.Blocks, want)
 	if d.Jumbo {
 		t.Error("jumbo on mixed content")
+	}
+}
+
+// A stored "highlight" style draws as nothing: Slack's
+// WithFormattingStyles reads only clientHighlight, else client_highlight.
+func TestRichTextStoredHighlightIgnored(t *testing.T) {
+	d := blocksMsg(t, `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
+		{"type":"text","text":"sam"},
+		{"type":"text","text":"ple","style":{"highlight":true}},
+		{"type":"text","text":" one","style":{"bold":true,"highlight":true}},
+		{"type":"text","text":" two","style":{"clientHighlight":true}},
+		{"type":"text","text":" three","style":{"client_highlight":true}},
+		{"type":"text","text":" four","style":{"clientHighlight":false,"client_highlight":true}}
+	]}]}]`)
+	hl := map[string]bool{}
+	for _, sp := range d.Blocks[0].Spans {
+		if sp.Style&Highlight != 0 {
+			hl[sp.Text] = true
+		}
+	}
+	if len(hl) != 2 || !hl[" two"] || !hl[" three"] {
+		t.Errorf("highlighted %v, want only two and three", hl)
 	}
 }
 
