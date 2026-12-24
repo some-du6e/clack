@@ -4,6 +4,8 @@ namespace clack_blood
 pub enum Request {
     Connect { creds: str }
     History { channel: str }
+    /// `conversations.history` for an id the sidebar doesn't list (the Messages view).
+    HistoryNamed { channel: str }
 }
 
 pub enum Reply {
@@ -24,7 +26,12 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
         }
         .History { channel } => {
             if session.is_empty() { fail SlackError { why: "Not connected." } }
-            let messages = history(mut session[0], channel, mut names)?
+            let messages = history_named(mut session[0], channel, mut names)?
+            Reply.History { channel: channel.clone(), messages }
+        }
+        .HistoryNamed { channel } => {
+            if session.is_empty() { fail SlackError { why: "Not connected." } }
+            let messages = history_named(mut session[0], channel, mut names)?
             Reply.History { channel: channel.clone(), messages }
         }
     }

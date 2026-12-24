@@ -94,6 +94,12 @@ pub fn update(mut s: State, move msg: Msg) {
     }
 }
 
+/// A synthetic message's rich text, built the way a real one is decoded.
+priv fn demo_text(text: str) -> RichText {
+    let doc = std.json.Value.parse("{\"text\":\"$text\"}") catch { std.json.Bad { .. } => std.json.Value.Null }
+    rich_message(doc, Names.new())
+}
+
 /// Synthetic content for screenshots: no sign-in and no network.
 pub fn State.demo() -> State {
     let s = State.new("")
@@ -105,14 +111,16 @@ pub fn State.demo() -> State {
         Channel { id: "C001", name: "announcements", private: false }
         Channel { id: "C002", name: "general", private: false }
         Channel { id: "C003", name: "random", private: false }
-        Channel { id: "C004", name: "secret-plans", private: true }
+        Channel { id: "C004", name: "secret-plans", private: true, kind: "private" }
+        Channel { id: "D001", name: "Ada", private: false, kind: "im", user: "U001" }
+        Channel { id: "D002", name: "Grace", private: false, kind: "im", user: "U002" }
     ]
     s.selected = 1
     s.messages = [
-        Message { ts: "1", user: "U001", author: "Ada", text: "Morning! The new build is ready to try." }
-        Message { ts: "2", user: "U002", author: "Grace", text: "Nice. Does the sidebar scroll?" }
-        Message { ts: "3", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it." }
-        Message { ts: "4", user: "U003", author: "Linus", text: "Shipping it." }
+        Message { ts: "1", user: "U001", author: "Ada", text: "Morning! The new build is ready to try.", rich: demo_text("Morning! The new build is ready to try.") }
+        Message { ts: "2", user: "U002", author: "Grace", text: "Nice. Does the sidebar scroll?", rich: demo_text("Nice. Does the sidebar scroll?") }
+        Message { ts: "3", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.", rich: demo_text("It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.") }
+        Message { ts: "4", user: "U003", author: "Linus", text: "Shipping it.", rich: demo_text("Shipping it.") }
     ]
     s
 }
@@ -161,20 +169,110 @@ priv fn channel_row(mut v: ui.View<Msg>, i: u64, ch: Channel, active: bool) {
         pad: ui.Insets.xy(16.0, 5.0), bg: .Some(fill), hover_bg: .Some(if active { rgb(SELECTED) } else { rgb(RAISED) })
     })
     let name = ink(mut v, if active { WHITE } else { MUTED }, 14.0, ui.FACE_REGULAR)
-    let mark = if ch.private { "🔒 " } else { "# " }
     v.row_ix(i, ui.Box { style: row }) { mut v =>
         v.on_click(Msg.Select(i))
-        v.text("name", "$mark${ch.name}", name)
+        v.text("name", "${ch.prefix()}${ch.display_name()}", name)
     }
+}
+
+/// A line's text style, by what the line is for.
+priv fn line_ink(mut v: ui.View<Msg>, kind: LineKind) -> ui.StyleId {
+    match kind {
+        .Header => ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
+        .Context => ink(mut v, MUTED, 12.0, ui.FACE_REGULAR)
+        .Quote => ink(mut v, MUTED, 14.0, ui.FACE_REGULAR)
+        .Pre => ink(mut v, TEXT, 13.0, ui.FACE_REGULAR)
+        .ListItem => ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+        .FieldTitle => ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD)
+        .FieldValue => ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+        .Title => ink(mut v, WHITE, 15.0, ui.FACE_BOLD)
+        .Meta => ink(mut v, MUTED, 12.0, ui.FACE_REGULAR)
+        .Body => ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
+    }
+}
+
+/// One attachment as a card: a colour bar, then its pretext, author, title, text, fields and
+/// footer, each on its own line.
+priv fn card_view(mut v: ui.View<Msg>, key: str, card: Card) {
+    let bar = v.style(ui.Style { bg: .Some(rgb(card_color(card.color))) })
+    let body = v.style(ui.Style { pad: ui.Insets.xy(10.0, 6.0), bg: .Some(rgb(RAISED)) })
+    v.row(key, ui.Box { gap: 8.0 }) { mut v =>
+        v.rect("bar", ui.Box { w: .Fixed { pt: 4.0 }, h: .Fill, style: bar })
+        v.col("body", ui.Box { h: .Fill, gap: 3.0, style: body }) { mut v =>
+            if !card.pretext.is_empty() {
+                v.text("pretext", card.pretext, ink(mut v, MUTED, 13.0, ui.FACE_REGULAR))
+            }
+            if !card.author_name.is_empty() {
+                v.text("author", card.author_name, ink(mut v, TEXT, 13.0, ui.FACE_SEMIBOLD))
+            }
+            if !card.title.is_empty() {
+                v.text("title", card.title, ink(mut v, WHITE, 15.0, ui.FACE_BOLD))
+            }
+            for i in 0..card.text.len() {
+                v.text("text", card.text[i], ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
+            }
+            for i in 0..card.fields.len() {
+                let f = card.fields[i]
+                if !f.title.is_empty() {
+                    v.text("field-title", f.title, ink(mut v, MUTED, 12.0, ui.FACE_SEMIBOLD))
+                }
+                if !f.value.is_empty() {
+                    v.text("field-value", f.value, ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
+                }
+            }
+            if !card.footer.is_empty() {
+                v.text("footer", card.footer, ink(mut v, MUTED, 12.0, ui.FACE_REGULAR))
+            }
+        }
+    }
+}
+
+priv fn hex_digit(c: u8) -> u32 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() }
+    if c >= 'a' && c <= 'f' { return (c - 'a' + 10).to_u32() }
+    if c >= 'A' && c <= 'F' { return (c - 'A' + 10).to_u32() }
+    0
+}
+
+/// Six hex digits as `0xRRGGBB`; malformed input is 0.
+priv fn hex_rgb(s: str) -> u32 {
+    if s.len() != 6 { return 0 }
+    let out: u32 = 0
+    for i in 0..6u64 {
+        out = out * 16 + hex_digit(s.byte(i))
+    }
+    out
+}
+
+/// Slack's attachment colours (`good`, `warning`, `danger`) or a `#rrggbb` value.
+priv fn card_color(color: str) -> u32 {
+    if color == "good" { return 0x2BAC76 }
+    if color == "warning" { return 0xE8A600 }
+    if color == "danger" { return 0xE01E5A }
+    if color.len() == 7 && color.starts_with("#") {
+        let hex = hex_rgb(color[1..])
+        return hex
+    }
+    BORDER
 }
 
 priv fn message_row(mut v: ui.View<Msg>, i: u64, m: Message) {
     let who = ink(mut v, WHITE, 14.0, ui.FACE_BOLD)
-    let body = ink(mut v, TEXT, 14.0, ui.FACE_REGULAR)
     let row = v.style(ui.Style { pad: ui.Insets.xy(20.0, 6.0), hover_bg: .Some(rgb(RAISED)), bg: .Some(rgb(BG)) })
     v.col_ix(i, ui.Box { style: row, gap: 3.0 }) { mut v =>
         v.text("who", if m.author.is_empty() { "unknown" } else { m.author }, who)
-        v.text("body", m.text, body)
+        if m.rich.empty {
+            v.text("body", m.text, ink(mut v, TEXT, 14.0, ui.FACE_REGULAR))
+        } else {
+            for j in 0..m.rich.lines.len() {
+                let line = m.rich.lines[j]
+                if line.text.is_empty() { continue }
+                v.text("line", line.text, line_ink(mut v, line.kind))
+            }
+            for j in 0..m.rich.cards.len() {
+                card_view(mut v, "card", m.rich.cards[j])
+            }
+        }
     }
 }
 
@@ -206,7 +304,7 @@ pub fn draw(s: State, mut v: ui.View<Msg>) {
         v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: line })
         v.col("main", ui.Box { h: .Fill }) { mut v =>
             v.row("header", ui.Box { style: bar, gap: 12.0, align: .Center }) { mut v =>
-                let heading = if s.selected < s.channels.len() { "# ${s.channels[s.selected].name}" } else { "Clack" }
+                let heading = if s.selected < s.channels.len() { "${s.channels[s.selected].prefix()}${s.channels[s.selected].display_name()}" } else { "Clack" }
                 v.text("channel", heading, title)
                 v.space()
                 v.text("sync", if s.busy { "Loading..." } else if s.connected { "Refreshes every 30 s" } else { "Not connected" }, muted)

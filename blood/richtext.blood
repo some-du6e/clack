@@ -1,0 +1,628 @@
+/// Reading a message's words: Slack's `text` (mrkdwn), its `attachments`, its Block Kit
+/// `blocks`, and the time its `ts` names.
+///
+/// Everything here is pure: no network, no clock unless a function says so. The shapes are
+/// deliberately plain (lines of text and small cards) so the window can draw a message
+/// without knowing Slack's JSON.
+namespace clack_blood
+
+/// What a display line is for: the window styles each kind differently.
+@derive(Copy, Eq)
+pub enum LineKind {
+    /// A sentence of the message's own text.
+    Body
+    /// A Block Kit `header`.
+    Header
+    /// A `context` line: small, muted.
+    Context
+    /// A quote or `rich_text_quote`.
+    Quote
+    /// Preformatted text (`rich_text_preformatted`, or ``` in mrkdwn).
+    Pre
+    /// One `rich_text_list` item (with its bullet or number already written).
+    ListItem
+    /// A section's small field label (attachment fields, section fields).
+    FieldTitle
+    /// A section's field value.
+    FieldValue
+    /// A card's title line.
+    Title
+    /// A card's small print: author, footer, colour bar stand-in.
+    Meta
+}
+
+/// One line of a message as the window shows it.
+pub struct Line {
+    pub kind: LineKind = LineKind.Body
+    /// The text, already decoded: no `<@U…>`, no `&amp;`.
+    pub text: str = ""
+    /// How far to indent (list nesting, quote depth), in steps of 12 points.
+    pub depth: u64 = 0
+    /// A link this line points at, when it is the line's whole point (a title_link).
+    pub url: str = ""
+}
+
+/// One attachment field, kept apart from its line so a card can place it in columns.
+pub struct Field {
+    pub title: str = ""
+    pub value: str = ""
+    pub short: bool = false
+}
+
+/// A Slack attachment, or the nearest thing Block Kit has to one: a bordered card.
+pub struct Card {
+    /// Slack's `color` (`"danger"`, `"#E01E5A"`, …); "" when there is none.
+    pub color: str = ""
+    /// `pretext`: a sentence above the card.
+    pub pretext: str = ""
+    pub author_name: str = ""
+    pub author_link: str = ""
+    pub title: str = ""
+    pub title_link: str = ""
+    /// The card's body, decoded, one entry per paragraph.
+    pub text: Vec<str> = []
+    pub fields: Vec<Field> = []
+    pub footer: str = ""
+    /// `fallback`: Slack's plain-text stand-in, shown when there's nothing else.
+    pub fallback: str = ""
+    /// `image_url` / `thumb_url`, when the card has a picture.
+    pub image_url: str = ""
+}
+
+/// Everything a message says, in the order it says it.
+pub struct RichText {
+    /// The `text` field's lines.
+    pub lines: Vec<Line> = []
+    /// The message's attachments, in order.
+    pub cards: Vec<Card> = []
+    /// A plain-text summary of the whole message, never empty for a message that says
+    /// anything at all. This is what a list row or a notification shows.
+    pub summary: str = ""
+    /// True when there was nothing to read (no text, no attachments, no blocks).
+    pub empty: bool = true
+}
+
+/// Slack's stand-in when a message really has no words. Kept here so every caller agrees.
+pub const NO_TEXT: str = "(message with no plain text)"
+
+/// What names are available when decoding a message: user ids to names, and channel ids to
+/// names. The UI fills this in from what it has loaded; the decoder never asks Slack.
+pub struct Names {
+    pub users: Map<str, str> = Map.new()
+    pub channels: Map<str, str> = Map.new()
+}
+
+pub fn Names.new() -> Names { Names {} }
+
+fn clone_map(m: Map<str, str>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    m.for_each { k, v => out.insert(k.clone(), v.clone()) }
+    out
+}
+
+pub fn Names.with_users(m: Map<str, str>) -> Names {
+    Names { users: clone_map(m) }
+}
+
+/// The name for a user id, or `@someone` when it isn't known (as Slack shows a deleted
+/// account's mention).
+pub fn Names.user(n: Names, id: str) -> str {
+    let found = n.users.lookup(id) ?? ""
+    if found.is_empty() { "@someone" } else { "@$found" }
+}
+
+pub fn Names.channel(n: Names, id: str) -> str {
+    let found = n.channels.lookup(id) ?? ""
+    if found.is_empty() { "#channel" } else { "#$found" }
+}
+
+// ---- mrkdwn ---------------------------------------------------------------------------
+
+/// `&lt;`, `&gt;` and `&amp;`, in the order that can't double-decode.
+pub fn unescape_html(raw: str) -> str {
+    raw.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+/// The `|label` half of a `<…|label>` token, if it has one.
+fn label_of(inner: str) -> str {
+    let parts = inner.split("|")
+    if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
+}
+
+/// One `<…>` token as readable text, plus the URL it points at ("" for a mention).
+pub fn decode_token(inner: str, n: Names) -> (str, str) {
+    let label = label_of(inner)
+    let bar = try { inner.find("|")? } catch { NotFound => inner.len() }
+    let id = inner[0..bar]
+    if id.starts_with("@") {
+        if !label.is_empty() { return ("@$label", "") }
+        return (n.user(id[1..]), "")
+    }
+    if id.starts_with("#") {
+        if !label.is_empty() { return ("#$label", "") }
+        return (n.channel(id[1..]), "")
+    }
+    if inner.starts_with("!") {
+        // <!here>, <!channel>, <!subteam^S123|@team>, <!date^…>
+        if label.is_empty() {
+            return ("@${inner[1..]}", "")
+        }
+        if inner.starts_with("!subteam^") {
+            return (label, "")
+        }
+        return (label, "")
+    }
+    // A URL: `<https://example.com|label>` or `<https://example.com>`. A bare URL's label is
+    // the URL itself.
+    if label.is_empty() {
+        return (inner.clone(), inner.clone())
+    }
+    (label, id.clone())
+}
+
+/// Slack mrkdwn as plain readable text, with the mentions and channels named. `<` without a
+/// closing `>` stays as it was typed.
+pub fn mrkdwn_text(raw: str, n: Names) -> str {
+    let out: str = ""
+    let pieces = raw.split("<")
+    for i in 0..pieces.len() {
+        let piece = pieces[i]
+        if i == 0 {
+            out.push(piece)
+            continue
+        }
+        let end = try { piece.find(">")? } catch {
+            NotFound => {
+                out.push("<")
+                out.push(piece)
+                continue
+            }
+        }
+        let (shown, _url) = decode_token(piece[0..end].clone(), n)
+        out.push(shown)
+        out.push(piece[end + 1..])
+    }
+    unescape_html(out)
+}
+
+/// The URL a single `<…>` token points at, "" when it points at none.
+pub fn token_url(raw: str) -> str {
+    if !raw.starts_with("<") || !raw.ends_with(">") || raw.len() < 2 { return "" }
+    let inner = raw[1..raw.len() - 1].clone()
+    if inner.starts_with("@") || inner.starts_with("#") || inner.starts_with("!") { return "" }
+    let at = try { inner.find("|")? } catch { NotFound => return inner.clone() }
+    inner[0..at].clone()
+}
+
+/// Splits mrkdwn into lines, turning ``` fences into `Pre` lines and `> ` runs into `Quote`
+/// lines. A fence closes at the next ```; an unclosed one runs to the end.
+pub fn mrkdwn_lines(raw: str, n: Names) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let text = raw.trim()
+    if text.is_empty() { return out }
+    let fenced = split_fences(text)
+    for i in 0..fenced.len() {
+        let part = fenced[i]
+        if i % 2 == 1 {
+            // Inside a fence: keep the line breaks, decode the tokens.
+            for row in part.trim().lines() {
+                out.push(Line { kind: LineKind.Pre, text: mrkdwn_text(row, n), depth: 0, url: "" })
+            }
+            continue
+        }
+        for row in part.lines() {
+            let trimmed = row.trim()
+            if trimmed.is_empty() { continue }
+            if trimmed.starts_with(">") {
+                let body = trimmed[1..].trim()
+                if !body.is_empty() {
+                    out.push(Line { kind: LineKind.Quote, text: mrkdwn_text(body, n), depth: 0, url: "" })
+                }
+                continue
+            }
+            out.push(Line { kind: LineKind.Body, text: mrkdwn_text(row.trim(), n), depth: 0, url: "" })
+        }
+    }
+    out
+}
+
+/// The text split at ``` fences: even parts are prose, odd parts are preformatted.
+fn split_fences(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let start: u64 = 0
+    let scan: u64 = 0
+    loop {
+        let rest = text[scan..]
+        let at = try { rest.find("```")? } catch { NotFound => break }
+        let open = scan + at
+        let body = text[open + 3..]
+        let close = try { body.find("```")? } catch { NotFound => break }
+        out.push(text[start..open].clone())
+        out.push(body[0..close].clone())
+        scan = open + 3 + close + 3
+        start = scan
+    }
+    out.push(text[start..].clone())
+    out
+}
+
+// ---- JSON helpers ---------------------------------------------------------------------
+
+fn rj_str(v: view std.json.Value, key: str) -> str {
+    let .Some(field) = v.get_view(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+fn rj_bool(v: view std.json.Value, key: str) -> bool {
+    let .Some(field) = v.get_view(key) else { return false }
+    field.as_bool() ?? false
+}
+
+fn rj_u64(v: view std.json.Value, key: str) -> u64 {
+    let .Some(field) = v.get_view(key) else { return 0 }
+    field.as_u64() ?? 0
+}
+
+fn rj_list(v: view std.json.Value, key: str) -> Option<view std.json.Value> {
+    let .Some(field) = v.get_view(key) else { return .None }
+    if !field.is_array() { return .None }
+    .Some(field)
+}
+
+// ---- attachments ----------------------------------------------------------------------
+
+/// One attachment's fields, in order.
+pub fn parse_fields(att: view std.json.Value, n: Names) -> Vec<Field> {
+    let out: Vec<Field> = []
+    let .Some(list) = rj_list(att, "fields") else { return out }
+    for i in 0..list.len() {
+        let .Some(f) = list.at_view(i) else { continue }
+        out.push(Field {
+            title: mrkdwn_text(rj_str(f, "title"), n)
+            value: mrkdwn_text(rj_str(f, "value"), n)
+            short: rj_bool(f, "short")
+        })
+    }
+    out
+}
+
+/// An attachment's body text: its `text`, or its `blocks` when it has those instead.
+fn attachment_text(att: view std.json.Value, n: Names) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = rj_str(att, "text")
+    if !text.is_empty() {
+        for line in move mrkdwn_lines(text, n) {
+            out.push(line.text)
+        }
+        return out
+    }
+    let .Some(blocks) = rj_list(att, "blocks") else { return out }
+    for line in move block_lines(blocks, n) {
+        if !line.text.is_empty() { out.push(line.text) }
+    }
+    out
+}
+
+/// One attachment as a card.
+pub fn parse_attachment(att: view std.json.Value, n: Names) -> Card {
+    let title = rj_str(att, "title")
+    let fallback = rj_str(att, "fallback")
+    Card {
+        color: rj_str(att, "color")
+        pretext: mrkdwn_text(rj_str(att, "pretext"), n)
+        author_name: rj_str(att, "author_name")
+        author_link: rj_str(att, "author_link")
+        title: mrkdwn_text(title, n)
+        title_link: rj_str(att, "title_link")
+        text: attachment_text(att, n)
+        fields: parse_fields(att, n)
+        footer: mrkdwn_text(rj_str(att, "footer"), n)
+        fallback: mrkdwn_text(fallback, n)
+        image_url: rj_str(att, "image_url")
+    }
+}
+
+/// Every attachment in a message's `attachments` array.
+pub fn parse_attachments(v: view std.json.Value, n: Names) -> Vec<Card> {
+    let out: Vec<Card> = []
+    let .Some(list) = rj_list(v, "attachments") else { return out }
+    for i in 0..list.len() {
+        let .Some(att) = list.at_view(i) else { continue }
+        out.push(parse_attachment(att, n))
+    }
+    out
+}
+
+// ---- Block Kit ------------------------------------------------------------------------
+
+/// The words inside one rich_text element (`text`, `link`, `user`, `channel`, `emoji`, …).
+fn rich_element(el: view std.json.Value, n: Names) -> str {
+    let kind = rj_str(el, "type")
+    if kind == "text" {
+        return unescape_html(rj_str(el, "text"))
+    }
+    if kind == "link" {
+        let url = rj_str(el, "url")
+        let label = unescape_html(rj_str(el, "text"))
+        if label.is_empty() { return url }
+        return label
+    }
+    if kind == "user" {
+        return n.user(rj_str(el, "user_id"))
+    }
+    if kind == "channel" {
+        return n.channel(rj_str(el, "channel_id"))
+    }
+    if kind == "emoji" {
+        let name = rj_str(el, "name")
+        if name.is_empty() { return "" }
+        return ":$name:"
+    }
+    if kind == "broadcast" {
+        let range = rj_str(el, "range")
+        if range.is_empty() { return "@here" }
+        return "@$range"
+    }
+    if kind == "usergroup" {
+        let id = rj_str(el, "usergroup_id")
+        let label = n.users.lookup(id) ?? ""
+        if label.is_empty() { return "@group" } else { return "@$label" }
+    }
+    if kind == "mrkdwn" {
+        return mrkdwn_text(rj_str(el, "text"), n)
+    }
+    if kind == "plain_text" {
+        return unescape_html(rj_str(el, "text"))
+    }
+    if kind == "date" {
+        // {"type":"date","timestamp":1234567890,"format":"…","fallback":"…"}
+        return rj_str(el, "fallback")
+    }
+    if kind == "team" {
+        return rj_str(el, "team_id")
+    }
+    ""
+}
+
+/// Joins a rich_text element list into one line of text.
+fn rich_join(list: view std.json.Value, n: Names) -> str {
+    let out: str = ""
+    for i in 0..list.len() {
+        let .Some(el) = list.at_view(i) else { continue }
+        out.push(rich_element(el, n))
+    }
+    out
+}
+
+/// One `rich_text_section` / `rich_text_preformatted` / `rich_text_quote` as a line.
+fn rich_line(el: view std.json.Value, kind: LineKind, depth: u64, n: Names) -> Line {
+    let .Some(elements) = rj_list(el, "elements") else {
+        return Line { kind: kind, text: "", depth: depth, url: "" }
+    }
+    Line { kind: kind, text: rich_join(elements, n), depth: depth, url: "" }
+}
+
+/// A `rich_text_list`: each item becomes one `ListItem`, numbered for `ordered`.
+fn rich_list_lines(block: view std.json.Value, depth: u64, n: Names, mut out: Vec<Line>) {
+    let ordered = rj_str(block, "style") == "ordered"
+    let offset = rj_u64(block, "offset")
+    let .Some(items) = rj_list(block, "elements") else { return }
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        let text: str = ""
+        if rj_str(item, "type") == "rich_text_section" {
+            if rj_list(item, "elements") is .Some(elements) {
+                text = rich_join(elements, n)
+            }
+        }
+        let bullet = if ordered {
+            let number = offset + i + 1
+            "$number. "
+        } else {
+            "• "
+        }
+        out.push(Line { kind: LineKind.ListItem, text: "$bullet$text", depth: depth, url: "" })
+    }
+}
+
+/// The lines a `rich_text` block contributes.
+fn rich_text_lines(block: view std.json.Value, depth: u64, n: Names, mut out: Vec<Line>) {
+    let .Some(elements) = rj_list(block, "elements") else { return }
+    for i in 0..elements.len() {
+        let .Some(el) = elements.at_view(i) else { continue }
+        let kind = rj_str(el, "type")
+        if kind == "rich_text_section" {
+            out.push(rich_line(el, LineKind.Body, depth, n))
+        } else if kind == "rich_text_preformatted" {
+            out.push(rich_line(el, LineKind.Pre, depth, n))
+        } else if kind == "rich_text_quote" {
+            out.push(rich_line(el, LineKind.Quote, depth, n))
+        } else if kind == "rich_text_list" {
+            rich_list_lines(el, depth, n, mut out)
+        }
+    }
+}
+
+/// A `section` block's text: its `text` object (`mrkdwn` or `plain_text`), or its fields.
+fn section_lines(block: view std.json.Value, n: Names, mut out: Vec<Line>) {
+    if block.get_view("text") is .Some(text) {
+        let body = rj_str(text, "text")
+        if !body.is_empty() {
+            for line in move mrkdwn_lines(body, n) {
+                out.push(line)
+            }
+        }
+    }
+    let .Some(fields) = rj_list(block, "fields") else { return }
+    for i in 0..fields.len() {
+        let .Some(f) = fields.at_view(i) else { continue }
+        let title = rj_str(f, "text")
+        if title.is_empty() { continue }
+        out.push(Line { kind: LineKind.FieldValue, text: mrkdwn_text(title, n), depth: 0, url: "" })
+    }
+}
+
+/// The lines a Block Kit `blocks` array contributes. Kinds the window can't draw yet
+/// (actions, images, files, videos, …) contribute their text, or nothing.
+pub fn block_lines(blocks: view std.json.Value, n: Names) -> Vec<Line> {
+    let out: Vec<Line> = []
+    for i in 0..blocks.len() {
+        let .Some(block) = blocks.at_view(i) else { continue }
+        let kind = rj_str(block, "type")
+        if kind == "rich_text" {
+            rich_text_lines(block, 0, n, mut out)
+        } else if kind == "section" {
+            section_lines(block, n, mut out)
+        } else if kind == "header" {
+            // {"type":"header","text":{"type":"plain_text","text":"…"}}
+            let .Some(text) = block.get_view("text") else { continue }
+            let shown = rj_str(text, "text")
+            if !shown.is_empty() {
+                out.push(Line { kind: LineKind.Header, text: unescape_html(shown), depth: 0, url: "" })
+            }
+        } else if kind == "context" {
+            let .Some(elements) = rj_list(block, "elements") else { continue }
+            let joined: str = ""
+            for j in 0..elements.len() {
+                let .Some(el) = elements.at_view(j) else { continue }
+                let piece = rich_element(el, n)
+                if piece.is_empty() { continue }
+                if !joined.is_empty() { joined.push(" ") }
+                joined.push(piece)
+            }
+            if !joined.is_empty() {
+                out.push(Line { kind: LineKind.Context, text: joined, depth: 0, url: "" })
+            }
+        } else if kind == "divider" {
+            out.push(Line { kind: LineKind.Context, text: "———", depth: 0, url: "" })
+        } else if kind == "image" {
+            let alt = rj_str(block, "alt_text")
+            let title = rj_str(block, "title")
+            let shown = if !title.is_empty() { title } else { alt }
+            if !shown.is_empty() {
+                out.push(Line { kind: LineKind.Meta, text: "🖼 $shown", depth: 0, url: rj_str(block, "image_url") })
+            }
+        }
+    }
+    out
+}
+
+// ---- the whole message ----------------------------------------------------------------
+
+/// The `blocks` array of a message, when it has one.
+pub fn message_blocks(v: view std.json.Value) -> Option<view std.json.Value> {
+    let .Some(blocks) = rj_list(v, "blocks") else { return .None }
+    .Some(blocks)
+}
+
+/// A message's plain `text` as lines, then its blocks, then its attachments' cards, and a
+/// summary of all of it. `empty` stays true only when the message says nothing.
+pub fn rich_message(v: view std.json.Value, n: Names) -> RichText {
+    let out = RichText {}
+    let text = rj_str(v, "text")
+    if !text.is_empty() {
+        for line in move mrkdwn_lines(text, n) {
+            out.lines.push(line)
+        }
+    }
+    if message_blocks(v) is .Some(blocks) {
+        for line in move block_lines(blocks, n) {
+            if line.text.is_empty() { continue }
+            out.lines.push(line)
+        }
+    }
+    let cards = parse_attachments(v, n)
+    out.cards = cards
+    let summary = summary_of(out.lines, out.cards, rj_str(v, "fallback"))
+    out.summary = summary
+    out.empty = out.lines.is_empty() && out.cards.is_empty() && out.summary.is_empty()
+    out
+}
+
+/// A one-line summary of everything a message says, never empty when it says anything.
+pub fn summary_of(lines: Vec<Line>, cards: Vec<Card>, fallback: str) -> str {
+    let out: str = ""
+    for line in lines {
+        if line.text.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(line.text)
+    }
+    for card in cards {
+        if !out.is_empty() { out.push(" ") }
+        out.push(card_summary(card))
+    }
+    if out.is_empty() {
+        out.push(fallback)
+    }
+    out.trim()
+}
+
+/// One card's plain-text summary: its title, its body, its fields, or its fallback.
+pub fn card_summary(card: Card) -> str {
+    let out: str = ""
+    if !card.title.is_empty() {
+        out.push(card.title)
+    }
+    for para in card.text {
+        if para.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        out.push(para)
+    }
+    for f in card.fields {
+        if f.title.is_empty() && f.value.is_empty() { continue }
+        if !out.is_empty() { out.push(" ") }
+        if f.title.is_empty() {
+            out.push(f.value)
+        } else if f.value.is_empty() {
+            out.push(f.title)
+        } else {
+            out.push("${f.title}: ${f.value}")
+        }
+    }
+    if out.is_empty() { out.push(card.fallback) }
+    out.trim()
+}
+
+/// A message's display text: the summary, or `NO_TEXT` when it really has nothing.
+pub fn message_text(v: view std.json.Value, n: Names) -> str {
+    let rich = rich_message(v, n)
+    if rich.summary.is_empty() { NO_TEXT } else { rich.summary }
+}
+
+// ---- time -----------------------------------------------------------------------------
+
+/// A Slack `ts` (`"1762500000.000100"`) as whole seconds, 0 when it isn't one.
+pub fn ts_seconds(ts: str) -> u64 {
+    let head = ts.split(".")[0]
+    if head.is_empty() { return 0 }
+    std.num.parse_u64(head.trim()) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
+/// A Slack `ts` as a `std.time.Timestamp`, if it names one.
+pub fn ts_timestamp(ts: str) -> Option<std.time.Timestamp> {
+    let seconds = ts_seconds(ts)
+    if seconds == 0 { return .None }
+    if seconds > 9_000_000_000 { return .None }
+    .Some(std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000 })
+}
+
+/// The time of a `ts` on this machine's clock, as `HH:MM`. Falls back to UTC when the
+/// machine's zone can't answer, so a message always gets a time.
+pub fn display_time(ts: str) -> str needs { std.sys.Clock } {
+    let .Some(stamp) = ts_timestamp(ts) else { return "" }
+    let dt = std.time.local(stamp) catch { std.sys.IoError { .. } => std.time.utc(stamp) }
+    std.time.format_civil(dt, "%H:%M")
+}
+
+/// The date of a `ts` on this machine's clock, as `YYYY-MM-DD`.
+pub fn display_date(ts: str) -> str needs { std.sys.Clock } {
+    let .Some(stamp) = ts_timestamp(ts) else { return "" }
+    let dt = std.time.local(stamp) catch { std.sys.IoError { .. } => std.time.utc(stamp) }
+    std.time.format_civil(dt, "%F")
+}
+
+/// The time of a `ts` in UTC, as `HH:MM` — for tests and for a zone-less fallback.
+pub fn utc_time(ts: str) -> str {
+    let .Some(stamp) = ts_timestamp(ts) else { return "" }
+    std.time.format_civil(std.time.utc(stamp), "%H:%M")
+}

@@ -20,5 +20,9 @@ Clack first. On Linux keep `libwgpu_native.so` beside the binary.
   against it. Use an account you can sign back in to.
 - DPoP-bound sessions are refused.
 - No realtime socket: the open channel reloads every 30 s, and ⌘R / Ctrl+R reloads now.
-- Channels only (no DMs), the latest 40 messages, plain text.
+- The latest 40 messages, decoded: Slack mrkdwn (links, mentions, entities), attachments
+  and Block Kit blocks (headers, sections, context, dividers, rich text and lists) become
+  plain lines and cards; a message with only blocks or attachments shows them instead of
+  `(message with no plain text)`. Channels, private channels and DMs are listed, channels
+  first; DMs are named after their partner.
 - Don't run it beside Go Clack on the same sign-in: both save rotated cookies to `creds.json`.

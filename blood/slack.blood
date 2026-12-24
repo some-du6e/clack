@@ -22,17 +22,74 @@ pub struct Creds {
 
 pub struct SlackError { pub why: str }
 
+/// What a conversation is: a channel, a private channel, a one-to-one DM or a group DM.
+/// The UI groups them (Channels vs Direct Messages) and picks the name prefix from it.
+@derive(Copy, Eq)
+pub enum ChannelKind {
+    Public
+    Private
+    Im
+    Mpim
+}
+
 pub struct Channel {
     pub id: str
     pub name: str
     pub private: bool
+    /// `"channel"`, `"private"`, `"im"` or `"mpim"`, as Slack tags them. Kept as a string so a
+    /// conversation Slack adds a kind for later still loads.
+    pub kind: str = "channel"
+    /// For an `im`: the other person's user id; for an `mpim`: its member ids.
+    pub user: str = ""
+    pub members: Vec<str> = []
 }
 
+pub fn Channel.kind_of(ch: Channel) -> ChannelKind {
+    if ch.kind == "im" { return .Im }
+    if ch.kind == "mpim" { return .Mpim }
+    if ch.private || ch.kind == "private" || ch.kind == "group" { return .Private }
+    .Public
+}
+
+pub fn Channel.is_dm(ch: Channel) -> bool {
+    ch.kind == "im" || ch.kind == "mpim"
+}
+
+/// What the sidebar shows before the name: `#`, a lock, or `@` for a DM.
+pub fn Channel.prefix(ch: Channel) -> str {
+    if ch.kind == "im" || ch.kind == "mpim" { return "@" }
+    if ch.private || ch.kind == "private" || ch.kind == "group" { return "🔒 " }
+    "# "
+}
+
+/// The heading a conversation gets: `# general`, `@ Ada`, `@ Ada, Grace`.
+pub fn Channel.display_name(ch: Channel) -> str {
+    let kind = ch.kind_of()
+    if kind == .Im {
+        if ch.name.is_empty() { return ch.user.clone() }
+        return ch.name.clone()
+    }
+    if kind == .Mpim {
+        if !ch.name.is_empty() { return ch.name.clone() }
+        let out: str = ""
+        for id in ch.members {
+            if !out.is_empty() { out.push(", ") }
+            out.push(id)
+        }
+        return out
+    }
+    ch.name.clone()
+}
+
+/// One message as the window draws it.
 pub struct Message {
     pub ts: str
     pub user: str
     pub author: str
+    /// The message's plain-text summary: what `text`, its attachments and its blocks say.
     pub text: str
+    /// The decoded message: lines for the window, attachments as cards.
+    pub rich: RichText = RichText {}
 }
 
 priv fn jstr(v: std.json.Value, key: str) -> str {
@@ -279,82 +336,153 @@ pub fn workspace_name(mut c: Creds) -> str needs { std.sys.Fs, std.sys.Process }
     jstr(doc, "team")
 }
 
+/// The kind Slack gives a conversation object. `is_im` / `is_mpim` win when present;
+/// `is_private` / `is_group` otherwise; a plain channel is `"channel"`.
+pub fn conversation_kind(ch: std.json.Value) -> str {
+    if jbool(ch, "is_im") { return "im" }
+    if jbool(ch, "is_mpim") { return "mpim" }
+    if jbool(ch, "is_private") || jbool(ch, "is_group") { return "private" }
+    "channel"
+}
+
+/// One conversation from `users.conversations` or `conversations.info`. An `im` has no
+/// `name` (Slack sends `user`); an `mpim` has its `name` and `members`.
+pub fn parse_channel(ch: std.json.Value) -> Channel {
+    let kind = conversation_kind(ch)
+    let members: Vec<str> = []
+    if ch.get_view("members") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(id) = list.at_view(i) else { continue }
+            if id.as_str() is .Some(member) { members.push(member.clone()) }
+        }
+    }
+    let user = jstr(ch, "user")
+    let name = jstr(ch, "name")
+    let is_private = kind == "private" || jbool(ch, "is_private")
+    Channel {
+        id: jstr(ch, "id")
+        name: if kind == "im" && name.is_empty() { user.clone() } else { name }
+        private: is_private
+        kind: kind
+        user: user
+        members: members
+    }
+}
+
 pub fn parse_channels(doc: std.json.Value, mut out: Vec<Channel>) -> str {
     if doc.get_view("channels") is .Some(list) {
         for i in 0..list.len() {
             let .Some(ch) = list.at_view(i) else { continue }
-            out.push(Channel { id: jstr(ch, "id"), name: jstr(ch, "name"), private: jbool(ch, "is_private") })
+            let id = jstr(ch, "id")
+            if id.is_empty() { continue }
+            out.push(parse_channel(ch))
         }
     }
     let .Some(meta) = doc.get_view("response_metadata") else { return "" }
     jstr(meta, "next_cursor")
 }
 
-/// The channels you're in, by name. Stops at ten pages.
-pub fn channels(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+/// The conversations you're in (channels, private channels and DMs), channels first by
+/// name, then DMs by their partner's name once `label_dms` has run. Stops at ten pages.
+pub fn conversations(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     let out: Vec<Channel> = []
     let cursor: str = ""
     for _ in 0..10u64 {
-        let params: Vec<str> = ["types=public_channel,private_channel", "exclude_archived=true", "limit=200"]
+        let params: Vec<str> = ["types=public_channel,private_channel,im,mpim", "exclude_archived=true", "limit=200"]
         if !cursor.is_empty() { params.push("cursor=$cursor") }
         let doc = call(mut c, "users.conversations", params, false)?
         cursor = parse_channels(doc, mut out)
         if cursor.is_empty() { break }
     }
-    out.sort_by { a, b => a.name.cmp(b.name) }
     out
 }
 
-/// Slack's `<...>` references and three entities as plain text.
-pub fn plain_text(raw: str) -> str {
-    let out: str = ""
-    let pieces = raw.split("<")
-    for i in 0..pieces.len() {
-        let piece = pieces[i]
-        if i == 0 {
-            out.push(piece)
-            continue
-        }
-        let end = try { piece.find(">")? } catch {
-            NotFound => {
-                out.push("<")
-                out.push(piece)
-                continue
-            }
-        }
-        let inner = piece[0..end].clone()
-        let parts = inner.split("|")
-        let label = if parts.len() > 1 { parts[parts.len() - 1].clone() } else { "" }
-        if inner.starts_with("@") {
-            out.push(if label.is_empty() { "@someone" } else { "@$label" })
-        } else if inner.starts_with("#") {
-            out.push(if label.is_empty() { "#channel" } else { "#$label" })
-        } else if inner.starts_with("!") {
-            out.push(if label.is_empty() { "@${inner[1..]}" } else { label })
-        } else {
-            out.push(if label.is_empty() { inner.clone() } else { label })
-        }
-        out.push(piece[end + 1..])
-    }
-    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
-}
-
-/// `conversations.history` comes newest first; the result reads oldest first.
-pub fn parse_messages(doc: std.json.Value) -> Vec<Message> {
-    let out: Vec<Message> = []
-    let .Some(list) = doc.get_view("messages") else { return out }
+/// Gives every DM its partner's display name (`name`), looking each person up once. Keeps
+/// the names in `names` for the message decoder.
+pub fn label_dms(mut c: Creds, move list: Vec<Channel>, mut names: Map<str, str>) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } {
     let n = list.len()
     for i in 0..n {
-        let .Some(m) = list.at_view(n - 1 - i) else { continue }
-        let text = plain_text(jstr(m, "text"))
+        if list[i].kind == "im" && !list[i].user.is_empty() {
+            let user = list[i].user.clone()
+            if !names.contains(user) {
+                let id = user.clone()
+                let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
+                names.insert(id, found)
+            }
+            if names.lookup(user) is .Some(label) {
+                list[i].name = label.clone()
+            }
+        } else if list[i].kind == "mpim" && list[i].name.is_empty() && !list[i].members.is_empty() {
+            let label: str = ""
+            for j in 0..list[i].members.len() {
+                if !label.is_empty() { label.push(", ") }
+                label.push(list[i].members[j])
+            }
+            list[i].name = label
+        }
+    }
+    list.sort_by { a, b =>
+        let da = a.is_dm()
+        let db = b.is_dm()
+        if da != db {
+            if da { return .Greater }
+            return .Less
+        }
+        a.name.cmp(b.name)
+    }
+    list
+}
+
+/// Every conversation, sorted with channels first and DMs named after their partners.
+pub fn channels(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let names: Map<str, str> = Map.new()
+    let list = conversations(mut c)?
+    label_dms(mut c, move list, mut names)
+}
+
+/// Slack's `<...>` references and three entities as plain text. Kept for callers that only
+/// have a string; `mrkdwn_text` in richtext.blood adds user and channel names.
+pub fn plain_text(raw: str) -> str {
+    mrkdwn_text(raw, Names.new())
+}
+
+/// One message's rich text: its `text`, `blocks` and `attachments`, with mentions named.
+pub fn parse_rich_message(m: view std.json.Value, n: Names) -> RichText {
+    rich_message(m, n)
+}
+
+/// The text a message shows: its summary, or `(message with no plain text)` only when the
+/// message truly has no words in its text, blocks or attachments.
+pub fn parse_message_text(m: view std.json.Value, n: Names) -> str {
+    message_text(m, n)
+}
+
+/// `conversations.history` comes newest first; the result reads oldest first. Mentions are
+/// named from `n`; ids `n` doesn't know stay as `@someone` / `#channel`.
+pub fn parse_messages_with(doc: std.json.Value, n: Names) -> Vec<Message> {
+    let out: Vec<Message> = []
+    let .Some(list) = doc.get_view("messages") else { return out }
+    let count = list.len()
+    for i in 0..count {
+        let .Some(m) = list.at_view(count - 1 - i) else { continue }
+        let rich = rich_message(m, n)
+        let text = if rich.summary.is_empty() { NO_TEXT.clone() } else { rich.summary.clone() }
+        let author = jstr(m, "username")
         out.push(Message {
             ts: jstr(m, "ts")
             user: jstr(m, "user")
-            author: jstr(m, "username")
-            text: if text.is_empty() { "(message with no plain text)" } else { text }
+            author: if author.is_empty() { jstr(m, "bot_id") } else { author }
+            text: text
+            rich: rich
         })
     }
     out
+}
+
+/// `conversations.history` comes newest first; the result reads oldest first, with no user
+/// names filled in yet.
+pub fn parse_messages(doc: std.json.Value) -> Vec<Message> {
+    parse_messages_with(doc, Names.new())
 }
 
 priv fn user_name(mut c: Creds, id: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
@@ -370,20 +498,51 @@ priv fn user_name(mut c: Creds, id: str) -> str needs { std.sys.Fs, std.sys.Proc
 }
 
 /// The latest messages in `channel`, with authors named. Looks up at most 12 new people
-/// per load and keeps them in memory only.
-pub fn history(mut c: Creds, channel: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+/// per load and keeps them in memory only. `names` is shared with `conversations` so DM
+/// partners and message mentions resolve from the same cache.
+pub fn history_named(mut c: Creds, channel: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     let doc = call(mut c, "conversations.history", ["channel=$channel", "limit=40"], true)?
-    let out = parse_messages(doc)
+    // First pass: collect author ids and look up at most 12 new ones.
+    let authors: Vec<str> = []
     let lookups: u64 = 0
+    if doc.get_view("messages") is .Some(list) {
+        for i in 0..list.len() {
+            let .Some(m) = list.at_view(i) else { continue }
+            let user = jstr(m, "user")
+            if user.is_empty() || names.contains(user) { continue }
+            if authors.contains(user) { continue }
+            authors.push(user.clone())
+            if lookups < 12 {
+                lookups += 1
+                let id = user.clone()
+                let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
+                names.insert(id, found)
+            }
+        }
+    }
+    // Build the decode table: user ids to names. Channels resolve from the same map only
+    // when the caller seeded them with `#`-prefixed keys; a plain channel id stays "#channel".
+    let table = Names {}
+    names.for_each { k, v =>
+        if k.starts_with("#") {
+            table.channels.insert(k[1..].clone(), v.clone())
+        } else {
+            table.users.insert(k.clone(), v.clone())
+        }
+    }
+    let out = parse_messages_with(doc, table)
     for m in mut out {
         if m.user.is_empty() { continue }
-        if !names.contains(m.user) && lookups < 12 {
-            lookups += 1
-            let id = m.user.clone()
-            let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
-            names.insert(id, found)
+        if names.lookup(m.user) is .Some(found) {
+            m.author = found.clone()
+        } else if m.author.is_empty() {
+            m.author = m.user.clone()
         }
-        m.author = names.lookup(m.user) ?? m.user.clone()
     }
     out
+}
+
+/// The latest messages in `channel`, with authors named (the simpler entry point).
+pub fn history(mut c: Creds, channel: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    history_named(mut c, channel, mut names)?
 }

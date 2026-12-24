@@ -1,0 +1,210 @@
+namespace clack_blood
+
+// All fixtures below are synthetic: invented ids, names and text.
+
+priv fn names() -> Names {
+    let n = Names.new()
+    n.users.insert("U000", "Ada")
+    n.users.insert("U001", "Grace")
+    n.users.insert("U002", "Linus")
+    n.channels.insert("C000", "general")
+    n.channels.insert("C001", "random")
+    n
+}
+
+test "mrkdwn links keep their URL and show their label" {
+    let n = names()
+    assert mrkdwn_text("see <https://example.com/docs|the docs>", n) == "see the docs"
+    assert mrkdwn_text("visit <https://example.com/page>", n) == "visit https://example.com/page"
+    assert token_url("<https://example.com/docs|the docs>") == "https://example.com/docs"
+    assert token_url("<https://example.com/page>") == "https://example.com/page"
+    assert token_url("<@U000>") == ""
+    assert token_url("not a token") == ""
+}
+
+test "mrkdwn mentions resolve through the names table" {
+    let n = names()
+    let first = mrkdwn_text("hi <@U000>", n)
+    let second = mrkdwn_text("hi <@U001>", n)
+    let third = mrkdwn_text("hi <@U001|Grace>", n)
+    assert first == "hi @Ada"
+    assert second == "hi @Grace"
+    assert third == "hi @Grace"
+    assert mrkdwn_text("in <#C000|general>", n) == "in #general"
+    assert mrkdwn_text("in <#C000>", n) == "in #general"
+    assert mrkdwn_text("ping <!here> <!channel>", n) == "ping @here @channel"
+    let unknown = mrkdwn_text("hi <@UNKNOWN>", n)
+    assert unknown == "hi @someone"
+    assert mrkdwn_text("in <#CUNKNOWN>", n) == "in #channel"
+}
+
+test "mrkdwn HTML entities unescape and stray brackets survive" {
+    let n = names()
+    assert mrkdwn_text("a &lt; b &gt; c &amp; d", n) == "a < b > c & d"
+    assert mrkdwn_text("1 < 2 and <@U000>", n) == "1 < 2 and @Ada"
+    assert unescape_html("&amp;lt;") == "&lt;"
+}
+
+test "mrkdwn lines split quotes and fences" {
+    let n = names()
+    let lines = mrkdwn_lines("hello\n> a quote\n```\ncode <@U000>\n```\nafter", n)
+    assert lines.len() == 4
+    assert lines[0].kind == LineKind.Body && lines[0].text == "hello"
+    assert lines[1].kind == LineKind.Quote && lines[1].text == "a quote"
+    assert lines[2].kind == LineKind.Pre && lines[2].text == "code @Ada"
+    assert lines[3].kind == LineKind.Body && lines[3].text == "after"
+}
+
+test "an attachment parses its title, pretext, text, fields, footer and color" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"attachments":[{"color":"#E01E5A","pretext":"Heads up <@U000>","author_name":"Build Bot","title":"Build failed","title_link":"https://example.com/builds/1","text":"Tests &amp; lint failed on <#C000|general>.","fallback":"Build failed","footer":"Example CI","fields":[{"title":"Branch","value":"main","short":true},{"title":"Commit","value":"abc123","short":false}]}]}"##)?
+    let cards = parse_attachments(doc, n)
+    assert cards.len() == 1
+    let c = cards[0]
+    assert c.color == "#E01E5A"
+    assert c.pretext == "Heads up @Ada"
+    assert c.author_name == "Build Bot"
+    assert c.title == "Build failed"
+    assert c.title_link == "https://example.com/builds/1"
+    assert c.text.len() == 1 && c.text[0] == "Tests & lint failed on #general."
+    assert c.footer == "Example CI"
+    assert c.fallback == "Build failed"
+    assert c.fields.len() == 2
+    assert c.fields[0].title == "Branch" && c.fields[0].value == "main" && c.fields[0].short
+    assert c.fields[1].title == "Commit" && c.fields[1].value == "abc123" && !c.fields[1].short
+    assert card_summary(c) == "Build failed Tests & lint failed on #general. Branch: main Commit: abc123"
+}
+
+test "an attachment with only a fallback still has readable text" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"attachments":[{"fallback":"Synthetic fallback only","color":"good"}]}"##)?
+    let rich = rich_message(doc, n)
+    assert !rich.empty
+    assert rich.summary == "Synthetic fallback only"
+    assert message_text(doc, n) == "Synthetic fallback only"
+}
+
+test "a message with attachments never renders as no plain text" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"ts":"1","user":"U000","attachments":[{"title":"Deploy","text":"v1 is live","color":"#36a64f"}]}"##)?
+    let rich = rich_message(doc, n)
+    assert !rich.empty
+    assert rich.summary == "Deploy v1 is live"
+    assert rich.cards.len() == 1
+    assert message_text(doc, n) != NO_TEXT
+}
+
+test "Block Kit rich_text, section, header, context and divider" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"blocks":[{"type":"header","text":{"type":"plain_text","text":"Release notes"}},{"type":"section","text":{"type":"mrkdwn","text":"Version 2 is out for <#C000|general>."}},{"type":"divider"},{"type":"context","elements":[{"type":"mrkdwn","text":"Posted by <@U001>"},{"type":"plain_text","text":"today"}]},{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"hello "},{"type":"user","user_id":"U000"},{"type":"text","text":" and "},{"type":"link","url":"https://example.com","text":"a link"}]},{"type":"rich_text_preformatted","elements":[{"type":"text","text":"echo hi"}]},{"type":"rich_text_quote","elements":[{"type":"text","text":"quoted words"}]},{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"first"}]},{"type":"rich_text_section","elements":[{"type":"text","text":"second"}]}]},{"type":"rich_text_list","style":"ordered","offset":2,"elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"third"}]}]}]}]}"##)?
+    let rich = rich_message(doc, n)
+    assert !rich.empty
+    assert rich.lines.len() == 10
+    assert rich.lines[0].kind == LineKind.Header && rich.lines[0].text == "Release notes"
+    assert rich.lines[1].kind == LineKind.Body && rich.lines[1].text == "Version 2 is out for #general."
+    assert rich.lines[2].kind == LineKind.Context && rich.lines[2].text == "———"
+    assert rich.lines[3].kind == LineKind.Context && rich.lines[3].text == "Posted by @Grace today"
+    assert rich.lines[4].kind == LineKind.Body && rich.lines[4].text == "hello @Ada and a link"
+    assert rich.lines[5].kind == LineKind.Pre && rich.lines[5].text == "echo hi"
+    assert rich.lines[6].kind == LineKind.Quote && rich.lines[6].text == "quoted words"
+    assert rich.lines[7].kind == LineKind.ListItem && rich.lines[7].text == "• first"
+    assert rich.lines[8].kind == LineKind.ListItem && rich.lines[8].text == "• second"
+    assert rich.lines[9].kind == LineKind.ListItem && rich.lines[9].text == "3. third"
+    assert rich.summary.contains("hello @Ada and a link")
+}
+
+test "a message with only blocks never renders as no plain text" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"ts":"1","user":"U000","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"block only"}}]}"##)?
+    assert message_text(doc, n) == "block only"
+    let rich = rich_message(doc, n)
+    assert !rich.empty
+}
+
+test "a truly empty message is the only one that says no plain text" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"ts":"1","user":"U000"}"##)?
+    let rich = rich_message(doc, n)
+    assert rich.empty
+    assert message_text(doc, n) == NO_TEXT
+}
+
+test "parse_messages reads blocks, attachments and text oldest first" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"messages":[{"ts":"2","user":"U001","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"second from <@U000>"}}]},{"ts":"1","user":"U000","text":"first <#C001|random>","attachments":[{"title":"Card","text":"body"}]}]}"##)?
+    let got = parse_messages_with(doc, n)
+    assert got.len() == 2
+    assert got[0].ts == "1" && got[0].text == "first #random Card body"
+    assert got[0].rich.cards.len() == 1
+    assert got[1].ts == "2" && got[1].text == "second from @Ada"
+    assert got[1].rich.lines[0].text == "second from @Ada"
+}
+
+test "an attachment's own blocks become its body" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"attachments":[{"title":"Bot card","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"from block body"}]}]}]}]}"##)?
+    let cards = parse_attachments(doc, n)
+    assert cards.len() == 1
+    assert cards[0].text.len() == 1 && cards[0].text[0] == "from block body"
+    assert card_summary(cards[0]) == "Bot card from block body"
+}
+
+test "conversations carry their kind, and DMs are tagged" {
+    let doc = std.json.Value.parse(r##"{"channels":[{"id":"C000","name":"general","is_private":false},{"id":"C001","name":"secret","is_private":true},{"id":"D000","user":"U000","is_im":true},{"id":"G000","name":"group-dm","is_mpim":true,"members":["U000","U001"]}],"response_metadata":{"next_cursor":"next-page"}}"##)?
+    let got: Vec<Channel> = []
+    let cursor = parse_channels(doc, mut got)
+    assert cursor == "next-page"
+    assert got.len() == 4
+    assert got[0].kind == "channel" && !got[0].is_dm() && got[0].kind_of() == .Public
+    assert got[1].kind == "private" && got[1].private && got[1].kind_of() == .Private
+    assert got[2].kind == "im" && got[2].is_dm() && got[2].user == "U000" && got[2].kind_of() == .Im
+    assert got[2].name == "U000"
+    assert got[3].kind == "mpim" && got[3].is_dm() && got[3].kind_of() == .Mpim
+    assert got[3].members.len() == 2
+    assert got[0].prefix() == "# " && got[1].prefix() == "🔒 " && got[2].prefix() == "@"
+}
+
+test "an im conversation is a DM even without is_im" {
+    let doc = std.json.Value.parse(r##"{"id":"D001","user":"U002"}"##)?
+    let ch = parse_channel(doc)
+    assert ch.kind == "channel" && ch.user == "U002"
+}
+
+test "DM display names use the partner and group members" {
+    let im = Channel { id: "D000", name: "Ada", private: false, kind: "im", user: "U000" }
+    assert im.display_name() == "Ada"
+    let unnamed = Channel { id: "D001", name: "", private: false, kind: "im", user: "U000" }
+    assert unnamed.display_name() == "U000"
+    let group = Channel { id: "G000", name: "", private: false, kind: "mpim", members: ["U000", "U001"] }
+    assert group.display_name() == "U000, U001"
+    let named = Channel { id: "G001", name: "Project", private: false, kind: "mpim" }
+    assert named.display_name() == "Project"
+    let public = Channel { id: "C000", name: "general", private: false }
+    assert public.display_name() == "general"
+}
+
+test "ts formats to a readable time" {
+    assert ts_seconds("1762500000.000100") == 1762500000
+    assert ts_seconds("not-a-ts") == 0
+    assert ts_timestamp("0").is_none()
+    assert ts_timestamp("1762500000.000100").is_some()
+    // 2025-11-07 08:40:00 UTC
+    assert utc_time("1762504800.000100") == "08:40"
+    assert utc_time("bogus") == ""
+    provide { std.sys.Clock.Fixed } {
+        let shown = display_time("1762504800.000100")
+        assert shown.len() == 5 && shown.contains(":")
+        let day = display_date("1762504800.000100")
+        assert day.len() == 10 && day.contains("-")
+    }
+}
+
+test "a DM's latest message names its author and decodes its blocks" {
+    let n = names()
+    let doc = std.json.Value.parse(r##"{"messages":[{"ts":"9","user":"U000","blocks":[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"hi "},{"type":"user","user_id":"U001"}]}]}]}]}"##)?
+    let got = parse_messages_with(doc, n)
+    assert got.len() == 1
+    assert got[0].user == "U000"
+    assert got[0].text == "hi @Grace"
+    assert got[0].rich.lines.len() == 1 && got[0].rich.lines[0].text == "hi @Grace"
+}
