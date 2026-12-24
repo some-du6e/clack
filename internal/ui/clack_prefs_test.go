@@ -36,17 +36,17 @@ func TestClackPrefsTab(t *testing.T) {
 		case "check", "radio", "legend", "h2", "select":
 			got = append(got, r.Kind+" "+r.Label)
 		case "text":
-			if !strings.HasPrefix(r.Label, "Clack ") { // the update row's subtext
+			if !strings.HasPrefix(r.Label, "Clack ") && r.Key != "blood_engine" { // the update row's subtext
 				t.Errorf("a note on the Clack tab: %q", r.Label)
 			}
 		}
 	}
 	// the Replay introduction row is intro_prefs.go's, in clackIntroRow:
-	// second, and the tab stays at three
+	// second, then the Blood Engine's own section last
 	if clackIntroRow == nil {
 		t.Fatal("intro_prefs.go didn't hook prefsReplayIntroRow into clackIntroRow")
 	}
-	if w := "check Download updates automatically|legend Replay introduction"; strings.Join(got, "|") != w {
+	if w := "check Download updates automatically|legend Replay introduction|h2 Experimental · Blood Engine"; strings.Join(got, "|") != w {
 		t.Errorf("Clack tab rows %q, want %q", got, w)
 	}
 	var buttons []string

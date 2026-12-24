@@ -153,6 +153,9 @@ type Options struct {
 	// Control's Keep in Background the window starts hidden in the
 	// notification area (tray.go).
 	InvokedOnStartup bool
+	// FlushSession writes the live session's last rotated cookies to
+	// creds.json, before the Blood Engine starts and reads it. Nil: none.
+	FlushSession func()
 }
 
 // SetLogin shows the sign-in screen, calling login on submit. On the
@@ -345,6 +348,7 @@ type App struct {
 	resetPending     bool                       // a reset-window waits for the window
 	quitting         atomic.Bool                // Quit: the next close isn't runFromTray's (Slack's app.isQuitting)
 	exitWhy          atomic.Pointer[string]     // why Run is ending, for the exit line (ExitReason)
+	bloodAwake       bool                       // the Blood Engine started: Clack is quitting (blood_engine.go)
 	winMode          app.WindowMode             // the last ConfigEvent's (runFromTray leaves full screen first)
 	winPlace         bool                       // Gio places the window here (Windows, macOS): mainWindowSettings keeps its bounds (winbounds.go)
 	winSaveDue       bool                       // mainWindowSettings changed since ui.json was last written
