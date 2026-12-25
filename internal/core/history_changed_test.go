@@ -1,13 +1,5 @@
 package core
 
-// History rewritten on Slack's side (a bulk delete, retention): Slack
-// tells the clients with channel_history_changed and with client.counts'
-// history_invalid and updated, and the client lets go of what it cached
-// (history_changed.go). Without them the deleted messages stayed in the
-// cached history as ghosts, and the edited ones in their old text. The
-// fake rewrites its history quietly and sends the event, or the counts.
-// Synthetic data only.
-
 import (
 	"context"
 	"fmt"
@@ -26,6 +18,14 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 )
+
+// History rewritten on Slack's side (a bulk delete, retention): Slack
+// tells the clients with channel_history_changed and with client.counts'
+// history_invalid and updated, and the client lets go of what it cached
+// (history_changed.go). Without them the deleted messages stayed in the
+// cached history as ghosts, and the edited ones in their old text. The
+// fake rewrites its history quietly and sends the event, or the counts.
+// Synthetic data only.
 
 // hcEnv is rtApp with ch's newest page cached, read forward after the
 // connect (newHCEnv).
@@ -479,34 +479,534 @@ func TestFreshReadClearsStale(t *testing.T) {
 	}
 }
 
-// With no socket (realtime off), the viewer's own delete advances the
-// applied history_invalid: the counts that carry it purge nothing.
-func TestOwnDeleteAdvancesWithoutSocket(t *testing.T) {
-	fs, err := fakeslack.Start(fakeslack.Small)
+// What only this client has survives a history change (the
+// history-changed review's blocker): a send that failed is the only copy
+// of its text (restoreSend refills only an empty composer), and a purge
+// or a truncation let it go with the cached history, its row and its
+// Retry gone the moment the network came back. Synthetic data only.
+
+// failedSend sends text into ch with chat.postMessage failing, and
+// returns the failed copy's ts.
+func (e *hcEnv) failedSend(text string) string {
+	e.t.Helper()
+	e.fs.SetFault("chat.postMessage", fakeslack.Fault{Error: "internal_error"})
+	if _, err := e.a.Send(context.Background(), SendOpts{Channel: e.ch, Text: text}); err == nil {
+		e.t.Fatal("control: the send didn't fail")
+	}
+	e.fs.SetFault("chat.postMessage", fakeslack.Fault{})
+	ts := e.failedIn(text)
+	if ts == "" {
+		e.t.Fatal("control: no failed copy in the history")
+	}
+	return ts
+}
+
+// failedIn is the ts of the failed copy with text in ch's newest page
+// ("" for none).
+func (e *hcEnv) failedIn(text string) string {
+	e.t.Helper()
+	p, err := e.a.History(context.Background(), e.ch, "")
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
-	t.Cleanup(func() { fs.Close() })
-	a := New(slack.New(fs.Creds()), store.New(t.TempDir()))
-	t.Cleanup(a.Shutdown)
+	for i := range p.Messages {
+		if m := &p.Messages[i]; m.Text == text && m.Failed {
+			return m.TS
+		}
+	}
+	return ""
+}
+
+// Synthetic fixtures only.
+
+// Boot's prefetch loads unread conversations three at a time. One queued
+// behind the other three must not refetch a channel opened (History) while
+// it waited: its page, read from Slack after the open, replaced the cached
+// one and wiped a message sent in between
+// (TestRealtimeSendEchoOneMessage/echo_before_reply, CI 2026-11-11).
+func TestPrefetchSkipsLoadedWhileQueued(t *testing.T) {
+	a, fs := canvasApp(t)
 	ctx := context.Background()
-	if err := a.Boot(ctx); err != nil {
+	// boot's own prefetch first: every unread conversation loaded
+	waitForms(t, "boot's prefetch", 1, func() int {
+		var unread []string
+		a.S.RLock()
+		for id, e := range a.S.Counts {
+			if _, ok := a.S.Convs[id]; ok && (e.HasUnreads || e.MentionCount > 0) && !a.S.Muted[id] {
+				unread = append(unread, id)
+			}
+		}
+		a.S.RUnlock()
+		for _, id := range unread {
+			if a.S.Timeline(id) == nil {
+				return 0
+			}
+		}
+		return 1
+	})
+	// four read channels turn unread: three with mentions go first and are
+	// held at the fake, the fourth queues behind them
+	held := []string{"C0FAKE00002", "C0FAKE00003", "C0FAKE00004"}
+	target := "C0FAKE00005"
+	a.S.Lock()
+	for i, id := range append(append([]string(nil), held...), target) {
+		if _, ok := a.S.Convs[id]; !ok {
+			a.S.Unlock()
+			t.Fatalf("%s isn't a member channel", id)
+		}
+		a.S.Counts[id] = &slack.CountEntry{ID: id, HasUnreads: true, MentionCount: 3 - i, LastRead: "1762400000.000000", Latest: "1762516800.000000"}
+	}
+	a.S.Unlock()
+	for _, id := range append(append([]string(nil), held...), target) {
+		if a.S.Timeline(id) != nil {
+			t.Fatalf("%s already loaded", id)
+		}
+	}
+	gate := make(chan struct{})
+	var once sync.Once
+	release := func() { once.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	var mu sync.Mutex
+	calls := map[string]int{}
+	var holding atomic.Int32
+	fs.SetHook(func(method string, f url.Values) (any, bool) {
+		if method != "conversations.history" {
+			return nil, false
+		}
+		ch := f.Get("channel")
+		mu.Lock()
+		calls[ch]++
+		mu.Unlock()
+		for _, h := range held {
+			if ch == h {
+				holding.Add(1)
+				<-gate
+			}
+		}
+		return nil, false
+	})
+	t.Cleanup(func() { fs.SetHook(nil) })
+
+	done := make(chan struct{})
+	go func() { defer close(done); a.prefetch(ctx) }()
+	// three fetches held: the loop has seen the target unloaded and waits
+	// for a slot
+	waitForms(t, "the held fetches", 3, func() int { return int(holding.Load()) })
+	if _, err := a.History(ctx, target, ""); err != nil {
 		t.Fatal(err)
 	}
-	ch := fs.ChannelIDs()[1]
-	if _, err := a.History(ctx, ch, ""); err != nil {
+	text := "sent while the prefetch waited"
+	if _, err := a.Send(ctx, SendOpts{Channel: target, Text: text}); err != nil {
 		t.Fatal(err)
 	}
-	old := fmt.Sprintf("%d.000100", time.Now().Add(-time.Hour).Unix())
-	fs.SetMutationTimestamps(ch, old, old)
-	a.refreshCounts(ctx)
-	tss := fs.HistoryTS(ch)
-	if err := a.Delete(ctx, ch, tss[len(tss)-2]); err != nil {
-		t.Fatal(err)
+	release()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("prefetch never finished")
 	}
-	fs.SetMutationTimestamps(ch, fmt.Sprintf("%d.000100", time.Now().Unix()), old)
-	a.refreshCounts(ctx)
-	if a.S.Timeline(ch) == nil {
-		t.Error("with no socket, counts carrying the viewer's own delete purged the history")
+	mu.Lock()
+	n := calls[target]
+	mu.Unlock()
+	if n != 1 {
+		t.Errorf("%s history fetched %d times, want 1 (History's)", target, n)
+	}
+	if got := countWhere(timelineOf(a, target), func(m *slack.Message) bool { return m.Text == text }); got != 1 {
+		t.Errorf("%d copies of the message sent after the open, want 1", got)
+	}
+}
+
+func TestHistory(t *testing.T) {
+	// With no socket (realtime off), the viewer's own delete advances the
+	// applied history_invalid: the counts that carry it purge nothing.
+	t.Run("OwnDeleteAdvancesWithoutSocket", func(t *testing.T) {
+		fs, err := fakeslack.Start(fakeslack.Small)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { fs.Close() })
+		a := New(slack.New(fs.Creds()), store.New(t.TempDir()))
+		t.Cleanup(a.Shutdown)
+		ctx := context.Background()
+		if err := a.Boot(ctx); err != nil {
+			t.Fatal(err)
+		}
+		ch := fs.ChannelIDs()[1]
+		if _, err := a.History(ctx, ch, ""); err != nil {
+			t.Fatal(err)
+		}
+		old := fmt.Sprintf("%d.000100", time.Now().Add(-time.Hour).Unix())
+		fs.SetMutationTimestamps(ch, old, old)
+		a.refreshCounts(ctx)
+		tss := fs.HistoryTS(ch)
+		if err := a.Delete(ctx, ch, tss[len(tss)-2]); err != nil {
+			t.Fatal(err)
+		}
+		fs.SetMutationTimestamps(ch, fmt.Sprintf("%d.000100", time.Now().Unix()), old)
+		a.refreshCounts(ctx)
+		if a.S.Timeline(ch) == nil {
+			t.Error("with no socket, counts carrying the viewer's own delete purged the history")
+		}
+	})
+
+	// client.counts' newer history_invalid purges the conversation: the
+	// failed send stays, failed (its Retry), and the newest page read again
+	// comes in around it.
+	t.Run("CountsPurgeKeepsFailedSend", func(t *testing.T) {
+		e := newHCEnv(t)
+		ctx := context.Background()
+		const text = "synthetic: mine, it failed before the purge"
+		e.failedSend(text)
+		old := fmt.Sprintf("%d.000100", time.Now().Add(-time.Hour).Unix())
+		e.fs.SetMutationTimestamps(e.ch, old, old)
+		e.a.refreshCounts(ctx)
+		e.fs.SetMutationTimestamps(e.ch, fmt.Sprintf("%d.000100", time.Now().Unix()), old)
+		e.a.refreshCounts(ctx)
+		if e.failedIn(text) == "" {
+			t.Fatal("after the counts' purge the failed send is gone")
+		}
+		newest := e.tss[len(e.tss)-1]
+		e.until("the newest page around the failed send", func() bool {
+			for _, ts := range e.page() {
+				if ts == newest {
+					return e.failedIn(text) != ""
+				}
+			}
+			return false
+		})
+	})
+
+	// A cached channel's History doesn't wait for the header's side reads:
+	// with edge users/counts held back, the page comes at once, the count
+	// isn't known yet, and when users/counts answers a "member_count" event
+	// carries the conversation with its count (the header repaints on it).
+	t.Run("CachedSkipsMemberCountWait", func(t *testing.T) {
+		a, f := testApp(t)
+		hold := make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(hold) }) }
+		t.Cleanup(release) // before the fake server's Close, which waits for the held call
+		f.mu.Lock()
+		f.reply["counts"] = `{"ok":true,"counts":{"people":42,"members":42,"apps":0,"guests":1}}`
+		f.hooks["counts"] = func(url.Values) { <-hold }
+		f.mu.Unlock()
+		a.S.SetLatest("C1", []slack.Message{{TS: "1.000001", User: "U1", Text: "a"}, {TS: "1.000002", User: "U2", Text: "b"}}, false)
+		evs, stop := a.Subscribe()
+		defer stop()
+
+		type result struct {
+			p   Page
+			err error
+		}
+		done := make(chan result, 1)
+		go func() {
+			p, err := a.History(context.Background(), "C1", "")
+			done <- result{p, err}
+		}()
+		select {
+		case r := <-done:
+			if r.err != nil || len(r.p.Messages) != 2 {
+				t.Fatalf("history: %+v %v", r.p, r.err)
+			}
+		case <-time.After(3 * time.Second):
+			release()
+			t.Fatal("a cached History waited for users/counts")
+		}
+		if n, ok := a.MemberCountCached("C1"); ok {
+			t.Fatalf("count %d before users/counts answered", n)
+		}
+		called := func() bool {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			for _, m := range f.calls {
+				if m == "counts" {
+					return true
+				}
+			}
+			return false
+		}
+		for deadline := time.Now().Add(2 * time.Second); !called(); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("no users/counts read for the header")
+			}
+		}
+
+		release()
+		ev := next(t, evs, "member_count")
+		if ev.Channel != "C1" || ev.Conv == nil || ev.Conv.NumMembers != 42 {
+			t.Fatalf("member_count event: %+v (conv %+v)", ev, ev.Conv)
+		}
+		if c, _ := a.Conv("C1"); c.NumMembers != 42 {
+			t.Errorf("Conv(C1).NumMembers = %d, want users/counts' 42", c.NumMembers)
+		}
+		if g := a.GuestCountCached("C1"); g != 1 {
+			t.Errorf("guests %d, want 1", g)
+		}
+
+		// known now: the next open starts no read, and a read that brings the
+		// same count announces nothing
+		n := 0
+		f.mu.Lock()
+		for _, m := range f.calls {
+			if m == "counts" {
+				n++
+			}
+		}
+		f.mu.Unlock()
+		if _, err := a.History(context.Background(), "C1", ""); err != nil {
+			t.Fatal(err)
+		}
+		a.loadMemberCount(context.Background(), "C1")
+		f.mu.Lock()
+		m := 0
+		for _, c := range f.calls {
+			if c == "counts" {
+				m++
+			}
+		}
+		f.mu.Unlock()
+		if m != n+1 {
+			t.Errorf("%d users/counts reads after the count was known, want only the explicit one", m-n)
+		}
+		quiet := time.After(150 * time.Millisecond)
+	drain:
+		for {
+			select {
+			case ev := <-evs:
+				if ev.Type == "member_count" {
+					t.Errorf("an unchanged count was announced: %+v", ev)
+				}
+			case <-quiet:
+				break drain
+			}
+		}
+		a.Shutdown() // waits for the side reads
+	})
+
+	// Shutdown waits for a side read History left running, and no new one
+	// starts once the session is over.
+	t.Run("SideReadsEndWithTheSession", func(t *testing.T) {
+		a, f := testApp(t)
+		started := make(chan struct{})
+		var once sync.Once
+		f.mu.Lock()
+		f.hooks["counts"] = func(url.Values) { once.Do(func() { close(started) }) }
+		f.mu.Unlock()
+		a.S.SetLatest("C1", []slack.Message{{TS: "1.000001", User: "U1", Text: "a"}}, false)
+		if _, err := a.History(context.Background(), "C1", ""); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("no side read started")
+		}
+		a.Shutdown()
+		if !a.side.done {
+			t.Error("Shutdown left side reads open")
+		}
+		if count, conv := a.historySide("C1"); count != nil || conv != nil {
+			t.Error("a side read started after Shutdown")
+		}
+	})
+
+	// A caller that joins a member-count read in flight waits only as long as
+	// its own ctx allows (a send's @channel check has 10 s), and the side
+	// reads Close waits for end when the session's context does, whoever owns
+	// the read they joined.
+	t.Run("MemberCountWaitersKeepTheirContext", func(t *testing.T) {
+		a, f := testApp(t)
+		hold := make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(hold) }) }
+		t.Cleanup(release)
+		f.mu.Lock()
+		f.reply["counts"] = `{"ok":true,"counts":{"people":7,"members":7}}`
+		f.hooks["counts"] = func(url.Values) { <-hold }
+		f.mu.Unlock()
+		owner := make(chan struct{})
+		go func() { // a caller without a deadline owns the read (a popup's)
+			defer close(owner)
+			a.loadMemberCount(context.Background(), "C1")
+		}()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			a.mu.Lock()
+			_, out := a.inflight["mc:C1"]
+			a.mu.Unlock()
+			if out {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the owner's users/counts read never started")
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		joined := make(chan struct{})
+		go func() {
+			defer close(joined)
+			a.loadMemberCount(ctx, "C1")
+		}()
+		select {
+		case <-joined:
+		case <-time.After(3 * time.Second):
+			release()
+			<-joined
+			<-owner
+			t.Fatal("a joining caller with a 150 ms context waited for another caller's read")
+		}
+		if _, ok := a.MemberCountCached("C1"); ok {
+			t.Error("the count is known before users/counts answered")
+		}
+
+		// History's side read joins the same read; sign-out cancels the
+		// session's context and Close returns without the owner's answer
+		a.S.SetLatest("C1", []slack.Message{{TS: "1.000001", User: "U1", Text: "a"}}, false)
+		if _, err := a.History(context.Background(), "C1", ""); err != nil {
+			t.Fatal(err)
+		}
+		a.StopTraffic()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			_ = a.Close()
+		}()
+		select {
+		case <-closed:
+		case <-time.After(3 * time.Second):
+			release()
+			<-closed
+			t.Fatal("Close waited for another caller's users/counts read")
+		}
+		release()
+		<-owner
+	})
+
+	// The sidebar's press prefetch only fills the store: the conversation on
+	// screen (watch, what the poll refetches and typing's lookups read) stays
+	// the open one, and the open's History then reads the page from memory.
+	t.Run("PrefetchHistoryLeavesTheOpenConversation", func(t *testing.T) {
+		a, f := testApp(t)
+		a.S.PutConv(slack.Conversation{ID: "C2", Name: "random", IsChannel: true, IsMember: true})
+		f.mu.Lock()
+		f.reply["conversations.history"] = `{"ok":true,"messages":[{"ts":"7.000001","user":"U2","text":"hi"}],"has_more":false}`
+		f.mu.Unlock()
+		a.S.SetLatest("C1", []slack.Message{{TS: "1.000001", User: "U1", Text: "a"}}, false)
+		if _, err := a.History(context.Background(), "C1", ""); err != nil {
+			t.Fatal(err)
+		}
+		if !a.PrefetchHistory("C2") {
+			t.Fatal("no prefetch for a conversation without a page")
+		}
+		for deadline := time.Now().Add(3 * time.Second); a.S.Timeline("C2") == nil; time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatal("the prefetch never filled C2's page")
+			}
+		}
+		if !a.watching("C1", "") || a.watching("C2", "") {
+			a.mu.Lock()
+			w := a.watchCh
+			a.mu.Unlock()
+			t.Errorf("the prefetch moved the conversation on screen to %q", w)
+		}
+		if a.PrefetchHistory("C2") {
+			t.Error("a second prefetch for a page core holds")
+		}
+		reads := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			n := 0
+			for _, m := range f.calls {
+				if m == "conversations.history" {
+					n++
+				}
+			}
+			return n
+		}
+		before := reads()
+		if p, err := a.History(context.Background(), "C2", ""); err != nil || len(p.Messages) != 1 {
+			t.Fatalf("history after the prefetch: %+v %v", p, err)
+		}
+		if n := reads(); n != before {
+			t.Errorf("History read C2 again after the prefetch (%d → %d)", before, n)
+		}
+		a.Shutdown()
+	})
+
+	// Close returns promptly while a view's History is slow: the press
+	// prefetch skips a conversation whose history is loading (d7's loading)
+	// instead of joining the view's read, and History's side read that joined
+	// a lookup another caller owns (a popup's, with no deadline) stops waiting
+	// when sign-out cancels core's background context.
+	t.Run("CloseDoesNotWaitOnSlowReads", func(t *testing.T) {
+		a, f := testApp(t)
+		hold := make(chan struct{})
+		var once sync.Once
+		release := func() { once.Do(func() { close(hold) }) }
+		t.Cleanup(release)
+		f.mu.Lock()
+		f.reply["conversations.history"] = `{"ok":true,"messages":[{"ts":"7.000001","user":"U2","text":"hi"}],"has_more":false}`
+		f.reply["conversations.info"] = `{"ok":true,"channel":{"id":"D9","is_im":true,"user":"U2"}}`
+		f.hooks["conversations.history"] = func(url.Values) { <-hold }
+		f.hooks["conversations.info"] = func(url.Values) { <-hold }
+		f.mu.Unlock()
+		a.S.PutConv(slack.Conversation{ID: "C2", Name: "random", IsChannel: true, IsMember: true})
+		inflight := func(key string) {
+			t.Helper()
+			for deadline := time.Now().Add(3 * time.Second); !a.inFlight(key); time.Sleep(5 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s never went out", key)
+				}
+			}
+		}
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		defer release()
+		wg.Add(2)
+		go func() { // a view's History, under the view's own 45 s context
+			defer wg.Done()
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			_, _ = a.History(ctx, "C2", "")
+		}()
+		inflight("h:C2")
+		if a.PrefetchHistory("C2") {
+			t.Error("a press prefetched a conversation whose history is loading")
+		}
+		go func() { // a popup's lookup with no deadline
+			defer wg.Done()
+			a.ResolveConv(context.Background(), "D9")
+		}()
+		inflight("ci:D9")
+		a.S.SetLatest("D9", []slack.Message{{TS: "1.000001", User: "U2", Text: "a"}}, false)
+		if _, err := a.History(context.Background(), "D9", ""); err != nil { // cached: its side read joins the lookup
+			t.Fatal(err)
+		}
+		a.StopTraffic()
+		closed := make(chan struct{})
+		go func() {
+			defer close(closed)
+			_ = a.Close()
+		}()
+		select {
+		case <-closed:
+		case <-time.After(3 * time.Second):
+			release()
+			<-closed
+			t.Fatal("Close waited for reads another caller owns")
+		}
+	})
+}
+
+// A channel_history_changed past the failed send: it stays, failed.
+func TestHistoryChangedKeepsFailedSend(t *testing.T) {
+	e := newHCEnv(t)
+	const text = "synthetic: mine, it failed before the change"
+	e.failedSend(text)
+	latest := fmt.Sprintf("%d.000100", time.Now().Add(time.Minute).Unix())
+	e.fs.Push(fakeslack.HistoryChangedEvent("channel_history_changed", e.ch, latest, false))
+	e.fence()
+	if e.failedIn(text) == "" {
+		t.Fatal("after channel_history_changed the failed send is gone")
 	}
 }

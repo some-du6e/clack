@@ -14,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/store"
 )
 
 // Reads that land after the socket's writes, and the order the revisions
@@ -473,6 +475,476 @@ func (f *fakeSlack) count(method string) int {
 		}
 	}
 	return n
+}
+
+// Round 5's core tests: a message_changed of a message older than the
+// window stays out of it, an answer without a message drops its fetched
+// copy, a read's revision goes out after the pins and subscriptions it
+// syncs, the reactions a read keeps, and Activity's badges' zero without
+// the inbox.
+
+// rangeWindow is C1's window: the newest ten messages, with older history
+// beyond them (HasMore).
+func rangeWindow(a *App) []slack.Message {
+	var page []slack.Message
+	for i := 0; i < 10; i++ {
+		page = append(page, slack.Message{Type: "message", TS: fmt.Sprintf("1762795%03d.000100", 10+i), User: "U1", Text: fmt.Sprintf("synthetic %d", i)})
+	}
+	a.S.SetLatest("C1", page, true)
+	return page
+}
+
+func timelineTSs(a *App, ch string) []string {
+	w := a.S.Timeline(ch)
+	if w == nil {
+		return nil
+	}
+	out := make([]string, len(w.Msgs))
+	for i := range w.Msgs {
+		out[i] = w.Msgs[i].TS
+	}
+	return out
+}
+
+// A message_changed of a message older than the window core holds (a vote
+// on a poll 80 messages back, a bot editing an old status, a root's new
+// reply count after one of its replies is deleted from Threads) stays out
+// of the window: taken in above its oldest message, it reached the open
+// list at its next load, and load-older read from it, skipping the
+// history between. Slack's invH keeps such a ts as a slice of its own,
+// drawn only once a page covering it loads. The copies fetched by id
+// (Activity's, Threads') take the change all the same. A window holding
+// the whole history (no HasMore) takes it where it belongs.
+func TestChangedOldMessageStaysOutOfWindow(t *testing.T) {
+	a, _ := testApp(t)
+	const ch, poll, root, reply = "C1", "1762790010.000100", "1762790020.000100", "1762790030.000100"
+	page := rangeWindow(a)
+	before := fmt.Sprint(timelineTSs(a, ch))
+	a.S.PutFetched(ch, []slack.Message{{Type: "message", TS: poll, User: "U2", Text: "votes: 1"}}, a.S.LiveSeq()) // Activity's copy
+	a.handle(rtm("message", map[string]any{"subtype": "message_changed", "hidden": true, "channel": ch, "ts": "1762795100.000100",
+		"message":          map[string]any{"type": "message", "ts": poll, "user": "U2", "text": "votes: 2"},
+		"previous_message": map[string]any{"type": "message", "ts": poll, "user": "U2", "text": "votes: 1"}}))
+	if got := fmt.Sprint(timelineTSs(a, ch)); got != before {
+		t.Fatalf("the window after an older message's message_changed: %s, want %s", got, before)
+	}
+	if m, ok := a.S.FindHeld(ch, poll); !ok || m.Text != "votes: 2" {
+		t.Errorf("the fetched copy after the change: %q (%v)", m.Text, ok)
+	}
+	// a reply deleted from Threads: the message_deleted, then the root's
+	// message_changed with its new reply count (pushDeleteReply's shape)
+	a.S.PutFetched(ch, []slack.Message{
+		{Type: "message", TS: root, ThreadTS: root, User: "U1", Text: "a synthetic root", ReplyCount: 1, LatestReply: reply},
+		{Type: "message", TS: reply, ThreadTS: root, User: "USELF", Text: "a synthetic reply"},
+	}, a.S.LiveSeq()) // Threads' copies
+	a.handle(rtm("message", map[string]any{"subtype": "message_deleted", "hidden": true, "channel": ch, "deleted_ts": reply,
+		"previous_message": map[string]any{"type": "message", "ts": reply, "thread_ts": root, "user": "USELF", "text": "a synthetic reply"}}))
+	a.handle(rtm("message", map[string]any{"subtype": "message_changed", "hidden": true, "channel": ch, "ts": "1762795101.000100",
+		"message": map[string]any{"type": "message", "ts": root, "user": "U1", "text": "a synthetic root"}}))
+	if got := fmt.Sprint(timelineTSs(a, ch)); got != before {
+		t.Fatalf("the window after an older root's message_changed: %s, want %s", got, before)
+	}
+	// one inside the window's range that it lacks goes in
+	in := "1762795012.500100"
+	a.handle(rtm("message", map[string]any{"subtype": "message_changed", "hidden": true, "channel": ch, "ts": "1762795102.000100",
+		"message": map[string]any{"type": "message", "ts": in, "user": "U1", "text": "a synthetic message the window missed"}}))
+	if tss := timelineTSs(a, ch); len(tss) != len(page)+1 {
+		t.Errorf("a message_changed inside the window's range stayed out: %v", tss)
+	}
+	// with the whole history in the window, an older message has its place
+	a.S.SetLatest(ch, page, false)
+	a.handle(rtm("message", map[string]any{"subtype": "message_changed", "hidden": true, "channel": ch, "ts": "1762795103.000100",
+		"message": map[string]any{"type": "message", "ts": poll, "user": "U2", "text": "votes: 3"}}))
+	if tss := timelineTSs(a, ch); len(tss) == 0 || tss[0] != poll {
+		t.Errorf("a window holding the whole history left out an older message's change: %v", tss)
+	}
+}
+
+// A messages.list answer that leaves out a message it was asked for (the
+// channel answered: the message is gone, Slack's isNonExistent) takes the
+// store's fetched copy of it away too, in the same write: a copy from an
+// earlier read drew the deleted message again once the Activity page fell
+// behind the change table's floor, or went out with a thread_subscribed.
+func TestHydrateDropsMissingFetched(t *testing.T) {
+	a, f := testApp(t)
+	const ch, gone, kept = "C1", "1762795200.000100", "1762795210.000100"
+	a.S.PutFetched(ch, []slack.Message{{Type: "message", TS: gone, User: "U1", Text: "a synthetic message, deleted while the socket was down"}}, a.S.LiveSeq())
+	b, _ := json.Marshal(map[string]any{"ok": true, "messages": map[string]any{ch: []any{
+		map[string]any{"type": "message", "ts": kept, "user": "U1", "text": "a synthetic message still there"}}}})
+	f.reply["messages.list"] = string(b)
+	got, answered := a.hydrateOK(context.Background(), map[string][]string{ch: {gone, kept}})
+	if !answered[ch] {
+		t.Fatal("the channel didn't answer")
+	}
+	if _, ok := got[ch+"/"+gone]; ok {
+		t.Fatal("the hydrate returned the deleted message")
+	}
+	if m, ok := a.S.FindHeld(ch, gone); ok {
+		t.Errorf("the store still holds the deleted message: %q", m.Text)
+	}
+	if _, ok := a.HeldMessage(ch, gone); ok {
+		t.Error("HeldMessage still has the deleted message")
+	}
+	if _, ok := a.S.FindHeld(ch, kept); !ok {
+		t.Error("the store let the message the answer had go")
+	}
+}
+
+// A pin that lands while a history read is out goes out with the read's
+// revision: the pins are synced before core announces what the read
+// brought, so the announced copy is pinned, as the store's is after.
+func TestReadRevisionKeepsPinDuringRead(t *testing.T) {
+	a, f := testApp(t)
+	const ch, ts = "C1", "1762795300.000100"
+	a.S.SetLatest(ch, []slack.Message{{Type: "message", TS: ts, User: "U1", Text: "votes: 1"}}, false)
+	f.reply["conversations.history"] = pageJSON(liveVote(ts, 2))
+	f.hooks["conversations.history"] = func(url.Values) {
+		a.handle(rtm("pin_added", map[string]any{"user": "U2", "channel_id": ch, "event_ts": "1762795301.000100",
+			"item": map[string]any{"type": "message", "channel": ch, "created_by": "U2", "created": 1762795301,
+				"message": map[string]any{"ts": ts, "user": "U1", "text": "votes: 1"}}}))
+	}
+	if _, err := a.Refresh(context.Background(), ch); err != nil {
+		t.Fatal(err)
+	}
+	c, ok := a.MessageChange(ch, ts)
+	if !ok || c.Msg == nil || c.Msg.Text != "votes: 2" {
+		t.Fatalf("the read's revision wasn't announced: %+v (%v)", c, ok)
+	}
+	if !c.Msg.Pinned {
+		t.Error("the announced revision isn't pinned; the pin landed while the read was out")
+	}
+}
+
+// A reaction that lands while the newest page is out stays on the page's
+// revision: the window keeps the page's copy (votes: 2, newer than the
+// window's) with the reaction replayed on it. A live record of the
+// reaction (msg-latency's NoteLive after a reaction, merged) made the
+// read keep the held copy instead, the older text with it.
+func TestWindowReadKeepsPageRevisionWithReaction(t *testing.T) {
+	a, f := testApp(t)
+	const ch, ts = "C1", "1762795400.000100"
+	a.S.SetLatest(ch, []slack.Message{{Type: "message", TS: ts, User: "U1", Text: "votes: 1"}}, false)
+	f.reply["conversations.history"] = pageJSON(liveVote(ts, 2))
+	f.hooks["conversations.history"] = func(url.Values) {
+		a.handle(rtm("reaction_added", map[string]any{"user": "U2", "reaction": "tada", "item": map[string]any{"type": "message", "channel": ch, "ts": ts}}))
+	}
+	if _, err := a.Refresh(context.Background(), ch); err != nil {
+		t.Fatal(err)
+	}
+	w := a.S.Timeline(ch)
+	if w == nil || len(w.Msgs) != 1 {
+		t.Fatalf("the window: %+v", w)
+	}
+	if m := w.Msgs[0]; m.Text != "votes: 2" || len(m.Reactions) != 1 || m.Reactions[0].Name != "tada" {
+		t.Errorf("the window after the read: %q %+v, want votes: 2 with the tada", m.Text, m.Reactions)
+	}
+}
+
+// Without the inbox, Slack's badge_counts_updated marks the All list's
+// unread rows read when every count and alert it carries is 0 (VxbD
+// handleBadgeCountsUpdatedRTMEvent's other branch): the event says so,
+// and only then.
+func TestClassicBadgesZero(t *testing.T) {
+	a, _ := testApp(t)
+	a.SetExperimentGroup("activity_inbox", "off")
+	evs, stop := a.Subscribe()
+	defer stop()
+	send := func(counts, alerts map[string]int) {
+		raw, _ := json.Marshal(map[string]any{"type": "badge_counts_updated", "counts": counts, "alerts": alerts})
+		a.handle(slack.Event{Type: "badge_counts_updated", Raw: raw})
+	}
+	zero := func() (bool, bool) {
+		for {
+			select {
+			case ev := <-evs:
+				if ev.Type == "activity_badges" {
+					return ev.Name == ActivityBadgesZero, true
+				}
+			case <-time.After(300 * time.Millisecond):
+				return false, false
+			}
+		}
+	}
+	send(map[string]int{"channels": 0, "dms": 0}, map[string]int{"external_channel_invite": 0})
+	if z, ok := zero(); !ok || !z {
+		t.Errorf("every count and alert at 0: zero %v (an event: %v), want the zero", z, ok)
+	}
+	send(map[string]int{"channels": 2, "dms": 0}, map[string]int{"external_channel_invite": 0})
+	if z, _ := zero(); z {
+		t.Error("a count above 0 marked the rows read")
+	}
+	send(nil, nil)
+	if z, _ := zero(); z {
+		t.Error("an event with no counts nor alerts marked the rows read (Slack's needs at least one)")
+	}
+}
+
+// A message RefetchMessages can't get (its every fetch fails: a server
+// error, an API error, the client online throughout) is never "gone":
+// a failed fetch says nothing about it, and a gone message's Activity row
+// hides, its saved item reads deleted (and "Remove deleted messages"
+// unsaves it) and its thread reply drops. Core gives up locally
+// (MessageGaveUp: its row stops loading), with its tries counted afresh,
+// and asks again when the client comes back online; the answer brings
+// the message back.
+func TestRefetchGivesUpLocally(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		fault fakeslack.Fault
+	}{{"5xx", fakeslack.Fault{Status: 500}}, {"internal_error", fakeslack.Fault{Error: "internal_error"}}} {
+		t.Run(c.name, func(t *testing.T) {
+			fs, err := fakeslack.Start(fakeslack.Small)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = fs.Close() })
+			const ch, ts = "C0FAKE00000", "1700000000.000100"
+			fs.SetHook(func(method string, _ url.Values) (any, bool) {
+				if method != "messages.list" {
+					return nil, false
+				}
+				return map[string]any{"ok": true, "messages": map[string][]slack.Message{ch: {{Type: "message", TS: ts, User: "U0FAKE00001", Text: "a synthetic message"}}}}, true
+			})
+			fs.SetFault("messages.list", c.fault)
+			a := New(slack.New(fs.Creds()), store.New(t.TempDir()))
+			a.SetRefetchBackoff(func(int) time.Duration { return 5 * time.Millisecond }) // this App's only
+			t.Cleanup(a.Shutdown)
+			a.setClientOnline(true)
+			evs, stop := a.Subscribe()
+			defer stop()
+			a.RefetchMessages(ch, []string{ts})
+			wait := time.After(10 * time.Second)
+			for !a.MessageGaveUp(ch, ts) {
+				select {
+				case ev := <-evs:
+					if ev.Type == "gone" && ev.Channel == ch && ev.TS == ts {
+						t.Fatal("a message whose fetches failed is gone")
+					}
+				case <-time.After(5 * time.Millisecond):
+				case <-wait:
+					t.Fatal("core never gave up on a message whose every fetch failed: its row loads for ever")
+				}
+			}
+			if ch, ok := a.MessageChange(ch, ts); ok {
+				t.Errorf("a given-up message has a change %+v", ch)
+			}
+			a.msgLog.mu.Lock()
+			r := a.msgLog.refetching[MsgKey{ch, ts}]
+			a.msgLog.mu.Unlock()
+			if r.fails != 0 || r.out {
+				t.Errorf("after the give-up the message has %d fails (out %v), want its tries afresh", r.fails, r.out)
+			}
+			// back online, with the fetch working again: asked for at once
+			fs.SetFault("messages.list", fakeslack.Fault{})
+			a.setClientOnline(false)
+			a.setClientOnline(true)
+			wait = time.After(10 * time.Second)
+			for {
+				if _, ok := a.HeldMessage(ch, ts); ok && !a.MessageGaveUp(ch, ts) {
+					break
+				}
+				select {
+				case ev := <-evs:
+					if ev.Type == "gone" && ev.Channel == ch && ev.TS == ts {
+						t.Fatal("a message whose fetches failed is gone")
+					}
+				case <-time.After(5 * time.Millisecond):
+				case <-wait:
+					t.Fatal("back online, core didn't ask for the message it gave up on")
+				}
+			}
+		})
+	}
+}
+
+// A messages.list answer without a message, for a channel that answered,
+// is what makes it gone (Slack's isNonExistent), unless the store got the
+// message meanwhile.
+func TestRefetchGoneOnlyFromAnAnswer(t *testing.T) {
+	fs, err := fakeslack.Start(fakeslack.Small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fs.Close() })
+	const ch, ts = "C0FAKE00000", "1700000000.000100"
+	fs.SetHook(func(method string, _ url.Values) (any, bool) {
+		if method != "messages.list" {
+			return nil, false
+		}
+		return map[string]any{"ok": true, "messages": map[string][]slack.Message{ch: {}}}, true
+	})
+	a := New(slack.New(fs.Creds()), store.New(t.TempDir()))
+	t.Cleanup(a.Shutdown)
+	evs, stop := a.Subscribe()
+	defer stop()
+	a.RefetchMessages(ch, []string{ts})
+	wait := time.After(10 * time.Second)
+	for {
+		select {
+		case ev := <-evs:
+			if ev.Type == "gone" && ev.Channel == ch && ev.TS == ts {
+				if c, ok := a.MessageChange(ch, ts); !ok || !c.Deleted {
+					t.Errorf("the gone message's change %+v %v, want Deleted", c, ok)
+				}
+				if a.MessageGaveUp(ch, ts) {
+					t.Error("an answered message reads given up")
+				}
+				return
+			}
+		case <-wait:
+			t.Fatal("a channel answered without the message, and it isn't gone")
+		}
+	}
+}
+
+// A failed messages.list group (one channel the viewer can't read, one
+// that times out or errors) is asked again channel by channel, at once:
+// the other channels' messages come, and the failing channel isn't
+// answered (its messages aren't read as deleted: a refusal says nothing
+// about them), its error returned.
+func TestMessagesListSplitsAFailedGroup(t *testing.T) {
+	for _, fail := range []map[string]any{
+		{"ok": false, "error": "channel_not_found"},
+		{"ok": false, "error": "internal_error"},
+		nil, // a 5xx
+	} {
+		fs, err := fakeslack.Start(fakeslack.Small)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = fs.Close() })
+		const bad = "C0REFUSED1"
+		var mu sync.Mutex
+		var single []string // the one-channel calls, as they came
+		fs.SetHook(func(method string, f url.Values) (any, bool) {
+			if method != "messages.list" {
+				return nil, false
+			}
+			var want []struct {
+				Channel    string   `json:"channel"`
+				Timestamps []string `json:"timestamps"`
+			}
+			_ = json.Unmarshal([]byte(f.Get("message_ids")), &want)
+			if len(want) == 1 {
+				mu.Lock()
+				single = append(single, want[0].Channel)
+				mu.Unlock()
+			}
+			out := map[string][]slack.Message{}
+			for _, w := range want {
+				if w.Channel == bad {
+					if fail == nil {
+						return fakeslack.Reply{Status: 500}, true
+					}
+					return fail, true
+				}
+				for _, ts := range w.Timestamps {
+					out[w.Channel] = append(out[w.Channel], slack.Message{Type: "message", TS: ts, User: "U0FAKE00001", Text: "a synthetic message"})
+				}
+			}
+			return map[string]any{"ok": true, "messages": out}, true
+		})
+		c := slack.New(fs.Creds())
+		got, answered, err := c.MessagesList(context.Background(), map[string][]string{
+			"C0GOOD0001": {"1700000000.000100"}, bad: {"1700000000.000200"}, "C0GOOD0002": {"1700000000.000300"}})
+		if err == nil {
+			t.Errorf("%v: no error for the failing channel", fail)
+		}
+		for _, ch := range []string{"C0GOOD0001", "C0GOOD0002"} {
+			if !answered[ch] {
+				t.Errorf("%v: %s not answered", fail, ch)
+			}
+		}
+		if answered[bad] {
+			t.Errorf("%v: the failing channel is answered: its messages would read as deleted", fail)
+		}
+		if len(got["C0GOOD0001"]) != 1 || len(got["C0GOOD0002"]) != 1 || len(got[bad]) != 0 {
+			t.Errorf("%v: messages %v", fail, got)
+		}
+		mu.Lock()
+		if len(single) != 3 {
+			t.Errorf("%v: one-channel calls %v, want each of the group's 3", fail, single)
+		}
+		mu.Unlock()
+	}
+}
+
+// shChannel is the i-th made-up channel; the ids sort in i order, so
+// messages.list's groups of 10 are channels 0-9, 10-19 and 20-22.
+func shChannel(i int) string { return fmt.Sprintf("C0SH%05d", i) }
+
+// A Saved page over 23 channels whose messages.list fails for one channel
+// (too_many_channels, which fails its group, asked again channel by
+// channel) or for all of them: an item is Gone (deleted) only when its
+// channel's own call answered without it. Before the split, one failed
+// call left every item without its message, and then a missing message
+// couldn't be told from a deleted one.
+func TestSavedGoneOnlyWhereItsGroupAnswered(t *testing.T) {
+	const here, gone = "1762800100.000100", "1762800900.000100"
+	for _, c := range []struct {
+		name string
+		fail func(ch string) bool
+	}{
+		{"one channel fails", func(ch string) bool { return ch == shChannel(12) }},
+		{"every group fails", func(string) bool { return true }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fs, err := fakeslack.Start(fakeslack.Small)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fs.Close()
+			var items []map[string]any
+			for i := range 23 {
+				items = append(items, map[string]any{"item_id": shChannel(i), "item_type": "message", "ts": here})
+				items = append(items, map[string]any{"item_id": shChannel(i), "item_type": "message", "ts": gone})
+			}
+			fs.SetHook(func(method string, form url.Values) (any, bool) {
+				switch method {
+				case "saved.list":
+					return map[string]any{"ok": true, "saved_items": items}, true
+				case "messages.list":
+					var want []struct {
+						Channel    string   `json:"channel"`
+						Timestamps []string `json:"timestamps"`
+					}
+					_ = json.Unmarshal([]byte(form.Get("message_ids")), &want)
+					if len(want) > 10 {
+						return map[string]any{"ok": false, "error": "too_many_channels"}, true
+					}
+					out := map[string][]map[string]any{}
+					for _, w := range want {
+						if c.fail(w.Channel) {
+							return map[string]any{"ok": false, "error": "too_many_channels"}, true
+						}
+						out[w.Channel] = []map[string]any{{"type": "message", "ts": here, "user": "U0FAKE00001", "text": "synthetic"}}
+					}
+					return map[string]any{"ok": true, "messages": out}, true
+				}
+				return nil, false
+			})
+			a := New(slack.New(fs.Creds()), store.New(""))
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			p, err := a.Saved(ctx, SavedFilterSaved, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Items) != 46 {
+				t.Fatalf("%d items, want 46", len(p.Items))
+			}
+			for _, it := range p.Items {
+				answered := !c.fail(it.Channel)
+				switch {
+				case it.TS == here && (it.Msg != nil) != answered:
+					t.Errorf("%s/%s (answered %v): Msg %v", it.Channel, it.TS, answered, it.Msg != nil)
+				case it.TS == gone && it.Gone != answered:
+					t.Errorf("%s/%s (answered %v): Gone %v", it.Channel, it.TS, answered, it.Gone)
+				case it.TS == here && it.Gone:
+					t.Errorf("%s/%s has its message but is Gone", it.Channel, it.TS)
+				}
+			}
+		})
+	}
 }
 
 // The messages the views fetch again by id go out together: three

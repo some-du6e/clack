@@ -250,96 +250,6 @@ func (e *gapEnv) whole(must ...string) {
 	}
 }
 
-// A socket that goes silent for minutes (no pong, no close: a lost NAT
-// mapping, a Wi-Fi network gone) while messages arrive is closed once 90 s
-// pass without a pong, and the client connects again and reads what it
-// missed.
-func TestSocketGapSilent(t *testing.T) {
-	e := newGapEnv(t, true)
-	ups := e.ups()
-	e.fs.StallSockets()
-	missed := e.gap(6)
-	e.clk.tick(4 * time.Minute) // four minutes awake, and not a word from the socket
-	e.waitUp(ups + 1)
-	after := e.live("after the socket came back")
-	e.whole(append(missed, after)...)
-}
-
-// A socket cut without a close handshake (a network drop): the client
-// connects again at once, slow (no reconnect_url), and the messages sent
-// while it was away aren't lost.
-func TestSocketGapDropped(t *testing.T) {
-	e := newGapEnv(t, false)
-	ups := e.ups()
-	e.fs.DropSockets()
-	e.waitDown(1)
-	missed := e.gap(6)
-	e.waitUp(ups + 1)
-	after := e.live("after the reconnect")
-	e.whole(append(missed, after)...)
-}
-
-// A laptop asleep for 25 minutes: the socket goes quiet with it, and on
-// the wake the client connects again (online.go's wake check, and the
-// pong timeout on the wall clock) and reads what was posted while it
-// slept.
-func TestSocketGapWake(t *testing.T) {
-	e := newGapEnv(t, true)
-	ups := e.ups()
-	e.fs.StallSockets() // asleep: nothing comes, nothing is answered
-	missed := e.gap(6)
-	e.clk.sleep(25 * time.Minute)
-	e.waitUp(ups + 1)
-	after := e.live("after the wake")
-	e.whole(append(missed, after)...)
-}
-
-// The window paged back to an old message (a jump from search, a link or
-// Activity pages back until it holds it), then a gap and live messages:
-// the window keeps the old messages and gains the gap's, with no hole
-// between, and the message jumped to is still there.
-func TestSocketGapJump(t *testing.T) {
-	e := newGapEnv(t, false)
-	ctx := context.Background()
-	for i := 0; i < 3; i++ { // page back to the channel's first messages
-		tl := e.a.S.Timeline(e.ch)
-		if tl == nil || !tl.HasMore {
-			break
-		}
-		if _, err := e.a.History(ctx, e.ch, tl.Msgs[0].TS); err != nil {
-			t.Fatal(err)
-		}
-	}
-	target := e.fs.HistoryTS(e.ch)[3]
-	if !e.holds(target) {
-		t.Fatalf("paging back didn't reach the message jumped to (%s)", target)
-	}
-	e.live("after the jump")
-	ups := e.ups()
-	e.fs.DropSockets()
-	e.waitDown(1)
-	missed := e.gap(5)
-	e.waitUp(ups + 1)
-	after := e.live("after the reconnect")
-	e.whole(append(missed, after, target)...)
-}
-
-// More messages than a page while the socket was away: the newest page
-// starts the window over (Slack's newest view does), with no hole in it
-// either, and the message after the gap joins it.
-func TestSocketGapMoreThanAPage(t *testing.T) {
-	e := newGapEnv(t, false)
-	ups := e.ups()
-	e.fs.DropSockets()
-	e.waitDown(1)
-	missed := e.gap(60)
-	e.waitUp(ups + 1)
-	after := e.live("after the reconnect")
-	// the newest page (50) holds the gap's newest; the window has no hole
-	// from its oldest on
-	e.whole(append(missed[len(missed)-40:], after)...)
-}
-
 // holdNewest holds the open conversation's next newest-page read
 // (conversations.history with neither oldest nor latest) until release:
 // held is closed once the read is in. The catch-up's forward read
@@ -362,64 +272,229 @@ func (e *gapEnv) holdNewest() (held <-chan struct{}, release func()) {
 	return in, release
 }
 
-// The viewer's own send, sent and confirmed while the catch-up's newest
-// page is out (more than a page missed, so the window starts over at
-// the newest page), stays in the window: a send goes into the window past
-// whatever the socket missed, never waits, and no page read before it
-// holds it. The window the page made used to drop it (the review's
-// blocker): the message was gone from core and the list.
-func TestSocketGapOwnSendDuringNewestRead(t *testing.T) {
+// The reached_end tests' one call into an API the fix added (the red
+// commit swaps this file for a stub: red-evidence-branch).
+
+// pingTimers shortens the socket's liveness check (Slack's 10 s ping, 90 s
+// without a pong) for the test.
+func pingTimers(t *testing.T, every, timeout time.Duration) {
+	t.Cleanup(slack.SetPingTimers(every, timeout))
+}
+
+// TestSocketGapThreadAtItsEnd: a thread read to its end goes stale at the
+// slow connect in the same reset as the channels' windows (Slack's
+// onConnected resetReachedEnd({}), every key); the socket's reply after
+// the connect makes a slice of its own, and the pane's read past the old
+// end (loadPost) joins it and the reply posted while the socket was away.
+// Synthetic data only.
+func TestSocketGapThreadAtItsEnd(t *testing.T) {
 	e := newGapEnv(t, false)
-	ctx := context.Background()
-	ups := e.ups()
-	e.fs.DropSockets()
-	e.waitDown(1)
-	missed := e.gap(40) // more than the forward page (28): the newest page is read
-	held, release := e.holdNewest()
-	e.waitUp(ups + 1)
-	select {
-	case <-held:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the catch-up never read the newest page")
-	}
-	m, err := e.a.Send(ctx, SendOpts{Channel: e.ch, Text: "synthetic: mine, sent while the newest page was out"})
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	root := e.live("a thread's root")
+	e.fs.PostReplyQuiet(e.ch, root, e.user, "a synthetic reply")
+	sl, err := e.a.ThreadAt(ctx, e.ch, root, root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !e.holds(m.TS) {
-		t.Fatalf("the confirmed send %s isn't in the window before the page lands", m.TS)
-	}
-	release()
-	after := e.live("after the catch-up")
-	e.whole(append(missed[len(missed)-20:], m.TS, after)...)
-}
-
-// A send that failed before the gap (its Retry row) stays in the window
-// through a catch-up that starts over at the newest page: no race needed.
-func TestSocketGapFailedSendSurvives(t *testing.T) {
-	e := newGapEnv(t, false)
-	ctx := context.Background()
-	e.fs.SetFault("chat.postMessage", fakeslack.Fault{Error: "internal_error"})
-	if _, err := e.a.Send(ctx, SendOpts{Channel: e.ch, Text: "synthetic: mine, it failed"}); err == nil {
-		t.Fatal("the send didn't fail")
-	}
-	e.fs.SetFault("chat.postMessage", fakeslack.Fault{})
-	failed := ""
-	if tl := e.a.S.Timeline(e.ch); tl != nil {
-		for i := range tl.Msgs {
-			if tl.Msgs[i].Text == "synthetic: mine, it failed" {
-				failed = tl.Msgs[i].TS
-			}
-		}
-	}
-	if failed == "" {
-		t.Fatal("no failed copy in the window")
+	if !sl.ReachedEnd || len(sl.Msgs) != 2 {
+		t.Fatalf("the open thread: %d messages, reachedEnd %v", len(sl.Msgs), sl.ReachedEnd)
 	}
 	ups := e.ups()
 	e.fs.DropSockets()
 	e.waitDown(1)
-	missed := e.gap(40)
+	away := e.fs.PostReplyQuiet(e.ch, root, e.user, "a reply while the socket was away")
 	e.waitUp(ups + 1)
-	after := e.live("after the catch-up")
-	e.whole(append(missed[len(missed)-20:], failed, after)...)
+	// core resets before it tells anyone of the connection (waitUp saw
+	// it); the open channel's own catch-up may be done already
+	sl = e.a.ThreadSliceAt(e.ch, root, root)
+	if sl.ReachedEnd || !sl.PrevReachedEnd {
+		t.Fatalf("after the slow connect: reachedEnd %v prevReachedEnd %v; want the thread's end stale with the channel's", sl.ReachedEnd, sl.PrevReachedEnd)
+	}
+	// the socket's reply after the connect
+	live := e.fs.PostReplyQuiet(e.ch, root, e.user, "a reply after the connect")
+	e.fs.Push(map[string]any{"type": "message", "channel": e.ch, "user": e.user, "text": "a reply after the connect", "ts": live,
+		"event_ts": live, "thread_ts": root, "client_msg_id": "gap-" + live})
+	dl := time.Now().Add(10 * time.Second)
+	for {
+		th, _ := e.a.S.Thread(e.ch, root)
+		if findTS(th, live) != nil {
+			break
+		}
+		if time.Now().After(dl) {
+			t.Fatal("the store never took the socket's reply")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, m := range e.a.ThreadSliceAt(e.ch, root, root).Msgs {
+		if m.TS == live || m.TS == away {
+			t.Fatalf("reply %s is in the pane's slice before its read past the stale end", m.TS)
+		}
+	}
+	// the pane at its end reads forward from the old end
+	if err := e.a.ThreadNewer(ctx, e.ch, root, sl.End); err != nil {
+		t.Fatal(err)
+	}
+	sl = e.a.ThreadSliceAt(e.ch, root, root)
+	got := map[string]bool{}
+	for _, m := range sl.Msgs {
+		got[m.TS] = true
+	}
+	if !sl.ReachedEnd || !got[away] || !got[live] {
+		t.Errorf("after the read: reachedEnd %v, the gap's reply %v, the socket's %v; want both joined at the end", sl.ReachedEnd, got[away], got[live])
+	}
+}
+
+func TestSocketGap(t *testing.T) {
+	// A socket that goes silent for minutes (no pong, no close: a lost NAT
+	// mapping, a Wi-Fi network gone) while messages arrive is closed once 90 s
+	// pass without a pong, and the client connects again and reads what it
+	// missed.
+	t.Run("Silent", func(t *testing.T) {
+		e := newGapEnv(t, true)
+		ups := e.ups()
+		e.fs.StallSockets()
+		missed := e.gap(6)
+		e.clk.tick(4 * time.Minute) // four minutes awake, and not a word from the socket
+		e.waitUp(ups + 1)
+		after := e.live("after the socket came back")
+		e.whole(append(missed, after)...)
+	})
+
+	// A socket cut without a close handshake (a network drop): the client
+	// connects again at once, slow (no reconnect_url), and the messages sent
+	// while it was away aren't lost.
+	t.Run("Dropped", func(t *testing.T) {
+		e := newGapEnv(t, false)
+		ups := e.ups()
+		e.fs.DropSockets()
+		e.waitDown(1)
+		missed := e.gap(6)
+		e.waitUp(ups + 1)
+		after := e.live("after the reconnect")
+		e.whole(append(missed, after)...)
+	})
+
+	// A laptop asleep for 25 minutes: the socket goes quiet with it, and on
+	// the wake the client connects again (online.go's wake check, and the
+	// pong timeout on the wall clock) and reads what was posted while it
+	// slept.
+	t.Run("Wake", func(t *testing.T) {
+		e := newGapEnv(t, true)
+		ups := e.ups()
+		e.fs.StallSockets() // asleep: nothing comes, nothing is answered
+		missed := e.gap(6)
+		e.clk.sleep(25 * time.Minute)
+		e.waitUp(ups + 1)
+		after := e.live("after the wake")
+		e.whole(append(missed, after)...)
+	})
+
+	// The window paged back to an old message (a jump from search, a link or
+	// Activity pages back until it holds it), then a gap and live messages:
+	// the window keeps the old messages and gains the gap's, with no hole
+	// between, and the message jumped to is still there.
+	t.Run("Jump", func(t *testing.T) {
+		e := newGapEnv(t, false)
+		ctx := context.Background()
+		for i := 0; i < 3; i++ { // page back to the channel's first messages
+			tl := e.a.S.Timeline(e.ch)
+			if tl == nil || !tl.HasMore {
+				break
+			}
+			if _, err := e.a.History(ctx, e.ch, tl.Msgs[0].TS); err != nil {
+				t.Fatal(err)
+			}
+		}
+		target := e.fs.HistoryTS(e.ch)[3]
+		if !e.holds(target) {
+			t.Fatalf("paging back didn't reach the message jumped to (%s)", target)
+		}
+		e.live("after the jump")
+		ups := e.ups()
+		e.fs.DropSockets()
+		e.waitDown(1)
+		missed := e.gap(5)
+		e.waitUp(ups + 1)
+		after := e.live("after the reconnect")
+		e.whole(append(missed, after, target)...)
+	})
+
+	// More messages than a page while the socket was away: the newest page
+	// starts the window over (Slack's newest view does), with no hole in it
+	// either, and the message after the gap joins it.
+	t.Run("MoreThanAPage", func(t *testing.T) {
+		e := newGapEnv(t, false)
+		ups := e.ups()
+		e.fs.DropSockets()
+		e.waitDown(1)
+		missed := e.gap(60)
+		e.waitUp(ups + 1)
+		after := e.live("after the reconnect")
+		// the newest page (50) holds the gap's newest; the window has no hole
+		// from its oldest on
+		e.whole(append(missed[len(missed)-40:], after)...)
+	})
+
+	// The viewer's own send, sent and confirmed while the catch-up's newest
+	// page is out (more than a page missed, so the window starts over at
+	// the newest page), stays in the window: a send goes into the window past
+	// whatever the socket missed, never waits, and no page read before it
+	// holds it. The window the page made used to drop it (the review's
+	// blocker): the message was gone from core and the list.
+	t.Run("OwnSendDuringNewestRead", func(t *testing.T) {
+		e := newGapEnv(t, false)
+		ctx := context.Background()
+		ups := e.ups()
+		e.fs.DropSockets()
+		e.waitDown(1)
+		missed := e.gap(40) // more than the forward page (28): the newest page is read
+		held, release := e.holdNewest()
+		e.waitUp(ups + 1)
+		select {
+		case <-held:
+		case <-time.After(15 * time.Second):
+			t.Fatal("the catch-up never read the newest page")
+		}
+		m, err := e.a.Send(ctx, SendOpts{Channel: e.ch, Text: "synthetic: mine, sent while the newest page was out"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !e.holds(m.TS) {
+			t.Fatalf("the confirmed send %s isn't in the window before the page lands", m.TS)
+		}
+		release()
+		after := e.live("after the catch-up")
+		e.whole(append(missed[len(missed)-20:], m.TS, after)...)
+	})
+
+	// A send that failed before the gap (its Retry row) stays in the window
+	// through a catch-up that starts over at the newest page: no race needed.
+	t.Run("FailedSendSurvives", func(t *testing.T) {
+		e := newGapEnv(t, false)
+		ctx := context.Background()
+		e.fs.SetFault("chat.postMessage", fakeslack.Fault{Error: "internal_error"})
+		if _, err := e.a.Send(ctx, SendOpts{Channel: e.ch, Text: "synthetic: mine, it failed"}); err == nil {
+			t.Fatal("the send didn't fail")
+		}
+		e.fs.SetFault("chat.postMessage", fakeslack.Fault{})
+		failed := ""
+		if tl := e.a.S.Timeline(e.ch); tl != nil {
+			for i := range tl.Msgs {
+				if tl.Msgs[i].Text == "synthetic: mine, it failed" {
+					failed = tl.Msgs[i].TS
+				}
+			}
+		}
+		if failed == "" {
+			t.Fatal("no failed copy in the window")
+		}
+		ups := e.ups()
+		e.fs.DropSockets()
+		e.waitDown(1)
+		missed := e.gap(40)
+		e.waitUp(ups + 1)
+		after := e.live("after the catch-up")
+		e.whole(append(missed[len(missed)-20:], failed, after)...)
+	})
 }
