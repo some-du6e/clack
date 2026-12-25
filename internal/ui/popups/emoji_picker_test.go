@@ -175,8 +175,6 @@ func TestEmojiPicker(t *testing.T) {
 	t.Run("emojiBigIndex", testEmojiBigIndex)
 	t.Run("emojiToneChoices", testEmojiToneChoices)
 	t.Run("emojiTonePopover", testEmojiTonePopover)
-	t.Run("emojiV17PickerAndList", testEmojiV17PickerAndList)
-	t.Run("emojiPickerFollowsEmojiSet", testEmojiPickerFollowsEmojiSet)
 }
 
 // The picker's Frequently Used is core's getFrequentlyUsedEmoji over
@@ -1121,7 +1119,7 @@ func TestSearchEmojiSkinTone(t *testing.T) {
 // rows are Slack's own, the emoji-rank harness (internal/acrank/testdata/
 // parity/emoji-rank.json: "tu cold fallback model", "orc" and their
 // emoji_v17 on twins).
-func testEmojiV17PickerAndList(t *testing.T) {
+func TestEmojiV17PickerAndList(t *testing.T) {
 	a := core.New(slack.New(slack.Creds{}), store.New(""))
 	t.Cleanup(func() { emoji.SetV17(false) })
 	h := &tzHost{a: a, th: theme.New(false)}
@@ -1190,7 +1188,7 @@ func testEmojiV17PickerAndList(t *testing.T) {
 }
 
 // An open picker takes the other set's index when the set changes.
-func testEmojiPickerFollowsEmojiSet(t *testing.T) {
+func TestEmojiPickerFollowsEmojiSet(t *testing.T) {
 	a := core.New(slack.New(slack.Creds{}), store.New(""))
 	t.Cleanup(func() { emoji.SetV17(false) })
 	p := NewEmojiPicker(&tzHost{a: a, th: theme.New(false)}, nil)

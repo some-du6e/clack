@@ -74,7 +74,6 @@ func epMatchNames(ms []EmojiMatch) []string {
 }
 
 func TestAutocompleteEmojiAll(t *testing.T) {
-	t.Run("autocompleteEmojiCustomAlias", testAutocompleteEmojiCustomAlias)
 	t.Run("autocompleteEmojiAliasNames", testAutocompleteEmojiAliasNames)
 	t.Run("autocompleteEmojiSearchHasRanksAgain", testAutocompleteEmojiSearchHasRanksAgain)
 }
@@ -92,7 +91,7 @@ func TestAutocompleteEmojiAll(t *testing.T) {
 // workspace (65,908 entries, 593 matches) the same harness lists tu
 // (thumbs-up), tuba, tube, tuff, tuna, tunk, stu, then tulip. Synthetic
 // custom emoji only.
-func testAutocompleteEmojiCustomAlias(t *testing.T) {
+func TestAutocompleteEmojiCustomAlias(t *testing.T) {
 	remote := epRemoteModel(t)
 	const thumbsUp = "https://e.test/thumbs-up.png"
 	karim := map[string]string{"thumbs-up": thumbsUp, "tu": "alias:thumbs-up"}
