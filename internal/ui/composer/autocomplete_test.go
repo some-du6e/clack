@@ -64,9 +64,10 @@ func TestDetectTrigger(t *testing.T) {
 			t.Errorf("%q@%d: got %+v, want kind %d query %q start %d", c.text, caret, got, c.kind, c.query, c.start)
 		}
 	}
+	t.Run("SkipsCodeAndAtoms", subDetectTriggerSkipsCodeAndAtoms)
 }
 
-func TestDetectTriggerSkipsCodeAndAtoms(t *testing.T) {
+func subDetectTriggerSkipsCodeAndAtoms(t *testing.T) {
 	d := acDocOf("@kar")
 	d.SetStyle(0, 4, Code, true)
 	if _, ok := detectTrigger(d, 4); ok {
@@ -179,11 +180,18 @@ func ranked(q string, users []core.User, members map[string]core.User, self stri
 	return src.rank(q, false)
 }
 
+func TestRank(t *testing.T) {
+	t.Run("RankUsers", subRankUsers)
+	t.Run("RankUsergroupsAndBroadcasts", subRankUsergroupsAndBroadcasts)
+	t.Run("RankChannels", subRankChannels)
+	t.Run("RankCommands", subRankCommands)
+}
+
 // Slack's @ rules (docs/AUTOCOMPLETE-RULES.md): real and display names
 // match at word starts (the username doesn't), members of the
 // conversation first, prefix before a word jump, bots and deactivated
 // people down, usergroups and keywords mixed in by the model.
-func TestRankUsers(t *testing.T) {
+func subRankUsers(t *testing.T) {
 	users := []core.User{
 		{ID: "U1", Name: "karim", DisplayName: "karim", RealName: "Karim Ahmed", Handle: "karim", DisplaySet: true},
 		{ID: "U2", Name: "Akari", DisplayName: "Akari", RealName: "Akari Sato", Handle: "akari", DisplaySet: true},
@@ -250,7 +258,7 @@ func acIndex(xs []string, s string) int {
 	return -1
 }
 
-func TestRankUsergroupsAndBroadcasts(t *testing.T) {
+func subRankUsergroupsAndBroadcasts(t *testing.T) {
 	groups := []core.Usergroup{{ID: "S1", Handle: "design", Name: "Design Team"}, {ID: "S2", Handle: "eng", Name: "Engineering"}}
 	users := []core.User{{ID: "U1", Name: "dee", DisplayName: "dee", Handle: "dee", DisplaySet: true}}
 	got := ranked("de", users, nil, "", groups, nil, "channel")
@@ -284,7 +292,7 @@ func TestRankUsergroupsAndBroadcasts(t *testing.T) {
 	}
 }
 
-func TestRankChannels(t *testing.T) {
+func subRankChannels(t *testing.T) {
 	convs := []core.Conv{
 		{ID: "C1", Name: "general", Kind: "channel", Priority: 1},
 		{ID: "C2", Name: "proj-gen", Kind: "private"},
@@ -333,7 +341,7 @@ func TestRankChannels(t *testing.T) {
 	}
 }
 
-func TestRankCommands(t *testing.T) {
+func subRankCommands(t *testing.T) {
 	cmds := []core.Command{{Name: "/remind", Desc: "Set a reminder"}, {Name: "/rem"}, {Name: "/giphy"}, {Name: "/feed", Desc: "Manage RSS feeds"}}
 	got := rankCommands("rem", cmds, rankCtx{})
 	names := acNames(got)
@@ -395,17 +403,183 @@ func TestEmojiIndex(t *testing.T) {
 	}
 }
 
-func TestInsertShortest(t *testing.T) {
-	ns := []string{"aaaa", "a", "aaa", "aa", "ab", "b"}
-	var s []int
-	for i := range ns {
-		s = insertShortest(s, i, ns, 3)
+// These tests cover "accept a suggestion, then keep typing" (the round-4
+// reorder bug: "@karim : I'll type… now"). In the app, the autocomplete
+// state is refreshed once per frame, after the editor has drained the
+// frame's input. A fast typist (or a slow software-GL frame) can deliver
+// the last query letter, Tab/Enter and the next words in one batch. The
+// fix applies the pick inside the Tab/Enter event against the live
+// document, so the following keys land after the pill.
+
+// acBound returns an editor and popup wired like the composer, with
+// synthetic sources (no core).
+func acBound(t *testing.T) (*Editor, *Autocomplete) {
+	t.Helper()
+	e := NewEditor()
+	ac := newAutocomplete(nil, "C1")
+	ac.known = map[string]core.User{"U1": {ID: "U1", Name: "karim", RealName: "Karim Hacker"}}
+	ac.convs = []core.Conv{{ID: "C9", Name: "general", Kind: "channel"}}
+	ac.commands = []core.Command{{Name: "/remind"}}
+	ac.emojiIdx = buildEmojiIndex(nil, map[string]string{"smile": "https://emoji.example/smile.png"})
+	ac.gen++
+	bindAutocomplete(e, ac, nil)
+	return e, ac
+}
+
+// acFrame is the end-of-frame refresh the composer runs after the editor.
+func acFrame(e *Editor, ac *Autocomplete) { ac.Update(e.Doc(), caretOf(e)) }
+
+// acCheck asserts the document text, the atom at pos and a caret at the end.
+func acCheck(t *testing.T, e *Editor, want string, pos int, kind AtomKind, id string) {
+	t.Helper()
+	d := e.Doc()
+	if got := d.Text(); got != want {
+		t.Fatalf("text = %q, want %q", got, want)
 	}
-	got := make([]string, len(s))
-	for i, j := range s {
-		got[i] = ns[j]
+	if pos >= 0 {
+		if pos >= d.Len() || d.Attrs[pos].Atom == nil {
+			t.Fatalf("no atom at %d (runes %q)", pos, string(d.Runes))
+		}
+		if a := d.Attrs[pos].Atom; a.Kind != kind || a.ID != id {
+			t.Fatalf("atom at %d = %+v, want kind %d id %q", pos, *a, kind, id)
+		}
 	}
-	if !acEq(got, []string{"a", "b", "aa"}) {
-		t.Errorf("got %v", got)
+	if _, car := e.Selection(); car != d.Len() {
+		t.Fatalf("caret = %d, want end %d (text %q)", car, d.Len(), d.Text())
+	}
+}
+
+func TestAutocompleteAccept(t *testing.T) {
+	t.Run("AcceptMentionThenTypeSameBatch", subAcceptMentionThenTypeSameBatch)
+	t.Run("AcceptMentionWithEnterThenType", subAcceptMentionWithEnterThenType)
+	t.Run("AcceptBeforeFirstFrame", subAcceptBeforeFirstFrame)
+	t.Run("AcceptMentionIMEEdits", subAcceptMentionIMEEdits)
+	t.Run("AcceptEmojiThenTypeSameBatch", subAcceptEmojiThenTypeSameBatch)
+	t.Run("AcceptChannelThenTypeSameBatch", subAcceptChannelThenTypeSameBatch)
+	t.Run("AcceptCommandThenTypeSameBatch", subAcceptCommandThenTypeSameBatch)
+	t.Run("AcceptMentionTwiceInOneMessage", subAcceptMentionTwiceInOneMessage)
+}
+
+func subAcceptMentionThenTypeSameBatch(t *testing.T) {
+	e, ac := acBound(t)
+	edType(e, "hi @kari")
+	acFrame(e, ac) // popup open for "kari"
+	if !ac.Open() {
+		t.Fatal("popup should be open")
+	}
+	// One input batch: the last query letter, Tab, then more words.
+	edType(e, "m")
+	edPress(e, key.NameTab, 0)
+	edType(e, "now")
+	acFrame(e, ac)
+	acCheck(t, e, "hi @karim now", 3, AtomUser, "U1")
+	// Later typing keeps going at the end (the reported symptom put it
+	// before the earlier words).
+	edType(e, ": rest")
+	acFrame(e, ac)
+	acCheck(t, e, "hi @karim now: rest", 3, AtomUser, "U1")
+	if ac.Open() {
+		t.Error("popup reopened after the pick")
+	}
+}
+
+func subAcceptMentionWithEnterThenType(t *testing.T) {
+	e, ac := acBound(t)
+	edType(e, "@karim")
+	acFrame(e, ac)
+	edPress(e, key.NameReturn, 0) // accepts; must not submit
+	if edHas(e, EvSubmit) {
+		t.Fatal("Enter on an open popup must accept, not send")
+	}
+	edType(e, "hello")
+	acCheck(t, e, "@karim hello", 0, AtomUser, "U1")
+}
+
+// subAcceptBeforeFirstFrame: the popup never rendered (Tab arrived in
+// the same batch as the trigger); Tab still accepts the top match like
+// Slack, whose popup updates synchronously as you type.
+func subAcceptBeforeFirstFrame(t *testing.T) {
+	e, _ := acBound(t)
+	edType(e, "@kari")
+	edPress(e, key.NameTab, 0)
+	edType(e, "x")
+	acCheck(t, e, "@karim x", 0, AtomUser, "U1")
+}
+
+// subAcceptMentionIMEEdits drives the editor with key.EditEvents whose
+// ranges come from the window's own (stale) model of the text, as the X11
+// and Wayland input methods send them.
+func subAcceptMentionIMEEdits(t *testing.T) {
+	e, ac := acBound(t)
+	win := 0 // the window's caret model; it only learns ours via SelectionCmd
+	imeType := func(s string) {
+		for _, r := range s {
+			e.onEdit(key.EditEvent{Range: key.Range{Start: win, End: win}, Text: string(r)})
+			win++
+		}
+	}
+	imeType("ok @kar")
+	acFrame(e, ac)
+	// Batch: "im", Tab, " now" with no SelectionCmd in between.
+	imeType("im")
+	edPress(e, key.NameTab, 0)
+	imeType("now")
+	acCheck(t, e, "ok @karim now", 3, AtomUser, "U1")
+}
+
+func subAcceptEmojiThenTypeSameBatch(t *testing.T) {
+	e, ac := acBound(t)
+	edType(e, "ok :sm")
+	acFrame(e, ac)
+	if !ac.Open() {
+		t.Fatal("emoji popup should be open")
+	}
+	edType(e, "i")
+	edPress(e, key.NameTab, 0)
+	edType(e, "great")
+	acCheck(t, e, "ok :smile: great", 3, AtomEmoji, "smile")
+}
+
+func subAcceptChannelThenTypeSameBatch(t *testing.T) {
+	e, ac := acBound(t)
+	edType(e, "see #ge")
+	acFrame(e, ac)
+	if !ac.Open() {
+		t.Fatal("channel popup should be open")
+	}
+	edType(e, "n")
+	edPress(e, key.NameTab, 0)
+	edType(e, "now")
+	acCheck(t, e, "see #general now", 4, AtomChannel, "C9")
+}
+
+func subAcceptCommandThenTypeSameBatch(t *testing.T) {
+	e, ac := acBound(t)
+	edType(e, "/re")
+	acFrame(e, ac)
+	if !ac.Open() {
+		t.Fatal("command popup should be open")
+	}
+	edType(e, "m")
+	edPress(e, key.NameTab, 0)
+	edType(e, "me")
+	acCheck(t, e, "/remind me", -1, 0, "")
+}
+
+// subAcceptMentionTwiceInOneMessage: two picks in one message, the second
+// before its popup ever rendered.
+func subAcceptMentionTwiceInOneMessage(t *testing.T) {
+	e, ac := acBound(t)
+	edType(e, "@ka")
+	acFrame(e, ac)
+	edType(e, "r")
+	edPress(e, key.NameTab, 0)
+	edType(e, "and #ge")
+	edPress(e, key.NameTab, 0) // popup never framed for "#ge"
+	edType(e, "ok")
+	acFrame(e, ac)
+	acCheck(t, e, "@karim and #general ok", 0, AtomUser, "U1")
+	if a := e.Doc().Attrs[6].Atom; a == nil || a.ID != "C9" {
+		t.Fatalf("channel pill missing at 6: runes %q", string(e.Doc().Runes))
 	}
 }

@@ -142,10 +142,10 @@ func TestEditLastMatchesSlack(t *testing.T) {
 	}
 }
 
-// TestEditLastNeedsBlocks: editLastUserMessageText rejects "Message not
+// subEditLastNeedsBlocks: editLastUserMessageText rejects "Message not
 // found" for a message without blocks; one with only non-rich-text blocks
 // changes nothing (convertBlocksToDelta gives no ops).
-func TestEditLastNeedsBlocks(t *testing.T) {
+func subEditLastNeedsBlocks(t *testing.T) {
 	cmd := elCmd{Prev: "of", Next: "off"}
 	if _, notFound := elDoc(core.Message{TS: "1700000000.000100", Text: "a of"}, cmd); !notFound {
 		t.Fatal("a message without blocks didn't reject \"Message not found\"")
@@ -233,11 +233,21 @@ func elUpdateText(t *testing.T, u url.Values) []map[string]any {
 	return bs[0].Elements[0].Elements
 }
 
-// TestEditLastInChannel: Karim's /s/of/off in a channel edits the
+func TestEditLastComposer(t *testing.T) {
+	t.Run("EditLastInChannel", subEditLastInChannel)
+	t.Run("EditLastInThread", subEditLastInThread)
+	t.Run("EditLastKeepsFormatting", subEditLastKeepsFormatting)
+	t.Run("EditLastNoMatch", subEditLastNoMatch)
+	t.Run("EditLastNothingToEdit", subEditLastNothingToEdit)
+	t.Run("EditLastNeedsBlocks", subEditLastNeedsBlocks)
+	t.Run("EditLastNotACommandInCode", subEditLastNotACommandInCode)
+}
+
+// subEditLastInChannel: Karim's /s/of/off in a channel edits the
 // viewer's newest message there (not someone else's newer one, not an
 // older one of theirs) with chat.update, and is neither run as a command
 // nor sent.
-func TestEditLastInChannel(t *testing.T) {
+func subEditLastInChannel(t *testing.T) {
 	_, _, ups := elSend(t, func(s *store.Store) {
 		s.SetLatest(tChGen, []slack.Message{
 			elMsg(elOlderTS, tSelf, "an older of", elBlocks(elText("an older of"))),
@@ -259,9 +269,9 @@ func TestEditLastInChannel(t *testing.T) {
 	}
 }
 
-// TestEditLastInThread: in a thread's reply box /s edits the viewer's
+// subEditLastInThread: in a thread's reply box /s edits the viewer's
 // newest reply there, though their newest channel message is newer.
-func TestEditLastInThread(t *testing.T) {
+func subEditLastInThread(t *testing.T) {
 	_, _, ups := elSend(t, func(s *store.Store) {
 		root := elMsg(elRootTS, "UALICE", "a question", elBlocks(elText("a question")))
 		root.ThreadTS, root.ReplyCount = elRootTS, 2
@@ -280,9 +290,9 @@ func TestEditLastInThread(t *testing.T) {
 	}
 }
 
-// TestEditLastKeepsFormatting: the replace runs inside each text op, so
+// subEditLastKeepsFormatting: the replace runs inside each text op, so
 // bold, links and mentions stay as they were; /g reaches every op.
-func TestEditLastKeepsFormatting(t *testing.T) {
+func subEditLastKeepsFormatting(t *testing.T) {
 	blocks := elBlocks(`{"type":"text","text":"of","style":{"bold":true}}`, elText(" see "),
 		`{"type":"link","url":"https://example.com/of","text":"of"}`, elText(" "), `{"type":"user","user_id":"UALICE"}`, elText(" of"))
 	_, _, ups := elSend(t, func(s *store.Store) {
@@ -315,10 +325,10 @@ func TestEditLastKeepsFormatting(t *testing.T) {
 	}
 }
 
-// TestEditLastNoMatch: a command whose old text isn't in the message
+// subEditLastNoMatch: a command whose old text isn't in the message
 // clears the composer and does nothing else: no chat.update, no command,
 // no message.
-func TestEditLastNoMatch(t *testing.T) {
+func subEditLastNoMatch(t *testing.T) {
 	c, _, ups := elSend(t, func(s *store.Store) {
 		s.SetLatest(tChGen, []slack.Message{elMsg(elOwnTS, tSelf, "turn it of please", elBlocks(elText("turn it of please")))}, false)
 	}, "", "/s/zzz/off", 500*time.Millisecond)
@@ -330,10 +340,10 @@ func TestEditLastNoMatch(t *testing.T) {
 	}
 }
 
-// TestEditLastNothingToEdit: with no message of the viewer's here, the
+// subEditLastNothingToEdit: with no message of the viewer's here, the
 // edit rejects "Message not found" and the command goes back in the
 // composer (restoreDraftOnFailure), unsent.
-func TestEditLastNothingToEdit(t *testing.T) {
+func subEditLastNothingToEdit(t *testing.T) {
 	c, _, ups := elSend(t, func(s *store.Store) {
 		s.SetLatest(tChGen, []slack.Message{elMsg(elAliceTS, "UALICE", "of course", elBlocks(elText("of course")))}, false)
 	}, "", "/s/of/off", 500*time.Millisecond)
@@ -345,13 +355,43 @@ func TestEditLastNothingToEdit(t *testing.T) {
 	}
 }
 
-// TestEditLastNotACommandInCode: inline code isn't a command (s4/N's
+// subEditLastNotACommandInCode: inline code isn't a command (s4/N's
 // isOpCode), so it goes out as a message like any text.
-func TestEditLastNotACommandInCode(t *testing.T) {
+func subEditLastNotACommandInCode(t *testing.T) {
 	var q qDelta
 	q.push(qOp{k: qIns, text: []rune("/s/of/off"), attrs: qAttrs{"code": true}})
 	q.push(qOp{k: qIns, text: []rune("\n")})
 	if elIsCommand(q) {
 		t.Fatal("inline code /s/of/off reads as a command")
 	}
+}
+
+// The /s tests reach edit_last.go only through these.
+
+type elCmd = editLastCmd
+
+// elIsCommand is whether the composer's document runs as a slash command.
+func elIsCommand(q qDelta) bool { return looksLikeSlashCommand(q) }
+
+// elParse is the /s command in the composer's document.
+func elParse(q qDelta) (elCmd, bool) { return parseEditLast(q) }
+
+// elApply is the edit of a message's ops: "noop", "reject" with the
+// error, or "save" with the delta saveMessageEdit gets.
+func elApply(ops []qOp, c elCmd) (result, errText string, out []qOp) {
+	ops, changed := editLastOps(ops, c)
+	if !changed {
+		return "noop", "", nil
+	}
+	if ops = qTrim(ops, true, true); len(ops) == 0 {
+		return "reject", errEditLastNoText.Error(), nil
+	}
+	return "save", "", ops
+}
+
+// elDoc is the edit of message m: whether it edits, and whether it
+// rejected "Message not found".
+func elDoc(m core.Message, c elCmd) (edited, notFound bool) {
+	d, err := editLastDoc(m, c, nil)
+	return d != nil, err == errEditLastNotFound
 }

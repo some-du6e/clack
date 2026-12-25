@@ -11,7 +11,12 @@ import (
 	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
-func TestHideBits(t *testing.T) {
+func TestPluginProps(t *testing.T) {
+	t.Run("HideBits", subHideBits)
+	t.Run("KidUnpatched", subKidUnpatched)
+}
+
+func subHideBits(t *testing.T) {
 	if h := hideBits(nil); h != 0 {
 		t.Fatalf("nil props hide %b", h)
 	}
@@ -32,7 +37,7 @@ func TestHideBits(t *testing.T) {
 
 // TestFoldFooter is TextyButtonOverflow's choice (overflow.go) before
 // TextyButtons has measured its buttons (inlineButtonsWidth null: Slack
-// measures it before the first paint, TestComposerToolbarFoldRule has the
+// measures it before the first paint, subComposerToolbarFoldRule has the
 // measured rule): with MessageInput's default minButtonsForOverflow (5)
 // and TextyButtons' 15 slots it folds under a 580px toolbar; under 5 the
 // threshold is 220; over 15 nothing folds; with no real button to fold
@@ -125,7 +130,7 @@ func TestToolbarWidth(t *testing.T) {
 	}
 }
 
-func TestKidUnpatched(t *testing.T) {
+func subKidUnpatched(t *testing.T) {
 	if _, patched := kid(nil, "MessageInput"); patched {
 		t.Fatal("nil props reported patched")
 	}
@@ -135,7 +140,12 @@ func TestKidUnpatched(t *testing.T) {
 	}
 }
 
-func TestParseCSSColor(t *testing.T) {
+func TestCSSColor(t *testing.T) {
+	t.Run("ParseCSSColor", subParseCSSColor)
+	t.Run("CSSVarColor", subCSSVarColor)
+}
+
+func subParseCSSColor(t *testing.T) {
 	for in, want := range map[string]color.NRGBA{
 		"#fff":                  {255, 255, 255, 255},
 		"#11223380":             {0x11, 0x22, 0x33, 0x80},
@@ -157,7 +167,7 @@ func TestParseCSSColor(t *testing.T) {
 	}
 }
 
-func TestCSSVarColor(t *testing.T) {
+func subCSSVarColor(t *testing.T) {
 	// OwlMode's composer theme.
 	vars := map[string]string{
 		"--taut-owl":                         "26, 73, 214",
@@ -193,6 +203,11 @@ func docOf(s string) *Doc {
 }
 
 func TestMarkupInline(t *testing.T) {
+	t.Run("MarkupInline", subMarkupInline)
+	t.Run("MarkupInlineLinkAndEscape", subMarkupInlineLinkAndEscape)
+}
+
+func subMarkupInline(t *testing.T) {
 	defer func(f func(string) []MarkupSpan) { InlineMarkup = f }(InlineMarkup)
 	var got string
 	InlineMarkup = func(line string) []MarkupSpan {
@@ -236,7 +251,7 @@ func TestMarkupInline(t *testing.T) {
 	}
 }
 
-func TestMarkupInlineLinkAndEscape(t *testing.T) {
+func subMarkupInlineLinkAndEscape(t *testing.T) {
 	defer func(f func(string) []MarkupSpan) { InlineMarkup = f }(InlineMarkup)
 	InlineMarkup = func(line string) []MarkupSpan {
 		switch line {
@@ -257,7 +272,7 @@ func TestMarkupInlineLinkAndEscape(t *testing.T) {
 	}
 }
 
-func TestTransformPastedLinks(t *testing.T) {
+func subTransformPastedLinks(t *testing.T) {
 	defer func(f func(string) string) { LinkTransforms = f }(LinkTransforms)
 	LinkTransforms = func(u string) string {
 		if u == "https://a.com/x?utm_source=y" {

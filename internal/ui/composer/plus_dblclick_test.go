@@ -243,10 +243,17 @@ func (e *plusEnv) overlaysOpen() int {
 	return n
 }
 
+func TestPlusDoubleClickOpensAndBlocks(t *testing.T) {
+	t.Run("PlusDoubleClickOpensFileChooser", subPlusDoubleClickOpensFileChooser)
+	t.Run("PlusDoubleClickSlackConnectBlocked", subPlusDoubleClickSlackConnectBlocked)
+	t.Run("PlusDoubleClickRestrictedExternalHuddle", subPlusDoubleClickRestrictedExternalHuddle)
+	t.Run("PlusDoubleClickAt300ms", subPlusDoubleClickAt300ms)
+}
+
 // The double click in a channel composer, a thread's and an edit's (the
 // edit composer's + is the same ShortcutsMenuTriggerButton, with
 // isEditMessageShortcutsButton); a single click only opens the menu.
-func TestPlusDoubleClickOpensFileChooser(t *testing.T) {
+func subPlusDoubleClickOpensFileChooser(t *testing.T) {
 	e := newPlusEnv(t)
 	for _, tc := range []struct {
 		name string
@@ -353,7 +360,7 @@ func TestPlusDoubleClickOpensFileChooser(t *testing.T) {
 // can_upload_files off has no double click: no tip under the tooltip, the
 // menu's scrim is up at once (no overlay trick), so the second click
 // closes the menu, and Upload from your computer is disabled.
-func TestPlusDoubleClickSlackConnectBlocked(t *testing.T) {
+func subPlusDoubleClickSlackConnectBlocked(t *testing.T) {
 	e := newPlusEnv(t)
 	e.fs.mu.Lock()
 	e.fs.reply = map[string]any{"conversations.listPrefs": map[string]any{"ok": true, "prefs": map[string]any{"can_upload_files": false}}}
@@ -415,7 +422,7 @@ func TestPlusDoubleClickSlackConnectBlocked(t *testing.T) {
 // external guest the double click does nothing (the clicks still open
 // and close the menu), and the menu has no Upload from your computer
 // and no GIF.
-func TestPlusDoubleClickRestrictedExternalHuddle(t *testing.T) {
+func subPlusDoubleClickRestrictedExternalHuddle(t *testing.T) {
 	e := newPlusEnv(t)
 	e.app.SetExperimentGroup(core.ExpExternalHuddles, "on")
 	t.Cleanup(func() { e.app.ClearExperimentGroup(core.ExpExternalHuddles) })
@@ -490,7 +497,7 @@ func (e *plusEnv) releaseAt(p image.Point) {
 // (plusScrimDelay), and comes up 300 ms after: the scrim stays down while
 // a press it let through is held, so the release reaches the + and isn't
 // a cancel under a scrim that came up meanwhile.
-func TestPlusDoubleClickAt300ms(t *testing.T) {
+func subPlusDoubleClickAt300ms(t *testing.T) {
 	e := newPlusEnv(t)
 	e.open(tChGen, "")
 	p := e.plus()

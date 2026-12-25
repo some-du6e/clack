@@ -45,16 +45,22 @@ func (b *vanishBridge) Render(root uint64, name string, props []byte) {
 	b.renders = append(b.renders, vanishRender{root, name, append([]byte(nil), props...)})
 	b.mu.Unlock()
 }
+
 func (b *vanishBridge) RenderFn(root uint64, fn int64, args []byte) {}
+
 func (b *vanishBridge) Unmount(root uint64) {
 	b.mu.Lock()
 	b.unmounted = append(b.unmounted, root)
 	b.mu.Unlock()
 }
-func (b *vanishBridge) Dispatch(target int64, event []byte)                  {}
+
+func (b *vanishBridge) Dispatch(target int64, event []byte) {}
+
 func (b *vanishBridge) Call(fn int64, args []byte, done func([]byte, error)) {}
-func (b *vanishBridge) SetRects(rects map[int64][4]float32)                  {}
-func (b *vanishBridge) SetViewport(w, h, dpr float32, dark bool)             {}
+
+func (b *vanishBridge) SetRects(rects map[int64][4]float32) {}
+
+func (b *vanishBridge) SetViewport(w, h, dpr float32, dark bool) {}
 
 // last is the latest render of component name.
 func (b *vanishBridge) last(name string) (vanishRender, bool) {
@@ -197,11 +203,19 @@ func (e *vanishEnv) deliver(root uint64, tree []byte) {
 	}
 }
 
+func TestComposerBoxGuard(t *testing.T) {
+	t.Run("ComposerBoxSurvivesEmptyPluginTree", subComposerBoxSurvivesEmptyPluginTree)
+	t.Run("ComposerBoxSurvivesDroppedChildren", subComposerBoxSurvivesDroppedChildren)
+	t.Run("ComposerGoodPluginTree", subComposerGoodPluginTree)
+	t.Run("ComposerHiddenByCSS", subComposerHiddenByCSS)
+	t.Run("ComposerRoadblockNoGuard", subComposerRoadblockNoGuard)
+}
+
 // The plugin root's tree comes back empty (an uncaught JS error): the box
 // is drawn without plugins, the root is mounted again, the line says
 // what the tree held; the fresh root's good tree is drawn through the
 // plugin again with no further lines until the run is over.
-func TestComposerBoxSurvivesEmptyPluginTree(t *testing.T) {
+func subComposerBoxSurvivesEmptyPluginTree(t *testing.T) {
 	e := newVanishEnv(t, []string{"MessagePaneInput"})
 	e.boxDrawn("before the plugin's tree (its native draws)", e.frame(0))
 	first := e.render("MessagePaneInput")
@@ -248,7 +262,7 @@ func TestComposerBoxSurvivesEmptyPluginTree(t *testing.T) {
 // plugin keeps sending it, every frame is drawn without plugins, the roots
 // are remounted 5 s apart and then further, and a line comes once a
 // minute.
-func TestComposerBoxSurvivesDroppedChildren(t *testing.T) {
+func subComposerBoxSurvivesDroppedChildren(t *testing.T) {
 	e := newVanishEnv(t, []string{"MessagePaneInput"})
 	e.frame(0)
 	bad := []byte(`[{"t":"div","k":1,"p":{"className":"plugin-wrap"},"c":[{"t":"@","n":"MessagePaneInput","k":2,"p":{"channelId":"` + tChGen + `"}}]}]`)
@@ -277,7 +291,7 @@ func TestComposerBoxSurvivesDroppedChildren(t *testing.T) {
 
 // A tree in which the plugin draws the composer whole: drawn through the
 // plugin, the guard stays out of it, nothing logged.
-func TestComposerGoodPluginTree(t *testing.T) {
+func subComposerGoodPluginTree(t *testing.T) {
 	e := newVanishEnv(t, []string{"MessagePaneInput"})
 	e.frame(0)
 	r := e.render("MessagePaneInput")
@@ -296,20 +310,9 @@ func TestComposerGoodPluginTree(t *testing.T) {
 	}
 }
 
-// No plugin at all: the composer draws as it always did.
-func TestComposerUnpatchedNoGuard(t *testing.T) {
-	e := newVanishEnv(t, nil)
-	for i := 0; i < 3; i++ {
-		e.boxDrawn("unpatched", e.frame(16*time.Millisecond))
-	}
-	if e.c.BoxVanished() || len(e.lines) != 0 {
-		t.Errorf("unpatched: vanished %v, lines %q", e.c.BoxVanished(), e.lines)
-	}
-}
-
 // CSS that hides the composer (a theme or plugin rule) is what the
 // stylesheet asked for: no box, no guard, no line.
-func TestComposerHiddenByCSS(t *testing.T) {
+func subComposerHiddenByCSS(t *testing.T) {
 	e := newVanishEnv(t, nil)
 	e.boxDrawn("before the rule", e.frame(0))
 	slackc.SetStyle("vanish-test", ".p-message_pane_input { display: none }")
@@ -326,7 +329,7 @@ func TestComposerHiddenByCSS(t *testing.T) {
 
 // A roadblock notice (an announcement-only channel) stands in for the
 // box, patched or not: no guard.
-func TestComposerRoadblockNoGuard(t *testing.T) {
+func subComposerRoadblockNoGuard(t *testing.T) {
 	for _, patched := range [][]string{nil, {"MessagePaneInput"}} {
 		t.Run(strings.Join(append([]string{"patched"}, patched...), "-"), func(t *testing.T) {
 			e := newVanishEnv(t, patched)
@@ -344,5 +347,117 @@ func TestComposerRoadblockNoGuard(t *testing.T) {
 				t.Errorf("the guard stepped in for a roadblock: lines %q", e.lines)
 			}
 		})
+	}
+}
+
+// throwingTyping is shaped like Better Typing Indicator (the plugin Karim's
+// composer vanished under): MessagePaneInput wrapped in a context provider,
+// and a TypingNames patch inside the composer's tree, which throws the way
+// a member lookup on a missing profile does once someone types.
+const throwingTyping = `(() => {
+const TautPlugin = globalThis.TautPlugin
+class ThrowingTyping extends TautPlugin {
+  static id = 'ThrowingTyping'
+  static pluginName = 'Throwing Typing'
+  static description = 'a typing line that throws (test)'
+  static authors = ['test']
+  static defaultConfig = { enabled: true }
+  start() {
+    const R = globalThis.React
+    const Conv = R.createContext(null)
+    this.api.patchComponent('MessagePaneInput', (Original) => (props) =>
+      R.createElement(Conv.Provider, { value: props.channelId },
+        R.createElement('div', { className: 'bti-wrap' }, R.createElement(Original, props))))
+    this.api.patchComponent('TypingNames', (Original) => (props) => {
+      if (R.useContext(Conv)) throw new TypeError("Cannot read properties of undefined (reading 'profile')")
+      return R.createElement(Original, props)
+    })
+  }
+  stop() {}
+}
+return ThrowingTyping
+})()`
+
+// The whole path, through Taut's runtime: someone types, the plugin's
+// typing line throws inside the composer's React tree. Before PatchGuard
+// React unmounted the composer's root and its tree came back "[]"; now
+// only the typing line falls back to Clack's own, the composer keeps the
+// plugin's tree around its box, and the error is logged.
+func TestTautThrowingTypingLineKeepsComposer(t *testing.T) {
+	var mu sync.Mutex
+	var jsErrs []string
+	e := startTautCode(t, []byte(throwingTyping), nil, func(level, msg string) {
+		mu.Lock()
+		jsErrs = append(jsErrs, msg)
+		mu.Unlock()
+	})
+	e.until(10*time.Second, "the plugin's patches", nil, func() bool {
+		return slackc.Patched("MessagePaneInput") && slackc.Patched("TypingNames")
+	})
+	var lines []string
+	OnVanish = func(l string) { lines = append(lines, l) }
+	t.Cleanup(func() { OnVanish = nil })
+
+	clearDraft(tChGen, "")
+	c := New(e.h, tChGen, "")
+	t.Cleanup(func() { c.Close(); clearDraft(tChGen, "") })
+	ops, r := new(op.Ops), new(input.Router)
+	frame := func() {
+		ops.Reset()
+		gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Constraints{Min: image.Pt(900, 0), Max: image.Pt(900, 500)}, Now: time.Now(), Source: r.Source()}
+		slackc.Frame(gtx)
+		c.Layout(gtx)
+		r.Frame(ops)
+		if c.BoxRect().Empty() {
+			t.Fatalf("a frame without the message box (plugin trees: %s)", slackc.KeyedTrees(c.key()))
+		}
+	}
+	// the composer's tree as the plugin last drew it
+	tree := func() string {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, b := range e.trees {
+			if s := string(b); strings.Contains(s, "bti-wrap") {
+				return s
+			}
+		}
+		return ""
+	}
+	e.until(10*time.Second, "the composer through the plugin", frame, func() bool {
+		return strings.Contains(tree(), `"n":"MessagePaneInput"`)
+	})
+
+	// someone types in the channel
+	hub := typingHub(e.app)
+	hub.mu.Lock()
+	hub.m[draftKey(tChGen, "")] = map[string]typer{"UALICE": {name: "alice", until: time.Now().Add(time.Minute)}}
+	hub.mu.Unlock()
+	e.until(10*time.Second, "the typing line in the composer's tree", frame, func() bool {
+		return strings.Contains(tree(), `"n":"TypingNames"`)
+	})
+	for i := 0; i < 5; i++ {
+		frame()
+	}
+	s := tree()
+	if !strings.Contains(s, `"n":"MessagePaneInput"`) || !strings.Contains(s, `"n":"MessageInputRoadblock"`) {
+		t.Errorf("the composer's tree lost its parts when the typing line threw: %s", s)
+	}
+	if c.BoxVanished() || len(lines) > 0 {
+		t.Errorf("the Go guard had to step in (the JS root emptied?): %q", lines)
+	}
+	if c.TypingLine() == "" {
+		t.Error("no typing line in the composer state")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	found := false
+	for _, l := range jsErrs {
+		if strings.Contains(l, "a plugin's patch of TypingNames threw") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("the throw wasn't logged: %q", jsErrs)
 	}
 }

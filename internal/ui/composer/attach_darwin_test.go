@@ -144,9 +144,17 @@ func macPBImage(t *testing.T, explicit bool) ([]byte, error) {
 	return data, err
 }
 
+func TestMacPasteboardFormats(t *testing.T) {
+	t.Run("MacPasteboardPNG", subMacPasteboardPNG)
+	t.Run("MacPasteboardTIFF", subMacPasteboardTIFF)
+	t.Run("MacPasteboardJPEG", subMacPasteboardJPEG)
+	t.Run("MacPasteboardRichText", subMacPasteboardRichText)
+	t.Run("MacPasteboardFiles", subMacPasteboardFiles)
+}
+
 // A screenshot (⌃⇧⌘4) or a browser's Copy Image: public.png, pasted as
 // those very bytes (Chromium's GetPngFromPasteboard), transparency kept.
-func TestMacPasteboardPNG(t *testing.T) {
+func subMacPasteboardPNG(t *testing.T) {
 	macPBEnabled(t)
 	want, p := macPBPNG(t)
 	macPBSet(t, "pb.setDataForType($.NSData.dataWithContentsOfFile(args[0]), 'public.png');", p)
@@ -166,7 +174,7 @@ func TestMacPasteboardPNG(t *testing.T) {
 // Preview's or Photos' copy without a PNG: TIFF (or JPEG), read as an
 // NSImage and encoded as a PNG with the same pixels (Chromium's
 // GetNSImage + EncodeGfxImageToPng).
-func TestMacPasteboardTIFF(t *testing.T) {
+func subMacPasteboardTIFF(t *testing.T) {
 	macPBEnabled(t)
 	_, p := macPBPNG(t)
 	macPBSet(t, "var rep = $.NSBitmapImageRep.imageRepWithData($.NSData.dataWithContentsOfFile(args[0]));\n"+
@@ -190,7 +198,7 @@ func TestMacPasteboardTIFF(t *testing.T) {
 }
 
 // (3 is NSBitmapImageFileTypeJPEG.)
-func TestMacPasteboardJPEG(t *testing.T) {
+func subMacPasteboardJPEG(t *testing.T) {
 	macPBEnabled(t)
 	_, p := macPBPNG(t)
 	macPBSet(t, "var rep = $.NSBitmapImageRep.imageRepWithData($.NSData.dataWithContentsOfFile(args[0]));\n"+
@@ -205,7 +213,7 @@ func TestMacPasteboardJPEG(t *testing.T) {
 
 // Rich text with a picture (TextEdit, Pages, Word) pastes as text, unless
 // the paste asks for the image; plain text is no image at all.
-func TestMacPasteboardRichText(t *testing.T) {
+func subMacPasteboardRichText(t *testing.T) {
 	macPBEnabled(t)
 	_, p := macPBPNG(t)
 	macPBSet(t, "pb.setStringForType('{\\\\rtf1\\\\ansi hello}', 'public.rtf');\n"+
@@ -298,7 +306,7 @@ func macPBFinderCopy(t *testing.T, paths ...string) {
 
 // Files copied in Finder come back as their paths (spaces, accents and
 // emoji intact), and their icon isn't pasted as an image.
-func TestMacPasteboardFiles(t *testing.T) {
+func subMacPasteboardFiles(t *testing.T) {
 	macPBEnabled(t)
 	dir := t.TempDir()
 	want := []string{filepath.Join(dir, "a b.png"), filepath.Join(dir, "résumé 📎.txt")}

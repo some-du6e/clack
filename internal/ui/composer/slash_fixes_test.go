@@ -10,6 +10,7 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uipref"
 )
@@ -63,10 +64,20 @@ func atoms(d *Doc) []*Atom {
 	return out
 }
 
-// TestScheduleFailurePutsTypedTextBack: a schedule Slack refuses puts the
+func TestSlashFixes(t *testing.T) {
+	t.Run("ScheduleFailurePutsTypedTextBack", subScheduleFailurePutsTypedTextBack)
+	t.Run("SilenceErrorKeepsInputCleared", subSilenceErrorKeepsInputCleared)
+	t.Run("SlashTopicSendsCleanedTopic", subSlashTopicSendsCleanedTopic)
+	t.Run("SinglePassLeavesSecondName", subSinglePassLeavesSecondName)
+	t.Run("SlugNormalizeFullToHalf", subSlugNormalizeFullToHalf)
+	t.Run("StoreReadOnlyForNames", subStoreReadOnlyForNames)
+	t.Run("ReminderDialogSaves", subReminderDialogSaves)
+}
+
+// subScheduleFailurePutsTypedTextBack: a schedule Slack refuses puts the
 // text back as typed, a typed name text again, as a failed send does
 // (o.orig), not the processed document's chip.
-func TestScheduleFailurePutsTypedTextBack(t *testing.T) {
+func subScheduleFailurePutsTypedTextBack(t *testing.T) {
 	c, _, fs := cmdComposer(t, "")
 	fs.answer("drafts.create", map[string]any{"ok": false, "error": "invalid_date_scheduled"})
 	c.ed.SetDoc(cmdDoc("ask @alice about it"))
@@ -78,10 +89,10 @@ func TestScheduleFailurePutsTypedTextBack(t *testing.T) {
 	c.ed.SetDoc(NewDoc())
 }
 
-// TestSilenceErrorKeepsInputCleared: a command failing with
+// subSilenceErrorKeepsInputCleared: a command failing with
 // silence_error resolves (executeCommand's catch returns): no Slackbot
 // text, and the command doesn't come back.
-func TestSilenceErrorKeepsInputCleared(t *testing.T) {
+func subSilenceErrorKeepsInputCleared(t *testing.T) {
 	c, _, fs := cmdComposer(t, "")
 	fs.answer("chat.command", map[string]any{"ok": false, "error": "app_failed", "silence_error": true})
 	submitWait(t, c, fs, cmdDoc("/quiet please"), "chat.command", 1)
@@ -96,10 +107,10 @@ func TestSilenceErrorKeepsInputCleared(t *testing.T) {
 	}
 }
 
-// TestSlashTopicSendsCleanedTopic: /topic sends the value as
+// subSlashTopicSendsCleanedTopic: /topic sends the value as
 // submitChannelTopic does (clean_message_text, phone numbers linked),
 // with its reason.
-func TestSlashTopicSendsCleanedTopic(t *testing.T) {
+func subSlashTopicSendsCleanedTopic(t *testing.T) {
 	c, _, fs := cmdComposer(t, "")
 	fs.answer("conversations.setTopic", map[string]any{"ok": true, "channel": map[string]any{"id": tChGen, "name": "general"}})
 	p := submitWait(t, c, fs, cmdDoc("/topic R&D <sync> at 10"), "conversations.setTopic", 1)[0]
@@ -111,10 +122,10 @@ func TestSlashTopicSendsCleanedTopic(t *testing.T) {
 	}
 }
 
-// TestSinglePassLeavesSecondName: a name right after a resolved one stays
+// subSinglePassLeavesSecondName: a name right after a resolved one stays
 // text, as Slack's one rNCs pass leaves it: "/invite @bobby/@carol"
 // invites Bobby alone.
-func TestSinglePassLeavesSecondName(t *testing.T) {
+func subSinglePassLeavesSecondName(t *testing.T) {
 	c, _, fs := cmdComposer(t, "", fixSeed)
 	p := submitWait(t, c, fs, cmdDoc("/invite @bobby/@carol"), "conversations.invite", 1)[0]
 	if p.Get("users") != tBobby {
@@ -122,11 +133,17 @@ func TestSinglePassLeavesSecondName(t *testing.T) {
 	}
 }
 
-// TestTypedNameFilters: searchLocal leaves out deactivated members,
+func TestTypedSlashKeywords(t *testing.T) {
+	t.Run("TypedNameFilters", subTypedNameFilters)
+	t.Run("TypedKeywordsThroughComposer", subTypedKeywordsThroughComposer)
+	t.Run("TypedChannelPicksOwnWorkspace", subTypedChannelPicksOwnWorkspace)
+}
+
+// subTypedNameFilters: searchLocal leaves out deactivated members,
 // workflow bots, profile-only users and members an information barrier
 // keeps away, so their names stay text; two members of one display name
 // leave it text too (no frecency lead).
-func TestTypedNameFilters(t *testing.T) {
+func subTypedNameFilters(t *testing.T) {
 	c, _, _ := cmdComposer(t, "", fixSeed)
 	for _, typed := range []string{"hi @gone", "hi @flowbot", "hi @pat", "hi @walled", "hi @sam"} {
 		if d := c.prepareMessage(cmdDoc(typed)); len(atoms(d)) != 0 {
@@ -138,10 +155,10 @@ func TestTypedNameFilters(t *testing.T) {
 	}
 }
 
-// TestSlugNormalizeFullToHalf: normalizeName's i18n_deburr has kN/G's
+// subSlugNormalizeFullToHalf: normalizeName's i18n_deburr has kN/G's
 // fullToHalf: full-width letters are ASCII, katakana half width (a voiced
 // one two characters), the ideographic space a space.
-func TestSlugNormalizeFullToHalf(t *testing.T) {
+func subSlugNormalizeFullToHalf(t *testing.T) {
 	for in, want := range map[string]string{
 		"\uff20\uff2a\uff2f\uff28\uff2e": "@john",
 		"\u30ac\u30a4":                   "\uff76\uff9e\uff72",
@@ -154,9 +171,9 @@ func TestSlugNormalizeFullToHalf(t *testing.T) {
 	}
 }
 
-// TestStoreReadOnlyForNames: a message without a typed name reads no
+// subStoreReadOnlyForNames: a message without a typed name reads no
 // keywords, so no permissions/info goes out for it; a typed keyword asks.
-func TestStoreReadOnlyForNames(t *testing.T) {
+func subStoreReadOnlyForNames(t *testing.T) {
 	c, _, fs := cmdComposer(t, "")
 	perms := func() int { return len(fs.called("edge/permissions/info")) }
 	c.prepareMessage(cmdDoc("plain words"))
@@ -170,10 +187,10 @@ func TestStoreReadOnlyForNames(t *testing.T) {
 	untilUI(t, "the keyword's permissions", func() bool { return perms() > 0 })
 }
 
-// TestTypedKeywordsThroughComposer: a typed @here the viewer may use
+// subTypedKeywordsThroughComposer: a typed @here the viewer may use
 // becomes the keyword and gets the warning; in a thread, or without the
 // permission, it stays text and nothing asks.
-func TestTypedKeywordsThroughComposer(t *testing.T) {
+func subTypedKeywordsThroughComposer(t *testing.T) {
 	app, fs := broadcastApp(t, nil)
 	people(fs, 30)
 	warnPrefs(app, map[string]any{"warn_before_at_channel": "always", "loud_channel_mentions_limit": 10000})
@@ -233,9 +250,9 @@ func TestEditKeywordsFollowTheView(t *testing.T) {
 	}
 }
 
-// TestReminderDialogSaves: "/remind" alone's dialog saves the
+// subReminderDialogSaves: "/remind" alone's dialog saves the
 // Description's blocks (saved.add item_type reminder).
-func TestReminderDialogSaves(t *testing.T) {
+func subReminderDialogSaves(t *testing.T) {
 	c, _, fs := cmdComposer(t, "")
 	m, in := reminderDialog(c)
 	if m == nil || in == nil || m.Title() != "Reminder" {
@@ -254,15 +271,35 @@ func TestReminderDialogSaves(t *testing.T) {
 	}
 }
 
-// TestTypedChannelPicksOwnWorkspace: a typed #name picks the channel of
+// subTypedChannelPicksOwnWorkspace: a typed #name picks the channel of
 // that name that isn't another workspace's (createPotentialMentionChannel
 // Object's isFromAnotherTeam, read from the store's context team), however
 // the snapshot orders the two.
-func TestTypedChannelPicksOwnWorkspace(t *testing.T) {
+func subTypedChannelPicksOwnWorkspace(t *testing.T) {
 	c, _, _ := cmdComposer(t, "", func(s *store.Store) {
 		s.PutConv(slack.Conversation{ID: "C0AAOTHER1", Name: "general", IsChannel: true, IsMember: true, ContextTeamID: "T0OTHERWS1"})
 	})
 	if as := atoms(c.prepareMessage(cmdDoc("see #general"))); len(as) != 1 || as[0].ID != tChGen {
 		t.Errorf("#general became %v, want %s", as, tChGen)
 	}
+}
+
+// The fixes' API the tests below call.
+
+func setEditInThread(c *Composer, v bool) { c.EditInThread = v }
+
+func prepareWithStore(c *Composer, d *Doc) (*Doc, slugStore) { return c.prepareMessageStore(d) }
+
+func processedOutgoing(doc *Doc, st slugStore) *outgoing {
+	return &outgoing{doc: doc, text: doc.Mrkdwn(), blocks: doc.RichTextBlocks(), store: &st, processed: true}
+}
+
+func reminderDialog(c *Composer) (*popups.Modal, *TextyInput) { return c.reminderModal(c.ch, c.ts) }
+
+// barredUsers are a profile-only user and one an information barrier
+// keeps away (is_profile_only_user, interact false).
+func barredUsers(prof, walled slack.Profile) []slack.User {
+	no := false
+	return []slack.User{{ID: tProf, Name: "pat", IsProfileOnlyUser: true, Profile: prof},
+		{ID: tWalled, Name: "walled", Interact: &no, Profile: walled}}
 }

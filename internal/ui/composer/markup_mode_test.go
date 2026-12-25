@@ -54,7 +54,12 @@ func sameKinds(a, b []BlockKind) bool {
 	return true
 }
 
-func TestLiveMarkupPrefOff(t *testing.T) {
+func TestLiveMarkup(t *testing.T) {
+	t.Run("LiveMarkupPrefOff", subLiveMarkupPrefOff)
+	t.Run("LiveMarkupPrefOn", subLiveMarkupPrefOn)
+}
+
+func subLiveMarkupPrefOff(t *testing.T) {
 	for _, tc := range markupCases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := NewEditor()
@@ -71,7 +76,7 @@ func TestLiveMarkupPrefOff(t *testing.T) {
 	}
 }
 
-func TestLiveMarkupPrefOn(t *testing.T) {
+func subLiveMarkupPrefOn(t *testing.T) {
 	for _, tc := range markupCases {
 		t.Run(tc.name, func(t *testing.T) {
 			e := NewEditor()
@@ -91,10 +96,10 @@ func TestLiveMarkupPrefOn(t *testing.T) {
 	}
 }
 
-// TestFenceMidLine is the reported case: "hello ```" opens a code block
+// subFenceMidLine is the reported case: "hello ```" opens a code block
 // below "hello" with the caret inside; text typed next is code, undo
 // brings the backticks back.
-func TestFenceMidLine(t *testing.T) {
+func subFenceMidLine(t *testing.T) {
 	e := NewEditor()
 	edType(e, "hello ```")
 	d := e.Doc()
@@ -210,9 +215,9 @@ func TestMarkupModeSend(t *testing.T) {
 	}
 }
 
-// TestMarkupModeFollowsSlackPref: with no local choice, Slack's
+// subMarkupModeFollowsSlackPref: with no local choice, Slack's
 // plain_text_mode decides; the local choice wins once made.
-func TestMarkupModeFollowsSlackPref(t *testing.T) {
+func subMarkupModeFollowsSlackPref(t *testing.T) {
 	plainTextLocal = nil
 	t.Cleanup(func() { plainTextLocal = nil })
 	c, _, s := composerEnv(t, nil)
@@ -232,9 +237,15 @@ func TestMarkupModeFollowsSlackPref(t *testing.T) {
 	}
 }
 
-// TestMarkupModePaste: under markup mode a paste is text (no HTML
+func TestMarkupModePasteAndPrefs(t *testing.T) {
+	t.Run("MarkupModePaste", subMarkupModePaste)
+	t.Run("MarkupModeFollowsSlackPref", subMarkupModeFollowsSlackPref)
+	t.Run("FenceMidLine", subFenceMidLine)
+}
+
+// subMarkupModePaste: under markup mode a paste is text (no HTML
 // formatting, no list detection); live mode keeps paste-rich's formatting.
-func TestMarkupModePaste(t *testing.T) {
+func subMarkupModePaste(t *testing.T) {
 	for _, on := range []bool{false, true} {
 		e := NewEditor()
 		e.plainText = on

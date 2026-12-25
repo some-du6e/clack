@@ -50,7 +50,17 @@ func people(fs *fakeSlack, n int) {
 	fs.reply["edge/users/counts"] = map[string]any{"ok": true, "counts": map[string]any{"people": n, "members": n}}
 }
 
-func TestBroadcastWarningCopy(t *testing.T) {
+func TestBroadcastConfirm(t *testing.T) {
+	t.Run("BroadcastWarningCopy", subBroadcastWarningCopy)
+	t.Run("BroadcastConfirmJob", subBroadcastConfirmJob)
+	t.Run("BroadcastConfirmComposer", subBroadcastConfirmComposer)
+	t.Run("BroadcastConfirmThreadComposer", subBroadcastConfirmThreadComposer)
+	t.Run("BroadcastLargeChannelRefused", subBroadcastLargeChannelRefused)
+	t.Run("BroadcastDisabledRefused", subBroadcastDisabledRefused)
+	t.Run("BroadcastWarningDraws", subBroadcastWarningDraws)
+}
+
+func subBroadcastWarningCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		kw                 string
@@ -124,12 +134,12 @@ func warnSend(t *testing.T, app *core.App, ch, ts string, d *Doc, confirm *confi
 	return j.run(ctx)
 }
 
-// TestBroadcastConfirmJob: with warn_before_at_channel "always", a
+// subBroadcastConfirmJob: with warn_before_at_channel "always", a
 // keyword the viewer may use in a channel of more than 5 people asks
 // first; cancelling stops the send quietly (Shouty rooster), accepting
 // posts it once. Threads and small channels never ask; neither does a
 // team without the pref.
-func TestBroadcastConfirmJob(t *testing.T) {
+func subBroadcastConfirmJob(t *testing.T) {
 	app, fs := broadcastApp(t, nil) // allowed
 	people(fs, 30)
 
@@ -191,10 +201,10 @@ func TestBroadcastConfirmJob(t *testing.T) {
 	}
 }
 
-// TestBroadcastLargeChannelRefused: on Grid, loud_channel_mentions_limit
+// subBroadcastLargeChannelRefused: on Grid, loud_channel_mentions_limit
 // takes @channel/@here away in channels with at least that many people;
 // Slackbot says so. Admins are exempt.
-func TestBroadcastLargeChannelRefused(t *testing.T) {
+func subBroadcastLargeChannelRefused(t *testing.T) {
 	app, fs := broadcastApp(t, nil) // CAN_AT_CHANNEL
 	people(fs, 10000)
 	warnPrefs(app, map[string]any{"loud_channel_mentions_limit": 10000, "warn_before_at_channel": "always"})
@@ -230,10 +240,10 @@ func TestBroadcastLargeChannelRefused(t *testing.T) {
 	}
 }
 
-// TestBroadcastDisabledRefused: a channel whose enable_at_channel is off
+// subBroadcastDisabledRefused: a channel whose enable_at_channel is off
 // refuses @here and @channel with Slack's "has been disabled" line; the
 // pref is read with channels.prefs.get before the send.
-func TestBroadcastDisabledRefused(t *testing.T) {
+func subBroadcastDisabledRefused(t *testing.T) {
 	app, fs := broadcastApp(t, nil)
 	people(fs, 3) // also makes fs.reply
 	fs.mu.Lock()
@@ -285,11 +295,11 @@ func frameModal(t *testing.T, d *broadcastWarning) {
 	}
 }
 
-// TestBroadcastConfirmComposer: the composer's own send opens the dialog
+// subBroadcastConfirmComposer: the composer's own send opens the dialog
 // (its title from conversations.info's counts, last_seen written);
 // Edit Message puts the message back with no toast and posts nothing,
 // Send posts it.
-func TestBroadcastConfirmComposer(t *testing.T) {
+func subBroadcastConfirmComposer(t *testing.T) {
 	app, fs := broadcastApp(t, nil)
 	people(fs, 30) // also makes fs.reply
 	fs.mu.Lock()
@@ -371,9 +381,9 @@ func TestBroadcastConfirmComposer(t *testing.T) {
 	}
 }
 
-// TestBroadcastConfirmThreadComposer: a thread composer never opens the
+// subBroadcastConfirmThreadComposer: a thread composer never opens the
 // dialog (InputContainer doesn't pass includeBroadcastKeywordWarning).
-func TestBroadcastConfirmThreadComposer(t *testing.T) {
+func subBroadcastConfirmThreadComposer(t *testing.T) {
 	app, fs := broadcastApp(t, nil)
 	people(fs, 30)
 	warnPrefs(app, map[string]any{"warn_before_at_channel": "always"})
@@ -397,10 +407,10 @@ func TestBroadcastConfirmThreadComposer(t *testing.T) {
 	}
 }
 
-// TestBroadcastWarningDraws renders the dialog (GPU, llvmpipe in CI): the
+// subBroadcastWarningDraws renders the dialog (GPU, llvmpipe in CI): the
 // header strip and its megaphone are on screen. BROADCAST_SHOTS_DIR saves
 // light and dark PNGs.
-func TestBroadcastWarningDraws(t *testing.T) {
+func subBroadcastWarningDraws(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		app, fs := broadcastApp(t, nil)
 		people(fs, 30)

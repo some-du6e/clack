@@ -89,12 +89,19 @@ func acRowsUntil(t *testing.T, app *core.App, ch, text, what string, cond func([
 	return nil
 }
 
-// TestTautNativeAtChannel: where Slack refuses @channel (no
+func TestTautNativeAtChannel(t *testing.T) {
+	t.Run("TautNativeAtChannel", subTautNativeAtChannel)
+	t.Run("TautNativeAtChannelStandsAside", subTautNativeAtChannelStandsAside)
+	t.Run("TautNativeAtChannelConfirm", subTautNativeAtChannelConfirm)
+	t.Run("TautNativeAtChannelRelayNoConfirm", subTautNativeAtChannelRelayNoConfirm)
+}
+
+// subTautNativeAtChannel: where Slack refuses @channel (no
 // CAN_AT_CHANNEL) and at-channel's commands are installed, the @ rows
 // offer @channel and @here again (never @everyone), and sending one runs
 // at-channel's /channel with the message instead of posting it. In a
 // thread, where at-channel doesn't relay, Slack's refusal stands.
-func TestTautNativeAtChannel(t *testing.T) {
+func subTautNativeAtChannel(t *testing.T) {
 	e := startPlugin(t, "NativeAtChannel", atChannelCommands)
 	rt, err := e.tt.JS()
 	if err != nil {
@@ -148,9 +155,9 @@ func TestTautNativeAtChannel(t *testing.T) {
 	}
 }
 
-// TestTautNativeAtChannelStandsAside: where Slack allows @channel the
+// subTautNativeAtChannelStandsAside: where Slack allows @channel the
 // plugin changes nothing: Slack's rows, a normal post.
-func TestTautNativeAtChannelStandsAside(t *testing.T) {
+func subTautNativeAtChannelStandsAside(t *testing.T) {
 	e := startPlugin(t, "NativeAtChannel", func(fs *fakeSlack) {
 		atChannelCommands(fs)
 		fs.mu.Lock()
@@ -180,11 +187,11 @@ func bChannelCommand(e *slickEnv, perms map[string]any) {
 	}
 }
 
-// TestSlickViewbChannelSend: bChannel stages the message with its relay
+// subSlickViewbChannelSend: bChannel stages the message with its relay
 // (stubbed here) and sends its /bchannel command back through the
 // composer's prepareAndSendMessage; Clack runs it as a command and never
 // posts the @channel itself.
-func TestSlickViewbChannelSend(t *testing.T) {
+func subSlickViewbChannelSend(t *testing.T) {
 	var mu sync.Mutex
 	var staged []map[string]any
 	e := startSlick(t, "bChannel", nil, func(e *slickEnv) {
@@ -245,9 +252,9 @@ func TestSlickViewbChannelSend(t *testing.T) {
 	}
 }
 
-// TestSlickViewbChannelStandsAside: where Slack allows @channel
+// subSlickViewbChannelStandsAside: where Slack allows @channel
 // (canUserAtChannelInChannelById), bChannel leaves the rows alone.
-func TestSlickViewbChannelStandsAside(t *testing.T) {
+func subSlickViewbChannelStandsAside(t *testing.T) {
 	e := startSlick(t, "bChannel", nil, func(e *slickEnv) { bChannelCommand(e, nil) })
 	e.patched("TextyAutocomplete")
 	rt, err := e.tt.JS()
@@ -283,11 +290,11 @@ func pluginSend(ctx context.Context, app *core.App, d *Doc, r *confirmRecorder) 
 	return j.run(ctx)
 }
 
-// TestTautNativeAtChannelConfirm: where Slack allows @channel the plugin
+// subTautNativeAtChannelConfirm: where Slack allows @channel the plugin
 // stands aside and hands Slack's options on, so Slack's "Notify N
 // people?" confirmation (warn_before_at_channel) still comes first:
 // Edit Message posts nothing, Send posts.
-func TestTautNativeAtChannelConfirm(t *testing.T) {
+func subTautNativeAtChannelConfirm(t *testing.T) {
 	e := startPlugin(t, "NativeAtChannel", func(fs *fakeSlack) {
 		atChannelCommands(fs)
 		fs.mu.Lock()
@@ -322,10 +329,10 @@ func TestTautNativeAtChannelConfirm(t *testing.T) {
 	}
 }
 
-// TestTautNativeAtChannelRelayNoConfirm: where Slack refuses @channel,
+// subTautNativeAtChannelRelayNoConfirm: where Slack refuses @channel,
 // NativeAtChannel's /channel relay runs and no confirmation shows (the
 // warning only applies to keywords the viewer may use).
-func TestTautNativeAtChannelRelayNoConfirm(t *testing.T) {
+func subTautNativeAtChannelRelayNoConfirm(t *testing.T) {
 	r := startPlugin(t, "NativeAtChannel", func(fs *fakeSlack) { atChannelCommands(fs); people(fs, 30) })
 	warnPrefs(r.app, map[string]any{"warn_before_at_channel": "always"})
 	rrt, err := r.tt.JS()
@@ -349,10 +356,10 @@ func TestTautNativeAtChannelRelayNoConfirm(t *testing.T) {
 	}
 }
 
-// TestSlickViewbChannelConfirm: bChannel stands aside where Slack allows
+// subSlickViewbChannelConfirm: bChannel stands aside where Slack allows
 // @channel, so the composer's real send opens Slack's confirmation:
 // Edit Message keeps the message, Send posts it (no /bchannel).
-func TestSlickViewbChannelConfirm(t *testing.T) {
+func subSlickViewbChannelConfirm(t *testing.T) {
 	e := startSlick(t, "bChannel", nil, func(e *slickEnv) {
 		bChannelCommand(e, nil) // allowed
 		people(e.slack, 30)

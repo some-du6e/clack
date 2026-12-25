@@ -59,6 +59,7 @@ func (f *spellFake) Check(w string) bool {
 	defer f.mu.Unlock()
 	return f.good[strings.ToLower(w)]
 }
+
 func (f *spellFake) Suggest(w string) []string {
 	f.held()
 	switch w {
@@ -69,8 +70,10 @@ func (f *spellFake) Suggest(w string) []string {
 	}
 	return nil
 }
+
 func (f *spellFake) Add(w string) { f.mu.Lock(); f.good[strings.ToLower(w)] = true; f.mu.Unlock() }
-func (f *spellFake) Close()       {}
+
+func (f *spellFake) Close() {}
 
 func spellWords() map[string]bool {
 	m := map[string]bool{}
@@ -183,9 +186,16 @@ func (e *spellEnv) typ(s string) {
 
 func (e *spellEnv) bad() []string { return e.ed.Misspelled() }
 
+func TestSpellcheckBehaviour(t *testing.T) {
+	t.Run("SpellcheckWhileTyping", subSpellcheckWhileTyping)
+	t.Run("SpellcheckSkips", subSpellcheckSkips)
+	t.Run("SpellMarkersFollowEdits", subSpellMarkersFollowEdits)
+	t.Run("SpellcheckPrefOff", subSpellcheckPrefOff)
+}
+
 // Typing: no underline inside the word being typed; a space marks it; a
 // word you stop typing is marked by the cold check a second later.
-func TestSpellcheckWhileTyping(t *testing.T) {
+func subSpellcheckWhileTyping(t *testing.T) {
 	e := newSpellEnv(t, 0)
 	e.typ("teh")
 	e.settle(200 * time.Millisecond)
@@ -230,7 +240,7 @@ func TestSpellcheckWhileTyping(t *testing.T) {
 
 // Code blocks, mentions, emoji and message slugs aren't checked; inline
 // code and link text are, as in Slack's Texty.
-func TestSpellcheckSkips(t *testing.T) {
+func subSpellcheckSkips(t *testing.T) {
 	e := newSpellEnv(t, 0)
 	d := NewDoc()
 	end := d.Insert(0, "say hi to ", Attr{})
@@ -254,7 +264,7 @@ func TestSpellcheckSkips(t *testing.T) {
 }
 
 // Markers move with edits before them and go away with edits in them.
-func TestSpellMarkersFollowEdits(t *testing.T) {
+func subSpellMarkersFollowEdits(t *testing.T) {
 	e := newSpellEnv(t, 0)
 	d := NewDoc()
 	d.Insert(0, "hello wrold ok", Attr{})
@@ -388,7 +398,7 @@ func (e *spellEnv) labels() []string {
 }
 
 // webapp_spellcheck off: no underlines, nothing checked.
-func TestSpellcheckPrefOff(t *testing.T) {
+func subSpellcheckPrefOff(t *testing.T) {
 	e := newSpellEnv(t, 0)
 	d := NewDoc()
 	d.Insert(0, "teh wrold", Attr{})

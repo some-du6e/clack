@@ -65,19 +65,31 @@ type slickHost struct {
 	th  *theme.Theme
 }
 
-func (h *slickHost) Core() *core.App                           { return h.app }
-func (h *slickHost) Theme() *theme.Theme                       { return h.th }
-func (h *slickHost) Images() *imgcache.Cache                   { return nil }
-func (h *slickHost) Invalidate()                               {}
-func (h *slickHost) Navigate(string)                           {}
-func (h *slickHost) OpenThread(string, string)                 {}
-func (h *slickHost) CloseSecondary()                           {}
-func (h *slickHost) ShowOverlay(popups.Overlay)                {}
+func (h *slickHost) Core() *core.App { return h.app }
+
+func (h *slickHost) Theme() *theme.Theme { return h.th }
+
+func (h *slickHost) Images() *imgcache.Cache { return nil }
+
+func (h *slickHost) Invalidate() {}
+
+func (h *slickHost) Navigate(string) {}
+
+func (h *slickHost) OpenThread(string, string) {}
+
+func (h *slickHost) CloseSecondary() {}
+
+func (h *slickHost) ShowOverlay(popups.Overlay) {}
+
 func (h *slickHost) OpenEmojiPicker(image.Point, func(string)) {}
-func (h *slickHost) OpenProfile(image.Point, string)           {}
+
+func (h *slickHost) OpenProfile(image.Point, string) {}
+
 func (h *slickHost) OpenMessageMenu(image.Point, core.Message) {}
+
 func (h *slickHost) OpenLightbox(richtext.Image, core.Message) {}
-func (h *slickHost) Toast(string)                              {}
+
+func (h *slickHost) Toast(string) {}
 
 // startSlick installs Slick plugin name with opts set before it starts.
 // before runs first (fake API answers).
@@ -344,10 +356,17 @@ func TestSlickViewCharacterCounter(t *testing.T) {
 	})
 }
 
-// TestSlickViewbChannel: where bChannel relays (its /bchannel command is
+func TestSlickViewbChannel(t *testing.T) {
+	t.Run("SlickViewbChannel", subSlickViewbChannel)
+	t.Run("SlickViewbChannelSend", subSlickViewbChannelSend)
+	t.Run("SlickViewbChannelStandsAside", subSlickViewbChannelStandsAside)
+	t.Run("SlickViewbChannelConfirm", subSlickViewbChannelConfirm)
+}
+
+// subSlickViewbChannel: where bChannel relays (its /bchannel command is
 // installed and Slack's canUserAtChannelInChannelById says no), the @ rows
 // offer every broadcast keyword, @everyone too outside #general.
-func TestSlickViewbChannel(t *testing.T) {
+func subSlickViewbChannel(t *testing.T) {
 	e := startSlick(t, "bChannel", nil, func(e *slickEnv) {
 		e.slack.mu.Lock()
 		e.slack.reply = map[string]any{"commands.list": map[string]any{"ok": true,
@@ -638,7 +657,12 @@ func TestSlickViewSilentTyping(t *testing.T) {
 	})
 }
 
-// TestSlickViewSlimMessageBoxHidesEmoji: hideEmoji hides Slack's
+func TestSlickViewSlimMessageBox(t *testing.T) {
+	t.Run("SlickViewSlimMessageBoxOneLine", subSlickViewSlimMessageBoxOneLine)
+	t.Run("SlickViewSlimMessageBoxHidesEmoji", subSlickViewSlimMessageBoxHidesEmoji)
+}
+
+// subSlickViewSlimMessageBoxHidesEmoji: hideEmoji hides Slack's
 // [data-qa=emoji_toolbar_button] by CSS (it stays mounted for /gif); live,
 // Clack tagged the button texty_emoji_button and it stayed visible.
 // SlimMessageBox's Discord-style one-line layout (discordLayout, on by
@@ -647,7 +671,7 @@ func TestSlickViewSilentTyping(t *testing.T) {
 // and the box is one row tall instead of two. A composer too narrow for
 // the editor's min-width (min(450px, 100%)) beside the buttons keeps the
 // footer on its own row.
-func TestSlickViewSlimMessageBoxOneLine(t *testing.T) {
+func subSlickViewSlimMessageBoxOneLine(t *testing.T) {
 	e := startSlick(t, "SlimMessageBox", nil, nil)
 	e.patched("TextyButtons")
 	c, frame := e.composer(tChGen)
@@ -701,7 +725,7 @@ func TestSlickViewSlimMessageBoxOneLine(t *testing.T) {
 	e.until(5*time.Second, "one line again once the file is gone", frame, func() bool { return c.ui.f.oneLine })
 }
 
-func TestSlickViewSlimMessageBoxHidesEmoji(t *testing.T) {
+func subSlickViewSlimMessageBoxHidesEmoji(t *testing.T) {
 	e := startSlick(t, "SlimMessageBox", map[string]any{"hideEmoji": true, "hideMention": true}, nil)
 	e.patched("TextyButtons")
 	c, frame := e.composer(tChGen)

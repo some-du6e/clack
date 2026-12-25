@@ -3,9 +3,11 @@ package composer
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"strings"
 	"testing"
 	"unicode/utf16"
 )
@@ -122,7 +124,19 @@ func wantPixels(t *testing.T, img image.Image, want func(x, y int) color.NRGBA) 
 
 func opaque(x, y int) color.NRGBA { return testColors[y][x] }
 
-func TestDIBToPNG24(t *testing.T) {
+func TestDIBToPNG(t *testing.T) {
+	t.Run("DIBToPNG24", subDIBToPNG24)
+	t.Run("DIBToPNG32", subDIBToPNG32)
+	t.Run("DIBToPNG32Premultiplied", subDIBToPNG32Premultiplied)
+	t.Run("DIBToPNGBitfields", subDIBToPNGBitfields)
+	t.Run("DIBToPNGPalette", subDIBToPNGPalette)
+	t.Run("DIBToPNGBad", subDIBToPNGBad)
+	t.Run("DIBToPNGEmbedded", subDIBToPNGEmbedded)
+	t.Run("DIBTrueColorTable", subDIBTrueColorTable)
+	t.Run("DIBTrailingPaddingIsNotRepeatedMasks", subDIBTrailingPaddingIsNotRepeatedMasks)
+}
+
+func subDIBToPNG24(t *testing.T) {
 	for _, top := range []bool{false, true} {
 		dib := dibSpec{hdr: 40, w: 3, h: 2, topDown: top, bpp: 24, comp: attBIRGB,
 			pixel: func(x, y int) uint32 { return bgr(testColors[y][x]) }}.bytes()
@@ -130,7 +144,7 @@ func TestDIBToPNG24(t *testing.T) {
 	}
 }
 
-func TestDIBToPNG32(t *testing.T) {
+func subDIBToPNG32(t *testing.T) {
 	for _, top := range []bool{false, true} {
 		// Alpha 0xff: opaque as drawn.
 		dib := dibSpec{hdr: 40, w: 3, h: 2, topDown: top, bpp: 32, comp: attBIRGB,
@@ -146,7 +160,7 @@ func TestDIBToPNG32(t *testing.T) {
 }
 
 // A valid premultiplied 32-bit bitmap keeps its transparency.
-func TestDIBToPNG32Premultiplied(t *testing.T) {
+func subDIBToPNG32Premultiplied(t *testing.T) {
 	dib := dibSpec{hdr: 40, w: 3, h: 2, bpp: 32, comp: attBIRGB,
 		pixel: func(x, y int) uint32 {
 			if x == 0 && y == 0 {
@@ -168,7 +182,7 @@ func TestDIBToPNG32Premultiplied(t *testing.T) {
 	})
 }
 
-func TestDIBToPNGBitfields(t *testing.T) {
+func subDIBToPNGBitfields(t *testing.T) {
 	bgra := []uint32{0x00ff0000, 0x0000ff00, 0x000000ff}
 	rgba := []uint32{0x000000ff, 0x0000ff00, 0x00ff0000} // R in the low byte
 	swap := func(c color.NRGBA) uint32 { return uint32(c.B)<<16 | uint32(c.G)<<8 | uint32(c.R) }
@@ -219,7 +233,7 @@ func TestDIBToPNGBitfields(t *testing.T) {
 	})
 }
 
-func TestDIBToPNGPalette(t *testing.T) {
+func subDIBToPNGPalette(t *testing.T) {
 	pal := []color.NRGBA{testColors[0][0], testColors[0][1], testColors[0][2], testColors[1][0], testColors[1][1], testColors[1][2]}
 	for _, bpp := range []int{4, 8} {
 		dib := dibSpec{hdr: 40, w: 3, h: 2, bpp: bpp, comp: attBIRGB, palette: pal, clrUsed: len(pal),
@@ -228,7 +242,7 @@ func TestDIBToPNGPalette(t *testing.T) {
 	}
 }
 
-func TestDIBToPNGBad(t *testing.T) {
+func subDIBToPNGBad(t *testing.T) {
 	good := dibSpec{hdr: 40, w: 3, h: 2, bpp: 24, comp: attBIRGB, pixel: func(x, y int) uint32 { return 0 }}
 	cases := map[string][]byte{
 		"empty":     nil,
@@ -245,7 +259,7 @@ func TestDIBToPNGBad(t *testing.T) {
 }
 
 // BI_PNG: the pixels are a PNG file, passed through.
-func TestDIBToPNGEmbedded(t *testing.T) {
+func subDIBToPNGEmbedded(t *testing.T) {
 	var p bytes.Buffer
 	img := image.NewNRGBA(image.Rect(0, 0, 3, 2))
 	for y := 0; y < 2; y++ {
@@ -319,7 +333,7 @@ func TestRichCopyWindowsNames(t *testing.T) {
 	}
 }
 
-func TestDIBTrueColorTable(t *testing.T) {
+func subDIBTrueColorTable(t *testing.T) {
 	d := dibSpec{hdr: 40, w: 1, h: 1, bpp: 24, clrUsed: 1, palette: []color.NRGBA{{B: 255}}, pixel: func(int, int) uint32 { return 0xff0000 }}
 	img := decodeDIB(t, d.bytes())
 	if got := color.NRGBAModel.Convert(img.At(0, 0)); got != (color.NRGBA{R: 255, A: 255}) {
@@ -333,10 +347,153 @@ func TestDIBTrueColorTable(t *testing.T) {
 	}
 }
 
-func TestDIBTrailingPaddingIsNotRepeatedMasks(t *testing.T) {
+func subDIBTrailingPaddingIsNotRepeatedMasks(t *testing.T) {
 	d := dibSpec{hdr: 124, w: 1, h: 1, bpp: 32, comp: attBIBitfields, masks: []uint32{0xff0000, 0xff00, 0xff}, pixel: func(int, int) uint32 { return 0xff00ff00 }}
 	img := decodeDIB(t, append(d.bytes(), make([]byte, 12)...))
 	if got := color.NRGBAModel.Convert(img.At(0, 0)); got != (color.NRGBA{G: 255, A: 255}) {
 		t.Fatalf("decoded padding as pixel: %v", got)
+	}
+}
+
+// noPanic runs f, failing t if it panics.
+func noPanic(t *testing.T, name string, f func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("%s: panicked: %v", name, r)
+		}
+	}()
+	f()
+}
+
+// cfHeader is a CF_HTML header with the four offsets as given.
+func cfHeader(sh, eh, sf, ef int) string {
+	return fmt.Sprintf("Version:0.9\r\nStartHTML:%010d\r\nEndHTML:%010d\r\nStartFragment:%010d\r\nEndFragment:%010d\r\n", sh, eh, sf, ef)
+}
+
+func TestClipMalformed(t *testing.T) {
+	t.Run("ClipMalformedHTMLFormat", subClipMalformedHTMLFormat)
+	t.Run("ClipMalformedHDROP", subClipMalformedHDROP)
+	t.Run("ClipMalformedDIB", subClipMalformedDIB)
+}
+
+// "HTML Format" as another app might leave it: offsets outside the data,
+// backwards, negative, a header with nothing after it. Each has a defined
+// result (the document, the fragment, what follows the header, or
+// nothing), never a slice past the bytes.
+func subClipMalformedHTMLFormat(t *testing.T) {
+	doc := "<html><body><!--StartFragment--><b>hi</b><!--EndFragment--></body></html>"
+	h := cfHeader(0, 0, 0, 0)
+	n := len(h)
+	good := cfHeader(n, n+len(doc), n+strings.Index(doc, "<b>"), n+strings.Index(doc, "<!--EndF")) + doc
+	if got := string(cfHTML([]byte(good))); got != doc {
+		t.Fatalf("the well-formed data: %q", got)
+	}
+	for _, c := range []struct {
+		name, data, want string
+	}{
+		{"nothing", "", ""},
+		{"only NULs", "\x00\x00\x00", ""},
+		{"a header and nothing after it", h, ""},
+		{"offsets past the end", cfHeader(n, n+99999, n+5, n+99998) + doc, doc},
+		{"a document backwards, a good fragment", cfHeader(n+50, n+10, n+strings.Index(doc, "<b>"), n+strings.Index(doc, "<!--EndF")) + doc, "<b>hi</b>"},
+		{"negative offsets (-1: none)", strings.ReplaceAll(cfHeader(1, 1, 1, 1), "0000000001", "-000000001") + doc, doc},
+		{"huge offsets", strings.ReplaceAll(cfHeader(1, 1, 1, 1), "0000000001", "9999999999") + doc, doc},
+		{"no header at all", doc, doc},
+		{"trailing NULs", good + "\x00\x00", doc},
+	} {
+		noPanic(t, c.name, func() {
+			if got := string(cfHTML([]byte(c.data))); got != c.want {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		})
+	}
+}
+
+// A CF_HDROP (DROPFILES, then the paths) as another app might leave it:
+// short, its offset outside it, a last path with no terminator, an odd
+// length. Each gives the paths it holds whole, never a read past it.
+func subClipMalformedHDROP(t *testing.T) {
+	le := binary.LittleEndian
+	drop := func(off uint32, wide bool, body []byte) []byte {
+		b := make([]byte, 20)
+		le.PutUint32(b, off)
+		if wide {
+			le.PutUint32(b[16:], 1)
+		}
+		return append(b, body...)
+	}
+	w := func(s string) []byte {
+		var b []byte
+		for _, r := range s {
+			b = le.AppendUint16(b, uint16(r))
+		}
+		return b
+	}
+	two := append(append(append(w(`C:\a.txt`), 0, 0), append(w(`C:\b.txt`), 0, 0)...), 0, 0)
+	for _, c := range []struct {
+		name string
+		b    []byte
+		want []string
+	}{
+		{"well formed", drop(20, true, two), []string{`C:\a.txt`, `C:\b.txt`}},
+		{"under its header", []byte{20, 0, 0}, nil},
+		{"an offset past the end", drop(9999, true, two), nil},
+		{"an offset inside the header", drop(4, true, two), nil},
+		{"the last path unterminated", drop(20, true, w(`C:\a.txt`)), nil},
+		{"an odd length", drop(20, true, append(append(w(`C:\a.txt`), 0, 0), 'x')), []string{`C:\a.txt`}},
+		{"ANSI paths, the last unterminated", drop(20, false, []byte("C:\\a.txt\x00C:\\b")), []string{`C:\a.txt`}},
+	} {
+		noPanic(t, c.name, func() {
+			got := attParseHDROP(c.b)
+			if fmt.Sprint(got) != fmt.Sprint(c.want) {
+				t.Errorf("%s: %q, want %q", c.name, got, c.want)
+			}
+		})
+	}
+}
+
+// A packed DIB as another app might leave it: short, a header size past
+// it, sizes negative or huge, a palette or pixels cut short, a BI_PNG
+// whose PNG isn't there. Each is an error, never a read past it.
+func subClipMalformedDIB(t *testing.T) {
+	le := binary.LittleEndian
+	dib := func(hs uint32, w, h int32, bpp uint16, comp uint32, clrUsed uint32, extra int) []byte {
+		b := make([]byte, 40+extra)
+		le.PutUint32(b, hs)
+		le.PutUint32(b[4:], uint32(w))
+		le.PutUint32(b[8:], uint32(h))
+		le.PutUint16(b[12:], 1)
+		le.PutUint16(b[14:], bpp)
+		le.PutUint32(b[16:], comp)
+		le.PutUint32(b[32:], clrUsed)
+		return b
+	}
+	if _, err := attDIBToPNG(dib(40, 2, 2, 32, attBIRGB, 0, 16)); err != nil {
+		t.Fatalf("a well-formed 2x2: %v", err)
+	}
+	for _, c := range []struct {
+		name string
+		b    []byte
+	}{
+		{"nothing", nil},
+		{"under a header", make([]byte, 39)},
+		{"a header size past the end", dib(400, 2, 2, 32, attBIRGB, 0, 16)},
+		{"a header size under 40", dib(12, 2, 2, 32, attBIRGB, 0, 16)},
+		{"a width of 0", dib(40, 0, 2, 32, attBIRGB, 0, 16)},
+		{"a negative width", dib(40, -2, 2, 32, attBIRGB, 0, 16)},
+		{"huge sizes", dib(40, 1<<20, 1<<20, 32, attBIRGB, 0, 16)},
+		{"its pixels cut short", dib(40, 2, 2, 32, attBIRGB, 0, 15)},
+		{"a palette past the end", dib(40, 2, 2, 8, attBIRGB, 256, 8)},
+		{"masks past the end", dib(40, 2, 2, 32, attBIBitfields, 0, 4)},
+		{"24 bits with masks", dib(40, 2, 2, 24, attBIBitfields, 0, 64)},
+		{"an odd bit depth", dib(40, 2, 2, 7, attBIRGB, 0, 64)},
+		{"a BI_PNG without its PNG", dib(40, 2, 2, 0, attBIPNG, 0, 16)},
+	} {
+		noPanic(t, c.name, func() {
+			if p, err := attDIBToPNG(c.b); err == nil {
+				t.Errorf("%s: %d bytes of PNG, want an error", c.name, len(p))
+			}
+		})
 	}
 }

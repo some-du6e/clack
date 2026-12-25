@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/popups"
@@ -129,9 +130,19 @@ func noCommandCalls(t *testing.T, fs *fakeSlack) {
 	}
 }
 
-// TestSlashShortcutsTogglesPane: /shortcuts and its alias /keys
+func TestSlashLocal(t *testing.T) {
+	t.Run("SlashShortcutsTogglesPane", subSlashShortcutsTogglesPane)
+	t.Run("SlashSearchRunsOrOpens", subSlashSearchRunsOrOpens)
+	t.Run("SlashServerOnlyCommands", subSlashServerOnlyCommands)
+	t.Run("SlashLocalHelpers", subSlashLocalHelpers)
+	t.Run("SlashCollapseExpand", subSlashCollapseExpand)
+	t.Run("SlashHuddle", subSlashHuddle)
+	t.Run("SlashRenameArchiveLeave", subSlashRenameArchiveLeave)
+}
+
+// subSlashShortcutsTogglesPane: /shortcuts and its alias /keys
 // (any case) toggle the Keyboard Shortcuts pane, in a thread too.
-func TestSlashShortcutsTogglesPane(t *testing.T) {
+func subSlashShortcutsTogglesPane(t *testing.T) {
 	for _, ts := range []string{"", tReply} {
 		c, h, fs := localComposer(t, ts)
 		for i, w := range []string{"/shortcuts", "/keys", "/Keys"} {
@@ -146,11 +157,11 @@ func TestSlashShortcutsTogglesPane(t *testing.T) {
 	}
 }
 
-// TestSlashSearchRunsOrOpens: /search (/s) with text runs the search at
+// subSlashSearchRunsOrOpens: /search (/s) with text runs the search at
 // once (openFromSlashCommand's commitSearch: the results page and
 // search.save, no popover), a mention as its token; alone it opens the
 // search popover on the box's query.
-func TestSlashSearchRunsOrOpens(t *testing.T) {
+func subSlashSearchRunsOrOpens(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	for _, tc := range []struct {
 		d    *Doc
@@ -184,12 +195,18 @@ func TestSlashSearchRunsOrOpens(t *testing.T) {
 	noCommandCalls(t, fs)
 }
 
-// TestSlashOpen: /open (/join) without arguments is the channel browser;
+func TestSlashOpen(t *testing.T) {
+	t.Run("SlashOpen", subSlashOpen)
+	t.Run("SlashOpenUnknownChannel", subSlashOpenUnknownChannel)
+	t.Run("SlashOpenGuest", subSlashOpenGuest)
+}
+
+// subSlashOpen: /open (/join) without arguments is the channel browser;
 // a channel the viewer is in is shown, one they aren't joined first (an
 // archived one shown anyway), a person's DM opened; Slack's texts for a
 // failed join, another workspace's channel and a person whose DM won't
 // open.
-func TestSlashOpen(t *testing.T) {
+func subSlashOpen(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	run := func(d *Doc, nav string) {
 		t.Helper()
@@ -250,10 +267,10 @@ func TestSlashOpen(t *testing.T) {
 	}
 }
 
-// TestSlashOpenUnknownChannel: a name /open can't find opens the
+// subSlashOpenUnknownChannel: a name /open can't find opens the
 // create-channel modal with it when the viewer may create channels
 // (rejectChannelNotFound), else Slackbot says it couldn't find it.
-func TestSlashOpenUnknownChannel(t *testing.T) {
+func subSlashOpenUnknownChannel(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	fs.answer("edge/permissions/info", map[string]any{"ok": true, "allowed": []string{"CREATE_PUBLIC_CHANNEL"}, "allowed_per_team": map[string]any{}})
 	c.ed.SetDoc(cmdDoc("/open #plans-2027"))
@@ -274,9 +291,9 @@ func TestSlashOpenUnknownChannel(t *testing.T) {
 	noCommandCalls(t, fs)
 }
 
-// TestSlashOpenGuest: /open is UNKNOWN_COMMAND for a guest
+// subSlashOpenGuest: /open is UNKNOWN_COMMAND for a guest
 // (isSlashCommandEnabled).
-func TestSlashOpenGuest(t *testing.T) {
+func subSlashOpenGuest(t *testing.T) {
 	c, h, fs := localComposer(t, "", func(s *store.Store) {
 		s.PutUsers([]slack.User{{ID: tSelf, Name: "me", RealName: "Test Self", IsRestricted: true,
 			Profile: slack.Profile{DisplayName: "self", RealName: "Test Self"}}})
@@ -291,10 +308,16 @@ func TestSlashOpenGuest(t *testing.T) {
 	noCommandCalls(t, fs)
 }
 
-// TestSlashMsg: /msg (/dm) without arguments is the DMs; with a person
+func TestSlashMsg(t *testing.T) {
+	t.Run("SlashMsg", subSlashMsg)
+	t.Run("SlashMsgSendFails", subSlashMsgSendFails)
+	t.Run("SlashMsgInTarget", subSlashMsgInTarget)
+}
+
+// subSlashMsg: /msg (/dm) without arguments is the DMs; with a person
 // their DM opens and what follows goes there as a message, with a channel
 // the channel (joined if need be); Slack's texts for the rest.
-func TestSlashMsg(t *testing.T) {
+func subSlashMsg(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	c.ed.SetDoc(cmdDoc("/msg"))
 	c.submit()
@@ -368,10 +391,10 @@ func TestSlashMsg(t *testing.T) {
 	waitUI(t, "the DM of a deactivated person", func() bool { return h3.sawNav("c/" + tBobbyDM) })
 }
 
-// TestSlashMsgSendFails: the message /msg sends failing is Slackbot's
+// subSlashMsgSendFails: the message /msg sends failing is Slackbot's
 // "Hmm, something went wrong. Try again?" in the DM; the command doesn't
 // come back here.
-func TestSlashMsgSendFails(t *testing.T) {
+func subSlashMsgSendFails(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	fs.answer("chat.postMessage", map[string]any{"ok": false, "error": "msg_too_long"})
 	c.ed.SetDoc(cmdDoc("/msg ", bobbyChip, " hello"))
@@ -385,10 +408,15 @@ func TestSlashMsgSendFails(t *testing.T) {
 	}
 }
 
-// TestSlashFeedbackOpensDialog: /feedback under slash_feedback_in_modal is
+func TestSlashFeedback(t *testing.T) {
+	t.Run("SlashFeedbackOpensDialog", subSlashFeedbackOpensDialog)
+	t.Run("SlashFeedbackDisabledOrg", subSlashFeedbackDisabledOrg)
+}
+
+// subSlashFeedbackOpensDialog: /feedback under slash_feedback_in_modal is
 // the feedback dialog; without it the command goes on to chat.command
 // (Slack's Help pane form isn't Clack's).
-func TestSlashFeedbackOpensDialog(t *testing.T) {
+func subSlashFeedbackOpensDialog(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	c.api.a.SetExperimentGroup(popups.ExpSlashFeedbackInModal, "on")
 	c.ed.SetDoc(cmdDoc("/feedback the sidebar is great"))
@@ -405,10 +433,10 @@ func TestSlashFeedbackOpensDialog(t *testing.T) {
 	}
 }
 
-// TestSlashServerOnlyCommands: /away, /active, /mute and /star have no
+// subSlashServerOnlyCommands: /away, /active, /mute and /star have no
 // local action in executeCommand: chat.command gets each as Slack sends
 // it (the word, disp as typed, no text; blocks only for arguments).
-func TestSlashServerOnlyCommands(t *testing.T) {
+func subSlashServerOnlyCommands(t *testing.T) {
 	c, _, fs := localComposer(t, "")
 	for _, tc := range []struct {
 		d               *Doc
@@ -438,9 +466,9 @@ func TestSlashServerOnlyCommands(t *testing.T) {
 	}
 }
 
-// TestSlashLocalHelpers: openName, msgRest, qContentful and searchQueryOf
+// subSlashLocalHelpers: openName, msgRest, qContentful and searchQueryOf
 // on Slack's ops.
-func TestSlashLocalHelpers(t *testing.T) {
+func subSlashLocalHelpers(t *testing.T) {
 	rest := func(parts ...any) qDelta {
 		q, _ := qFromDoc(cmdDoc(parts...))
 		return q
@@ -473,14 +501,14 @@ func TestSlashLocalHelpers(t *testing.T) {
 	}
 }
 
-// TestSlashMsgInTarget: /msg's message does in the conversation it goes
+// subSlashMsgInTarget: /msg's message does in the conversation it goes
 // to what a send there does. That conversation's composer gets the
 // message's jump (OnSend with its client id) and the unsend window, the
 // box /msg was typed in neither; a command the message turns out to be
 // keeps its input in that composer (executeCommand's keep_input: its own
 // channel's message pane input); a failed send puts the /msg command
 // there too.
-func TestSlashMsgInTarget(t *testing.T) {
+func subSlashMsgInTarget(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	clearDraft(tBobbyDM, "")
 	dm := New(h, tBobbyDM, "")
@@ -557,10 +585,10 @@ func TestCommandNavigatesFromItsBox(t *testing.T) {
 	}
 }
 
-// TestSlashFeedbackDisabledOrg: under feedback_disabled_orgs' treatment
+// subSlashFeedbackDisabledOrg: under feedback_disabled_orgs' treatment
 // /feedback is UNKNOWN_COMMAND (isSlashCommandEnabled): Slackbot's "not a
 // valid command", no dialog, no chat.command.
-func TestSlashFeedbackDisabledOrg(t *testing.T) {
+func subSlashFeedbackDisabledOrg(t *testing.T) {
 	c, h, fs := localComposer(t, "")
 	c.api.a.SetExperimentGroup(popups.ExpSlashFeedbackInModal, "on")
 	c.api.a.SetExperimentGroup("feedback_disabled_orgs", "treatment")
@@ -574,12 +602,12 @@ func TestSlashFeedbackDisabledOrg(t *testing.T) {
 	noCommandCalls(t, fs)
 }
 
-// TestSlashCollapseExpand: /collapse and /expand run in the client (no
+// subSlashCollapseExpand: /collapse and /expand run in the client (no
 // chat.command): in the channel's box every held message's previews
 // collapse (or expand) under the box's view context, Channel, and
 // Slackbot says so for good; in a thread's box only the thread's, under
 // Thread, and Slackbot says nothing.
-func TestSlashCollapseExpand(t *testing.T) {
+func subSlashCollapseExpand(t *testing.T) {
 	const old, reply = "1690000000.000200", "1690000000.000300"
 	seed := func(s *store.Store) {
 		s.PrependOlder(tChGen, []slack.Message{{Type: "message", TS: old, User: "UALICE", Files: []slack.File{{ID: "F0SHOT"}}}}, false)
@@ -623,3 +651,21 @@ func TestSlashCollapseExpand(t *testing.T) {
 	}
 	noCommandCalls(t, tfs)
 }
+
+// The B2 tests' reads of what the fix adds.
+
+// queuedHere reports whether c has work queued for its own Layout
+// (laterHere).
+func queuedHere(c *Composer) bool {
+	restoreQ.Lock()
+	defer restoreQ.Unlock()
+	for _, l := range restoreQ.fns {
+		if l.here == c {
+			return true
+		}
+	}
+	return false
+}
+
+// expandedIn is a's expandables store's state for key.
+func expandedIn(a *core.App, key string) (on, ok bool) { return a.Expanded(key) }

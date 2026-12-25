@@ -43,13 +43,21 @@ func (h *cmdKHost) coachmarks() int {
 	return n
 }
 
-// TestW28CmdKCoachmark: MessageInput's onCmdKWhenSelected (rs9k). Mod+K
+func TestW28Composer(t *testing.T) {
+	t.Run("W28CmdKCoachmark", subW28CmdKCoachmark)
+	t.Run("W28CmdKCopyAndGeometry", subW28CmdKCopyAndGeometry)
+	t.Run("W28QuotedCodeBlocks", subW28QuotedCodeBlocks)
+	t.Run("W28QuotedCodeLayout", subW28QuotedCodeLayout)
+	t.Run("W28OverflowRow", subW28OverflowRow)
+}
+
+// subW28CmdKCoachmark: MessageInput's onCmdKWhenSelected (rs9k). Mod+K
 // with text selected shows MessageInputCmdKCoachmark and main search
 // opens too (the binding returns true); with nothing selected the key
 // isn't the editor's; a second Mod+K while it shows adds none; the edit
 // composer has no coachmark; the overlay and Esc (Dismiss) close it, and
 // so does its composer going away.
-func TestW28CmdKCoachmark(t *testing.T) {
+func subW28CmdKCoachmark(t *testing.T) {
 	app, _ := fakeslackApp(t)
 	h := &cmdKHost{ovHost: &ovHost{slickHost: &slickHost{app: app, th: theme.New(false)}}}
 	ch := "C0W28CMDK"
@@ -179,12 +187,12 @@ func TestW28CmdKCoachmark(t *testing.T) {
 	}
 }
 
-// TestW28CmdKCopyAndGeometry: msg_input's "Trying to add a link? Use
+// subW28CmdKCopyAndGeometry: msg_input's "Trying to add a link? Use
 // {commandKey} + {vKey} instead" with KeyboardKey chips (CmdOrCtrl is Ctrl
 // off macOS, the command icon on it); the card is 360 wide at the anchor's
 // left, its top at anchor.top + 20 − 104% of its height (offsetY 20,
 // translate(0, -104%)), padded 20/24/24.
-func TestW28CmdKCopyAndGeometry(t *testing.T) {
+func subW28CmdKCopyAndGeometry(t *testing.T) {
 	parts := cmdKCopy()
 	var args []string
 	for _, p := range parts {
@@ -254,14 +262,14 @@ func TestW28CmdKCopyAndGeometry(t *testing.T) {
 	}
 }
 
-// TestW28QuotedCodeBlocks: code blocks inside a quote, Quill's border 1 on
+// subW28QuotedCodeBlocks: code blocks inside a quote, Quill's border 1 on
 // a code-block (BorderAttributor). The block formatter's toggles
 // (setCodeBlockOnLine, setBlockQuoteOnLine and their removes), the ```
 // shortcut on a quote line (buildLocalCodeBlockMarkdownChangeDelta),
 // Enter keeping the border, Backspace on an empty bordered line ("backspace
 // empty code block with border"), and the wire: rich_text_preformatted
 // border 1, the fallback text, the delta, the blocks read back.
-func TestW28QuotedCodeBlocks(t *testing.T) {
+func subW28QuotedCodeBlocks(t *testing.T) {
 	line := func(e *Editor, i int) Line { return e.Doc().Lines[i] }
 	e := NewEditor()
 	edType(e, ">")
@@ -352,10 +360,10 @@ func TestW28QuotedCodeBlocks(t *testing.T) {
 	}
 }
 
-// TestW28QuotedCodeLayout: .ql-code-block[class*=ql-border-] moves the box
+// subW28QuotedCodeLayout: .ql-code-block[class*=ql-border-] moves the box
 // 11px in (margin-left 11px, width calc(100% - 11px)) and the quote bar at
 // 0 runs from the quote above down the box to its bottom cap.
-func TestW28QuotedCodeLayout(t *testing.T) {
+func subW28QuotedCodeLayout(t *testing.T) {
 	sh := theme.NewShaper()
 	st := DefaultEditorStyle(sh)
 	lay := func(d *Doc) *Editor {
@@ -389,11 +397,11 @@ func TestW28QuotedCodeLayout(t *testing.T) {
 	}
 }
 
-// TestW28OverflowRow: below the fold point the footer's ⋯ (TextyButtonOverflow)
+// subW28OverflowRow: below the fold point the footer's ⋯ (TextyButtonOverflow)
 // holds Run shortcut; a click opens .c-texty_buttons--overflow over it
 // (right −36px, top −40px, 4px padding), a press outside closes it, and
 // Run shortcut's click closes it too.
-func TestW28OverflowRow(t *testing.T) {
+func subW28OverflowRow(t *testing.T) {
 	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	btn := image.Rect(300, 500, 328, 528)
 	if r := crMoreRowRect(gtx, btn, 1); r != image.Rect(328, 458, 364, 498) {

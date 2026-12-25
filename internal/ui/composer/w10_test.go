@@ -29,9 +29,21 @@ import (
 // (ThreadFooter), client-threads-view (onDownArrowInEmptyInput), and
 // Electron's Menu.popup for the spellcheck menu.
 
-// TestW10WideMarkers: SlackMarkdown's buildLocalMarkdownChangeDelta with
+func TestW10Composer(t *testing.T) {
+	t.Run("W10WideMarkers", subW10WideMarkers)
+	t.Run("W10FenceEndsCodeLine", subW10FenceEndsCodeLine)
+	t.Run("W10UpOutOfLeadingCodeBlock", subW10UpOutOfLeadingCodeBlock)
+	t.Run("W10QuotedLists", subW10QuotedLists)
+	t.Run("W10QuotedListLayout", subW10QuotedListLayout)
+	t.Run("W10DownWhenEmpty", subW10DownWhenEmpty)
+	t.Run("W10PageKeys", subW10PageKeys)
+	t.Run("W10OfflineHelp", subW10OfflineHelp)
+	t.Run("W10NativeSpellMenu", subW10NativeSpellMenu)
+}
+
+// subW10WideMarkers: SlackMarkdown's buildLocalMarkdownChangeDelta with
 // XmNU's full-width markers ＊ (H_), ＿ (QX) and ｀ (j5).
-func TestW10WideMarkers(t *testing.T) {
+func subW10WideMarkers(t *testing.T) {
 	cases := []struct {
 		typed, want string
 		st          Style
@@ -85,10 +97,10 @@ func TestW10WideMarkers(t *testing.T) {
 	}
 }
 
-// TestW10FenceEndsCodeLine: "```" typed at the end of a code block line
+// subW10FenceEndsCodeLine: "```" typed at the end of a code block line
 // (the "remove" action) drops the fence and adds a plain line, with the
 // caret on it (Quill's shiftRange through the queue's diff).
-func TestW10FenceEndsCodeLine(t *testing.T) {
+func subW10FenceEndsCodeLine(t *testing.T) {
 	e := NewEditor()
 	edType(e, "```foo")
 	edType(e, "```")
@@ -130,10 +142,10 @@ func TestW10FenceEndsCodeLine(t *testing.T) {
 	}
 }
 
-// TestW10UpOutOfLeadingCodeBlock: "up arrow out of code block" inserts
+// subW10UpOutOfLeadingCodeBlock: "up arrow out of code block" inserts
 // " \n" (code-block off) at 0 when the caret is at the start of a message
 // that begins with a code block.
-func TestW10UpOutOfLeadingCodeBlock(t *testing.T) {
+func subW10UpOutOfLeadingCodeBlock(t *testing.T) {
 	e := NewEditor()
 	edType(e, "```code")
 	e.SetSelection(0, 0)
@@ -171,10 +183,10 @@ func TestW10UpOutOfLeadingCodeBlock(t *testing.T) {
 	}
 }
 
-// TestW10QuotedLists: list autofill on a quote line sets border "1"
+// subW10QuotedLists: list autofill on a quote line sets border "1"
 // with the list; the send writes rich_text_list border 1, the fallback
 // text quotes it, and the blocks read back as a list inside a quote.
-func TestW10QuotedLists(t *testing.T) {
+func subW10QuotedLists(t *testing.T) {
 	e := NewEditor()
 	edType(e, ">")
 	edType(e, "- one")
@@ -233,10 +245,10 @@ func TestW10QuotedLists(t *testing.T) {
 	}
 }
 
-// TestW10QuotedListLayout: a quoted list's text sits 11px further in
+// subW10QuotedListLayout: a quoted list's text sits 11px further in
 // (padding-left 11px) and the quote bar runs down it and the quote line
 // above it as one bar.
-func TestW10QuotedListLayout(t *testing.T) {
+func subW10QuotedListLayout(t *testing.T) {
 	sh := theme.NewShaper()
 	st := DefaultEditorStyle(sh)
 	lay := func(d *Doc) *Editor {
@@ -270,9 +282,9 @@ func TestW10QuotedListLayout(t *testing.T) {
 	}
 }
 
-// TestW10DownWhenEmpty: onDownArrowWhenEmpty's binding fires only in an
+// subW10DownWhenEmpty: onDownArrowWhenEmpty's binding fires only in an
 // empty box, and the composer hands it to the view.
-func TestW10DownWhenEmpty(t *testing.T) {
+func subW10DownWhenEmpty(t *testing.T) {
 	e := NewEditor()
 	edPress(e, key.NameDownArrow, 0)
 	if !edHas(e, EvDownEmpty) {
@@ -303,10 +315,10 @@ func TestW10DownWhenEmpty(t *testing.T) {
 	}
 }
 
-// TestW10PageKeys: ThreadFooter's onPageUp / onPageDown return false, so
+// subW10PageKeys: ThreadFooter's onPageUp / onPageDown return false, so
 // a reply box does nothing with PageUp / PageDown; the channel's and the
 // edit composer keep the browser's page motion.
-func TestW10PageKeys(t *testing.T) {
+func subW10PageKeys(t *testing.T) {
 	app, _ := fakeslackApp(t)
 	h := &slickHost{app: app, th: theme.New(false)}
 	thread := New(h, "C0W10PAGE", "1700000000.000200")
@@ -331,9 +343,9 @@ func TestW10PageKeys(t *testing.T) {
 	}
 }
 
-// TestW10OfflineHelp: TextyAutocompleteMenu's showOfflineHelp replaces
+// subW10OfflineHelp: TextyAutocompleteMenu's showOfflineHelp replaces
 // the keyboard help while isClientOnline is false, in the / popup too.
-func TestW10OfflineHelp(t *testing.T) {
+func subW10OfflineHelp(t *testing.T) {
 	parts := acOfflineParts()
 	var b strings.Builder
 	icon, bold := false, ""
@@ -439,10 +451,10 @@ func TestW10LinkDialogRichText(t *testing.T) {
 	}
 }
 
-// TestW10NativeSpellMenu: with a native menu (nativemenu, faked here)
+// subW10NativeSpellMenu: with a native menu (nativemenu, faked here)
 // the spellcheck menu goes to the OS with the same rows, and the pick
 // runs in the editor's next frame.
-func TestW10NativeSpellMenu(t *testing.T) {
+func subW10NativeSpellMenu(t *testing.T) {
 	var got []nativemenu.Item
 	nativemenu.Fake = func(items []nativemenu.Item, pt image.Point) int {
 		got = items
