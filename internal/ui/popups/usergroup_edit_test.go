@@ -280,7 +280,7 @@ var ugEditorTexts = []string{"Edit Members", "Edit Channels", "Edit Details", "C
 // ⋮ "More actions" with Edit group details..., Copy group ID and
 // Deactivate group) and a ⋮ on every member row; a viewer without the
 // rights sees today's pane: none of that.
-func TestUserGroupPaneEditorBar(t *testing.T) {
+func testUserGroupPaneEditorBar(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, true, dark, fakeslack.WorkspaceGroupID)
 		e.ready(6)
@@ -335,7 +335,7 @@ func TestUserGroupPaneEditorBar(t *testing.T) {
 // toasts "Group has been updated." and the pane refetches the members
 // (subteam_updated). Emptying the select disables Save and shows the
 // error.
-func TestUserGroupPaneEditMembers(t *testing.T) {
+func testUserGroupPaneEditMembers(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, true, dark, fakeslack.WorkspaceGroupID)
 		e.ready(6)
@@ -411,7 +411,7 @@ func TestUserGroupPaneEditMembers(t *testing.T) {
 // target_team}), a bad handle shows Slack's error and disables Save, and
 // Save sends usergroups.update with Slack's arguments, toasts and closes.
 // Cancel asks first (the speed bump): Keep Editing stays, Close closes.
-func TestUserGroupPaneEditDetails(t *testing.T) {
+func testUserGroupPaneEditDetails(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, true, dark, fakeslack.WorkspaceGroupID)
 		e.fs.SetUsergroupChannels(fakeslack.WorkspaceGroupID, []string{"C0FAKE00000"})
@@ -509,7 +509,7 @@ func (e *ugRT) focus(tag any) {
 // ("Remove from group?", Slack's sentence), then usergroups.users.update
 // with the others (no team_id), "Member removed from group." and the
 // refetched list.
-func TestUserGroupPaneRemoveMember(t *testing.T) {
+func testUserGroupPaneRemoveMember(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, true, dark, fakeslack.WorkspaceGroupID)
 		e.ready(6)
@@ -544,7 +544,7 @@ func TestUserGroupPaneRemoveMember(t *testing.T) {
 // sends usergroups.update {usergroup, channels, enable_section,
 // description: ""}, toasts "Channel removed from group.", and the empty
 // tab offers "Add Default Channels".
-func TestUserGroupPaneRemoveChannel(t *testing.T) {
+func testUserGroupPaneRemoveChannel(t *testing.T) {
 	e := newUGRT(t, true, false, fakeslack.WorkspaceGroupID)
 	e.fs.SetUsergroupChannels(fakeslack.WorkspaceGroupID, []string{"C0FAKE00000", "C0FAKE00001"})
 	e.ready(6)
@@ -582,7 +582,7 @@ func TestUserGroupPaneRemoveChannel(t *testing.T) {
 // Deactivate group (the ⋮ menu, confirmed) sends usergroups.disable
 // {usergroup, team_id}; the pane reads "(Deactivated)" with "Enable
 // group", which sends usergroups.enable with the team.
-func TestUserGroupPaneDeactivate(t *testing.T) {
+func testUserGroupPaneDeactivate(t *testing.T) {
 	e := newUGRT(t, true, false, fakeslack.WorkspaceGroupID)
 	e.ready(6)
 	e.click(e.pane("options"))
@@ -612,7 +612,7 @@ func TestUserGroupPaneDeactivate(t *testing.T) {
 // The locked (auto-generated admins) group: the bar has Edit Details
 // alone, a member's ⋮ has no Remove from group…, and Edit User Group
 // says why the name and handle can't change.
-func TestUserGroupPaneLocked(t *testing.T) {
+func testUserGroupPaneLocked(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, true, dark, fakeslack.AdminsGroupID)
 		e.ready(2)
@@ -649,7 +649,7 @@ func TestUserGroupPaneLocked(t *testing.T) {
 // An editor's empty group: "You can add a few people with the button
 // below." and Add Members, which opens Edit members; a viewer's still
 // says to contact an administrator.
-func TestUserGroupPaneEmptyEditor(t *testing.T) {
+func testUserGroupPaneEmptyEditor(t *testing.T) {
 	e := newUGRT(t, true, false, "S0FAKE00000")
 	e.ready(0)
 	x := e.texts()
@@ -674,7 +674,7 @@ func TestUserGroupPaneEmptyEditor(t *testing.T) {
 // group, go to the Groups Dashboard." (a link with its new-window icon)
 // for one with it, whose empty states point there too. Neither gets an
 // editor action.
-func TestUserGroupPaneOrgManagedAlert(t *testing.T) {
+func testUserGroupPaneOrgManagedAlert(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, false, dark, fakeslack.OrgGroupID)
 		e.ready(4)

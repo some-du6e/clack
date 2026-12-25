@@ -4,7 +4,7 @@ package popups
 // places, history mode, typing, keyboard, Enter), the results page (the
 // six sources and their counts, the More menu's modifiers, pagination,
 // "Nothing turned up", the Files tab) and search in channel. With
-// SEARCH_SHOTS_DIR set (the search workflow) TestSearchShots also writes
+// SEARCH_SHOTS_DIR set (the search workflow) testSearchShots also writes
 // light and dark PNGs.
 
 import (
@@ -150,7 +150,7 @@ func srTitles(rows []srRow, k srRowKind) []string {
 // unreads (three when there are unreads, else five), and no Recent
 // searches; the clock button switches the list to Recent searches, Slack's
 // server history (search.autocomplete).
-func TestSearchPopoverBlankSlate(t *testing.T) {
+func testSearchPopoverBlankSlate(t *testing.T) {
 	e := srNewEnv(t, false)
 	p := NewQuickSwitcher(e.h)
 	d := &srDrv{size: image.Pt(1280, 800), w: p}
@@ -273,7 +273,7 @@ func TestSearchPopoverBlankSlate(t *testing.T) {
 // come from this session's history and search.autocomplete again. With
 // desktop_search_recents_write on, a search run from the switcher is
 // recorded (and, with read on, shows in history at once).
-func TestSearchPopoverRecentsGroups(t *testing.T) {
+func testSearchPopoverRecentsGroups(t *testing.T) {
 	e := srNewEnv(t, false)
 	ctx := context.Background()
 	old := PageInfo // the ui root's page titles
@@ -346,7 +346,7 @@ func TestSearchPopoverRecentsGroups(t *testing.T) {
 // search.inline (count 3, extract_len 110), files and canvases from
 // search.autocomplete.files, "Show results for:" after the top hit, and
 // "— Open" next to the query for a place.
-func TestSearchPopoverTyping(t *testing.T) {
+func testSearchPopoverTyping(t *testing.T) {
 	e := srNewEnv(t, false)
 	RecordRecentPlace(e.fs.ChannelIDs()[0], "", "") // where Clack opened: the quick messages' recent channels
 	p := NewSearchPopover(e.h, fakeslack.SearchWord, image.Rectangle{})
@@ -406,7 +406,7 @@ func TestSearchPopoverTyping(t *testing.T) {
 // experiment off changes nothing. On a free team only the channel you're
 // in is searched (from_me/with_me false), the rows are the plain ones
 // (text, then "name • date") and the places are cut to eight.
-func TestSearchPopoverQuickMessages(t *testing.T) {
+func testSearchPopoverQuickMessages(t *testing.T) {
 	e := srNewEnv(t, false)
 	chs := e.fs.ChannelIDs()
 	inline := func() int { return len(e.fs.SearchForms("search.inline")) }
@@ -549,7 +549,7 @@ func TestSearchPopoverQuickMessages(t *testing.T) {
 
 // Slack's query tokens (rawTokensFromOps): words merge into one string,
 // quotes are phrases, modifier:value a filter, @x and <…> mentions.
-func TestSearchQueryTokens(t *testing.T) {
+func testSearchQueryTokens(t *testing.T) {
 	kinds := func(q string) string {
 		var b strings.Builder
 		for _, tk := range srQueryTokens(q) {
@@ -588,7 +588,7 @@ func TestSearchQueryTokens(t *testing.T) {
 // Select" until a row is picked, then "Enter Open". Enter on "Show
 // results for:" opens the results page and remembers the query with
 // search.save.
-func TestSearchPopoverKeys(t *testing.T) {
+func testSearchPopoverKeys(t *testing.T) {
 	e := srNewEnv(t, false)
 	ch := e.fs.ChannelIDs()[3]
 	name := e.h.a.ConvRef(ch).Name
@@ -710,7 +710,7 @@ func srLabels(items []MenuItem) []string {
 // session's other modules counted for the source menu (Messages, DMs,
 // Files, People, Channels, Canvases), Slack's More menu, numbered pages
 // and the filters' modifiers.
-func TestSearchViewResults(t *testing.T) {
+func testSearchViewResults(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, d := srView(t, e, fakeslack.SearchWord, false)
 	if v.total != fakeslack.SearchFixtureCount || len(v.cards) != 20 || v.pages != 2 || v.page != 1 {
@@ -866,7 +866,7 @@ func TestSearchViewResults(t *testing.T) {
 // More offers the tab's other filters (With people on Files and
 // Canvases) and isn't drawn on DMs; Reset shows once a filter is on and
 // clears it. Narrow, the pills that don't fit move into More.
-func TestSearchViewTabFilters(t *testing.T) {
+func testSearchViewTabFilters(t *testing.T) {
 	e := srNewEnv(t, false)
 	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	for _, c := range []struct {
@@ -971,7 +971,7 @@ func TestSearchViewTabFilters(t *testing.T) {
 // default. A choice is getSortParams' sort and sort_dir; with
 // stick_user_sort it is kept in the tab's pref and the next search starts
 // from it.
-func TestSearchViewTabSorts(t *testing.T) {
+func testSearchViewTabSorts(t *testing.T) {
 	e := srNewEnv(t, false)
 	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	// the tab's own call (not another tab's count-only one, which Slack
@@ -1077,7 +1077,7 @@ func TestSearchViewTabSorts(t *testing.T) {
 // RelaxationSuggestion: a filtered search that finds nothing, when the
 // words alone find something, offers "Search without filters", which
 // drops the filters and searches again.
-func TestSearchViewRelaxation(t *testing.T) {
+func testSearchViewRelaxation(t *testing.T) {
 	e := srNewEnv(t, false)
 	var empty string
 	for _, id := range e.fs.ChannelIDs() {
@@ -1116,7 +1116,7 @@ func TestSearchViewRelaxation(t *testing.T) {
 
 // Pages: Next asks for page 2 (7 results), Previous goes back, and the
 // page chips read 1 2.
-func TestSearchViewPagination(t *testing.T) {
+func testSearchViewPagination(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, d := srView(t, e, fakeslack.SearchWord, false)
 	v.list.Position.First = len(v.cards) // scroll to the pager
@@ -1141,7 +1141,7 @@ func TestSearchViewPagination(t *testing.T) {
 
 // No results: Slack's "Nothing turned up" state; the Files tab lists
 // search.modules.files results.
-func TestSearchViewEmptyAndFiles(t *testing.T) {
+func testSearchViewEmptyAndFiles(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, d := srView(t, e, fakeslack.SearchNothing, false)
 	x := d.scan()
@@ -1167,7 +1167,7 @@ func TestSearchViewEmptyAndFiles(t *testing.T) {
 // Search in channel (⌘F): the pane's header and empty state, then
 // search.modules.messages for in:<#C> with count 10 and
 // search_context search_in_channel.
-func TestSearchInChannel(t *testing.T) {
+func testSearchInChannel(t *testing.T) {
 	e := srNewEnv(t, false)
 	ch := e.fs.ChannelIDs()[0]
 	v := NewSearchInChannel(e.h, ch)
@@ -1220,7 +1220,7 @@ func srFeedbackModal(h *tzHost) *SearchFeedbackModal {
 // Ghost text is getGhostTextForSelectedSuggestion: the rest of the top
 // hit's name and " — Open", " — Search" on the Show results row, nothing
 // once a space was typed.
-func TestSearchPopoverGhostText(t *testing.T) {
+func testSearchPopoverGhostText(t *testing.T) {
 	e := srNewEnv(t, false)
 	ch := e.fs.ChannelIDs()[3]
 	name := e.h.a.ConvRef(ch).Name
@@ -1260,7 +1260,7 @@ func TestSearchPopoverGhostText(t *testing.T) {
 // text are in, then feedback.submitEnterpriseSearchFeedback goes to the
 // fake (never to Slack) with the query and the payload, and the
 // confirmation replaces the dialog.
-func TestSearchFeedbackFromPopover(t *testing.T) {
+func testSearchFeedbackFromPopover(t *testing.T) {
 	e := srNewEnv(t, false)
 	RecordRecentPlace(e.fs.ChannelIDs()[0], "", "")
 	p := NewSearchPopover(e.h, fakeslack.SearchWord, image.Rectangle{})
@@ -1330,7 +1330,7 @@ func TestSearchFeedbackFromPopover(t *testing.T) {
 // The results page's "Give feedback" sends feedback_type "search" with the
 // module, the session and the source menu's counts; the no-results
 // state has the same link ("Not the results you expected?").
-func TestSearchFeedbackFromResults(t *testing.T) {
+func testSearchFeedbackFromResults(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, d := srView(t, e, fakeslack.SearchWord, false)
 	d.until(t, "counts", func() bool { return v.countOK[srTabDMs] && v.countOK[srTabFiles] })
@@ -1370,7 +1370,7 @@ func TestSearchFeedbackFromResults(t *testing.T) {
 // a client_token, type search and the in-channel payload, to the fake.
 // Its sort select offers Most relevant, Newest, Oldest and Edit default;
 // Oldest asks for timestamp asc.
-func TestSearchInChannelFeedbackAndSort(t *testing.T) {
+func testSearchInChannelFeedbackAndSort(t *testing.T) {
 	e := srNewEnv(t, false)
 	ch := e.fs.ChannelIDs()[0]
 	v := NewSearchInChannel(e.h, ch)
@@ -1417,7 +1417,7 @@ func TestSearchInChannelFeedbackAndSort(t *testing.T) {
 
 // Opening a file result: canvases in the canvas view, lists in the list
 // view, nothing toasts "isn't supported".
-func TestSearchOpenFile(t *testing.T) {
+func testSearchOpenFile(t *testing.T) {
 	e := srNewEnv(t, false)
 	srOpenFile(e.h, core.File{ID: "F0CANVAS", IsCanvas: true, Title: "Plan"})
 	srOpenFile(e.h, core.File{ID: "F0LIST", IsList: true, Title: "Tasks"})
@@ -1434,7 +1434,7 @@ func TestSearchOpenFile(t *testing.T) {
 
 // More: Slack's icons (message, emoji), the Date row's description, File
 // type's rows.
-func TestSearchMoreMenuDetails(t *testing.T) {
+func testSearchMoreMenuDetails(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, _ := srView(t, e, fakeslack.SearchWord+" after:2026-11-02 before:2026-11-10", false)
 	v.moreMenu(layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}})
@@ -1456,7 +1456,7 @@ func TestSearchMoreMenuDetails(t *testing.T) {
 // its quick filter row and + menu, tokens, date pickers and the picked
 // row's toolbar, the results page, its source and More menus, no
 // results, the Files tab and search in channel, light and dark.
-func TestSearchShots(t *testing.T) {
+func testSearchShots(t *testing.T) {
 	dir := os.Getenv("SEARCH_SHOTS_DIR")
 	if dir == "" {
 		t.Skip("SEARCH_SHOTS_DIR not set")

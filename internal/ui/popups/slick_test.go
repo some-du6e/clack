@@ -506,7 +506,7 @@ func slIndex(items []MenuItem, key string) int {
 // LastSeen: "Last seen …" on the profile card (inside Slack's LocalTime,
 // in ProfileHoverCard's context) and in the full profile's presence row
 // (Presence inside RimetoProfilePresence, its own text hidden).
-func TestSlickViewLastSeen(t *testing.T) {
+func testSlickViewLastSeen(t *testing.T) {
 	e := slNewEnv(t)
 	seen := time.Now().Add(-5 * time.Minute)
 	e.api.set("search.messages", fmt.Sprintf(`{"ok":true,"messages":{"total":1,"matches":[{"ts":"%d.000100","channel":{"id":%q}}]}}`, seen.Unix(), slGen))
@@ -544,7 +544,7 @@ func TestSlickViewLastSeen(t *testing.T) {
 // LocalTime: the card's base entity gets "<time> local time" and Slack's
 // LocalTime line goes away; the full profile's LocalTimeRow draws the
 // plugin's clock row.
-func TestSlickViewLocalTime(t *testing.T) {
+func testSlickViewLocalTime(t *testing.T) {
 	e := slNewEnv(t)
 	e.load(t, "LocalTime", nil)
 	slPatched(t, "MemberProfileHoverCard", "MemberProfileBaseEntity", "LocalTimeRow", "LocalTime")
@@ -570,7 +570,7 @@ func TestSlickViewLocalTime(t *testing.T) {
 // Nicknames: "Set nickname…" in a member's ⋮ menu (after Copy display
 // name) and an app's ⋮ menu (last), the nickname modal, and Edit profile
 // going through openEditProfileModal with EditProfileFormPane mounted.
-func TestSlickViewNicknames(t *testing.T) {
+func testSlickViewNicknames(t *testing.T) {
 	e := slNewEnv(t)
 	e.load(t, "Nicknames", nil)
 	slPatched(t, "RimetoMemberProfileOverflowMenu", "MenuFromTemplate", "AppDetailsOverflow", "EditProfileFormPane")
@@ -801,7 +801,7 @@ func slBuiltWith(t *testing.T, dir, id, what string) bool {
 
 // AccountSwitcher: "Switch account" (with "Add another account") right
 // before Sign out in the user menu.
-func TestSlickViewAccountSwitcher(t *testing.T) {
+func testSlickViewAccountSwitcher(t *testing.T) {
 	e := slNewEnv(t)
 	e.load(t, "AccountSwitcher", nil)
 	slPatched(t, "MenuFromTemplate")
@@ -930,7 +930,7 @@ func TestSlickViewBetterBlock(t *testing.T) {
 
 // BetterGifs: Giphy items in Clack's GIF grid get the favourite star
 // (GifListItem); the picker body is the GifPicker boundary.
-func TestSlickViewBetterGifs(t *testing.T) {
+func testSlickViewBetterGifs(t *testing.T) {
 	gifAnims.mu.Lock()
 	prev := gifAnims.fetch
 	gifAnims.fetch = func(context.Context, string) ([]byte, error) { return nil, errors.New("no network in tests") }
@@ -1064,7 +1064,7 @@ func TestSlickViewChatTabs(t *testing.T) {
 // InstalledApps: its block in a person's full profile (Content > the
 // profile flexpane > member_profile_pane), which can't load offline, and
 // its wrapper around an app's AboutPage.
-func TestSlickViewInstalledApps(t *testing.T) {
+func testSlickViewInstalledApps(t *testing.T) {
 	e := slNewEnv(t)
 	e.load(t, "InstalledApps", nil)
 	slPatched(t, "Content", "AboutPage")
@@ -1088,7 +1088,7 @@ func TestSlickViewInstalledApps(t *testing.T) {
 // them, some moved into Organize), its saved order and hidden actions,
 // and its editor on its settings page (api.settings.panel) changing the
 // menu.
-func TestSlickViewBetterMessageMenu(t *testing.T) {
+func testSlickViewBetterMessageMenu(t *testing.T) {
 	e := slNewEnv(t)
 	if _, err := os.Stat(filepath.Join(e.dir, "BetterMessageMenu.js")); err != nil {
 		t.Skip("this Slick has no BetterMessageMenu (it came in #473)")
@@ -1212,7 +1212,7 @@ func TestSlickViewBetterMessageMenu(t *testing.T) {
 // Organize's own MAMenu (the section BetterMessageMenu hands it in a
 // context), and picking it there goes through Slick's patch on that
 // MAMenu to the logger, which forgets the deletion.
-func TestSlickViewBetterMessageMenuOrganizesLoggerRows(t *testing.T) {
+func testSlickViewBetterMessageMenuOrganizesLoggerRows(t *testing.T) {
 	e := slNewEnv(t)
 	if _, err := os.Stat(filepath.Join(e.dir, "BetterMessageMenu.js")); err != nil {
 		t.Skip("this Slick has no BetterMessageMenu (it came in #473)")

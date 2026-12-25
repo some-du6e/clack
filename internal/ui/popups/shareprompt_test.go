@@ -68,12 +68,17 @@ func (h *tzHost) threadList() []string {
 	return append([]string(nil), h.threads...)
 }
 
+func TestSharePromptFiles(t *testing.T) {
+	t.Run("sharePromptSendOpensThread", testSharePromptSendOpensThread)
+	t.Run("sharePromptSendOnce", testSharePromptSendOnce)
+}
+
 // Send to {agentName} (startAgentOrAssistantThread): the agent's DM
 // opened, the prompt posted there as a verbatim mrkdwn section with
 // agent_message_source_type shared_prompt_link (prompt_rich_text's block
 // itself when it has one), and that message's thread opened. A send that
 // fails is DeadEndLinkDialog's shared_prompt sentence with Ok.
-func TestSharePromptSendOpensThread(t *testing.T) {
+func testSharePromptSendOpensThread(t *testing.T) {
 	var ok atomic.Bool
 	ok.Store(true)
 	h, rec := spBooted(t, &ok, nil)
@@ -147,7 +152,7 @@ func TestSharePromptSendOpensThread(t *testing.T) {
 // A second click on Send while its send runs posts nothing (Slack's
 // LoadingButton takes no click while it loads); once it's done, Send posts
 // again. A Slackbot prompt posts nothing: Clack has no Slackbot AI.
-func TestSharePromptSendOnce(t *testing.T) {
+func testSharePromptSendOnce(t *testing.T) {
 	var ok atomic.Bool
 	ok.Store(true)
 	hold := make(chan struct{})

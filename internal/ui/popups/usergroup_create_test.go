@@ -58,13 +58,30 @@ func (e *ugRT) pickMember(s *ugSelect, q string) {
 	e.press(key.NameReturn)
 }
 
+func TestUserGroupPaneAndCreate(t *testing.T) {
+	t.Run("userGroupCreateLikeSlack", testUserGroupCreateLikeSlack)
+	t.Run("userGroupCreateNoPermissionLikeSlack", testUserGroupCreateNoPermissionLikeSlack)
+	t.Run("userGroupCreateFailureLikeSlack", testUserGroupCreateFailureLikeSlack)
+	t.Run("userGroupCreateKeepsClickedDetailsLikeSlack", testUserGroupCreateKeepsClickedDetailsLikeSlack)
+	t.Run("userGroupCreateCloseLosesInputLikeSlack", testUserGroupCreateCloseLosesInputLikeSlack)
+	t.Run("userGroupPaneEditorBar", testUserGroupPaneEditorBar)
+	t.Run("userGroupPaneEditMembers", testUserGroupPaneEditMembers)
+	t.Run("userGroupPaneEditDetails", testUserGroupPaneEditDetails)
+	t.Run("userGroupPaneRemoveMember", testUserGroupPaneRemoveMember)
+	t.Run("userGroupPaneRemoveChannel", testUserGroupPaneRemoveChannel)
+	t.Run("userGroupPaneDeactivate", testUserGroupPaneDeactivate)
+	t.Run("userGroupPaneLocked", testUserGroupPaneLocked)
+	t.Run("userGroupPaneEmptyEditor", testUserGroupPaneEmptyEditor)
+	t.Run("userGroupPaneOrgManagedAlert", testUserGroupPaneOrgManagedAlert)
+}
+
 // Create User Group from the user group browser (UserGroupEditCreateDialog,
 // build a09b625d90aa): DETAILS with the Edit form's checks, Next, then
 // MEMBERS; nobody picked keeps it open with Slack's alert; Back keeps the
 // form; Create Group sends usergroups.create with the form's fields and
 // usergroups.users.update with the picks, opens the new group's pane,
 // toasts "User group created!" and closes.
-func TestUserGroupCreateLikeSlack(t *testing.T) {
+func testUserGroupCreateLikeSlack(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		e := newUGRT(t, true, dark, fakeslack.WorkspaceGroupID)
 		h := &ugCreateHost{tzHost: e.h}
@@ -160,7 +177,7 @@ func TestUserGroupCreateLikeSlack(t *testing.T) {
 // A viewer without CREATE_USER_GROUPS or EDIT_USER_GROUPS in the
 // workspace: maybeRenderError's "You do not have permission to create user
 // groups in this workspace.", the name and handle disabled, Next off.
-func TestUserGroupCreateNoPermissionLikeSlack(t *testing.T) {
+func testUserGroupCreateNoPermissionLikeSlack(t *testing.T) {
 	e := newUGRT(t, false, false, fakeslack.WorkspaceGroupID)
 	m := OpenUserGroupCreate(e.h)
 	if m == nil {
@@ -176,7 +193,7 @@ func TestUserGroupCreateNoPermissionLikeSlack(t *testing.T) {
 
 // A failed usergroups.create: "We’re not sure why, but that didn’t work.
 // Try again?" and the dialog closes (shouldCloseOnGo); no members update.
-func TestUserGroupCreateFailureLikeSlack(t *testing.T) {
+func testUserGroupCreateFailureLikeSlack(t *testing.T) {
 	e := newUGRT(t, true, false, fakeslack.WorkspaceGroupID)
 	e.fs.SetHook(func(method string, f url.Values) (any, bool) {
 		e.calls.add(method, f)
@@ -207,7 +224,7 @@ func TestUserGroupCreateFailureLikeSlack(t *testing.T) {
 // Next takes the form as it is at the click (getFormValues): what
 // validate checks, what MEMBERS creates and what Back shows. An edit made
 // while the check runs reaches none of them (the form unmounts).
-func TestUserGroupCreateKeepsClickedDetailsLikeSlack(t *testing.T) {
+func testUserGroupCreateKeepsClickedDetailsLikeSlack(t *testing.T) {
 	e := newUGRT(t, true, false, fakeslack.WorkspaceGroupID)
 	hold := make(chan struct{})
 	var mu sync.Mutex
@@ -272,7 +289,7 @@ func TestUserGroupCreateKeepsClickedDetailsLikeSlack(t *testing.T) {
 
 // Closing at MEMBERS asks nothing and drops what was typed: the next
 // Create User Group starts empty (a new dialog), as Slack's does.
-func TestUserGroupCreateCloseLosesInputLikeSlack(t *testing.T) {
+func testUserGroupCreateCloseLosesInputLikeSlack(t *testing.T) {
 	e := newUGRT(t, true, false, fakeslack.WorkspaceGroupID)
 	m := OpenUserGroupCreate(e.h)
 	if m == nil {

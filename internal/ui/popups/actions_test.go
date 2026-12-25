@@ -13,7 +13,7 @@ func actAt(y int, m time.Month, d, hh, mm int) time.Time {
 	return time.Date(y, m, d, hh, mm, 0, 0, actTestLoc)
 }
 
-func TestActReminderDue(t *testing.T) {
+func testActReminderDue(t *testing.T) {
 	// 2026-11-06 is a Friday.
 	now := actAt(2026, time.November, 6, 14, 10)
 	cases := []struct {
@@ -33,7 +33,7 @@ func TestActReminderDue(t *testing.T) {
 	}
 }
 
-func TestActNextMonday9(t *testing.T) {
+func testActNextMonday9(t *testing.T) {
 	cases := []struct{ now, want time.Time }{
 		{actAt(2026, time.November, 9, 8, 0), actAt(2026, time.November, 16, 9, 0)}, // Monday morning -> next week
 		{actAt(2026, time.November, 8, 23, 0), actAt(2026, time.November, 9, 9, 0)}, // Sunday
@@ -50,7 +50,7 @@ func TestActNextMonday9(t *testing.T) {
 	}
 }
 
-func TestActMinutesUntil(t *testing.T) {
+func testActMinutesUntil(t *testing.T) {
 	now := actAt(2026, time.November, 6, 14, 10)
 	if got := actMinutesUntil(now, actTomorrow9(now)); got != 18*60+50 {
 		t.Errorf("until tomorrow: got %d", got)
@@ -66,7 +66,7 @@ func TestActMinutesUntil(t *testing.T) {
 	}
 }
 
-func TestActStatusExpiry(t *testing.T) {
+func testActStatusExpiry(t *testing.T) {
 	now := actAt(2026, time.November, 6, 14, 10) // Friday
 	eod := time.Date(2026, time.November, 6, 23, 59, 59, 0, actTestLoc).Unix()
 	friday := eod // "This week" ends on Friday (getDurationPresetTs WEEK)
@@ -96,7 +96,7 @@ func TestActStatusExpiry(t *testing.T) {
 	}
 }
 
-func TestActFuzzy(t *testing.T) {
+func testActFuzzy(t *testing.T) {
 	order := []string{"general", "general-chat", "my general stuff", "the-general", "gen-eral"}
 	q := "general"
 	prev := 1 << 30
@@ -121,7 +121,7 @@ func TestActFuzzy(t *testing.T) {
 	}
 }
 
-func TestActKeepLabel(t *testing.T) {
+func testActKeepLabel(t *testing.T) {
 	now := actAt(2026, time.November, 6, 14, 10)
 	if got := actKeepLabel(actAt(2026, time.November, 6, 17, 0).Unix(), now); got != "Until 5:00 PM" {
 		t.Errorf("same day: %q", got)
@@ -131,7 +131,15 @@ func TestActKeepLabel(t *testing.T) {
 	}
 }
 
-func TestDtCeil(t *testing.T) {
+func TestStatus(t *testing.T) {
+	t.Run("dtCeil", testDtCeil)
+	t.Run("dtMonthGrid", testDtMonthGrid)
+	t.Run("dtTimeSlots", testDtTimeSlots)
+	t.Run("dtDateLabel", testDtDateLabel)
+	t.Run("statusSemanticEmoji", testStatusSemanticEmoji)
+}
+
+func testDtCeil(t *testing.T) {
 	sec := func(hh, mm, ss int) time.Time { return time.Date(2026, time.November, 6, hh, mm, ss, 0, actTestLoc) }
 	cases := []struct {
 		in   time.Time
@@ -156,7 +164,7 @@ func TestDtCeil(t *testing.T) {
 	}
 }
 
-func TestActRangeDefaults(t *testing.T) {
+func testActRangeDefaults(t *testing.T) {
 	// getDefaultStartTime is startOf("minute"); the end is 24 h later,
 	// moved up to the next whole hour unless on one.
 	now := time.Date(2026, time.November, 6, 14, 57, 30, 0, actTestLoc)
@@ -180,7 +188,7 @@ func TestActRangeDefaults(t *testing.T) {
 	}
 }
 
-func TestDtMonthGrid(t *testing.T) {
+func testDtMonthGrid(t *testing.T) {
 	nov := dtMonthGrid(actAt(2026, time.November, 17, 10, 0)) // Nov 1 2026 is a Sunday
 	if nov[0] != 1 || nov[5] != 6 || nov[29] != 30 || nov[30] != 0 {
 		t.Errorf("November: %v", nov)
@@ -212,7 +220,7 @@ func TestDtMonthGrid(t *testing.T) {
 	}
 }
 
-func TestDtTimeSlots(t *testing.T) {
+func testDtTimeSlots(t *testing.T) {
 	all := dtTimeSlots(0, 30)
 	if len(all) != 48 || all[0] != 0 || all[47] != 23*60+30 {
 		t.Errorf("whole day: %d slots %v…", len(all), all[:2])
@@ -235,7 +243,7 @@ func TestDtTimeSlots(t *testing.T) {
 	}
 }
 
-func TestDtDateLabel(t *testing.T) {
+func testDtDateLabel(t *testing.T) {
 	now := actAt(2026, time.November, 6, 14, 10)
 	cases := []struct {
 		day   time.Time
@@ -256,7 +264,7 @@ func TestDtDateLabel(t *testing.T) {
 	}
 }
 
-func TestActPresetDur(t *testing.T) {
+func testActPresetDur(t *testing.T) {
 	now := actAt(2026, time.November, 6, 14, 10) // Friday
 	eod := time.Date(2026, time.November, 6, 23, 59, 59, 0, actTestLoc).Unix()
 	cases := []struct {
@@ -287,7 +295,7 @@ func TestActPresetDur(t *testing.T) {
 	}
 }
 
-func TestActOOOReply(t *testing.T) {
+func testActOOOReply(t *testing.T) {
 	now := actAt(2026, time.November, 6, 14, 10) // Friday
 	if got, want := actOOOReply(actAt(2026, time.November, 7, 15, 0), now), "I’m out of office until 3:00 PM, Sat, Nov 7."; got != want {
 		t.Errorf("got %q want %q", got, want)

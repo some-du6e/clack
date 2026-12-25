@@ -8,7 +8,7 @@ import (
 // semantic_emoji_matching (D72a CustomStatusModal): typing a status picks
 // its emoji by meaning, 250 ms after the last change, until an emoji is
 // chosen by hand; with the experiment off (or unassigned) nothing does.
-func TestStatusSemanticEmoji(t *testing.T) {
+func testStatusSemanticEmoji(t *testing.T) {
 	h, _ := ccEnv(t)
 	a := h.Core()
 

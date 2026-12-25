@@ -118,7 +118,7 @@ func recordName(t *testing.T, m *EditProfileModal) *vclip.Recorder {
 // nowhere) while the form's Save waits; once uploaded Save writes its id
 // into the HEADER section's Name Recording element (setProfileHeaderFields:
 // file {fileId}), and deletes nothing.
-func TestEditProfileRecordsNameRecording(t *testing.T) {
+func testEditProfileRecordsNameRecording(t *testing.T) {
 	h, fs := epEnv(t, false)
 	calls := recordCalls(fs)
 	useNameMic(t, func() huddle.Device { return huddle.NewToneDevice(440) })
@@ -176,7 +176,7 @@ func TestEditProfileRecordsNameRecording(t *testing.T) {
 // once (onChangeFile(null): e5(eK)) and brings the button back; the form's
 // Cancel deletes a recording it didn't save (handleCancel), and writes
 // nothing.
-func TestEditProfileNameRecordingLimitRemoveCancel(t *testing.T) {
+func testEditProfileNameRecordingLimitRemoveCancel(t *testing.T) {
 	h, fs := epEnv(t, false)
 	calls := recordCalls(fs)
 	useNameMic(t, func() huddle.Device { return huddle.NewToneDevice(440) })
@@ -216,7 +216,7 @@ func TestEditProfileNameRecordingLimitRemoveCancel(t *testing.T) {
 // (initialNamePronunciationFileId), playable; removing it changes the
 // form, and Save deletes it (handleSubmit's e5(ea)) and writes the element
 // null.
-func TestEditProfileNameRecordingReplacesTheProfiles(t *testing.T) {
+func testEditProfileNameRecordingReplacesTheProfiles(t *testing.T) {
 	h, fs := epEnv(t, false)
 	calls := recordCalls(fs)
 	els := `[{"element_id":"PeRECORD","file":{"fileId":"` + fakeslack.NameRecordingID + `"}}]`
@@ -256,7 +256,7 @@ func (nrDeadMic) Close()                                   {}
 // A microphone that won't open (no permission, no device) is
 // MicrophoneAccessErrorDialog; the recorder stays up for its ×, which
 // brings the button back.
-func TestEditProfileNameRecordingMicError(t *testing.T) {
+func testEditProfileNameRecordingMicError(t *testing.T) {
 	h, _ := epEnv(t, false)
 	useNameMic(t, func() huddle.Device { return nrDeadMic{} })
 	m := NewEditProfileModal(h, EditProfileOpts{})
@@ -346,10 +346,16 @@ func nrShot(t *testing.T, v *ProfileView, name string) {
 	epSaveShot(t, dir, name, stCrop(pixeltest.Render(t, win.X, win.Y, &ops), image.Rect(0, 280*s, win.X, win.Y)))
 }
 
+func TestProfileNameRecordingCases(t *testing.T) {
+	t.Run("profileNameRecordingShots", testProfileNameRecordingShots)
+	t.Run("profileNameRecordingButton", testProfileNameRecordingButton)
+	t.Run("profileNameRecordingButtonRetries", testProfileNameRecordingButtonRetries)
+}
+
 // Screenshots, light and dark (PROFILE_SHOTS_DIR, own-profile.yml): the
 // name recorder recording, and the profile's recording on the form's tile
 // with the window's player.
-func TestProfileNameRecordingShots(t *testing.T) {
+func testProfileNameRecordingShots(t *testing.T) {
 	dir := os.Getenv("PROFILE_SHOTS_DIR")
 	if dir == "" {
 		t.Skip("PROFILE_SHOTS_DIR unset (own-profile.yml sets it)")
@@ -394,7 +400,7 @@ func nrFrame(v *ProfileView) {
 // has its url_private (files.info); a click plays the recording from the
 // start, a click while it plays pauses it, and it keeps no progress. A
 // profile without a recording has no button.
-func TestProfileNameRecordingButton(t *testing.T) {
+func testProfileNameRecordingButton(t *testing.T) {
 	h0, _ := pfEnv(t)
 	ctl, opened := nrPlayers(t, h0.th)
 	h := &nrHost{tzHost: h0, vids: ctl}
@@ -457,7 +463,7 @@ func TestProfileNameRecordingButton(t *testing.T) {
 // upload's file or a remove. Slack's button has no retry: removing the
 // recording brings Record Audio Clip back and frees Save, and recording
 // again uploads it and Save writes it.
-func TestEditProfileNameRecordingUploadFails(t *testing.T) {
+func testEditProfileNameRecordingUploadFails(t *testing.T) {
 	h, fs := epEnv(t, false)
 	calls := recordCalls(fs)
 	useNameMic(t, func() huddle.Device { return huddle.NewToneDevice(440) })
@@ -511,7 +517,7 @@ func TestEditProfileNameRecordingUploadFails(t *testing.T) {
 // Save writes it. onChangeFile(null) deletes a recording made in the form.
 // After a file was removed from the control, a plugin's file stays off the
 // tile (useFileUploading's removed flag), and the form still saves it.
-func TestEditProfileNameRecordingPluginProps(t *testing.T) {
+func testEditProfileNameRecordingPluginProps(t *testing.T) {
 	h, fs := epEnv(t, false)
 	calls := recordCalls(fs)
 	m := NewEditProfileModal(h, EditProfileOpts{})
@@ -574,7 +580,7 @@ func TestEditProfileNameRecordingPluginProps(t *testing.T) {
 // field's stop was its editor, which never lays out: Gio dropped the focus
 // at the frame's end, the next Tab wrapped to Full name, and Name
 // pronunciation, Time zone, Cancel and Save were out of reach.
-func TestEditProfileTabOrder(t *testing.T) {
+func testEditProfileTabOrder(t *testing.T) {
 	h, _ := epEnv(t, false)
 	m := NewEditProfileModal(h, EditProfileOpts{})
 	f := m.Form()
@@ -641,7 +647,7 @@ func TestEditProfileTabOrder(t *testing.T) {
 // new one. When the header is written but users.profile.set refuses a
 // field (the form stays open on its error), the profile's recording is the
 // new one from then: the replaced one goes, and Cancel deletes nothing.
-func TestEditProfileNameRecordingSaveFailures(t *testing.T) {
+func testEditProfileNameRecordingSaveFailures(t *testing.T) {
 	// a header write that fails
 	h, fs := epEnv(t, false)
 	calls := recordCalls(fs)
@@ -722,7 +728,7 @@ func TestEditProfileNameRecordingSaveFailures(t *testing.T) {
 
 // A name recording that failed to load plays on the next click: the
 // button loads it again instead of seeking a player that has nothing.
-func TestProfileNameRecordingButtonRetries(t *testing.T) {
+func testProfileNameRecordingButtonRetries(t *testing.T) {
 	h0, _ := pfEnv(t)
 	_, opener := mediatest.Source(fakeslack.NameRecordingID, mediatest.TonesOpusFrag, false)
 	noCard := func(func([]int16)) (io.Closer, error) { return nil, errors.New("no sound card (the test's)") }

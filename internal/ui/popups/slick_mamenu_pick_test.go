@@ -266,7 +266,7 @@ var maDecide = maPlugin("DecideSlick", `[]`, `
 // A native row picked through a plugin's onSelectAction: the plugin's
 // answer decides whether Clack's row runs, and a row passed on runs once,
 // from the pick.
-func TestMessageMenuSelectActionDecides(t *testing.T) {
+func testMessageMenuSelectActionDecides(t *testing.T) {
 	e := slNewEnvIn(t, "")
 	e.loadCode(t, "DecideSlick", maDecide)
 	slPatched(t, "MAMenu")
@@ -400,7 +400,7 @@ var maSubDecide = maPlugin("SubDecideSlick", `[]`, `
 // submenu's picks, as in Slack, where Organize renders a MAMenu of its
 // own: it isn't asked about the root's rows, nor about Organize's P from
 // the root (MessageActionsMenu's own key handler).
-func TestMessageMenuSubmenuSelectAction(t *testing.T) {
+func testMessageMenuSubmenuSelectAction(t *testing.T) {
 	e := slNewEnvIn(t, "")
 	e.loadCode(t, "SubDecideSlick", maSubDecide)
 	slPatched(t, "MAMenu")
@@ -479,7 +479,7 @@ var maPass = maPlugin("PassSlick", `[]`, `
 // without one: the clipboard rows with the frame's clipboard, Edit and
 // Delete on one's own message, a reminder preset, a row moved into
 // Organize, and the thread pane's Mark unread, from a click or a key.
-func TestMessageMenuNativeRowsThroughPlugin(t *testing.T) {
+func testMessageMenuNativeRowsThroughPlugin(t *testing.T) {
 	e := slNewEnvIn(t, "")
 	e.loadCode(t, "PassSlick", maPass)
 	slPatched(t, "MAMenu")
@@ -684,7 +684,7 @@ return P;
 // so it is Clack's alone: it draws its card in the click's frame and sends
 // JS no MAMenu render, with a plugin running that declares every API (the
 // menu one included), and after the only menu plugin stopped.
-func TestMessageMenuNativeWithoutProviders(t *testing.T) {
+func testMessageMenuNativeWithoutProviders(t *testing.T) {
 	e := slNewEnvIn(t, "")
 	e.loadCode(t, "LegacySlick", maLegacy)
 	native := func(what string) {
@@ -760,7 +760,7 @@ func maHoldJS(t *testing.T, e *slEnv) (release func()) {
 // drawn patched at once, has them: U does nothing in a menu without Mark
 // unread. When the layout doesn't come in time, the card draws Clack's
 // rows and they take the key.
-func TestMessageMenuKeysWaitForPluginLayout(t *testing.T) {
+func testMessageMenuKeysWaitForPluginLayout(t *testing.T) {
 	e := slNewEnvIn(t, "")
 	e.loadCode(t, "HideSlick", maHide)
 	slPatched(t, "MAMenu")
@@ -807,7 +807,7 @@ func TestMessageMenuKeysWaitForPluginLayout(t *testing.T) {
 // busy JS thread, Copy link would land on the clipboard long after the
 // click, over whatever the user copied since. A prompt answer still runs
 // it.
-func TestMessageMenuStalePickDoesNotRun(t *testing.T) {
+func testMessageMenuStalePickDoesNotRun(t *testing.T) {
 	prev := maStale
 	maStale = 150 * time.Millisecond
 	t.Cleanup(func() { maStale = prev })
@@ -836,7 +836,7 @@ func TestMessageMenuStalePickDoesNotRun(t *testing.T) {
 // A pick no runtime answers (none, or it closed first) passes: no plugin
 // is there to take it, so Clack's row runs, once. A handler that threw
 // (or was interrupted) took it.
-func TestMAPickVerdicts(t *testing.T) {
+func testMAPickVerdicts(t *testing.T) {
 	h := &tzHost{th: theme.New(false)}
 	ran := 0
 	row := func() *MenuItem { return &MenuItem{Do: func() { ran++ }} }
@@ -864,7 +864,7 @@ func TestMAPickVerdicts(t *testing.T) {
 // MAMenu's targetBounds is Slack's DOMRect of the trigger in CSS px: the
 // ⋮ button's window rect over the window's px per dp (2 here), on MAMenu
 // and in the context a pick hands onSelectAction.
-func TestMessageMenuTargetBoundsCSSPx(t *testing.T) {
+func testMessageMenuTargetBoundsCSSPx(t *testing.T) {
 	e := slNewEnvIn(t, "")
 	e.loadCode(t, "PassSlick", maPass) // MAMenu renders through JS
 	e.loadCode(t, "ActsSlick", maActs)

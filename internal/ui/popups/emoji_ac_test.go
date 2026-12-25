@@ -73,6 +73,12 @@ func epMatchNames(ms []EmojiMatch) []string {
 	return out
 }
 
+func TestAutocompleteEmojiAll(t *testing.T) {
+	t.Run("autocompleteEmojiCustomAlias", testAutocompleteEmojiCustomAlias)
+	t.Run("autocompleteEmojiAliasNames", testAutocompleteEmojiAliasNames)
+	t.Run("autocompleteEmojiSearchHasRanksAgain", testAutocompleteEmojiSearchHasRanksAgain)
+}
+
 // Karim's ":tu" (2026-11-14): in their workspace tu is a custom alias
 // (emoji.list "tu": "alias:thumbs-up") of a custom thumbs-up image, so
 // ":tu" is an exact name and Slack lists it first, shown as ":tu:". The
@@ -86,7 +92,7 @@ func epMatchNames(ms []EmojiMatch) []string {
 // workspace (65,908 entries, 593 matches) the same harness lists tu
 // (thumbs-up), tuba, tube, tuff, tuna, tunk, stu, then tulip. Synthetic
 // custom emoji only.
-func TestAutocompleteEmojiCustomAlias(t *testing.T) {
+func testAutocompleteEmojiCustomAlias(t *testing.T) {
 	remote := epRemoteModel(t)
 	const thumbsUp = "https://e.test/thumbs-up.png"
 	karim := map[string]string{"thumbs-up": thumbsUp, "tu": "alias:thumbs-up"}
@@ -150,7 +156,7 @@ func TestAutocompleteEmojiCustomAlias(t *testing.T) {
 // Every custom alias is a name of the emoji it points at, through a chain
 // of aliases too, so typing it exactly lists that emoji first under the
 // alias; a broken alias is no emoji.
-func TestAutocompleteEmojiAliasNames(t *testing.T) {
+func testAutocompleteEmojiAliasNames(t *testing.T) {
 	x := epBuild(epStandard(), "google", epTestCustom())
 	o := acrank.Options{Now: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC), EmojiExactBoost: true}
 	for alias, target := range map[string]string{"fiesta": "party", "party2": "party", "thumbs": "+1"} {
@@ -173,7 +179,7 @@ func TestAutocompleteEmojiAliasNames(t *testing.T) {
 // again when the index of the workspace's custom emoji lands, like the
 // composer's ":" list: the rows shown while it built came from the
 // standard set, without the custom alias tu.
-func TestAutocompleteEmojiSearchHasRanksAgain(t *testing.T) {
+func testAutocompleteEmojiSearchHasRanksAgain(t *testing.T) {
 	e := srNewEnv(t, false)
 	const thumbsUp = "https://e.test/thumbs-up.png"
 	e.h.a.S.CustomEmoji.Set(map[string]string{"thumbs-up": thumbsUp, "tu": "alias:thumbs-up",
