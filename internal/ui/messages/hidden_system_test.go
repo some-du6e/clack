@@ -81,7 +81,20 @@ func stableHeight(t *testing.T, s *listState, key string, f func()) int {
 	return h
 }
 
-func TestHiddenSystemRowsLikeSlack(t *testing.T) {
+// Hidden senders and system rows.
+func TestHiddenSystemMessages(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"system rows", testHiddenSystemRowsLikeSlack},
+		{"system shots", testHiddenSystemShots},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testHiddenSystemRowsLikeSlack(t *testing.T) {
 	for _, dense := range []bool{false, true} {
 		mode := map[bool]string{false: "clean", true: "compact"}[dense]
 		t.Run(mode, func(t *testing.T) {
@@ -252,7 +265,7 @@ func TestTombstoneColumnLikeSlack(t *testing.T) {
 // HiddenMessageBody under the glyph), then Ben's and Ana's joins after
 // hers as one rollup with Ben hidden, shown anyway; and the tombstone in
 // the channel's column.
-func TestHiddenSystemShots(t *testing.T) {
+func testHiddenSystemShots(t *testing.T) {
 	dir := os.Getenv("MESSAGES_AUDIT_SHOTS_DIR")
 	if dir == "" {
 		t.Skip("MESSAGES_AUDIT_SHOTS_DIR not set (the messages-audit-shots workflow)")

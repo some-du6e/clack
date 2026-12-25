@@ -163,6 +163,22 @@ func fwRobin() slack.User {
 		Profile: slack.Profile{RealName: "Robin Example", Title: "Synthetic Fixture Wrangler", Pronouns: "they/them"}}
 }
 
+// The DM foreword's member entity, links and name.
+func TestIMForeword(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"member entity", testIMForewordMemberEntity},
+		{"slug and view profile", testIMForewordSlugAndViewProfile},
+		{"self, bot and system", testIMForewordSelfBotAndSystem},
+		{"name recording", testIMForewordNameRecording},
+		{"shots", testIMForewordShots},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // A member's DM opens on IMForewordMemberEntity: the member's name
 // (18px Black), their presence and title and pronouns beside the 102px
 // avatar, then "This conversation is just between @Robin Example and
@@ -172,7 +188,7 @@ func fwRobin() slack.User {
 // profile (showMemberProfile). Before, the DM opened on the channel
 // intro's big title and "This conversation is just between you and
 // Robin Example."
-func TestIMForewordMemberEntity(t *testing.T) {
+func testIMForewordMemberEntity(t *testing.T) {
 	e := newFWEnv(t, nil, fwRobin(), nil)
 	for _, s := range []string{"Robin Example", "Synthetic Fixture Wrangler", "they/them", "@Robin Example", "View Profile"} {
 		if !e.has(s) {
@@ -199,7 +215,7 @@ func TestIMForewordMemberEntity(t *testing.T) {
 
 // The description's MemberSlug and View Profile open the profile too;
 // the slug's hover is c-member_slug--link:hover.
-func TestIMForewordSlugAndViewProfile(t *testing.T) {
+func testIMForewordSlugAndViewProfile(t *testing.T) {
 	e := newFWEnv(t, nil, fwRobin(), nil)
 	top := float32(e.top())
 	r := e.v.s.fw.rects
@@ -227,7 +243,7 @@ func TestIMForewordSlugAndViewProfile(t *testing.T) {
 // history with @…" and "How does … work?", which opens its About tab
 // (openAboutAppInIm). The Slack system user's: its own description, no
 // View Profile.
-func TestIMForewordSelfBotAndSystem(t *testing.T) {
+func testIMForewordSelfBotAndSystem(t *testing.T) {
 	app, _ := newTestApp(t)
 	self := app.Self()
 	e := newFWEnv(t, app, slack.User{ID: self.ID}, nil)
@@ -273,7 +289,7 @@ func TestIMForewordSelfBotAndSystem(t *testing.T) {
 // the 30px button after the name and the presence
 // (NamePronunciationAudioPlayer), and its pronunciation text follows the
 // pronouns.
-func TestIMForewordNameRecording(t *testing.T) {
+func testIMForewordNameRecording(t *testing.T) {
 	fs, err := fakeslack.Start(fakeslack.Small)
 	if err != nil {
 		t.Fatal(err)
@@ -314,7 +330,7 @@ func TestIMForewordNameRecording(t *testing.T) {
 
 // Screenshots of the member DM's foreword, light and dark (PROFILE_SHOTS_DIR,
 // own-profile.yml), no tofu.
-func TestIMForewordShots(t *testing.T) {
+func testIMForewordShots(t *testing.T) {
 	dir := os.Getenv("PROFILE_SHOTS_DIR")
 	if dir == "" {
 		t.Skip("PROFILE_SHOTS_DIR unset (own-profile.yml sets it)")

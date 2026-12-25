@@ -18,32 +18,50 @@ import (
 	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
-func TestSlickViewCompactBetterBlock(t *testing.T) {
-	setDense(t, true)
-	TestSlickViewBetterBlock(t)
+// Slick plugins in compact display.
+func TestSlickViewCompact(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"BetterBlock", testSlickViewCompactBetterBlock},
+		{"MessageLogger", testSlickViewCompactMessageLogger},
+		{"MessageLoggerThreads", testSlickViewCompactMessageLoggerThreads},
+		{"WhoReacted", testSlickViewCompactWhoReacted},
+		{"Nicknames", testSlickViewCompactNicknames},
+		{"ShowSendingBot", testSlickViewCompactShowSendingBot},
+		{"LocalTime", testSlickViewCompactLocalTime},
+	} {
+		t.Run(c.name, c.run)
+	}
 }
 
-func TestSlickViewCompactMessageLogger(t *testing.T) {
+func testSlickViewCompactBetterBlock(t *testing.T) {
+	setDense(t, true)
+	testSlickViewBetterBlock(t)
+}
+
+func testSlickViewCompactMessageLogger(t *testing.T) {
 	setDense(t, true)
 	TestSlickViewMessageLogger(t)
 }
 
-func TestSlickViewCompactMessageLoggerThreads(t *testing.T) {
+func testSlickViewCompactMessageLoggerThreads(t *testing.T) {
 	setDense(t, true)
 	TestSlickViewMessageLoggerThreads(t)
 }
 
-func TestSlickViewCompactWhoReacted(t *testing.T) {
+func testSlickViewCompactWhoReacted(t *testing.T) {
 	setDense(t, true)
-	TestSlickViewWhoReacted(t)
+	testSlickViewWhoReacted(t)
 }
 
-func TestSlickViewCompactNicknames(t *testing.T) {
+func testSlickViewCompactNicknames(t *testing.T) {
 	setDense(t, true)
-	TestSlickViewNicknamesRenamesSender(t)
+	testSlickViewNicknamesRenamesSender(t)
 }
 
-func TestSlickViewCompactShowSendingBot(t *testing.T) {
+func testSlickViewCompactShowSendingBot(t *testing.T) {
 	setDense(t, true)
 	const ch, ts, ts2 = "C0BOTPOST", "1700000301.000100", "1700000361.000100"
 	e := newSlickEnv(t, func(s *store.Store) {
@@ -67,7 +85,7 @@ func TestSlickViewCompactShowSendingBot(t *testing.T) {
 	})
 }
 
-func TestSlickViewCompactLocalTime(t *testing.T) {
+func testSlickViewCompactLocalTime(t *testing.T) {
 	setDense(t, true)
 	e := newSlickEnv(t, nil)
 	e.install(t, "LocalTime", nil)
@@ -98,22 +116,37 @@ func TestSlickViewCompactLocalTime(t *testing.T) {
 	}
 }
 
-func TestPluginCompactWhoReacted(t *testing.T) {
-	setDense(t, true)
-	TestPluginWhoReacted(t)
+// Taut plugins in compact display.
+func TestPluginCompact(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"WhoReacted", testPluginCompactWhoReacted},
+		{"ThreadSenderSiblings", testPluginCompactThreadSenderSiblings},
+		{"UserPronouns", testPluginCompactUserPronouns},
+		{"ShowSendingBot", testPluginCompactShowSendingBot},
+	} {
+		t.Run(c.name, c.run)
+	}
 }
 
-func TestPluginCompactThreadSenderSiblings(t *testing.T) {
+func testPluginCompactWhoReacted(t *testing.T) {
 	setDense(t, true)
-	TestPluginThreadSenderSiblings(t)
+	testPluginWhoReacted(t)
 }
 
-func TestPluginCompactUserPronouns(t *testing.T) {
+func testPluginCompactThreadSenderSiblings(t *testing.T) {
 	setDense(t, true)
-	TestPluginUserPronouns(t)
+	testPluginThreadSenderSiblings(t)
 }
 
-func TestPluginCompactShowSendingBot(t *testing.T) {
+func testPluginCompactUserPronouns(t *testing.T) {
+	setDense(t, true)
+	testPluginUserPronouns(t)
+}
+
+func testPluginCompactShowSendingBot(t *testing.T) {
 	setDense(t, true)
 	code := pluginFile(t, "ShowSendingBot")
 	app, _, tt, u, h := pluginEnv(t)

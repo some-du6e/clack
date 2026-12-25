@@ -443,7 +443,26 @@ func pluginEnv(t *testing.T) (*core.App, *fakeSlack, *taut.Taut, *pluginUI, core
 	return app, api, tt, u, coreHost{app: app, th: theme.New(false)}
 }
 
-func TestPluginCensorship(t *testing.T) {
+// Taut plugins against the message list.
+func TestPluginTautRecipes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"Censorship", testPluginCensorship},
+		{"ShutUpSlackbot", testPluginShutUpSlackbot},
+		{"BringBackSlackbot", testPluginBringBackSlackbot},
+		{"UserPronouns", testPluginUserPronouns},
+		{"WhoReacted", testPluginWhoReacted},
+		{"ShowSendingBot", testPluginShowSendingBot},
+		{"ThreadSenderSiblings", testPluginThreadSenderSiblings},
+		{"MessageMentionBlocks", testPluginMessageMentionBlocks},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testPluginCensorship(t *testing.T) {
 	code := pluginFile(t, "Censorship")
 	_, _, tt, _, h := pluginEnv(t)
 	install(t, tt, code)
@@ -459,7 +478,7 @@ func TestPluginCensorship(t *testing.T) {
 	}
 }
 
-func TestPluginShutUpSlackbot(t *testing.T) {
+func testPluginShutUpSlackbot(t *testing.T) {
 	code := pluginFile(t, "ShutUpSlackbot")
 	app, api, tt, _, h := pluginEnv(t)
 	install(t, tt, code)
@@ -488,7 +507,7 @@ func TestPluginShutUpSlackbot(t *testing.T) {
 
 // Slackbot's custom responses lose their subtype and draw as Slackbot's
 // own messages; another sender's message with that subtype keeps it.
-func TestPluginBringBackSlackbot(t *testing.T) {
+func testPluginBringBackSlackbot(t *testing.T) {
 	const ch, tsResponse, tsOther = "C0CRESP", "1700000900.000100", "1700008100.000100"
 	code := pluginFile(t, "BringBackSlackbot")
 	app, _, tt, _, h := pluginEnv(t)
@@ -514,7 +533,7 @@ func TestPluginBringBackSlackbot(t *testing.T) {
 	}
 }
 
-func TestPluginUserPronouns(t *testing.T) {
+func testPluginUserPronouns(t *testing.T) {
 	code := pluginFile(t, "UserPronouns")
 	_, _, tt, u, h := pluginEnv(t)
 	install(t, tt, code)
@@ -569,7 +588,7 @@ func TestPluginUserPronouns(t *testing.T) {
 	}
 }
 
-func TestPluginWhoReacted(t *testing.T) {
+func testPluginWhoReacted(t *testing.T) {
 	code := pluginFile(t, "WhoReacted")
 	_, _, tt, u, h := pluginEnv(t)
 	install(t, tt, code)
@@ -598,12 +617,12 @@ func TestPluginWhoReacted(t *testing.T) {
 	}
 }
 
-// TestPluginShowSendingBot: Taut's ShowSendingBot provides the message at
+// testPluginShowSendingBot: Taut's ShowSendingBot provides the message at
 // MessageBackground and reads it in its MessageKitGutter patch. The gutter
 // is its own slackc root drawn by the background's native, mounted as a
 // portal under it, so the context reaches a grouped row's compact gutter
 // like in Slack's single tree.
-func TestPluginShowSendingBot(t *testing.T) {
+func testPluginShowSendingBot(t *testing.T) {
 	code := pluginFile(t, "ShowSendingBot")
 	app, _, tt, u, h := pluginEnv(t)
 	const ch = "C0BOTPOSTS"

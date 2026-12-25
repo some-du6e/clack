@@ -12,7 +12,6 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
-
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -120,12 +119,25 @@ func (p paints) label(t *testing.T, s string) (color.NRGBA, bool) {
 	return color.NRGBA{}, false
 }
 
+// Slick CSS applied to a message row.
+func TestCSSRowStyles(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"deleted wrapper", testCSSMessageLoggerDeletedRow},
+		{"inherited color", testCSSRowColorInherits},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // Slick MessageLogger's deleted style (red), applied to a row: in Slack's
 // DOM ".slick-ml-deleted *" reaches every descendant of the wrapper, so
 // every native part of the row is red: sender, timestamp, every word of
 // the body (links, mentions, code, lists, quotes, the edited label), the
 // reaction count and the reply bar. A row outside the wrapper isn't.
-func TestCSSMessageLoggerDeletedRow(t *testing.T) {
+func testCSSMessageLoggerDeletedRow(t *testing.T) {
 	slackc.SetStyle("test:ml", mlDeletedCSS)
 	defer slackc.RemoveStyle("test:ml")
 	v, f := cssRowView(t, "slick-ml-deleted")
@@ -164,7 +176,7 @@ func TestCSSMessageLoggerDeletedRow(t *testing.T) {
 // A color on the row alone is inherited, as in Slack: the body's text
 // takes it, the parts with their own color in Slack's stylesheet (the
 // sender name, the timestamp, links, mentions, code) don't.
-func TestCSSRowColorInherits(t *testing.T) {
+func testCSSRowColorInherits(t *testing.T) {
 	v0, f0 := cssRowView(t, "x-row-tint")
 	base := capture(t, v0, f0)
 	slackc.SetStyle("test:tint", `.x-row-tint { color: #00ff00 }`)
@@ -228,5 +240,62 @@ func TestCSSReactionTooltip(t *testing.T) {
 	slackc.SetStyle("test:rtip", `.c-tooltip__tip { color: #0000ff !important }`)
 	if got := drawn(""); got != (color.NRGBA{B: 0xff, A: 0xff}) {
 		t.Errorf("tooltip rule: %v, want #0000ff", got)
+	}
+}
+
+type fakeTokens map[string]color.NRGBA
+
+func (f fakeTokens) Color(expr string) (color.NRGBA, bool, bool) {
+	c, ok := f[expr]
+	return c, ok, ok
+}
+func (f fakeTokens) Overridden() bool { return len(f) > 0 }
+func (f fakeTokens) Key() uint64      { return uint64(len(f)) }
+
+// A Slick theme's tokens recolour the message list itself (live, every
+// theme left the list on Slack's #1a1d21 while the chrome followed).
+func TestMessageColorsFollowTokens(t *testing.T) {
+	th := theme.Bare(true)
+	if c := colorsFor(th); c.Bg != darkColors.Bg {
+		t.Fatalf("no tokens: Bg %v, want Slack's %v", c.Bg, darkColors.Bg)
+	}
+	red := color.NRGBA{0xff, 0, 0, 0xff}
+	yellow := color.NRGBA{0xff, 0xff, 0, 0xff}
+	th.Tokens = fakeTokens{
+		"rgb(var(--sk_primary_background))": red,
+		"var(--dt_color-content-pry)":       yellow,
+		"var(--dt_color-content-hgl-1)":     yellow,
+	}
+	th.Gen++
+	c := colorsFor(th)
+	for name, w := range map[string][2]color.NRGBA{
+		"Bg": {c.Bg, red}, "ThreadBg": {c.ThreadBg, red}, "Text": {c.Text, yellow}, "Link": {c.Link, yellow},
+		"Text2 (not overridden)": {c.Text2, darkColors.Text2},
+	} {
+		if w[0] != w[1] {
+			t.Errorf("%s = %v, want %v", name, w[0], w[1])
+		}
+	}
+	th.Tokens = nil
+	th.Gen++
+	if c := colorsFor(th); c.Bg != darkColors.Bg {
+		t.Errorf("tokens removed: Bg %v, want %v", c.Bg, darkColors.Bg)
+	}
+}
+
+// TestThreadsAuditScrollbarColours: the scrollbar's bar is Slack's
+// .c-scrollbar__bar, rgba(var(--sk_primary_foreground), .52), in each
+// theme (kit.css: 29,28,29 light, 209,210,211 dark), the same under the
+// pointer (hover only shows it, .c-scrollbar:hover).
+func TestThreadsAuditScrollbarColours(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		got  colors
+		fg   uint32
+	}{{"light", lightColors, 0x1d1c1d}, {"dark", darkColors, 0xd1d2d3}} {
+		want := rgba(c.fg, 0.52)
+		if c.got.ScrollThumb != want || c.got.ScrollThumbHover != want {
+			t.Errorf("%s: the bar is %v, %v under the pointer; Slack's is %v both", c.name, c.got.ScrollThumb, c.got.ScrollThumbHover, want)
+		}
 	}
 }

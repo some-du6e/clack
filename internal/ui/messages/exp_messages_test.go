@@ -429,7 +429,7 @@ func TestLatestMessagesBanner(t *testing.T) {
 }
 
 // dayDividerJumperMenuOptions, worked by hand.
-func TestDayJumpOptions(t *testing.T) {
+func testDayJumpOptions(t *testing.T) {
 	loc := time.Local
 	at := func(y int, m time.Month, d, h int) time.Time { return time.Date(y, m, d, h, 0, 0, 0, loc) }
 	now := at(2026, 11, 11, 15) // a Wednesday
@@ -474,7 +474,7 @@ func TestDayJumpOptions(t *testing.T) {
 
 // A day pill is DayDividerJumper's menu trigger: "Jump to…", the options,
 // a separator and "Jump to a specific date"; an option jumps.
-func TestDayPillMenu(t *testing.T) {
+func testDayPillMenu(t *testing.T) {
 	app, _ := expApp(t, nil)
 	h := &ctxHost{coreHost: coreHost{app: app, th: theme.New(false)}}
 	v := NewChannelView(h, tExp)
@@ -526,7 +526,7 @@ func TestDayPillMenu(t *testing.T) {
 // channel's unread thread activity (activity.feed for it: thread_v2,
 // unread only, chrono_unreads) and the root's reply bar draws "Unread" at
 // rest. Off: no fetch, no mark.
-func TestReplyBarUnreadMark(t *testing.T) {
+func testReplyBarUnreadMark(t *testing.T) {
 	for _, group := range []string{"on", "off"} {
 		app, fs := expApp(t, nil)
 		app.SetExperimentGroup("unread_thread_indication_in_replybar", group)
@@ -648,7 +648,7 @@ func TestSystemMessagesRedesign(t *testing.T) {
 // agent_identity_overrides: a bot replier's reply-bar avatar is the latest
 // reply's icon when that reply is the bot's (iR00 oV); off, the bot's own
 // icon. Bot ids never go to users.info.
-func TestReplyBarBotIdentity(t *testing.T) {
+func testReplyBarBotIdentity(t *testing.T) {
 	const ch, bot, root, reply = "C0EXPBOTS", "B0EXPBOT01", "1700005001.000100", "1700005001.000200"
 	const agent48, bot72 = "https://avatars.invalid/agent-48.png", "https://avatars.invalid/bot-72.png"
 	app, fs := expApp(t, nil)
@@ -672,5 +672,19 @@ func TestReplyBarBotIdentity(t *testing.T) {
 	}
 	if n := fs.CallCount("users.info") + fs.CallCount("edge/users/info"); n != 0 {
 		t.Errorf("%d users.info calls; a bot id isn't a member", n)
+	}
+}
+
+// Day divider labels and their "Jump to" menu.
+func TestDayDivider(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"label", testDayLabel},
+		{"options", testDayJumpOptions},
+		{"menu", testDayPillMenu},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

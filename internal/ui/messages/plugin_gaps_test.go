@@ -52,7 +52,7 @@ return ThreadPronouns
 // without omitLinebreak; the native took the whole line regardless, so
 // the pronouns wrapped onto a line of their own under "alice  3:04 PM"
 // and the root row grew by a line.
-func TestPluginThreadSenderSiblings(t *testing.T) {
+func testPluginThreadSenderSiblings(t *testing.T) {
 	_, _, tt, u, h := pluginEnv(t)
 	tv := NewThreadView(h, tGen, tsFair)
 	ft := frameFn(tv)
@@ -140,7 +140,7 @@ return FilterBlocks
 // A message_mention reaches JS as Slack sends it (the msg prop carries the
 // message's real blocks), and the body a plugin returns from them keeps
 // the pill.
-func TestPluginMessageMentionBlocks(t *testing.T) {
+func testPluginMessageMentionBlocks(t *testing.T) {
 	app, _, tt, u, h := pluginEnv(t)
 	const ch, ts = "C0MENTIONS", "1700000200.000100"
 	perma := "https://hackclub.slack.com/archives/" + tGen + "/p1700000001000100"

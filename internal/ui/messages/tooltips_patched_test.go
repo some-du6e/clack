@@ -14,10 +14,10 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/taut"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uipref"
 )
@@ -148,10 +148,24 @@ func (e *tipEnv) reactionTipAt(p image.Point) string {
 	return e.v.s.tip
 }
 
+// Tooltips on components a plugin patches.
+func TestPluginPatchedTips(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"reaction bar", testPluginPatchedReactionBarTip},
+		{"add reaction button", testPluginReactionAddButtonTooltip},
+		{"wrapped pills", testPluginWrappedPillsTipOnTheirPill},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // A plugin patching ReactionBar (Karim, α.137: "hovering over this shit
 // doesnt show the names") renders the bar's children itself: the pills'
 // ReactionTip must still show, as it does natively.
-func TestPluginPatchedReactionBarTip(t *testing.T) {
+func testPluginPatchedReactionBarTip(t *testing.T) {
 	e := newTipEnv(t, nil)
 	pill := e.pillCentre()
 	if tip := e.reactionTipAt(pill); !strings.Contains(tip, "reacted with") {
@@ -182,9 +196,24 @@ return PassBar
 	}
 }
 
+// Tooltips on reaction names, sender status and message times.
+func TestSenderAndTimeTooltips(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"reaction names follow prefs", testReactionTipNamesFollowPrefs},
+		{"sender status", testSenderStatusTooltip},
+		{"timestamp", testTimestampTooltip},
+		{"gutter time ends", testGutterTimeTipEndsOnWindowsMouse},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // ReactionTip's names are getPrefCompliantMemberNameById's: the real name
 // under display_real_names, "Name hidden" for a hidden member.
-func TestReactionTipNamesFollowPrefs(t *testing.T) {
+func testReactionTipNamesFollowPrefs(t *testing.T) {
 	app, _, _, _, h := pluginEnv(t)
 	re := core.Reaction{Name: "tada", Count: 2, Users: []string{"UALICE", tSelf}}
 	if got := tipPlain(reactionTip(h, &re, tSelf)); got != "alice and you reacted with :tada:" {
@@ -268,7 +297,7 @@ func statusUsers(app *core.App) {
 // The status emoji by a sender's name has BaseCustomStatus' tooltip:
 // the status text (unescaped) and "Until …" after 150 ms; an expired
 // status isn't drawn at all.
-func TestSenderStatusTooltip(t *testing.T) {
+func testSenderStatusTooltip(t *testing.T) {
 	e := newTipEnv(t, statusUsers)
 	if r, _ := e.row(tsFair); r == nil || rowStatusURL(r) == "" {
 		t.Fatalf("alice's row has no status emoji (statusURL %q)", func() string {
@@ -301,7 +330,7 @@ func TestSenderStatusTooltip(t *testing.T) {
 
 // A message's time has Timestamp's tooltip: the full date with seconds,
 // after 300 ms.
-func TestTimestampTooltip(t *testing.T) {
+func testTimestampTooltip(t *testing.T) {
 	e := newTipEnv(t, nil)
 	p, ok := e.scanLine(tsFair, rowTimeHov)
 	if !ok {
@@ -321,7 +350,7 @@ func TestTimestampTooltip(t *testing.T) {
 
 // ReactionAddButton has its "Add reaction…" tooltip, with the bar
 // patched or not.
-func TestPluginReactionAddButtonTooltip(t *testing.T) {
+func testPluginReactionAddButtonTooltip(t *testing.T) {
 	e := newTipEnv(t, nil)
 	var add image.Point
 	until(t, 5*time.Second, "the add button", e.frame, func() bool {
@@ -397,7 +426,7 @@ func (e *tipEnv) item(ts string) (r *row, top, height int, header bool) {
 // only its handler's reset Cancel, of pointer 0, when the row is hovered
 // again; with Windows' mouse (pointer 1) the tip came up at once over the
 // message and stayed (the patched-tooltips review).
-func TestGutterTimeTipEndsOnWindowsMouse(t *testing.T) {
+func testGutterTimeTipEndsOnWindowsMouse(t *testing.T) {
 	e := newTipEnv(t, groupedMessages)
 	e.pid = 1
 	var r2 *row
@@ -455,7 +484,7 @@ func twoReactions(app *core.App) {
 // A plugin's ReactionBar that wraps every slot in one element: each
 // pill's ReactionTip sits on that pill, not at the row's corner (one box
 // for several pills names none of them).
-func TestPluginWrappedPillsTipOnTheirPill(t *testing.T) {
+func testPluginWrappedPillsTipOnTheirPill(t *testing.T) {
 	e := newTipEnvRows(t, twoReactions, 1)
 	install(t, e.tt, []byte(`(() => {
 const TautPlugin = globalThis.TautPlugin, opt = globalThis.TautOpt;
@@ -499,3 +528,28 @@ return WrapPills
 		t.Errorf("hovered pills %v; want both tada and eyes", hit)
 	}
 }
+
+// The tooltip tests' reads of the row and list (tooltips_patched_test.go).
+
+func rowStatusURL(r *row) string { return r.statusURL }
+func rowStatusHov(r *row) bool   { return r.statusHov }
+func rowStatusDrawn(r *row) bool { return r.statusDrawn }
+func rowTimeHov(r *row) bool     { return r.tsTip.hovered() }
+func rowCompactHov(r *row) bool  { return r.compactTip.hovered() }
+
+// rowCompactTipShowing reports whether the gutter time's tooltip is up.
+func rowCompactTipShowing(r *row, now time.Time) bool { return r.compactTip.link.TipShowing(now) }
+
+// statusTipState is the status tooltip the list holds.
+func statusTipState(s *listState) (on bool, text, sub string, rect image.Rectangle) {
+	return s.stOn, s.stTip.text, s.stTip.sub, s.stRect
+}
+
+func fullTimestampFor(ts string, now time.Time) string { return richview.FullTimestampSeconds(ts, now) }
+
+const (
+	statusTipDelayT      = statusTipDelay
+	timestampTipDelayT   = timestampTipDelay
+	reactionAddTipT      = reactionAddTip
+	reactionAddTipDelayT = reactionAddTipDelay
+)

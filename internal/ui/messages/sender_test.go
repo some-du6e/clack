@@ -4,14 +4,199 @@ import (
 	"encoding/json"
 	"image"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
+	"github.com/some-du6e/clack/internal/ui/theme"
 )
+
+// A message sender's hover card and its click ask for the same bot
+// (thread-header-hover-3): Slack's BaseMessageSender hands botId (Emf2's
+// bot) to both ProfileHoverTrigger and its onClick's openProfile. A
+// message posted with a bot that's gone (an app reinstalled under a new
+// bot) opens the member's live bot both ways; the click opened App details
+// for the member's profile bot by its own rule (OpenProfile), and the
+// hover the gone one.
+
+type senderHost struct {
+	coreHost
+	sender  [][2]string // OpenSender user, bot
+	profile []string    // OpenProfile user
+}
+
+func (h *senderHost) OpenSender(_ image.Point, user, bot string) {
+	h.sender = append(h.sender, [2]string{user, bot})
+}
+func (h *senderHost) OpenProfile(_ image.Point, id string) { h.profile = append(h.profile, id) }
+
+func TestSenderHoverAndClickAgree(t *testing.T) {
+	app, _ := newTestApp(t)
+	app.S.PutUsers([]slack.User{{ID: "UBOT00001", IsBot: true, Profile: slack.Profile{BotID: "B0LIVE0001"}}})
+	app.S.PutBot("B0LIVE0001", store.BotInfo{Name: "live"})
+	app.S.PutNonexistentBots([]string{"B0GONE0001"})
+	h := &senderHost{coreHost: coreHost{app: app, th: theme.New(false)}}
+	rc := &rowCtx{h: h, origin: func(p image.Point) image.Point { return p }}
+	for _, c := range []struct {
+		name      string
+		m         core.Message
+		user, bot string
+	}{
+		{"posted with a gone bot", core.Message{User: "UBOT00001", BotID: "B0GONE0001", BotProfile: &core.BotProfile{ID: "B0GONE0001"}}, "UBOT00001", "B0LIVE0001"},
+		{"a bot with no member", core.Message{BotID: "B0LIVE0001"}, "", "B0LIVE0001"},
+	} {
+		h.sender, h.profile = nil, nil
+		r := &row{m: c.m, rc: rc}
+		if got := r.hoverBot(); got != c.bot {
+			t.Errorf("%s: the hover card asks for %q, want %q (Emf2's bot)", c.name, got, c.bot)
+		}
+		clickSender(r, rc)
+		if len(h.sender) != 1 || h.sender[0] != [2]string{c.user, c.bot} {
+			t.Errorf("%s: the click opened sender %v, profile %v; want %s with %s, the hover card's bot", c.name, h.sender, h.profile, c.user, c.bot)
+		}
+	}
+}
+
+// clickSender is the sender's name or avatar click.
+func clickSender(r *row, rc *rowCtx) { r.openSender(rc) }
+
+type profileHost struct {
+	coreHost
+	mu     sync.Mutex
+	opened []string
+}
+
+func (h *profileHost) OpenProfile(_ image.Point, id string) {
+	h.mu.Lock()
+	h.opened = append(h.opened, id)
+	h.mu.Unlock()
+}
+
+func (h *profileHost) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.opened)
+}
+
+// senderClickEnv is a channel view over a router, and click, which clicks
+// the first header row's name and reports whether a profile opened. The
+// first click (no plugins yet) checks the coordinates.
+func senderClickEnv(t *testing.T) (tt *taut.Taut, u *pluginUI, frame func(), click func() bool) {
+	t.Helper()
+	_, _, tt, u, ch := pluginEnv(t)
+	h := &profileHost{coreHost: ch}
+	v := NewChannelView(h, tGen)
+	v.Preview = true
+	var r input.Router
+	ops := new(op.Ops)
+	now := time.Now()
+	frame = func() {
+		ops.Reset()
+		now = now.Add(20 * time.Millisecond)
+		gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(900, 700)), Now: now, Source: r.Source()}
+		v.Layout(gtx)
+		r.Frame(ops)
+	}
+	until(t, 5*time.Second, "rows", frame, func() bool { return len(v.s.rows) >= 2 })
+	var ts time.Duration
+	// click is pressed on each candidate point of the first header row's name
+	click = func() bool {
+		before := h.count()
+		for i := v.s.visible[0]; i < v.s.visible[1] && i < len(v.s.items); i++ {
+			it := v.s.items[i]
+			if it.kind != itMsg || !it.header {
+				continue
+			}
+			if row := v.s.rows[it.key]; row == nil || row.m.User == "" {
+				continue
+			}
+			for _, dy := range []int{8, 12, 16, 20} {
+				p := f32.Pt(70, float32(v.s.pos[i]+dy))
+				ts += 30 * time.Millisecond
+				r.Queue(
+					pointer.Event{Kind: pointer.Move, Position: p, Source: pointer.Mouse, Time: ts},
+					pointer.Event{Kind: pointer.Press, Position: p, Source: pointer.Mouse, Buttons: pointer.ButtonPrimary, Time: ts + time.Millisecond},
+					pointer.Event{Kind: pointer.Release, Position: p, Source: pointer.Mouse, Time: ts + 2*time.Millisecond},
+				)
+				for k := 0; k < 4; k++ {
+					frame()
+				}
+				if h.count() > before {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	}
+	if !click() {
+		t.Fatal("control: clicking the name without plugins didn't open a profile (test coordinates are off)")
+	}
+	return tt, u, frame, click
+}
+
+// Clicking a sender's name opens their profile even when plugins patch
+// MessageSender and BaseMessageSender (ShowSendingBot + IdvStatus live: the
+// name hovered but clicks did nothing, and its context menu never opened).
+func TestSenderNameClickUnderPatches(t *testing.T) {
+	tt, u, frame, click := senderClickEnv(t)
+	code := []byte(`(() => {
+const TautPlugin = globalThis.TautPlugin, opt = globalThis.TautOpt;
+class WrapSenders extends TautPlugin {
+  static id = 'WrapSenders'
+  static pluginName = 'Wrap Senders'
+  static description = 'patches both sender components'
+  static authors = ['jeremy']
+  static defaultConfig = { enabled: true }
+  start() {
+    const R = React
+    this.api.patchComponent('MessageSender', (O) => (p) => R.createElement(O, p))
+    this.api.patchComponent('BaseMessageSender', (O) => (p) => R.createElement(O, { ...p, className: (p.className ? p.className + ' ' : '') + 'x-wrapped' }))
+  }
+}
+return WrapSenders
+})()`)
+	install(t, tt, code)
+	until(t, 5*time.Second, "both senders patched", func() {}, func() bool {
+		return slackc.Patched("MessageSender") && slackc.Patched("BaseMessageSender")
+	})
+	until(t, 8*time.Second, "the patched sender trees", frame, func() bool { return u.anyTree("x-wrapped") })
+	for k := 0; k < 5; k++ {
+		frame()
+	}
+	if !click() {
+		t.Error("with MessageSender and BaseMessageSender patched, clicking the name didn't open the profile")
+	}
+}
+
+// The same with the real plugins (the messages-taut workflow has them).
+func TestPluginIdvStatusSenderClick(t *testing.T) {
+	idv, ssb := pluginFile(t, "IdvStatus"), pluginFile(t, "ShowSendingBot")
+	tt, u, frame, click := senderClickEnv(t)
+	install(t, tt, ssb)
+	install(t, tt, idv)
+	until(t, 5*time.Second, "both senders patched", func() {}, func() bool {
+		return slackc.Patched("MessageSender") && slackc.Patched("BaseMessageSender")
+	})
+	until(t, 10*time.Second, "IdvStatus' class", frame, func() bool { return u.anyTree("taut-idv-status") })
+	for k := 0; k < 5; k++ {
+		frame()
+	}
+	if !click() {
+		t.Error("with ShowSendingBot and IdvStatus on, clicking the name didn't open the profile")
+	}
+}
 
 // Karim's "nothing showing that it was a fake user" (2026-11-24): the
 // at-channel app (bot B08G06U6SJG, in Slick's ShowRealUser relay list)

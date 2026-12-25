@@ -59,7 +59,20 @@ func setOpenHoldMax(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { openHoldMax = old })
 }
 
-func TestOpenedChannelNeverShowsUnpatchedRows(t *testing.T) {
+// A newly opened channel is held until plugins have drawn it.
+func TestOpenHold(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"no unpatched rows", testOpenedChannelNeverShowsUnpatchedRows},
+		{"stalled JS", testOpenHoldEndsWithJSStalled},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testOpenedChannelNeverShowsUnpatchedRows(t *testing.T) {
 	setOpenHoldMax(t, time.Minute) // a slow runner must not reach the fallback
 	_, v, frame, ts := openHoldEnv(t, "C0OPENHLD1")
 	held := 0
@@ -97,7 +110,7 @@ type deafBridge struct{ *taut.Bridge }
 func (deafBridge) Render(uint64, string, []byte)                  {}
 func (deafBridge) RenderIn(uint64, uint64, int64, string, []byte) {}
 
-func TestOpenHoldEndsWithJSStalled(t *testing.T) {
+func testOpenHoldEndsWithJSStalled(t *testing.T) {
 	const ch = "C0OPENHLD2"
 	app, v, frame, ts := openHoldEnv(t, ch)
 	slackc.SetBridge(deafBridge{tautOf().Bridge()})

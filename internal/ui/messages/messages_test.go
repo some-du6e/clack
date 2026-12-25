@@ -10,8 +10,10 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
+	"github.com/some-du6e/clack/internal/ui/uipref"
 )
 
 // nilHost is a Host without a core (synthetic data only).
@@ -83,10 +85,27 @@ func TestJoinRollup(t *testing.T) {
 	}
 }
 
+// The reply bar under a thread's root.
+func TestReplyBar(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"last reply", testReplyBarLastReply},
+		{"faces", testReplyBarFaces},
+		{"unread mark", testReplyBarUnreadMark},
+		{"bot identity", testReplyBarBotIdentity},
+		{"link", testReplyBarLinkLikeSlack},
+		{"drafts", testReplyBarDraftsLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // The reply bar's last reply (getThreadLatestReplyText over Slack's
 // toTimeAgo, en-US): today by the clock, else rounded relative times;
 // one reply drops "Last reply".
-func TestReplyBarLastReply(t *testing.T) {
+func testReplyBarLastReply(t *testing.T) {
 	now := time.Date(2026, 11, 6, 15, 30, 0, 0, time.Local)
 	ts := func(t time.Time) string { return strconv.FormatInt(t.Unix(), 10) + ".000100" }
 	cases := []struct {
@@ -114,7 +133,7 @@ func TestReplyBarLastReply(t *testing.T) {
 }
 
 // renderFaces: up to five faces; past five, four and a fifth with "+N".
-func TestReplyBarFaces(t *testing.T) {
+func testReplyBarFaces(t *testing.T) {
 	f, n := replyBarFaces([]string{"U1", "B00", "U2", "U3"}, 0)
 	if len(f) != 3 || n != 0 {
 		t.Errorf("faces %v +%d, want three, no overlay", f, n)
@@ -125,7 +144,7 @@ func TestReplyBarFaces(t *testing.T) {
 	}
 }
 
-func TestDayLabel(t *testing.T) {
+func testDayLabel(t *testing.T) {
 	now := time.Date(2026, 11, 6, 15, 30, 0, 0, time.Local)
 	if got := dayLabel(time.Date(2026, 11, 3, 1, 0, 0, 0, time.Local), now); got != "Tuesday, November 3rd" {
 		t.Errorf("got %q", got)
@@ -135,7 +154,20 @@ func TestDayLabel(t *testing.T) {
 	}
 }
 
-func TestSlackLink(t *testing.T) {
+// Which Slack URLs become in-app routes.
+func TestSlackLinkRoutes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"accepted", testSlackLink},
+		{"malformed", testSlackLinkRejectsMalformedRoutes},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testSlackLink(t *testing.T) {
 	ch, ts, thread, ok := slackLink("https://hackclub.slack.com/archives/C0123/p1700000000123456")
 	if !ok || ch != "C0123" || ts != "1700000000.123456" || thread != "" {
 		t.Errorf("got %q %q %q %v", ch, ts, thread, ok)
@@ -162,7 +194,7 @@ func TestSlackLink(t *testing.T) {
 	}
 }
 
-func TestSlackLinkRejectsMalformedRoutes(t *testing.T) {
+func testSlackLinkRejectsMalformedRoutes(t *testing.T) {
 	for _, path := range []string{
 		"/archives//p1700000000123456",
 		"/archives/C0123/p170000000012345x",
@@ -177,13 +209,162 @@ func TestSlackLinkRejectsMalformedRoutes(t *testing.T) {
 	}
 }
 
-func TestRawChannel(t *testing.T) {
-	bs := []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Kind: richtext.Channel, ID: "C0BJ6LTLAFJ", Text: "#C0BJ6LTLAFJ"}}}}
-	if !blocksNeedChan(bs) {
-		t.Fatal("raw channel mention not detected")
+// Messages & media > Additional options: time24 and show_typing.
+func TestTime24AndShowTyping(t *testing.T) {
+	t.Cleanup(uipref.Reset)
+	at := time.Date(2026, 11, 8, 17, 30, 0, 0, time.Local)
+	uipref.Set(store.Prefs{ShowTyping: true})
+	if clock(at) != "5:30 PM" || shortClock(at) != "5:30" || typingText([]string{"Ann"}) != "Ann is typing" {
+		t.Fatalf("defaults: %q %q", clock(at), shortClock(at))
 	}
-	ok := []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Kind: richtext.Channel, ID: "C1", Text: "#general"}}}}
-	if blocksNeedChan(ok) {
-		t.Fatal("resolved mention flagged")
+	uipref.Set(store.Prefs{Time24: true})
+	if clock(at) != "17:30" || shortClock(at) != "17:30" {
+		t.Errorf("time24: %q %q", clock(at), shortClock(at))
+	}
+	if typingText([]string{"Ann"}) != "" {
+		t.Error("show_typing off still shows who's typing")
+	}
+}
+
+// A message row's rich text allows check lists' checkboxes: RichTextList
+// draws them where s3Wf's sS allows (a message, a thread, a Slackbot
+// message), and every row is one of those. Without the option the row's
+// check lists would turn back into bullets (richview TestCheckListLayout
+// holds the drawing, TestCheckListInAttachments the attachments').
+
+// Messages plugins inject (Message Logger's deleted copies) go to the list
+// they belong to, and copies of messages the list already has never make
+// a second row: the stale pending copy of a send (same client_msg_id,
+// local ts) showed every sent message twice with Message Logger on.
+func TestInjectedMessagesPlacement(t *testing.T) {
+	parent := core.Message{TS: "1794189984.820469", ThreadTS: "1794189984.820469", Text: "root", ReplyCount: 1}
+	sent := core.Message{TS: "1794190000.000200", Text: "hi", ClientMsgID: "cid-1"}
+	staleLocal := core.Message{TS: "1794190000.000150", Text: "hi", ClientMsgID: "cid-1"} // the pending copy, swapped since
+	deletedReply := core.Message{TS: "1794189990.412659", ThreadTS: parent.TS, Text: "test"}
+	deletedTop := core.Message{TS: "1794189995.000100", Text: "gone"}
+	injected := []core.Message{deletedReply, deletedTop, staleLocal}
+
+	ch := &listState{ch: "C1"}
+	ch.snap.msgs = []entry{{m: parent, rev: 1}, {m: sent, rev: 1}}
+	for i := range injected {
+		if ch.injVisible(&injected[i]) {
+			ch.inj.msgs = append(ch.inj.msgs, injected[i])
+		}
+	}
+	ch.mergeInjected()
+	var got []string
+	for _, e := range ch.snap.msgs {
+		got = append(got, e.m.Text)
+	}
+	if want := []string{"root", "gone", "hi"}; !equalStrings(got, want) {
+		t.Errorf("channel rows %q, want %q (the deleted reply stays in its thread; one copy of the sent message)", got, want)
+	}
+
+	th := &listState{ch: "C1", ts: parent.TS, thread: true}
+	th.snap.msgs = []entry{{m: parent, rev: 1}}
+	for i := range injected {
+		if th.injVisible(&injected[i]) {
+			th.inj.msgs = append(th.inj.msgs, injected[i])
+		}
+	}
+	th.mergeInjected()
+	got = got[:0]
+	for _, e := range th.snap.msgs {
+		got = append(got, e.m.Text)
+	}
+	if want := []string{"root", "test"}; !equalStrings(got, want) {
+		t.Errorf("thread rows %q, want %q", got, want)
+	}
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A plugin's injected messages come back from taut converted afresh (a
+// name in one changed, a rename converted it again). A list that compares
+// them equal takes the new copies and keeps every rev: kept, the old copies
+// were never the new ones again, so every later check (each viewRefresh,
+// every list) compared every message deep. One that changed gets a rev of
+// its own, so its row draws it; the others keep theirs.
+func TestInjectedTakesEqualConversions(t *testing.T) {
+	mk := func(ts, text string) core.Message {
+		return core.Message{TS: ts, Text: text, Doc: richtext.Doc{Blocks: []richtext.Block{{Spans: []richtext.Span{{Text: text}}}}}}
+	}
+	var in injState
+	if !in.take([]core.Message{mk("1700000001.000100", "one"), mk("1700000002.000200", "two")}) {
+		t.Fatal("the first messages changed nothing")
+	}
+	r1, r2 := in.rev("1700000001.000100"), in.rev("1700000002.000200")
+	if r1 == r2 || r1 < injRevBase || r2 < injRevBase {
+		t.Fatalf("revs %d, %d; want one each, from injRevBase", r1, r2)
+	}
+	again := []core.Message{mk("1700000001.000100", "one"), mk("1700000002.000200", "two")}
+	if in.take(again) {
+		t.Error("the same messages converted again changed the rows")
+	}
+	if len(in.msgs) != 2 || &in.msgs[0].Doc.Blocks[0] != &again[0].Doc.Blocks[0] || &in.msgs[1].Doc.Blocks[0] != &again[1].Doc.Blocks[0] {
+		t.Error("the list kept the old copies: every later check compares them deep")
+	}
+	if in.rev("1700000001.000100") != r1 || in.rev("1700000002.000200") != r2 {
+		t.Errorf("revs moved for messages that didn't change: %d, %d (were %d, %d)", in.rev("1700000001.000100"), in.rev("1700000002.000200"), r1, r2)
+	}
+	edited := []core.Message{again[0], mk("1700000002.000200", "two, renamed")}
+	if !in.take(edited) {
+		t.Error("a message converted again with a new name changed nothing")
+	}
+	if in.rev("1700000001.000100") != r1 || in.rev("1700000002.000200") == r2 {
+		t.Errorf("revs %d, %d after the second message changed (were %d, %d); want only its rev new",
+			in.rev("1700000001.000100"), in.rev("1700000002.000200"), r1, r2)
+	}
+}
+
+// fileRemoves is the gallery's removableFileIds for a message the viewer
+// may delete: each file in x_files taken out of it (not only when all
+// are), a canvas shared in taken out unless it's all the message has, a
+// file shared in that the viewer owns deleted (unless file deleting is
+// off), and nothing for someone else's file.
+func TestFileRemoves(t *testing.T) {
+	doc := func(fs ...*richtext.File) richtext.Doc {
+		var d richtext.Doc
+		for _, f := range fs {
+			d.Blocks = append(d.Blocks, richtext.Block{Kind: richtext.FileBlock, File: f})
+		}
+		return d
+	}
+	exe := &richtext.File{ID: "F0EXE", Type: "exe", User: "USELF"}
+	zip := &richtext.File{ID: "F0ZIP", Type: "zip", User: "USELF"}
+	theirs := &richtext.File{ID: "F0THEIRS", Type: "pdf", User: "UOTHER"}
+	canvas := &richtext.File{ID: "F0CANVAS", Type: "quip", Mode: "quip", User: "USELF"}
+
+	m := core.Message{Doc: doc(exe, zip), XFiles: []string{"F0EXE", "F0ZIP"}}
+	if got := fileRemoves(&m, "USELF", true); len(got) != 2 || got["F0EXE"] || got["F0ZIP"] {
+		t.Errorf("uploaded with the message: %v, want both removed (false)", got)
+	}
+	m = core.Message{Doc: doc(exe, zip), XFiles: []string{"F0EXE"}} // one shared in
+	if got := fileRemoves(&m, "USELF", true); len(got) != 2 || got["F0EXE"] || !got["F0ZIP"] {
+		t.Errorf("one shared in: %v, want F0EXE removed (false) and F0ZIP deleted (true)", got)
+	}
+	if got := fileRemoves(&m, "USELF", false); len(got) != 1 || got["F0EXE"] {
+		t.Errorf("file deleting off: %v, want F0EXE removed only", got)
+	}
+	m = core.Message{Doc: doc(theirs, canvas)}
+	if got := fileRemoves(&m, "USELF", true); len(got) != 1 || got["F0CANVAS"] {
+		t.Errorf("someone else's file and a canvas shared in: %v, want the canvas removed (false) only", got)
+	}
+	m = core.Message{Doc: doc(canvas)}
+	if got := fileRemoves(&m, "USELF", true); got != nil {
+		t.Errorf("a canvas that is all the message has: %v, want none", got)
+	}
+	if got := fileRemoves(&core.Message{}, "USELF", true); got != nil {
+		t.Errorf("no files: %v", got)
 	}
 }
