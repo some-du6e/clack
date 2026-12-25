@@ -311,9 +311,6 @@ func TestInviteChipRemoveClick(t *testing.T) {
 // cases (creatorEmail me@club.example).
 
 func TestInviteModalInvites(t *testing.T) {
-	t.Run("inviteSplitLikeSlack", testInviteSplitLikeSlack)
-	t.Run("inviteTokenizeLikeSlack", testInviteTokenizeLikeSlack)
-	t.Run("inviteTokenErrorsLikeSlack", testInviteTokenErrorsLikeSlack)
 	t.Run("inviteModalSend", testInviteModalSend)
 	t.Run("inviteModalPartialAndFailure", testInviteModalPartialAndFailure)
 	t.Run("inviteModalRequest", testInviteModalRequest)
@@ -323,7 +320,7 @@ func TestInviteModalInvites(t *testing.T) {
 	t.Run("inviteModalLink", testInviteModalLink)
 }
 
-func testInviteSplitLikeSlack(t *testing.T) {
+func TestInviteSplitLikeSlack(t *testing.T) {
 	for q, want := range map[string][]string{
 		"a@b.co":                           {"a@b.co"},
 		"a@b.co, c@d.co":                   {"a@b.co", "c@d.co"},
@@ -345,7 +342,7 @@ func testInviteSplitLikeSlack(t *testing.T) {
 	}
 }
 
-func testInviteTokenizeLikeSlack(t *testing.T) {
+func TestInviteTokenizeLikeSlack(t *testing.T) {
 	for _, c := range []struct {
 		q      string
 		commit bool
@@ -372,7 +369,7 @@ func testInviteTokenizeLikeSlack(t *testing.T) {
 	}
 }
 
-func testInviteTokenErrorsLikeSlack(t *testing.T) {
+func TestInviteTokenErrorsLikeSlack(t *testing.T) {
 	for _, c := range []struct {
 		emails, members     []string
 		errors              [][]string

@@ -15,9 +15,6 @@ import (
 )
 
 func TestThemeColors(t *testing.T) {
-	t.Run("HCTCustomRamp", testHCTCustomRamp)
-	t.Run("HCTCustomKeyShade", testHCTCustomKeyShade)
-	t.Run("HCTHexTone", testHCTHexTone)
 	t.Run("HCTIgnoresAlpha", testHCTIgnoresAlpha)
 	t.Run("ImportThemeString", testImportThemeString)
 	t.Run("SurpriseTheme", testSurpriseTheme)
@@ -556,7 +553,7 @@ func hexString(c color.NRGBA) string {
 	return fmt.Sprintf("%02X%02X%02X", c.R, c.G, c.B)
 }
 
-func testHCTCustomRamp(t *testing.T) {
+func TestHCTCustomRamp(t *testing.T) {
 	for _, v := range hctVectors {
 		in := mustHex(t, v.hex)
 		for _, mode := range []struct {
@@ -573,7 +570,7 @@ func testHCTCustomRamp(t *testing.T) {
 	}
 }
 
-func testHCTCustomKeyShade(t *testing.T) {
+func TestHCTCustomKeyShade(t *testing.T) {
 	for _, v := range hctVectors {
 		in := mustHex(t, v.hex)
 		if g := CustomKeyShade(in, false); g != v.keyLight {
@@ -585,7 +582,7 @@ func testHCTCustomKeyShade(t *testing.T) {
 	}
 }
 
-func testHCTHexTone(t *testing.T) {
+func TestHCTHexTone(t *testing.T) {
 	for _, v := range hctVectors {
 		// Go's math.Pow is not V8's fdlibm pow, so the tone can differ in the
 		// last ulp. No sRGB value's tone lies within 6e-8 of 66 or of a midpoint
