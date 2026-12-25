@@ -3,9 +3,14 @@ package applog
 import (
 	"bytes"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
+	"io/fs"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -15,7 +20,26 @@ import (
 	"time"
 )
 
-func TestDirPerOS(t *testing.T) {
+func TestLogging(t *testing.T) {
+	t.Run("DirPerOS", testDirPerOS)
+	t.Run("Rotation", testRotation)
+	t.Run("AsyncNeverBlocksOnSlowDisk", testAsyncNeverBlocksOnSlowDisk)
+	t.Run("RedactedInFile", testRedactedInFile)
+	t.Run("StartUnwritableDir", testStartUnwritableDir)
+	t.Run("CloseWaitsForOpenWarning", testCloseWaitsForOpenWarning)
+	t.Run("StartStampsEveryLine", testStartStampsEveryLine)
+	t.Run("TailAcrossRotation", testTailAcrossRotation)
+	t.Run("HeaderRedactionOnlyInHeaderContext", testHeaderRedactionOnlyInHeaderContext)
+	t.Run("LogCallsCarryNoMessageText", testLogCallsCarryNoMessageText)
+	t.Run("LogTextScan", testLogTextScan)
+	t.Run("ExitReasonNextStart", testExitReasonNextStart)
+	t.Run("ExitKeepsLogging", testExitKeepsLogging)
+	t.Run("RunRecordPerInstance", testRunRecordPerInstance)
+	t.Run("ExitLeavesATakenRecord", testExitLeavesATakenRecord)
+	t.Run("CrashRecordFor", testCrashRecordFor)
+}
+
+func testDirPerOS(t *testing.T) {
 	env := func(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 	none := env(nil)
 	home := filepath.Join("/", "home", "k")
@@ -50,7 +74,7 @@ func TestDirPerOS(t *testing.T) {
 	}
 }
 
-func TestRotation(t *testing.T) {
+func testRotation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, FileName)
 	r, err := openRotating(path, 100, 3)
@@ -114,7 +138,7 @@ func (d *slowDisk) String() string {
 	return d.buf.String()
 }
 
-func TestAsyncNeverBlocksOnSlowDisk(t *testing.T) {
+func testAsyncNeverBlocksOnSlowDisk(t *testing.T) {
 	disk := &slowDisk{gate: make(chan struct{})}
 	a := NewAsync(func() (io.WriteCloser, error) { return disk, nil }, nil, 8)
 	start := time.Now()
@@ -146,7 +170,7 @@ func TestAsyncNeverBlocksOnSlowDisk(t *testing.T) {
 	a.Write([]byte("after close\n")) // dropped, doesn't block or panic
 }
 
-func TestRedactedInFile(t *testing.T) {
+func testRedactedInFile(t *testing.T) {
 	var sink syncBuf
 	a := NewAsync(func() (io.WriteCloser, error) { return &sink, nil }, nil, 64)
 	secrets := []string{
@@ -219,7 +243,7 @@ func (s *syncBuf) String() string {
 
 // An unwritable log directory: Clack starts, logs to stderr as before, and
 // says once that there's no log file.
-func TestStartUnwritableDir(t *testing.T) {
+func testStartUnwritableDir(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "not-a-dir")
 	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -268,7 +292,7 @@ func TestStartUnwritableDir(t *testing.T) {
 
 // A sink that fails to open after lines and Close are already queued (a
 // slow MkdirAll on Windows): Close returns only after the warning is out.
-func TestCloseWaitsForOpenWarning(t *testing.T) {
+func testCloseWaitsForOpenWarning(t *testing.T) {
 	release := make(chan struct{})
 	var warned atomic.Bool
 	a := NewAsync(func() (io.WriteCloser, error) {
@@ -356,7 +380,7 @@ func TestStartWritesFileAndTail(t *testing.T) {
 // init on Windows when the process has no stderr (log_windows.go), as a
 // windowsgui Clack started from the Start menu has. Start puts them back,
 // so every line in the file starts with its date and time.
-func TestStartStampsEveryLine(t *testing.T) {
+func testStartStampsEveryLine(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("CLACK_LOG_DIR", dir)
 	prevOut, prevFlags := log.Writer(), log.Flags()
@@ -433,7 +457,7 @@ func (g *gatedFile) Write(p []byte) (int, error) {
 }
 func (g *gatedFile) Close() error { return g.w.Close() }
 
-func TestTailAcrossRotation(t *testing.T) {
+func testTailAcrossRotation(t *testing.T) {
 	dir := t.TempDir()
 	r, err := openRotating(filepath.Join(dir, FileName), 200, 3)
 	if err != nil {
@@ -464,4 +488,405 @@ func last(s []string) string {
 		return ""
 	}
 	return s[len(s)-1]
+}
+
+// Cookie:, Set-Cookie: and Authorization: values go wherever the name is a
+// header, and nowhere else: the old rule matched the word anywhere, so
+// "notify: macOS notification authorization: granted true" reached the
+// log as "…authorization: REDACTED" (ten times on Karim's Mac, 11-14 to
+// 11-15) and hid the permission result.
+func testHeaderRedactionOnlyInHeaderContext(t *testing.T) {
+	masked := []string{
+		"Authorization: Basic hdrSECRET",
+		"authorization: Basic hdrSECRET",
+		"  Cookie: d=hdrSECRET; lc=hdrSECRET",
+		"Set-Cookie: x=hdrSECRET; Path=/",
+		"slack: request headers map[Authorization:[Basic hdrSECRET] Cookie:[x=hdrSECRET]]",
+		"rtm: dial: Cookie: x=hdrSECRET",
+		`taut: fetch {"headers":"Cookie: x=hdrSECRET"}`,
+		"sent header Authorization: Basic hdrSECRET",
+		"sent header Set-Cookie: x=hdrSECRET",
+		"GET / HTTP/1.1\r\ncookie: x=hdrSECRET",
+		"proxy, authorization: Basic hdrSECRET",
+	}
+	for _, l := range masked {
+		got := Redact(l)
+		if strings.Contains(got, "hdrSECRET") {
+			t.Errorf("Redact(%q) = %q: header value kept", l, got)
+		}
+		if !strings.Contains(got, "REDACTED") {
+			t.Errorf("Redact(%q) = %q: no REDACTED", l, got)
+		}
+	}
+	kept := []string{
+		"notify: macOS notification permission: granted=true",
+		"notify: macOS notification permission error: UNErrorDomain 1 Notifications are not allowed",
+		"notify: macOS notification authorization: granted true",
+		"slack: Slack rejected the token and cookie: invalid_auth",
+		"slack: Slack didn't accept that d cookie: invalid_auth",
+	}
+	for _, l := range kept {
+		if got := Redact(l); got != l {
+			t.Errorf("Redact(%q) = %q: prose redacted as a header", l, got)
+		}
+	}
+	// A credential in a prose line is still caught by the other rules.
+	for _, l := range []string{
+		"slack: the token and cookie: xoxc-123-protoSECRET",
+		"notify authorization: Bearer protoSECRET",
+	} {
+		if got := Redact(l); strings.Contains(got, "protoSECRET") {
+			t.Errorf("Redact(%q) = %q", l, got)
+		}
+	}
+}
+
+// The log file keeps no message text: no log call in Clack passes a
+// message's (or a draft's, a search's, a response body's) text. Redact
+// catches tokens and cookies, not prose, so this is checked in the
+// source: an argument to log.Print*/Fatal*/Panic* (or a .logf wrapper)
+// that reads a field or variable named like text fails. Dev tools
+// (probes, demos, the fake server) are skipped.
+func testLogCallsCarryNoMessageText(t *testing.T) {
+	root := filepath.Join("..", "..")
+	skip := func(p string) bool {
+		p = filepath.ToSlash(p)
+		for _, s := range []string{"/probe/", "-demo/", "/fakeslack/", "/genpack/"} {
+			if strings.Contains(p, s) {
+				return true
+			}
+		}
+		return strings.HasSuffix(p, "_test.go")
+	}
+	fset := token.NewFileSet()
+	checked := 0
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if n := d.Name(); n == ".git" || n == "node_modules" || n == "testdata" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(p, ".go") || skip(p) {
+			return nil
+		}
+		f, err := parser.ParseFile(fset, p, nil, 0)
+		if err != nil {
+			return err
+		}
+		n, bad := textInLogCalls(fset, f)
+		checked += n
+		for _, b := range bad {
+			t.Error(b)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if checked < 50 {
+		t.Fatalf("checked only %d log calls; the scan isn't finding Clack's source", checked)
+	}
+}
+
+// The scan itself catches what it should.
+func testLogTextScan(t *testing.T) {
+	src := `package x
+func f() {
+	log.Printf("sent %s", m.Text)
+	log.Print(text)
+	t.logf("q %s", strings.ToLower(query))
+	log.Printf("ok %s %d", m.Channel, len(items))
+	fmt.Printf("%s", m.Text)
+}`
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "x.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, bad := textInLogCalls(fset, f)
+	if n != 4 || len(bad) != 3 {
+		t.Errorf("%d log calls, flagged %q; want 4 calls, 3 flagged", n, bad)
+	}
+}
+
+var (
+	textNames = map[string]bool{"Text": true, "text": true, "Query": true, "query": true, "Draft": true, "draft": true,
+		"Body": true, "body": true, "Content": true, "content": true, "Plain": true, "Markdown": true, "Mrkdwn": true}
+	logFuncs = map[string]bool{"Print": true, "Printf": true, "Println": true, "Fatal": true, "Fatalf": true, "Fatalln": true,
+		"Panic": true, "Panicf": true, "Panicln": true}
+)
+
+// textInLogCalls counts f's log calls and describes the ones that pass
+// something named like text.
+func textInLogCalls(fset *token.FileSet, f *ast.File) (calls int, bad []string) {
+	ast.Inspect(f, func(n ast.Node) bool {
+		call, ok := n.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		if !ok {
+			return true
+		}
+		x, _ := sel.X.(*ast.Ident)
+		isLog := x != nil && x.Name == "log" && logFuncs[sel.Sel.Name]
+		if !isLog && sel.Sel.Name != "logf" { // taut's t.logf wraps log.Printf
+			return true
+		}
+		calls++
+		for _, arg := range call.Args {
+			ast.Inspect(arg, func(n ast.Node) bool {
+				name := ""
+				switch e := n.(type) {
+				case *ast.SelectorExpr:
+					name = e.Sel.Name
+				case *ast.Ident:
+					name = e.Name
+				}
+				if textNames[name] {
+					bad = append(bad, fset.Position(n.Pos()).String()+": a log call passes "+name+" (message text must not reach the log file)")
+					return false
+				}
+				return true
+			})
+		}
+		return true
+	})
+	return calls, bad
+}
+
+// startLogged is Start for a test: the standard logger writes to l's file
+// (Exit's line goes through it), put back when the test ends.
+func startLogged(t *testing.T, dir string) *Logger {
+	t.Helper()
+	l := start(dir, nil, io.Discard)
+	log.SetOutput(l.Output(io.Discard))
+	t.Cleanup(func() { log.SetOutput(os.Stderr); l.Close(time.Second) })
+	return l
+}
+
+// startOpen is start for a test, closed when the test ends (Exit leaves
+// the log open; Windows can't remove a temporary directory with an open
+// file in it).
+func startOpen(t *testing.T, dir string) *Logger {
+	t.Helper()
+	l := start(dir, nil, io.Discard)
+	t.Cleanup(func() { l.Close(time.Second) })
+	return l
+}
+
+// A run that says why it ended leaves "exit: <why>" in clack.log and the
+// reason in its run record, which the next start logs; a run ended from
+// outside (killed: no Exit) is "previous run ended without saying why" at
+// the next start. A second launch that hands over keeps its exit line out
+// of the running instance's record, and only a run's first Exit counts.
+func testExitReasonNextStart(t *testing.T) {
+	dir := t.TempDir()
+	logged := func() string {
+		b, _ := os.ReadFile(filepath.Join(dir, FileName))
+		return string(b)
+	}
+
+	// a first start: nothing before it
+	one := startLogged(t, dir)
+	if prev := startRun(one, "inst", "clack v1 pid 1, started then"); prev != "" {
+		t.Errorf("first start: %q", prev)
+	}
+	// a second launch handing over: its exit line, not the record's
+	hand := startOpen(t, dir)
+	hand.Exit("handed this launch to the Clack already running", 2*time.Second)
+	one.Exit("Quit in the tray menu", 2*time.Second)
+	one.Exit("the window closed", 2*time.Second) // the close the Quit caused
+	if s := logged(); !strings.Contains(s, "exit: Quit in the tray menu\n") || strings.Contains(s, "exit: the window closed") {
+		t.Errorf("clack.log after the first run:\n%s", s)
+	}
+
+	// the next start names the reason
+	two := startLogged(t, dir)
+	prev := startRun(two, "inst", "clack v2 pid 2, started now")
+	if !strings.HasPrefix(prev, "applog: previous run (clack v1 pid 1, started then) ended ") || !strings.HasSuffix(prev, ": Quit in the tray menu") {
+		t.Errorf("after a Quit: %q", prev)
+	}
+
+	// two is killed: no Exit. The start after it says so.
+	three := startLogged(t, dir)
+	prev = startRun(three, "inst", "clack v3 pid 3, started later")
+	if !strings.HasPrefix(prev, "applog: previous run ended without saying why (clack v2 pid 2, started now)") {
+		t.Errorf("after a kill: %q", prev)
+	}
+	rec, _ := os.ReadFile(runFile(dir, "inst"))
+	if string(rec) != runStartedPrefix+"clack v3 pid 3, started later\n" {
+		t.Errorf("the run record of a run going on: %q", rec)
+	}
+}
+
+// The kill is a real one: a process that started its run record and is
+// killed (Task Manager's End task, TerminateProcess on Windows) leaves
+// the record as it was, and the next start logs that it ended without
+// saying why.
+func TestExitReasonAfterKill(t *testing.T) {
+	if dir := os.Getenv("CLACK_EXIT_HELPER_DIR"); dir != "" {
+		l := start(dir, nil, io.Discard)
+		startRun(l, "inst", "helper run")
+		os.Stdout.WriteString("running\n")
+		time.Sleep(time.Minute) // until killed
+		return
+	}
+	dir := t.TempDir()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExitReasonAfterKill$", "-test.count=1")
+	cmd.Env = append(os.Environ(), "CLACK_EXIT_HELPER_DIR="+dir)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	buf := make([]byte, 64)
+	if n, _ := io.ReadAtLeast(out, buf, len("running\n")); !strings.Contains(string(buf[:n]), "running") {
+		t.Fatalf("the helper said %q", buf[:n])
+	}
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = cmd.Wait()
+	next := startLogged(t, dir)
+	if prev := startRun(next, "inst", "next run"); !strings.HasPrefix(prev, "applog: previous run ended without saying why (helper run)") {
+		t.Errorf("after the kill: %q", prev)
+	}
+}
+
+// After a signal's or a session end's early Exit, the shutdown it starts
+// still reaches clack.log, and the later Exit (exitWith's) flushes it
+// without a second exit line. Review of karim-1118: the early Exit closed
+// the file, so the window's close, the plugins' stop and a fallback after
+// a hang were never logged.
+func testExitKeepsLogging(t *testing.T) {
+	dir := t.TempDir()
+	l := startLogged(t, dir)
+	startRun(l, "inst", "clack v1 pid 1, started then")
+	l.Exit("signal: terminated", 2*time.Second)
+	log.Print("ui: the window closed after the signal")
+	l.Exit("the window closed", 2*time.Second)
+	b, _ := os.ReadFile(filepath.Join(dir, FileName))
+	s := string(b)
+	if !strings.Contains(s, "exit: signal: terminated\n") || !strings.Contains(s, "ui: the window closed after the signal\n") {
+		t.Errorf("clack.log doesn't have the exit line and the shutdown after it:\n%s", s)
+	}
+	if strings.Contains(s, "exit: the window closed") {
+		t.Errorf("a second exit line:\n%s", s)
+	}
+}
+
+// Two instances (separate CLACK_HOME directories) sharing a log directory
+// keep their own run records: the second's start doesn't call the first,
+// still running, killed, and the first's end doesn't land in the second's
+// record. Review of karim-1118: one record per log directory, while
+// single-instance is per config directory.
+func testRunRecordPerInstance(t *testing.T) {
+	dir := t.TempDir()
+	a := startLogged(t, dir)
+	if prev := startRun(a, "aaaa", "clack A pid 1, started then"); prev != "" {
+		t.Errorf("the first instance's start: %q", prev)
+	}
+	b := startOpen(t, dir)
+	if prev := startRun(b, "bbbb", "clack B pid 2, started now"); prev != "" {
+		t.Errorf("the second instance's start: %q, want nothing about the first, which is still running", prev)
+	}
+	a.Exit("Quit in the menu", 2*time.Second)
+	ra, _ := os.ReadFile(runFile(dir, "aaaa"))
+	rb, _ := os.ReadFile(runFile(dir, "bbbb"))
+	if !strings.Contains(string(ra), ": Quit in the menu") {
+		t.Errorf("A's record %q has no reason", ra)
+	}
+	if string(rb) != runStartedPrefix+"clack B pid 2, started now\n" {
+		t.Errorf("B's record %q, want B's start alone", rb)
+	}
+}
+
+// A run that let go of the instance socket before its end was recorded (a
+// quick relaunch took the record over) doesn't write its reason into the
+// new run's record. Review of karim-1118 (inst.Close before the exit).
+func testExitLeavesATakenRecord(t *testing.T) {
+	dir := t.TempDir()
+	old := startLogged(t, dir)
+	startRun(old, "inst", "clack v1 pid 1, started then")
+	next := startOpen(t, dir)
+	startRun(next, "inst", "clack v1 pid 2, started now") // the relaunch
+	old.Exit("Quit in the menu", 2*time.Second)
+	if rec, _ := os.ReadFile(runFile(dir, "inst")); string(rec) != runStartedPrefix+"clack v1 pid 2, started now\n" {
+		t.Errorf("the new run's record: %q", rec)
+	}
+}
+
+// The exit tests' reads of the run record (a red run replaces this file
+// with the old API's: one record per log directory).
+
+func startRun(l *Logger, instance, header string) string { return l.StartRun(instance, header) }
+
+func runFile(dir, instance string) string { return filepath.Join(dir, RunFile(instance)) }
+
+// fileTime is t as ProcessCreationTime carries it (hex FILETIME).
+func fileTime(t time.Time) string {
+	return fmt.Sprintf("0x%x", uint64(t.UnixNano()/100)+116444736000000000)
+}
+
+// A run that ended without saying why: the next start finds its
+// Application Error event (named data, Windows 10 and later, or in the
+// template's order) and logs the exception and module Windows recorded,
+// but only Clack's own process: its executable's name, its pid, and its
+// creation time the run record's start. Not another program's event, nor
+// one of a later process given the same pid, and one event that doesn't
+// decode hides no other.
+func testCrashRecordFor(t *testing.T) {
+	started := time.Date(2026, 11, 21, 17, 30, 0, 0, time.UTC)
+	dir := t.TempDir()
+	rec := filepath.Join(dir, RunFileName)
+	header := fmt.Sprintf("clack v0.1.0 windows/amd64 pid %d, started %s", 9736, started.Format(time.RFC3339))
+	if err := os.WriteFile(rec, []byte(runStartedPrefix+header+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := previousRun(rec)
+	pid, at, ok := endedUnsaid(prev)
+	if !ok || pid != 9736 || !at.Equal(started) {
+		t.Fatalf("from %q: pid %d, started %v, %v", prev, pid, at, ok)
+	}
+	if _, _, ok := endedUnsaid("applog: previous run (" + header + ") ended quit from the tray"); ok {
+		t.Error("a run that said why it ended read as one that didn't")
+	}
+	named := func(app string, pid int, created time.Time, code string) string {
+		when := created.Add(3 * time.Minute)
+		return fmt.Sprintf(`<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><Provider Name="Application Error"/><EventID>1000</EventID><TimeCreated SystemTime="%s"/></System><EventData>`+
+			`<Data Name="AppName">%s</Data><Data Name="AppVersion">0.1.0.0</Data><Data Name="AppTimeStamp">0</Data><Data Name="ModuleName">ntdll.dll</Data><Data Name="ModuleVersion">10.0.26100.1</Data><Data Name="ModuleTimeStamp">0</Data>`+
+			`<Data Name="ExceptionCode">%s</Data><Data Name="FaultingOffset">00000000000ff1a9</Data><Data Name="ProcessId">0x%x</Data><Data Name="ProcessCreationTime">%s</Data><Data Name="AppPath">C:\%s</Data><Data Name="ModulePath">C:\Windows\ntdll.dll</Data></EventData></Event>`,
+			when.Format(time.RFC3339Nano), app, code, pid, fileTime(created), app)
+	}
+	unnamed := strings.NewReplacer(` Name="AppName"`, "", ` Name="AppVersion"`, "", ` Name="AppTimeStamp"`, "", ` Name="ModuleName"`, "", ` Name="ModuleVersion"`, "",
+		` Name="ModuleTimeStamp"`, "", ` Name="ExceptionCode"`, "", ` Name="FaultingOffset"`, "", ` Name="ProcessId"`, "", ` Name="ProcessCreationTime"`, "",
+		` Name="AppPath"`, "", ` Name="ModulePath"`, "")
+	created := started.Add(-300 * time.Millisecond)
+	for _, c := range []struct {
+		name, xml, want string
+	}{
+		{"its event", named("clack.exe", 4242, created, "c0000005") + named("clack.exe", 9736, created, "c0000374"), "exception 0xc0000374 (STATUS_HEAP_CORRUPTION) in ntdll.dll at offset 0xff1a9"},
+		{"its event, data in order", unnamed.Replace(named("Clack.exe", 9736, created, "c0000409")), "exception 0xc0000409 (STATUS_STACK_BUFFER_OVERRUN, a fail-fast) in ntdll.dll"},
+		{"a bad event before its own", "<Event><EventData><Data>&bogus;</Data></EventData></Event>" + named("clack.exe", 9736, created, "c0000374"), "STATUS_HEAP_CORRUPTION"},
+		{"another program, its pid", named("notepad.exe", 9736, created, "c0000374"), ""},
+		{"its pid, a later process (reused)", named("clack.exe", 9736, started.Add(2*time.Hour), "c0000374"), ""},
+		{"another pid's only", named("clack.exe", 4242, created, "c0000374"), ""},
+		{"no events", "", ""},
+		{"not XML", "<Event><<<", ""},
+	} {
+		got := crashRecordIn([]byte(c.xml), "clack.exe", pid, started)
+		if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+	if got, ok := fileTimeHex(fileTime(started)); !ok || !got.Equal(started) {
+		t.Errorf("FILETIME round trip: %v %v", got, ok)
+	}
 }

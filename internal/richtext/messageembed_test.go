@@ -10,6 +10,11 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 )
 
+func TestMessageBehavior(t *testing.T) {
+	t.Run("MessageEmbed", testMessageEmbed)
+	t.Run("MessageEmbedBounded", testMessageEmbedBounded)
+}
+
 // Synthetic fixtures only.
 
 // embedRes is a resolver that holds messages (the store's FindHeld).
@@ -31,7 +36,7 @@ func embedDoc(t *testing.T, r Resolver, blocks string) Doc {
 // MessageEmbed draws the held message at channel/ts as a message unfurl
 // (getMessageAttachmentProps): its blocks, author, channel and thread
 // context; nothing for a message the client doesn't hold.
-func TestMessageEmbed(t *testing.T) {
+func testMessageEmbed(t *testing.T) {
 	r := embedRes{msgs: map[string]slack.Message{
 		"C1/1.0": {TS: "1.0", Channel: "C1", User: "U1", Text: "fallback of the original",
 			Blocks: []byte(`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"the original"}]}]},` +
@@ -106,7 +111,7 @@ func embedCards(bs []Block) int {
 // the one before three times draws at most maxEmbedCards cards, and a
 // message embedding its own ts draws its card once, without itself in
 // it; both convert in bounded time.
-func TestMessageEmbedBounded(t *testing.T) {
+func testMessageEmbedBounded(t *testing.T) {
 	embed := func(ts string) string { return `{"type":"message_embed","channel":"C1","ts":"` + ts + `"}` }
 	r := embedRes{msgs: map[string]slack.Message{}}
 	r.msgs["C1/1.0"] = slack.Message{TS: "1.0", Channel: "C1", User: "U1", Text: "the first"}

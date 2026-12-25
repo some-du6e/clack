@@ -19,6 +19,32 @@ import (
 	"github.com/some-du6e/clack/internal/workspaces"
 )
 
+func TestAccountPool(t *testing.T) {
+	t.Run("ParkRotationsUpdateSavedSetOnly", testParkRotationsUpdateSavedSetOnly)
+	t.Run("ParkRefusals", testParkRefusals)
+	t.Run("PromoteSwapsClientsWithoutCopy", testPromoteSwapsClientsWithoutCopy)
+	t.Run("PromoteRefusedChangesNothing", testPromoteRefusedChangesNothing)
+	t.Run("PromoteRollsBackWhenSavedSetRefuses", testPromoteRollsBackWhenSavedSetRefuses)
+	t.Run("ForgetStopsBackgroundAndRemovesAccount", testForgetStopsBackgroundAndRemovesAccount)
+	t.Run("ForgetCrashAtEachStepThenRecoverNeverResurrects", testForgetCrashAtEachStepThenRecoverNeverResurrects)
+	t.Run("PendingSignOutBlocksLateRotation", testPendingSignOutBlocksLateRotation)
+	t.Run("PromoteFinishesPendingSignOutFirst", testPromoteFinishesPendingSignOutFirst)
+	t.Run("TeardownFlushesThenCloses", testTeardownFlushesThenCloses)
+	t.Run("FlushAllReportsSaveFailure", testFlushAllReportsSaveFailure)
+	t.Run("FreshSignInReplacesPooledAndPlainSwitchIsRefused", testFreshSignInReplacesPooledAndPlainSwitchIsRefused)
+	t.Run("PromotionRaceWithRotationsAndNoStaleWrites", testPromotionRaceWithRotationsAndNoStaleWrites)
+	t.Run("CommitFailureKeepsPooledAccountAndItsPersister", testCommitFailureKeepsPooledAccountAndItsPersister)
+	t.Run("FlushAllStillReportsUnretriedSaveFailure", testFlushAllStillReportsUnretriedSaveFailure)
+	t.Run("TeardownWithRealCoreSavesPending", testTeardownWithRealCoreSavesPending)
+	t.Run("TeardownRacesFreshSignInWithoutStaleSave", testTeardownRacesFreshSignInWithoutStaleSave)
+	t.Run("TeardownReleasesCoreAndEndsSubscribers", testTeardownReleasesCoreAndEndsSubscribers)
+	t.Run("TeardownDrainsAnswerInFlightBeforeCut", testTeardownDrainsAnswerInFlightBeforeCut)
+	t.Run("TeardownDrainTimeoutReportsPossibleLoss", testTeardownDrainTimeoutReportsPossibleLoss)
+	t.Run("ForgetReleasesCore", testForgetReleasesCore)
+	t.Run("SupersedingSignInReleasesPooledCore", testSupersedingSignInReleasesPooledCore)
+	t.Run("RefusedParkReleasesItsCore", testRefusedParkReleasesItsCore)
+}
+
 // Pool tests: desktop clients (so their persist callbacks really run) with
 // real files in a temp dir. Nothing here talks to Slack. Rotations are
 // simulated with SetSessionCookie and saved with FlushSession.
@@ -126,7 +152,7 @@ func poolFileBytes(t *testing.T, path string) string {
 	return string(b)
 }
 
-func TestParkRotationsUpdateSavedSetOnly(t *testing.T) {
+func testParkRotationsUpdateSavedSetOnly(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	poolLive(t, l, c1)
@@ -145,7 +171,7 @@ func TestParkRotationsUpdateSavedSetOnly(t *testing.T) {
 	}
 }
 
-func TestParkRefusals(t *testing.T) {
+func testParkRefusals(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	poolLive(t, l, c1)
@@ -171,7 +197,7 @@ func TestParkRefusals(t *testing.T) {
 	}
 }
 
-func TestPromoteSwapsClientsWithoutCopy(t *testing.T) {
+func testPromoteSwapsClientsWithoutCopy(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	s1 := poolLive(t, l, c1)
@@ -212,7 +238,7 @@ func TestPromoteSwapsClientsWithoutCopy(t *testing.T) {
 	}
 }
 
-func TestPromoteRefusedChangesNothing(t *testing.T) {
+func testPromoteRefusedChangesNothing(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2, c3 := poolDeskCreds(1), poolDeskCreds(2), poolDeskCreds(3)
 	s1 := poolLive(t, l, c1)
@@ -229,7 +255,7 @@ func TestPromoteRefusedChangesNothing(t *testing.T) {
 	}
 }
 
-func TestPromoteRollsBackWhenSavedSetRefuses(t *testing.T) {
+func testPromoteRollsBackWhenSavedSetRefuses(t *testing.T) {
 	l := newLifecycle(t)
 	rs := &poolRefuseStore{Store: l.ws}
 	l.hub = newAccountHub(l.creds, rs)
@@ -261,7 +287,7 @@ func TestPromoteRollsBackWhenSavedSetRefuses(t *testing.T) {
 	}
 }
 
-func TestForgetStopsBackgroundAndRemovesAccount(t *testing.T) {
+func testForgetStopsBackgroundAndRemovesAccount(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	poolLive(t, l, c1)
@@ -299,7 +325,7 @@ func TestForgetStopsBackgroundAndRemovesAccount(t *testing.T) {
 	}
 }
 
-func TestForgetCrashAtEachStepThenRecoverNeverResurrects(t *testing.T) {
+func testForgetCrashAtEachStepThenRecoverNeverResurrects(t *testing.T) {
 	for _, step := range []string{"marker", "forget", "dpop"} {
 		t.Run(step, func(t *testing.T) {
 			l, p := poolSetup(t)
@@ -349,7 +375,7 @@ func TestForgetCrashAtEachStepThenRecoverNeverResurrects(t *testing.T) {
 	}
 }
 
-func TestPendingSignOutBlocksLateRotation(t *testing.T) {
+func testPendingSignOutBlocksLateRotation(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	poolLive(t, l, c1)
@@ -375,7 +401,7 @@ func TestPendingSignOutBlocksLateRotation(t *testing.T) {
 	}
 }
 
-func TestPromoteFinishesPendingSignOutFirst(t *testing.T) {
+func testPromoteFinishesPendingSignOutFirst(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	s1 := poolLive(t, l, c1)
@@ -406,7 +432,7 @@ func TestPromoteFinishesPendingSignOutFirst(t *testing.T) {
 	}
 }
 
-func TestTeardownFlushesThenCloses(t *testing.T) {
+func testTeardownFlushesThenCloses(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2, c3 := poolDeskCreds(1), poolDeskCreds(2), poolDeskCreds(3)
 	poolLive(t, l, c1)
@@ -432,7 +458,7 @@ func TestTeardownFlushesThenCloses(t *testing.T) {
 	}
 }
 
-func TestFlushAllReportsSaveFailure(t *testing.T) {
+func testFlushAllReportsSaveFailure(t *testing.T) {
 	l := newLifecycle(t)
 	rs := &poolRefuseStore{Store: l.ws}
 	l.hub = newAccountHub(l.creds, rs)
@@ -456,7 +482,7 @@ func TestFlushAllReportsSaveFailure(t *testing.T) {
 	}
 }
 
-func TestFreshSignInReplacesPooledAndPlainSwitchIsRefused(t *testing.T) {
+func testFreshSignInReplacesPooledAndPlainSwitchIsRefused(t *testing.T) {
 	l, p := poolSetup(t)
 	c1, c2 := poolDeskCreds(1), poolDeskCreds(2)
 	poolLive(t, l, c1)
@@ -497,7 +523,7 @@ func TestFreshSignInReplacesPooledAndPlainSwitchIsRefused(t *testing.T) {
 // accounts around the pool. Invariants at the end: each account has one
 // client, the active account is the last promoted one, and the saved
 // entries (and creds.json) hold exactly each client's latest cookie.
-func TestPromotionRaceWithRotationsAndNoStaleWrites(t *testing.T) {
+func testPromotionRaceWithRotationsAndNoStaleWrites(t *testing.T) {
 	l, p := poolSetup(t)
 	ks := []string{
 		workspaces.Key(poolDeskCreds(1)),
@@ -583,7 +609,7 @@ func TestPromotionRaceWithRotationsAndNoStaleWrites(t *testing.T) {
 // A saved-set refusal during a fresh sign-in of a pooled account fails the
 // sign-in and changes nothing: the pooled client stays, creds.json stays,
 // and the pooled client still saves its rotations.
-func TestCommitFailureKeepsPooledAccountAndItsPersister(t *testing.T) {
+func testCommitFailureKeepsPooledAccountAndItsPersister(t *testing.T) {
 	l := newLifecycle(t)
 	rs := &poolRefuseStore{Store: l.ws}
 	l.hub = newAccountHub(l.creds, rs)
@@ -633,7 +659,7 @@ func TestParkRefusesNonSlackHost(t *testing.T) {
 
 // A save that failed stays reported until a later save succeeds: a second
 // flush must not hide it.
-func TestFlushAllStillReportsUnretriedSaveFailure(t *testing.T) {
+func testFlushAllStillReportsUnretriedSaveFailure(t *testing.T) {
 	l := newLifecycle(t)
 	rs := &poolRefuseStore{Store: l.ws}
 	l.hub = newAccountHub(l.creds, rs)
@@ -662,7 +688,7 @@ func TestFlushAllStillReportsUnretriedSaveFailure(t *testing.T) {
 
 // Teardown with a real core: the core is shut down, then the pending
 // rotation is saved, and a second Teardown is a no-op.
-func TestTeardownWithRealCoreSavesPending(t *testing.T) {
+func testTeardownWithRealCoreSavesPending(t *testing.T) {
 	l := newLifecycle(t)
 	p := newAccountPool(l.hub)
 	t.Cleanup(func() { _ = p.Teardown() })
@@ -691,7 +717,7 @@ func TestTeardownWithRealCoreSavesPending(t *testing.T) {
 // torn down and its client keeps rotating. Whatever the order, the final saved
 // entry is the fresh sign-in's cookie: no stale rotation lands after it, and
 // the pooled account has one client at the end.
-func TestTeardownRacesFreshSignInWithoutStaleSave(t *testing.T) {
+func testTeardownRacesFreshSignInWithoutStaleSave(t *testing.T) {
 	l, p := poolSetup(t)
 	c1 := poolDeskCreds(1)
 	poolLive(t, l, c1)
@@ -822,7 +848,7 @@ func poolSubscriberEnded(ev <-chan core.Event) bool {
 
 // Teardown releases a pooled core: it is Released, and its event subscriber
 // ends (the goroutine ranging over it doesn't leak).
-func TestTeardownReleasesCoreAndEndsSubscribers(t *testing.T) {
+func testTeardownReleasesCoreAndEndsSubscribers(t *testing.T) {
 	l, p := poolSetup(t)
 	poolLive(t, l, poolDeskCreds(1))
 	srv := newPoolHeld(t)
@@ -845,7 +871,7 @@ func TestTeardownReleasesCoreAndEndsSubscribers(t *testing.T) {
 
 // An answer in flight when teardown starts is drained, saved, and only then
 // is the persister cut: the rotated d lands in the saved set.
-func TestTeardownDrainsAnswerInFlightBeforeCut(t *testing.T) {
+func testTeardownDrainsAnswerInFlightBeforeCut(t *testing.T) {
 	l, p := poolSetup(t)
 	poolLive(t, l, poolDeskCreds(1))
 	srv := newPoolHeld(t)
@@ -879,7 +905,7 @@ func TestTeardownDrainsAnswerInFlightBeforeCut(t *testing.T) {
 // A drain that times out is reported, never as saved: the answer arriving
 // after the cut keeps its rotation in memory only, and the saved set keeps the
 // old cookie.
-func TestTeardownDrainTimeoutReportsPossibleLoss(t *testing.T) {
+func testTeardownDrainTimeoutReportsPossibleLoss(t *testing.T) {
 	l, p := poolSetup(t)
 	poolLive(t, l, poolDeskCreds(1))
 	p.drainTimeout = 200 * time.Millisecond
@@ -912,7 +938,7 @@ func TestTeardownDrainTimeoutReportsPossibleLoss(t *testing.T) {
 }
 
 // Sign-out of a background account releases its core, and the subscriber ends.
-func TestForgetReleasesCore(t *testing.T) {
+func testForgetReleasesCore(t *testing.T) {
 	l, p := poolSetup(t)
 	poolLive(t, l, poolDeskCreds(1))
 	c2 := poolDeskCreds(2)
@@ -934,7 +960,7 @@ func TestForgetReleasesCore(t *testing.T) {
 }
 
 // A fresh sign-in that replaces a pooled account releases the replaced core.
-func TestSupersedingSignInReleasesPooledCore(t *testing.T) {
+func testSupersedingSignInReleasesPooledCore(t *testing.T) {
 	l, p := poolSetup(t)
 	poolLive(t, l, poolDeskCreds(1))
 	c2 := poolDeskCreds(2)
@@ -959,7 +985,7 @@ func TestSupersedingSignInReleasesPooledCore(t *testing.T) {
 }
 
 // A refused Park releases the core it was given.
-func TestRefusedParkReleasesItsCore(t *testing.T) {
+func testRefusedParkReleasesItsCore(t *testing.T) {
 	l, p := poolSetup(t)
 	poolLive(t, l, poolDeskCreds(1))
 	bad := poolDeskCreds(5)

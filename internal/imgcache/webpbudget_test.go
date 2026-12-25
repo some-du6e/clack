@@ -1,5 +1,30 @@
 package imgcache
 
+import (
+	"bytes"
+	"errors"
+	"image"
+	"image/color"
+	"os"
+	"testing"
+
+	"github.com/some-du6e/clack/internal/imgcache/webptest"
+	"golang.org/x/image/webp"
+)
+
+func TestWebPBehavior(t *testing.T) {
+	t.Run("WebPMetaBombDecode", testWebPMetaBombDecode)
+	t.Run("WebPMetaBombAnimationFrame", testWebPMetaBombAnimationFrame)
+	t.Run("WebPMetaBombAlpha", testWebPMetaBombAlpha)
+	t.Run("WebPManyGroupsBudget", testWebPManyGroupsBudget)
+	t.Run("WebPManyGroupsFrameBudget", testWebPManyGroupsFrameBudget)
+	t.Run("WebPMetaValidDecodes", testWebPMetaValidDecodes)
+	t.Run("WebPLiteralDecodes", testWebPLiteralDecodes)
+	t.Run("WebPLosslessFixturesDecode", testWebPLosslessFixturesDecode)
+	t.Run("WebPMetaGroupsRenumber", testWebPMetaGroupsRenumber)
+	t.Run("WebPConfigRegistered", testWebPConfigRegistered)
+}
+
 // Tests for the lossless (VP8L) memory budget (webpanim.go, internal/webp,
 // internal/vp8l). WebP bytes are anyone's (a custom emoji), and x/image's
 // vp8l decoder sizes its Huffman-group array and each group's trees from
@@ -13,27 +38,13 @@ package imgcache
 // and fails if its guard is removed: without the guard the allocation
 // jumps to hundreds of MB. The inputs are synthetic (webptest) or libwebp
 // fixtures in testdata; nothing comes from Slack.
-
-import (
-	"bytes"
-	"errors"
-	"image"
-	"image/color"
-	"os"
-	"testing"
-
-	"golang.org/x/image/webp"
-
-	"github.com/some-du6e/clack/internal/imgcache/webptest"
-)
-
-// TestWebPMetaBombDecode: a 1×1 VP8L whose one meta tile names Huffman
+// testWebPMetaBombDecode: a 1×1 VP8L whose one meta tile names Huffman
 // group 65535. x/image builds make([]hGroup, 65536) — ~168 MB — before
 // reading a tree. The vendored decoder builds only the groups a tile
 // actually names (here one), so it allocates almost nothing and fails
 // reading the first group at EOF. Covers Decode, the shared safe decoder
 // Copy Image, custom-emoji add, profile photos and the cache route through.
-func TestWebPMetaBombDecode(t *testing.T) {
+func testWebPMetaBombDecode(t *testing.T) {
 	bomb := webptest.Simple(webptest.Chunk("VP8L", webptest.VP8LMeta(65535, color.NRGBA{}, false)))
 	var err error
 	n := allocBytes(func() { _, err = Decode(bomb) })
@@ -45,9 +56,9 @@ func TestWebPMetaBombDecode(t *testing.T) {
 	}
 }
 
-// TestWebPMetaBombAnimationFrame covers loadImage and the animation-frame
+// testWebPMetaBombAnimationFrame covers loadImage and the animation-frame
 // decode (drawWebP): the bomb is the first frame of an animated WebP.
-func TestWebPMetaBombAnimationFrame(t *testing.T) {
+func testWebPMetaBombAnimationFrame(t *testing.T) {
 	frame := webptest.Frame{X: 0, Y: 0, W: 1, H: 1, DurMS: 50,
 		Chunks: [][]byte{webptest.Chunk("VP8L", webptest.VP8LMeta(65535, color.NRGBA{}, false))}}
 	bomb := webptest.Anim(1, 1, 0, frame)
@@ -60,10 +71,10 @@ func TestWebPMetaBombAnimationFrame(t *testing.T) {
 	}
 }
 
-// TestWebPMetaBombAlpha covers the compression-1 ALPH path: x/image decodes
+// testWebPMetaBombAlpha covers the compression-1 ALPH path: x/image decodes
 // a lossy picture's alpha plane as a VP8L image (readAlpha), so a meta bomb
 // there would allocate the same ~168 MB.
-func TestWebPMetaBombAlpha(t *testing.T) {
+func testWebPMetaBombAlpha(t *testing.T) {
 	vp8 := webptest.Chunk("VP8 ", webptest.VP8Header(2, 2, 16))
 	// ALPH body: a filter/compression byte (compression 1 = VP8L), then the
 	// headerless VP8L meta bomb for the 2×2 plane.
@@ -79,13 +90,13 @@ func TestWebPMetaBombAlpha(t *testing.T) {
 	}
 }
 
-// TestWebPManyGroupsBudget maximises the group-count class: a 512×512 VP8L
+// testWebPManyGroupsBudget maximises the group-count class: a 512×512 VP8L
 // whose meta image names 16384 distinct Huffman groups. Every group is
 // used, so building only the used ones doesn't help; the group array alone
 // is 16384·2680 ≈ 42 MB, over webpBudget(512,512) ≈ 17.5 MB. The budget
 // refuses it (ErrTooBig) having allocated well under 16 MB. Remove the
 // group-array charge and the decoder allocates the whole 42 MB.
-func TestWebPManyGroupsBudget(t *testing.T) {
+func testWebPManyGroupsBudget(t *testing.T) {
 	bomb := webptest.Simple(webptest.Chunk("VP8L", webptest.VP8LManyGroups(512, 512, 2, 16384)))
 	var err error
 	n := allocBytes(func() { _, err = Decode(bomb) })
@@ -106,9 +117,9 @@ func TestWebPManyGroupsBudget(t *testing.T) {
 	}
 }
 
-// TestWebPManyGroupsFrameBudget runs the many-groups bomb through the
+// testWebPManyGroupsFrameBudget runs the many-groups bomb through the
 // animation-frame path (loadImage → drawWebP).
-func TestWebPManyGroupsFrameBudget(t *testing.T) {
+func testWebPManyGroupsFrameBudget(t *testing.T) {
 	frame := webptest.Frame{X: 0, Y: 0, W: 512, H: 512, DurMS: 50,
 		Chunks: [][]byte{webptest.Chunk("VP8L", webptest.VP8LManyGroups(512, 512, 2, 16384))}}
 	bomb := webptest.Anim(512, 512, 0, frame)
@@ -121,9 +132,9 @@ func TestWebPManyGroupsFrameBudget(t *testing.T) {
 	}
 }
 
-// TestWebPMetaValidDecodes confirms a legitimate meta image (one tile
+// testWebPMetaValidDecodes confirms a legitimate meta image (one tile
 // naming group 0) decodes unchanged.
-func TestWebPMetaValidDecodes(t *testing.T) {
+func testWebPMetaValidDecodes(t *testing.T) {
 	c := color.NRGBA{10, 20, 30, 255}
 	valid := webptest.Simple(webptest.Chunk("VP8L", webptest.VP8LMeta(0, c, true)))
 	m, err := Decode(valid)
@@ -139,10 +150,10 @@ func TestWebPMetaValidDecodes(t *testing.T) {
 	}
 }
 
-// TestWebPLiteralDecodes confirms the vendored decoder decodes a
+// testWebPLiteralDecodes confirms the vendored decoder decodes a
 // multi-colour literal picture (webptest's flat byte codes, which the bomb
 // builders rely on) to exactly its pixels.
-func TestWebPLiteralDecodes(t *testing.T) {
+func testWebPLiteralDecodes(t *testing.T) {
 	const w, h = 7, 5
 	pix := make([]byte, 4*w*h)
 	for i := range pix {
@@ -168,13 +179,13 @@ func TestWebPLiteralDecodes(t *testing.T) {
 	}
 }
 
-// TestWebPLosslessFixturesDecode proves the vendored decoder does not
+// testWebPLosslessFixturesDecode proves the vendored decoder does not
 // reject real libwebp lossless output and decodes it exactly as x/image
 // does: these fixtures use the predictor, subtract-green and
 // colour-indexing transforms and multi-symbol prefix codes that
 // webptest.VP8LSolid never emits. Each must decode through Decode and match
 // x/image's own decode pixel for pixel.
-func TestWebPLosslessFixturesDecode(t *testing.T) {
+func testWebPLosslessFixturesDecode(t *testing.T) {
 	for _, name := range []string{"lossless-alpha.webp", "lossless-indexed.webp", "lossless-cc.webp", "lossless-multigroup.webp"} {
 		data, err := os.ReadFile("testdata/" + name)
 		if err != nil {
@@ -205,14 +216,14 @@ func TestWebPLosslessFixturesDecode(t *testing.T) {
 	}
 }
 
-// TestWebPMetaGroupsRenumber: building only the groups tiles name means
+// testWebPMetaGroupsRenumber: building only the groups tiles name means
 // renumbering them, so a picture whose tiles name groups out of the order
 // their codes appear must still paint each tile its own group's colour. A
 // 16×16 picture of 4 tiles names groups 2,0,3,1; the vendored decode must
 // match x/image's (which here builds all four groups and so is a correct
 // reference — the group count is tiny). libwebp always numbers groups
 // densely in order, so only a crafted file exercises this.
-func TestWebPMetaGroupsRenumber(t *testing.T) {
+func testWebPMetaGroupsRenumber(t *testing.T) {
 	colours := []color.NRGBA{{10, 20, 30, 255}, {200, 40, 40, 255}, {40, 200, 40, 255}, {40, 40, 200, 255}}
 	tileGroup := []int{2, 0, 3, 1} // tile (0,0)->2, (1,0)->0, (0,1)->3, (1,1)->1
 	data := webptest.Simple(webptest.Chunk("VP8L", webptest.VP8LMetaSolids(16, 16, 3, tileGroup, colours)))
@@ -242,11 +253,11 @@ func TestWebPMetaGroupsRenumber(t *testing.T) {
 	}
 }
 
-// TestWebPConfigRegistered: dropping x/image/webp's init (its unbudgeted
+// testWebPConfigRegistered: dropping x/image/webp's init (its unbudgeted
 // decoder) must not stop image.DecodeConfig reading a WebP header — the
 // composer, emoji add and profile edit size-gate attachments with it.
 // imgcache registers the vendored header reader in its place.
-func TestWebPConfigRegistered(t *testing.T) {
+func testWebPConfigRegistered(t *testing.T) {
 	data := webptest.Simple(webptest.Chunk("VP8L", webptest.VP8LLiteral(12, 9, make([]byte, 4*12*9))))
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {

@@ -21,9 +21,14 @@ import (
 	"time"
 
 	utls "github.com/refraction-networking/utls"
-
 	"github.com/some-du6e/clack/internal/slack/tlsfp/tlsfptest"
 )
+
+func TestFingerprint(t *testing.T) {
+	t.Run("SpecFields", testSpecFields)
+	t.Run("Transport", testTransport)
+	t.Run("HandshakeTimeout", testHandshakeTimeout)
+}
 
 // helloFor is the ClientHello record uTLS would send for serverName,
 // without sending it.
@@ -119,7 +124,7 @@ func TestHelloForSlackHosts(t *testing.T) {
 	}
 }
 
-func TestSpecFields(t *testing.T) {
+func testSpecFields(t *testing.T) {
 	w, _ := tlsfptest.Parse(record)
 	if strings.Join(w.ALPN, ",") != "http/1.1" || w.SNI != "slack.com" || len(w.CipherSuites) != 31 {
 		t.Fatalf("recording: %+v", w)
@@ -228,7 +233,7 @@ func TestSSLCertFile(t *testing.T) {
 
 // NewTransport speaks HTTP/1.1 even to a server that prefers h2, sends
 // the recorded hello and reuses its connections.
-func TestTransport(t *testing.T) {
+func testTransport(t *testing.T) {
 	ca := tlsfptest.NewCA(t)
 	srv := tlsfptest.NewServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, r.Proto)
@@ -376,7 +381,7 @@ func TestMixed(t *testing.T) {
 	}
 }
 
-func TestHandshakeTimeout(t *testing.T) {
+func testHandshakeTimeout(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

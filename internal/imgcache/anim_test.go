@@ -19,6 +19,13 @@ import (
 	"gioui.org/op/paint"
 )
 
+func TestAnimation(t *testing.T) {
+	t.Run("GIFDecodeMatchesImageGIF", testGIFDecodeMatchesImageGIF)
+	t.Run("GIFIndex", testGIFIndex)
+	t.Run("GIFBurstStaysInBudget", testGIFBurstStaysInBudget)
+	t.Run("StillDecodesFirstFrameOnly", testStillDecodesFirstFrameOnly)
+}
+
 // Synthetic GIFs only (nothing here comes from Slack).
 
 func fillPaletted(r image.Rectangle, pal color.Palette, f func(x, y int) uint8) *image.Paletted {
@@ -191,11 +198,11 @@ func interlacedGIF(t *testing.T) []byte {
 	return b.Bytes()
 }
 
-// TestGIFDecodeMatchesImageGIF: composing a frame at a time (gifstream.go)
+// testGIFDecodeMatchesImageGIF: composing a frame at a time (gifstream.go)
 // gives image/gif's composition exactly: partial frames, transparency,
 // each disposal, local colour tables, interlaced frames; then a second
 // pass starts from an empty canvas.
-func TestGIFDecodeMatchesImageGIF(t *testing.T) {
+func testGIFDecodeMatchesImageGIF(t *testing.T) {
 	pal := color.Palette{color.RGBA{}, color.RGBA{255, 0, 0, 255}, color.RGBA{0, 255, 0, 255}, color.RGBA{0, 0, 255, 255}}
 	local := color.Palette{color.RGBA{9, 9, 9, 255}, color.RGBA{1, 2, 3, 255}, color.RGBA{}, color.RGBA{200, 100, 50, 255}}
 	disposals := encodeGIF(t, &gif.GIF{
@@ -241,7 +248,7 @@ func TestGIFDecodeMatchesImageGIF(t *testing.T) {
 	}
 }
 
-func TestGIFIndex(t *testing.T) {
+func testGIFIndex(t *testing.T) {
 	ix, err := testIndexGIF(synthGIF(t))
 	if err != nil {
 		t.Fatal(err)
@@ -424,11 +431,11 @@ func TestOffscreenGIFReleased(t *testing.T) {
 	}
 }
 
-// TestGIFBurstStaysInBudget is a long channel of large GIFs scrolled
+// testGIFBurstStaysInBudget is a long channel of large GIFs scrolled
 // through with two or three on screen at a time, then all of them asked
 // for at once: the decoded bytes never pass the budget, players run only
 // for what's drawn, and the ones scrolled past let their frames go.
-func TestGIFBurstStaysInBudget(t *testing.T) {
+func testGIFBurstStaysInBudget(t *testing.T) {
 	gifs := map[string][]byte{}
 	var urls []string
 	for i := 0; i < 30; i++ {
@@ -598,10 +605,10 @@ func TestAnimationsOff(t *testing.T) {
 	}
 }
 
-// TestStillDecodesFirstFrameOnly: a GIF's still costs its first frame, not
+// testStillDecodesFirstFrameOnly: a GIF's still costs its first frame, not
 // image/gif's every frame (DecodeAll on a long GIF allocated all of them
 // to draw one).
-func TestStillDecodesFirstFrameOnly(t *testing.T) {
+func testStillDecodesFirstFrameOnly(t *testing.T) {
 	data := bigGIF(t, 400, 300, 60, 3, 0)
 	ix, err := testIndexGIF(data)
 	if err != nil || len(ix.frames) != 60 {

@@ -9,6 +9,18 @@ import (
 	"github.com/some-du6e/clack/internal/richtext"
 )
 
+func TestCanvasBehavior(t *testing.T) {
+	t.Run("ParseKitchenSink", testParseKitchenSink)
+	t.Run("ParseRefusesHuge", testParseRefusesHuge)
+	t.Run("MarkdownBlocks", testMarkdownBlocks)
+	t.Run("MarkdownRoundTrip", testMarkdownRoundTrip)
+	t.Run("Editable", testEditable)
+	t.Run("ParseDefaultContent", testParseDefaultContent)
+	t.Run("ParseEmbeddedLinkLabel", testParseEmbeddedLinkLabel)
+	t.Run("ParseExportMentionIDs", testParseExportMentionIDs)
+	t.Run("HTMLWritesMentionIDs", testHTMLWritesMentionIDs)
+}
+
 func kitchen(t *testing.T) Doc {
 	t.Helper()
 	b, err := os.ReadFile("testdata/kitchen.html")
@@ -30,7 +42,7 @@ func kinds(bs []Block) []Kind {
 	return out
 }
 
-func TestParseKitchenSink(t *testing.T) {
+func testParseKitchenSink(t *testing.T) {
 	d := kitchen(t)
 	want := []Kind{Heading1, Paragraph, Paragraph, Paragraph, Heading2,
 		Bullet, Bullet, Bullet, Bullet,
@@ -150,7 +162,7 @@ func TestParseKitchenSink(t *testing.T) {
 	}
 }
 
-func TestParseRefusesHuge(t *testing.T) {
+func testParseRefusesHuge(t *testing.T) {
 	if _, err := Parse(strings.Repeat("a", MaxHTML+1)); err != ErrTooLarge {
 		t.Fatal(err)
 	}
@@ -159,7 +171,7 @@ func TestParseRefusesHuge(t *testing.T) {
 	_, _ = Parse(deep) // an error is fine; no stack overflow
 }
 
-func TestMarkdownBlocks(t *testing.T) {
+func testMarkdownBlocks(t *testing.T) {
 	d := kitchen(t)
 	b := d.Blocks
 	cases := map[int]string{
@@ -198,7 +210,7 @@ type fakeNames map[string]string
 func (f fakeNames) UserName(id string) string    { return f[id] }
 func (f fakeNames) ChannelName(id string) string { return f[id] }
 
-func TestMarkdownRoundTrip(t *testing.T) {
+func testMarkdownRoundTrip(t *testing.T) {
 	src := "# Title\n\nSome **bold** and _it_ with ![](@U0ADA00001) and ![](#C0GEN00001) :tada:\n\n- a\n  - b\n- [x] done\n- [ ] todo\n\n1. one\n2. two\n\n> quoted\n\n```\ncode  here\n```\n\n---\n\n| h1 | h2 |\n| --- | --- |\n| c1 | c2 |"
 	bs := ParseMarkdown(src, fakeNames{"U0ADA00001": "ada", "C0GEN00001": "general"})
 	want := []Kind{Heading1, Paragraph, Bullet, Bullet, Check, Check, Numbered, Numbered, Quote, Code, Divider, Table}
@@ -242,7 +254,7 @@ func TestMarkdownRoundTrip(t *testing.T) {
 }
 
 // Only blocks that survive canvases.edit markdown unchanged are editable.
-func TestEditable(t *testing.T) {
+func testEditable(t *testing.T) {
 	d := kitchen(t)
 	want := map[string]bool{
 		"temp:C:KS1h1": true,  // heading with an emoji
@@ -290,7 +302,7 @@ func TestEditable(t *testing.T) {
 // Quip's default content (a new canvas's "Time to document your genius!")
 // is marked so the view can draw it the way Slack does (transparent);
 // a customized default section is ordinary text.
-func TestParseDefaultContent(t *testing.T) {
+func testParseDefaultContent(t *testing.T) {
 	d, err := Parse(`<div class="quip-canvas-content"><h1 id="temp:C:A">Notes</h1>` +
 		`<p id="temp:C:B" class="default-content line">Time to document your genius!</p>` +
 		`<p id="temp:C:C" class="default-content customized-default-content line">Agenda</p>` +
@@ -312,5 +324,141 @@ func TestParseDefaultContent(t *testing.T) {
 	}
 	if !back.Blocks[1].Default || back.Blocks[3].Default {
 		t.Errorf("HTML round trip lost the default-content mark")
+	}
+}
+
+// testParseEmbeddedLinkLabel: Quip's export of a link card is its
+// placeholder alone, "Link URL: <url>", with no id and no anchor (the
+// card is drawn from Quip's model). The card's URL is the text after the
+// label, and the label is never its title; an anchor's href still goes
+// first, and a bare URL is the URL.
+func testParseEmbeddedLinkLabel(t *testing.T) {
+	for _, c := range []struct{ name, html, url string }{
+		{"label", `<p class='embedded-link'>Link URL: https://example.com/repo</p>`, "https://example.com/repo"},
+		{"anchor", `<p class='embedded-link'>Link URL: <a href="https://example.com/a">https://example.com/b</a></p>`, "https://example.com/a"},
+		{"bare", `<p class='embedded-link'>https://example.com/bare</p>`, "https://example.com/bare"},
+	} {
+		d, err := Parse(`<div class="quip-canvas-content">` + c.html + `</div>`)
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if len(d.Blocks) != 1 || d.Blocks[0].Kind != Embed {
+			t.Fatalf("%s: blocks %+v, want one Embed", c.name, d.Blocks)
+		}
+		b := d.Blocks[0]
+		if b.URL != c.url || b.Title != "" || b.ID != "" {
+			t.Errorf("%s: URL %q title %q id %q, want URL %q and no title or id", c.name, b.URL, b.Title, b.ID, c.url)
+		}
+	}
+	// what Clack writes is Quip's shape, and reads back the same
+	d := Doc{Blocks: []Block{{Kind: Embed, URL: "https://example.com/repo"}}}
+	if got, want := HTML(d, func() string { return "temp:C:LC1x1" }), `<p class='embedded-link'>Link URL: https://example.com/repo</p>`; !strings.Contains(got, want) {
+		t.Errorf("HTML %s, want it to hold %s", got, want)
+	}
+}
+
+// Quip's export writes a mention as the id its control holds, never the
+// name (#ship's "Guidelines" canvas: <h1><control><a>#C0M8PUPU6</a>
+// </control> Guidelines</h1>; Karim, α.106). The parser keeps the id, so
+// the reader can name the mention from its own store. The markup here is
+// that shape with made-up ids.
+func testParseExportMentionIDs(t *testing.T) {
+	src := `<div class="quip-canvas-content">` +
+		`<h1 id="temp:C:MID00001"><control id="temp:C:MIDc0001" data-remapped="true"><a>#C0FAKE00001</a></control> Guidelines</h1>` +
+		`<p id="temp:C:MID00002" class="line">Ask <control id="temp:C:MIDc0002" data-remapped="true"><a>@U0FAKE00001</a></control>, ` +
+		`<control id="temp:C:MIDc0003" data-remapped="true"><a>@W0FAKE00002</a></control> or ` +
+		`<control id="temp:C:MIDc0004" data-remapped="true"><a>@S0FAKE00003</a></control> in ` +
+		`<control id="temp:C:MIDc0005" data-remapped="true"><a>#G0FAKE00004</a></control>, ` +
+		`<control id="temp:C:MIDc0006" data-remapped="true"><a>@here</a></control>.</p>` +
+		// an older export's names stay names (ResolveCanvasMention), and
+		// text that only looks like an id inside a sentence is text
+		`<p id="temp:C:MID00003" class="line"><control id="temp:C:MIDc0007" data-remapped="true"><a>#general</a></control> ` +
+		`<control id="temp:C:MIDc0008" data-remapped="true"><a>@C0FAKE00001</a></control> #C0FAKE00009</p>` +
+		`</div>`
+	d, err := Parse(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Blocks) != 3 {
+		t.Fatalf("blocks %+v", d.Blocks)
+	}
+	type want struct {
+		kind richtext.SpanKind
+		id   string
+	}
+	mentions := func(b Block) []want {
+		var out []want
+		for _, s := range b.Spans {
+			switch s.Kind {
+			case richtext.User, richtext.Channel, richtext.Usergroup, richtext.Broadcast:
+				out = append(out, want{s.Kind, s.ID})
+			}
+		}
+		return out
+	}
+	check := func(i int, w ...want) {
+		t.Helper()
+		got := mentions(d.Blocks[i])
+		if len(got) != len(w) {
+			t.Fatalf("block %d mentions %+v, want %+v", i, got, w)
+		}
+		for j := range w {
+			if got[j] != w[j] {
+				t.Errorf("block %d mention %d: %+v, want %+v", i, j, got[j], w[j])
+			}
+		}
+	}
+	check(0, want{richtext.Channel, "C0FAKE00001"})
+	check(1, want{richtext.User, "U0FAKE00001"}, want{richtext.User, "W0FAKE00002"}, want{richtext.Usergroup, "S0FAKE00003"},
+		want{richtext.Channel, "G0FAKE00004"}, want{richtext.Broadcast, "here"})
+	check(2, want{richtext.Channel, ""}, want{richtext.User, ""})
+	if !strings.Contains(d.Blocks[2].Text(), "#C0FAKE00009") {
+		t.Errorf("plain text after the mentions: %q", d.Blocks[2].Text())
+	}
+	// a heading whose mentions carry ids is editable (canvases.edit's
+	// ![](#C…) form), and its markdown names the ids
+	if ok, why := Editable(d.Blocks[0]); !ok {
+		t.Errorf("heading with a channel id not editable: %s", why)
+	}
+	if md := Markdown(d.Blocks[0]); md != "# ![](#C0FAKE00001) Guidelines" {
+		t.Errorf("markdown %q", md)
+	}
+}
+
+// The fake's export (HTML) writes mentions the way Quip's does: the id,
+// not the name, and reads back to the same ids.
+func testHTMLWritesMentionIDs(t *testing.T) {
+	d := Doc{Blocks: []Block{{ID: "temp:C:MIDw0001", Kind: Heading1, Spans: []richtext.Span{
+		{Kind: richtext.Channel, ID: "C0FAKE00001", Text: "#lounge"},
+		{Kind: richtext.Text, Text: " and "},
+		{Kind: richtext.User, ID: "U0FAKE00001", Text: "@ada"},
+		{Kind: richtext.Text, Text: " "},
+		{Kind: richtext.Usergroup, ID: "S0FAKE00003", Text: "@design"},
+		{Kind: richtext.Text, Text: " "},
+		{Kind: richtext.Broadcast, ID: "here", Text: "@here", Self: true},
+	}}}}
+	src := HTML(d, nil)
+	for _, w := range []string{"<a>#C0FAKE00001</a>", "<a>@U0FAKE00001</a>", "<a>@S0FAKE00003</a>", "<a>@here</a>"} {
+		if !strings.Contains(src, w) {
+			t.Errorf("export lacks %s: %s", w, src)
+		}
+	}
+	for _, name := range []string{"#lounge", "@ada", "@design"} {
+		if strings.Contains(src, name) {
+			t.Errorf("export names %s: %s", name, src)
+		}
+	}
+	back, err := Parse(src)
+	if err != nil || len(back.Blocks) != 1 {
+		t.Fatalf("parse back: %v %+v", err, back.Blocks)
+	}
+	var ids []string
+	for _, s := range back.Blocks[0].Spans {
+		if s.ID != "" {
+			ids = append(ids, s.ID)
+		}
+	}
+	if got := strings.Join(ids, " "); got != "C0FAKE00001 U0FAKE00001 S0FAKE00003 here" {
+		t.Errorf("ids read back: %q", got)
 	}
 }

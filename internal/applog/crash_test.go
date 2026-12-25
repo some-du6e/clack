@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+func TestCrash(t *testing.T) {
+	t.Run("PreviousCrashRedactedAndCleanRunSilent", testPreviousCrashRedactedAndCleanRunSilent)
+	t.Run("CrashFileHeldByTheRunningClack", testCrashFileHeldByTheRunningClack)
+	t.Run("PreviousCrashNeedsACrashReport", testPreviousCrashNeedsACrashReport)
+}
+
 // A panic on a goroutine nothing recovers kills the process with its
 // trace on fd 2 only; with CaptureCrashes the runtime also writes it to
 // crash.log, and the next start copies it, redacted, into clack.log.
@@ -69,7 +75,7 @@ func TestCrashReachesTheLog(t *testing.T) {
 
 // The import is redacted like every log line, and a clean previous run
 // (just the header) adds nothing.
-func TestPreviousCrashRedactedAndCleanRunSilent(t *testing.T) {
+func testPreviousCrashRedactedAndCleanRunSilent(t *testing.T) {
 	dir := t.TempDir()
 	p := filepath.Join(dir, CrashFileName)
 	tok := "xoxc-" + strings.Repeat("1234567890", 5)
@@ -96,7 +102,7 @@ func TestPreviousCrashRedactedAndCleanRunSilent(t *testing.T) {
 // would land past the new end of the file, or be imported by the next
 // start of the second. While a run's capture holds crash.log, another
 // capture leaves it alone.
-func TestCrashFileHeldByTheRunningClack(t *testing.T) {
+func testCrashFileHeldByTheRunningClack(t *testing.T) {
 	dir := t.TempDir()
 	t.Cleanup(releaseCrashCapture)
 	l := start(dir, nil, io.Discard)
@@ -118,7 +124,7 @@ func TestCrashFileHeldByTheRunningClack(t *testing.T) {
 // DLL's own stderr lines land there too: without a runtime or native
 // crash report in it, the next start says so instead of calling it a
 // crash.
-func TestPreviousCrashNeedsACrashReport(t *testing.T) {
+func testPreviousCrashNeedsACrashReport(t *testing.T) {
 	p := filepath.Join(t.TempDir(), CrashFileName)
 	os.WriteFile(p, []byte(crashHeaderPrefix+" old\nlibpng warning: iCCP: known incorrect sRGB profile\n"), 0o600)
 	rec := previousCrash(p)

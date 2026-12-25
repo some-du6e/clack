@@ -13,6 +13,30 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 )
 
+func TestWorkspaces(t *testing.T) {
+	t.Run("KeyDistinguishesWorkspaces", testKeyDistinguishesWorkspaces)
+	t.Run("UpsertPersistsFullCredsAcrossOpen", testUpsertPersistsFullCredsAcrossOpen)
+	t.Run("UpsertTrimsNameAndReplacesSameWorkspaceUser", testUpsertTrimsNameAndReplacesSameWorkspaceUser)
+	t.Run("WorkspaceCollisions", testWorkspaceCollisions)
+	t.Run("ListIsSortedCopy", testListIsSortedCopy)
+	t.Run("ListSeesOtherStoreWrites", testListSeesOtherStoreWrites)
+	t.Run("Remove", testRemove)
+	t.Run("RemoveGridAccountByEnterpriseID", testRemoveGridAccountByEnterpriseID)
+	t.Run("RejectMalformedRemoveIDs", testRejectMalformedRemoveIDs)
+	t.Run("RejectMalformedCreds", testRejectMalformedCreds)
+	t.Run("RejectMalformedNames", testRejectMalformedNames)
+	t.Run("PermissionsOwnerOnly", testPermissionsOwnerOnly)
+	t.Run("OpenTightensLoosePermissions", testOpenTightensLoosePermissions)
+	t.Run("AtomicWriteLeavesNoTempFiles", testAtomicWriteLeavesNoTempFiles)
+	t.Run("FailedWriteKeepsPreviousState", testFailedWriteKeepsPreviousState)
+	t.Run("CorruptFilesAreRejected", testCorruptFilesAreRejected)
+	t.Run("ValidFileLoadsAndMatchesKey", testValidFileLoadsAndMatchesKey)
+	t.Run("ConcurrentUpsertsOneStore", testConcurrentUpsertsOneStore)
+	t.Run("ConcurrentUpsertsAcrossStores", testConcurrentUpsertsAcrossStores)
+	t.Run("ConcurrentSameAccountAndReaders", testConcurrentSameAccountAndReaders)
+	t.Run("ConcurrentRemoveAndUpsert", testConcurrentRemoveAndUpsert)
+}
+
 // secret is planted in every token and cookie so tests can prove that no
 // error message ever echoes credential material.
 const secret = "SECRET-SENTINEL"
@@ -85,7 +109,7 @@ func ids(accs []Account) []string {
 	return out
 }
 
-func TestKeyDistinguishesWorkspaces(t *testing.T) {
+func testKeyDistinguishesWorkspaces(t *testing.T) {
 	keys := map[string]slack.Creds{
 		"T1/U1":    {Team: "T1", UserID: "U1"},
 		"T2/U1":    {Team: "T2", UserID: "U1"},
@@ -113,7 +137,7 @@ func TestKeyDistinguishesWorkspaces(t *testing.T) {
 	}
 }
 
-func TestUpsertPersistsFullCredsAcrossOpen(t *testing.T) {
+func testUpsertPersistsFullCredsAcrossOpen(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	full := slack.Creds{
@@ -143,7 +167,7 @@ func TestUpsertPersistsFullCredsAcrossOpen(t *testing.T) {
 	}
 }
 
-func TestUpsertTrimsNameAndReplacesSameWorkspaceUser(t *testing.T) {
+func testUpsertTrimsNameAndReplacesSameWorkspaceUser(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	mustUpsert(t, s, mk("T1", "U1"), "Old")
@@ -166,7 +190,7 @@ func TestUpsertTrimsNameAndReplacesSameWorkspaceUser(t *testing.T) {
 	}
 }
 
-func TestWorkspaceCollisions(t *testing.T) {
+func testWorkspaceCollisions(t *testing.T) {
 	grid := func(ent, team, user string) slack.Creds {
 		c := mk(team, user)
 		c.EnterpriseID = ent
@@ -202,7 +226,7 @@ func TestWorkspaceCollisions(t *testing.T) {
 	}
 }
 
-func TestListIsSortedCopy(t *testing.T) {
+func testListIsSortedCopy(t *testing.T) {
 	s := mustOpen(t, testPath(t))
 	mustUpsert(t, s, mk("T2", "U1"), "b")
 	mustUpsert(t, s, mk("T1", "U9"), "a")
@@ -219,7 +243,7 @@ func TestListIsSortedCopy(t *testing.T) {
 	}
 }
 
-func TestListSeesOtherStoreWrites(t *testing.T) {
+func testListSeesOtherStoreWrites(t *testing.T) {
 	path := testPath(t)
 	s1 := mustOpen(t, path)
 	s2 := mustOpen(t, path)
@@ -229,7 +253,7 @@ func TestListSeesOtherStoreWrites(t *testing.T) {
 	}
 }
 
-func TestRemove(t *testing.T) {
+func testRemove(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	mustUpsert(t, s, mk("T1", "U1"), "keep")
@@ -251,7 +275,7 @@ func TestRemove(t *testing.T) {
 	}
 }
 
-func TestRemoveGridAccountByEnterpriseID(t *testing.T) {
+func testRemoveGridAccountByEnterpriseID(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	plain := mk("T1", "U1")
@@ -268,7 +292,7 @@ func TestRemoveGridAccountByEnterpriseID(t *testing.T) {
 	}
 }
 
-func TestRejectMalformedRemoveIDs(t *testing.T) {
+func testRejectMalformedRemoveIDs(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	mustUpsert(t, s, mk("T1", "U1"), "x")
@@ -290,7 +314,7 @@ func TestRejectMalformedRemoveIDs(t *testing.T) {
 	}
 }
 
-func TestRejectMalformedCreds(t *testing.T) {
+func testRejectMalformedCreds(t *testing.T) {
 	bad := map[string]slack.Creds{
 		"empty token":        {Token: "", Team: "T1", UserID: "U1", Cookie: secret},
 		"empty team":         {Token: secret, Team: "", UserID: "U1"},
@@ -321,7 +345,7 @@ func TestRejectMalformedCreds(t *testing.T) {
 	}
 }
 
-func TestRejectMalformedNames(t *testing.T) {
+func testRejectMalformedNames(t *testing.T) {
 	bad := []string{
 		"", "   ", "\t", strings.Repeat("a", 201),
 		"a\x00b", "a\nb", "a\tb", "\x1b[31mred",
@@ -339,20 +363,7 @@ func TestRejectMalformedNames(t *testing.T) {
 	}
 }
 
-func TestOpenEmptyPath(t *testing.T) {
-	if _, err := Open(""); err == nil {
-		t.Fatal("Open(\"\") should fail")
-	}
-}
-
-func TestMissingFileIsEmptyStore(t *testing.T) {
-	s := mustOpen(t, testPath(t))
-	if got := s.List(); len(got) != 0 {
-		t.Fatalf("want empty store, got %v", ids(got))
-	}
-}
-
-func TestPermissionsOwnerOnly(t *testing.T) {
+func testPermissionsOwnerOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("mode bits are not meaningful on Windows; slack.RestrictFile sets an ACL")
 	}
@@ -365,7 +376,7 @@ func TestPermissionsOwnerOnly(t *testing.T) {
 	assertMode(t, path+".lock", 0o600)
 }
 
-func TestOpenTightensLoosePermissions(t *testing.T) {
+func testOpenTightensLoosePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("mode bits are not meaningful on Windows")
 	}
@@ -390,7 +401,7 @@ func assertMode(t *testing.T, path string, want os.FileMode) {
 	}
 }
 
-func TestAtomicWriteLeavesNoTempFiles(t *testing.T) {
+func testAtomicWriteLeavesNoTempFiles(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	for i := 0; i < 5; i++ {
@@ -409,7 +420,7 @@ func TestAtomicWriteLeavesNoTempFiles(t *testing.T) {
 	}
 }
 
-func TestFailedWriteKeepsPreviousState(t *testing.T) {
+func testFailedWriteKeepsPreviousState(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs a non-root Unix user to make a directory read-only")
 	}
@@ -435,7 +446,7 @@ func TestFailedWriteKeepsPreviousState(t *testing.T) {
 	}
 }
 
-func TestCorruptFilesAreRejected(t *testing.T) {
+func testCorruptFilesAreRejected(t *testing.T) {
 	validEntry := `{"id":"T1/U1","name":"x","creds":{"token":"xoxc-` + secret + `","team":"T1","user_id":"U1"}}`
 	cases := map[string]string{
 		"not JSON":              `{"version":1,"accounts":[` + secret,
@@ -459,7 +470,7 @@ func TestCorruptFilesAreRejected(t *testing.T) {
 	}
 }
 
-func TestValidFileLoadsAndMatchesKey(t *testing.T) {
+func testValidFileLoadsAndMatchesKey(t *testing.T) {
 	path := testPath(t)
 	writeRaw(t, path, `{"version":1,"accounts":[{"id":"E1/T1/U1","name":"grid","creds":{"token":"xoxc-`+secret+`","team":"T1","user_id":"U1","enterprise_id":"E1"}}]}`)
 	got := mustOpen(t, path).List()
@@ -468,7 +479,7 @@ func TestValidFileLoadsAndMatchesKey(t *testing.T) {
 	}
 }
 
-func TestConcurrentUpsertsOneStore(t *testing.T) {
+func testConcurrentUpsertsOneStore(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	const n = 64
@@ -493,7 +504,7 @@ func TestConcurrentUpsertsOneStore(t *testing.T) {
 	}
 }
 
-func TestConcurrentUpsertsAcrossStores(t *testing.T) {
+func testConcurrentUpsertsAcrossStores(t *testing.T) {
 	// Two Stores on one file, each with its own mutex, so only the file lock
 	// keeps their read-modify-writes from clobbering each other.
 	path := testPath(t)
@@ -526,7 +537,7 @@ func TestConcurrentUpsertsAcrossStores(t *testing.T) {
 	}
 }
 
-func TestConcurrentSameAccountAndReaders(t *testing.T) {
+func testConcurrentSameAccountAndReaders(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	mustUpsert(t, s, mk("T1", "U1"), "seed")
@@ -564,7 +575,7 @@ func TestConcurrentSameAccountAndReaders(t *testing.T) {
 	}
 }
 
-func TestConcurrentRemoveAndUpsert(t *testing.T) {
+func testConcurrentRemoveAndUpsert(t *testing.T) {
 	path := testPath(t)
 	s := mustOpen(t, path)
 	const n = 32

@@ -19,6 +19,21 @@ import (
 	"github.com/some-du6e/clack/internal/huddle"
 )
 
+func TestClip(t *testing.T) {
+	t.Run("MuxerMatchesChromiumLayout", testMuxerMatchesChromiumLayout)
+	t.Run("MuxerTimesliceGoesLive", testMuxerTimesliceGoesLive)
+	t.Run("EncodeSineIsOpusMP4", testEncodeSineIsOpusMP4)
+	t.Run("FFProbeReadsTheClip", testFFProbeReadsTheClip)
+	t.Run("AnalyserDCBins", testAnalyserDCBins)
+	t.Run("WaveformStrip", testWaveformStrip)
+	t.Run("ResampleLikeAudioWaveform", testResampleLikeAudioWaveform)
+	t.Run("RecorderOnAToneDevice", testRecorderOnAToneDevice)
+	t.Run("RecorderCancelFailAndLimit", testRecorderCancelFailAndLimit)
+	t.Run("RecorderCancelDoesNotWaitForTheMicrophone", testRecorderCancelDoesNotWaitForTheMicrophone)
+	t.Run("RecorderStopBeforeAnyAudio", testRecorderStopBeforeAnyAudio)
+	t.Run("RecorderStopAndCancelInEveryState", testRecorderStopAndCancelInEveryState)
+}
+
 // box finds the first box of type typ anywhere in b (a scan: the fixtures
 // here hold each type once) and returns it whole, header included.
 func box(t *testing.T, b []byte, typ string) []byte {
@@ -51,7 +66,7 @@ func hexOf(b []byte) string {
 // duration (in milliseconds, in mvhd, tkhd and mdhd alike) and
 // next_track_id 2, one moof + mdat, every packet 60 ms but the last, which
 // AddAudioLastTimestamp makes 21 ms. Box for box as its writers emit them.
-func TestMuxerMatchesChromiumLayout(t *testing.T) {
+func testMuxerMatchesChromiumLayout(t *testing.T) {
 	created := time.Date(2026, 11, 21, 12, 0, 0, 0, time.UTC)
 	m := NewMuxer(1)
 	m.Now = func() time.Time { return created }
@@ -173,7 +188,7 @@ func TestMuxerMatchesChromiumLayout(t *testing.T) {
 // so the moov written then carries the durations so far, mvhd's duration
 // and next_track_id stay 0, and later fragments follow on with their own
 // tfdt. Each fragment's last packet is 21 ms.
-func TestMuxerTimesliceGoesLive(t *testing.T) {
+func testMuxerTimesliceGoesLive(t *testing.T) {
 	m := NewMuxer(1)
 	for i := 0; i < 100; i++ { // 6 s
 		m.Add([]byte{byte(i), 0xfc}, time.Duration(i)*60*time.Millisecond)
@@ -284,7 +299,7 @@ func encodeSine(t *testing.T, d time.Duration) ([]byte, []int16) {
 // A synthetic tone through the real encoder: Opus in MP4 with Chromium's
 // AudioTrackOpusEncoder settings, 60 ms packets (what's left under 60 ms
 // at stop isn't encoded), which libopus decodes back to the tone.
-func TestEncodeSineIsOpusMP4(t *testing.T) {
+func testEncodeSineIsOpusMP4(t *testing.T) {
 	b, in := encodeSine(t, 3200*time.Millisecond)
 	info, err := Probe(b)
 	if err != nil {
@@ -344,7 +359,7 @@ func TestEncodeSineIsOpusMP4(t *testing.T) {
 // fragment every 5 s and the rest at stop. Every packet the encoder made
 // is read, and ffmpeg decodes all of them without an error. The files
 // are a synthetic tone, written to the test's temp dir.
-func TestFFProbeReadsTheClip(t *testing.T) {
+func testFFProbeReadsTheClip(t *testing.T) {
 	if os.Getenv("CLACK_FFPROBE") == "" {
 		t.Skip("CLACK_FFPROBE not set")
 	}
@@ -445,7 +460,7 @@ func TestFFProbeReadsTheClip(t *testing.T) {
 // c·a2/2 (.42, .25, .04) in bins 0-2 and nothing above; the first read's
 // smoothing keeps .8 of them, and 20·log10 over -100..-30 dB maps them to
 // 110, 94 and 36.
-func TestAnalyserDCBins(t *testing.T) {
+func testAnalyserDCBins(t *testing.T) {
 	w := NewWaveform()
 	pcm := make([]int16, analyserFFT)
 	for i := range pcm {
@@ -470,7 +485,7 @@ func TestAnalyserDCBins(t *testing.T) {
 // The strip starts as 24 empty dots (-1); every fifth 20 ms read adds the
 // loudest of the five, capped at 1, and audio_wave_samples is the strip
 // × 100.
-func TestWaveformStrip(t *testing.T) {
+func testWaveformStrip(t *testing.T) {
 	w := NewWaveform()
 	for i, d := range w.Dots() {
 		if d != -1 {
@@ -514,7 +529,7 @@ func TestWaveformStrip(t *testing.T) {
 }
 
 // AudioWaveform's resampling and the Scrubber's dot count (d0gJ, o/6F).
-func TestResampleLikeAudioWaveform(t *testing.T) {
+func testResampleLikeAudioWaveform(t *testing.T) {
 	if got := Resample([]float64{0, 1}, 3); !slices.Equal(got, []float64{0, 0.5, 1}) {
 		t.Errorf("interpolated %v", got)
 	}
@@ -553,7 +568,7 @@ func waitState(t *testing.T, r *Recorder, want State) {
 // later recording starts and the timer runs; Stop makes Slack's File: the
 // name, type and subtype, the MP4, the timer's duration and the strip's
 // samples.
-func TestRecorderOnAToneDevice(t *testing.T) {
+func testRecorderOnAToneDevice(t *testing.T) {
 	var plays, changes atomic.Int32
 	r := Start(Options{AGC: true, Device: huddle.NewToneDevice(440), PlayStart: func() { plays.Add(1) }, OnChange: func() { changes.Add(1) }})
 	waitState(t, r, Recording)
@@ -606,7 +621,7 @@ func TestRecorderOnAToneDevice(t *testing.T) {
 // Cancel (the × or Escape) stops the microphone and keeps nothing; a
 // microphone that fails to open is microphoneerror; past the time limit the
 // recording stops by itself and attaches.
-func TestRecorderCancelFailAndLimit(t *testing.T) {
+func testRecorderCancelFailAndLimit(t *testing.T) {
 	r := Start(Options{Device: huddle.NewToneDevice(440)})
 	waitState(t, r, Recording)
 	r.Cancel()
@@ -659,7 +674,7 @@ func (d *slowCloseDevice) Close() {
 // Cancel returns at once even when the microphone is slow to close (the
 // popover's onClose calls it on the UI goroutine), and the microphone and
 // the encoder still close after it.
-func TestRecorderCancelDoesNotWaitForTheMicrophone(t *testing.T) {
+func testRecorderCancelDoesNotWaitForTheMicrophone(t *testing.T) {
 	dev := &slowCloseDevice{Device: huddle.NewToneDevice(440), delay: 2 * time.Second, closed: make(chan struct{})}
 	r := Start(Options{Device: dev})
 	waitState(t, r, Recording)
@@ -727,7 +742,7 @@ func noPanic(t *testing.T, what string, f func()) {
 // attached like any other. The popover's close after it (×, Escape, the
 // composer going: Cancel) finds nothing left to close: it closed the
 // ticker's channel a second time and panicked.
-func TestRecorderStopBeforeAnyAudio(t *testing.T) {
+func testRecorderStopBeforeAnyAudio(t *testing.T) {
 	dev := &quietMic{}
 	r := Start(Options{Device: dev})
 	waitState(t, r, Recording)
@@ -754,7 +769,7 @@ func TestRecorderStopBeforeAnyAudio(t *testing.T) {
 // panics, the microphone closes exactly once, and the state each leaves is
 // the first one's (a Cancel during Opening or Starting cancels, a Stop
 // then does nothing; after Stopped or Failed both do nothing).
-func TestRecorderStopAndCancelInEveryState(t *testing.T) {
+func testRecorderStopAndCancelInEveryState(t *testing.T) {
 	type step func(r *Recorder)
 	stop := func(r *Recorder) { r.Stop() }
 	cancel := func(r *Recorder) { r.Cancel() }

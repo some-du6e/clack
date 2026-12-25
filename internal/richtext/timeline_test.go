@@ -5,6 +5,12 @@ import (
 	"testing"
 )
 
+func TestCardsBehavior(t *testing.T) {
+	t.Run("TimelineDecode", testTimelineDecode)
+	t.Run("TimelineNotificationText", testTimelineNotificationText)
+	t.Run("TimelinePlainText", testTimelinePlainText)
+}
+
 // Synthetic fixtures only.
 
 func rtJSON(s string) string {
@@ -21,7 +27,7 @@ func timelineOf(t *testing.T, d *Doc, i int) *Timeline {
 
 // A timeline's points and their steps' sections as TimelineCondensed
 // reads them (rSPu: rA's titles, V1's icons, Gw's sources).
-func TestTimelineDecode(t *testing.T) {
+func testTimelineDecode(t *testing.T) {
 	d := blocksMsg(t, `[{"type":"timeline","block_id":"tl","summary":`+rtJSON("Planned it")+`,"points":[
 		{"id":"p1","status":"complete","text":"Searched","icon":"agentforce--filled","steps":[{"id":"sources","sections":[
 			{"rich_text_title":`+rtJSON("Looked")+`,"sources":[{"type":"web","url":"https://a.test/x"},{"type":"web","url":"https://a.test/x"},{"type":"message","channel_id":"C1","timestamp":"1.0"}]},
@@ -97,7 +103,7 @@ func TestTimelineDecode(t *testing.T) {
 
 // convertTimelineBlocksToPlainText: each point's title, "In progress: "
 // and "Error: " before the running and failed ones.
-func TestTimelineNotificationText(t *testing.T) {
+func testTimelineNotificationText(t *testing.T) {
 	got := notificationTextOf(t, `{"ts":"1.0","text":"fallback","blocks":[{"type":"timeline","points":[
 		{"id":"a","status":"complete","text":"Searched"},{"id":"b","status":"error","text":"Booked"},{"id":"c","status":"in_progress","rich_text_title":`+rtJSON("Drafting")+`}]}]}`)
 	if want := "Searched Error: Booked In progress: Drafting"; got != want {
@@ -111,7 +117,7 @@ func TestTimelineNotificationText(t *testing.T) {
 // convertMessageToPlainText gives a timeline its points' titles, as the
 // notification does: a timeline-only message's plain text (a code
 // channel's summary, a broadcast's root preview) isn't empty.
-func TestTimelinePlainText(t *testing.T) {
+func testTimelinePlainText(t *testing.T) {
 	d := blocksMsg(t, `[{"type":"timeline","points":[{"id":"a","status":"complete","text":"Searched"},{"id":"b","status":"error","text":"Booked"}]}]`)
 	if got := PlainText(*d); got != "Searched Error: Booked" {
 		t.Errorf("plain text %q", got)

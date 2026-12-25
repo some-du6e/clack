@@ -8,6 +8,15 @@ import (
 	"time"
 )
 
+func TestBlocksBehavior(t *testing.T) {
+	t.Run("DataVizMistypedFields", testDataVizMistypedFields)
+	t.Run("DataTableDecode", testDataTableDecode)
+	t.Run("DataTableCells", testDataTableCells)
+	t.Run("DataTableErrors", testDataTableErrors)
+	t.Run("DataBlocksNotificationText", testDataBlocksNotificationText)
+	t.Run("DataBlocksDecodeEntryPoints", testDataBlocksDecodeEntryPoints)
+}
+
 // Synthetic fixtures only: Slack's own examples (its Block Kit reference
 // for data_visualization), a block shaped like the one this was written
 // for, and made-up tables shaped like a bot's leaderboard.
@@ -62,7 +71,7 @@ func TestDataVizDecodesSlacksExamples(t *testing.T) {
 
 // A mistyped field never fails the message: the other blocks draw, and
 // the chart is what Slack's render makes of it.
-func TestDataVizMistypedFields(t *testing.T) {
+func testDataVizMistypedFields(t *testing.T) {
 	for _, c := range []struct {
 		name, block string
 		err         bool
@@ -120,7 +129,7 @@ func TestDataTableDecodesSlacksExample(t *testing.T) {
 	}
 }
 
-func TestDataTableDecode(t *testing.T) {
+func testDataTableDecode(t *testing.T) {
 	d := blocksMsg(t, `[`+boardTable(110, "")+`]`)
 	if len(d.Blocks) != 1 || d.Blocks[0].Kind != DataTableBlock {
 		t.Fatalf("blocks %+v", d.Blocks)
@@ -152,7 +161,7 @@ func tableOf(t *testing.T, d *Doc, i int) *DataTable {
 
 // Each cell type as renderCellContent, getCellSortValue,
 // convertTableBlockToTsv and convertTableCellToPlainText read it.
-func TestDataTableCells(t *testing.T) {
+func testDataTableCells(t *testing.T) {
 	d := blocksMsg(t, `[{"type":"data_table","block_id":"b","page_size":2,"row_header_column_index":1,"is_salesforce":true,"rows":[
 		[{"type":"raw_text","text":"a"},{"type":"raw_text","text":"b"},{"type":"raw_text","text":"c"},{"type":"raw_text","text":"d"},null,{"type":"raw_text","text":5}],
 		[{"type":"cell_text","text":"plain"},{"type":"raw_number","value":1250,"text":"1,250"},
@@ -194,7 +203,7 @@ func TestDataTableCells(t *testing.T) {
 // What throws in DataTableBlock's render draws the errorFallback; the
 // message's other blocks still draw. A mistyped field Slack reads without
 // throwing is read as Slack reads it.
-func TestDataTableErrors(t *testing.T) {
+func testDataTableErrors(t *testing.T) {
 	for _, c := range []struct {
 		name, block string
 		err         bool
@@ -228,7 +237,7 @@ func TestDataTableErrors(t *testing.T) {
 
 // A notification is convertTableBlockToPlainText's rows (cells joined by
 // commas) and convertDataVisualizationBlockToPlainText's title.
-func TestDataBlocksNotificationText(t *testing.T) {
+func testDataBlocksNotificationText(t *testing.T) {
 	if got, want := notificationTextOf(t, `{"ts":"1.0","text":"fallback","blocks":[`+boardTable(2, "")+`]}`),
 		"Rank, Name, Points\n1, member 1, 900\n2, member 2, 892"; got != want {
 		t.Errorf("table: %q, want %q", got, want)
@@ -248,7 +257,7 @@ func TestDataBlocksNotificationText(t *testing.T) {
 // picked out where block lists are read: a message's blocks, a fallback's
 // items, a container's or callout's children. A mistyped key of a nested
 // chart's fails neither it nor its container.
-func TestDataBlocksDecodeEntryPoints(t *testing.T) {
+func testDataBlocksDecodeEntryPoints(t *testing.T) {
 	if _, ok := any(&bk{}).(json.Unmarshaler); ok {
 		t.Error("bk decodes through an UnmarshalJSON")
 	}

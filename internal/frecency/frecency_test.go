@@ -2,11 +2,25 @@ package frecency
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestFrecencyBehavior(t *testing.T) {
+	t.Run("Score", testScore)
+	t.Run("Record", testRecord)
+	t.Run("RoundTrip", testRoundTrip)
+	t.Run("NormalizeText", testNormalizeText)
+	t.Run("FrequentlyUsedDefaults", testFrequentlyUsedDefaults)
+	t.Run("FrequentlyUsedLiveShape", testFrequentlyUsedLiveShape)
+	t.Run("FrequentlyUsedOrder", testFrequentlyUsedOrder)
+	t.Run("FrequentlyUsedExperiment", testFrequentlyUsedExperiment)
+	t.Run("EmojiIDs", testEmojiIDs)
+	t.Run("MostCommonWithPrefix", testMostCommonWithPrefix)
+}
 
 var t0 = time.UnixMilli(1_800_000_000_000)
 
@@ -49,7 +63,7 @@ func names(t *testing.T, got []string, want ...string) {
 
 // The weights are RI+6's buckets; calculateScore is mean weight × count,
 // halved for a _reduced record.
-func TestScore(t *testing.T) {
+func testScore(t *testing.T) {
 	for _, c := range []struct {
 		age  time.Duration
 		want float64
@@ -69,7 +83,7 @@ func TestScore(t *testing.T) {
 // recordFrecencyEvent: a first use is a _reduced record under the id and
 // a plain one under the query; later uses countVisit (no _reduced, 10
 // visits kept); a second id under the same query turns it into an array.
-func TestRecord(t *testing.T) {
+func testRecord(t *testing.T) {
 	c := Parse(nil)
 	c.Record("E1f389", ":Tada", t0)
 	if r := c.Item("E1f389"); r == nil || r.Count != 1 || !r.Reduced || len(r.Visits) != 1 {
@@ -107,7 +121,7 @@ func TestRecord(t *testing.T) {
 // Writing the pref back keeps what Clack didn't touch byte for byte
 // (other clients' channel and member records, unknown fields) and lists
 // keys in Object.keys order (array indices first).
-func TestRoundTrip(t *testing.T) {
+func testRoundTrip(t *testing.T) {
 	in := `{"C123":{"id":"C123","count":3,"visits":[1],"extra":true},"zz":[{"id":"U1","count":1,"visits":[2]}],"100":{"id":"E1f4af","count":1,"visits":[3]}}`
 	c := Parse([]byte(in))
 	b, _ := json.Marshal(c)
@@ -133,7 +147,7 @@ func TestRoundTrip(t *testing.T) {
 	}
 }
 
-func TestNormalizeText(t *testing.T) {
+func testNormalizeText(t *testing.T) {
 	for in, want := range map[string]string{
 		"tada": "tada", ":tada": "tada", "  Tada  ": "tada", "Café": "cafe", "a  b": "a b",
 		"@karim": "karim", "#general": "general", "+1": "1", "::x": ":x", "": "",
@@ -145,7 +159,7 @@ func TestNormalizeText(t *testing.T) {
 }
 
 // A new user (no frecency, no emoji_use) gets Slack's five defaults.
-func TestFrequentlyUsedDefaults(t *testing.T) {
+func testFrequentlyUsedDefaults(t *testing.T) {
 	names(t, FrequentlyUsed(nil, nil, stdSet(), FrequentOptions{}, t0),
 		"slightly_smiling_face", "heart", "+1", "100", "bug")
 	names(t, FrequentlyUsed(nil, nil, stdSet(), FrequentOptions{NoTeam: true}, t0),
@@ -156,7 +170,7 @@ func TestFrequentlyUsedDefaults(t *testing.T) {
 // pref has one custom emoji and whose emoji_use is empty: that emoji,
 // then the defaults up to five (ensureMinResults adds as many as the
 // padded emoji_use list is longer than the frecency list).
-func TestFrequentlyUsedLiveShape(t *testing.T) {
+func testFrequentlyUsedLiveShape(t *testing.T) {
 	c := Parse(nil)
 	c.Record("Ethumbs-up", "", t0.Add(-time.Hour))
 	names(t, FrequentlyUsed(c, nil, stdSet(), FrequentOptions{}, t0),
@@ -166,7 +180,7 @@ func TestFrequentlyUsedLiveShape(t *testing.T) {
 // Frecency order: the emojiFrequentlyUsed model (log1p(itemCount)) first,
 // ties by frecency score (recent visits weigh more), then store order;
 // emoji_use fills up only as many as its own list is longer.
-func TestFrequentlyUsedOrder(t *testing.T) {
+func testFrequentlyUsedOrder(t *testing.T) {
 	c := Parse(nil)
 	rec := func(id string, n int, age time.Duration) {
 		for i := 0; i < n; i++ {
@@ -192,7 +206,7 @@ func TestFrequentlyUsedOrder(t *testing.T) {
 
 // The frecency experiment (autocomplete_frequently_used_emojis_frecency)
 // reads counts straight from the top-level "E" records.
-func TestFrequentlyUsedExperiment(t *testing.T) {
+func testFrequentlyUsedExperiment(t *testing.T) {
 	c := Parse(nil)
 	for i := 0; i < 3; i++ {
 		c.Record("E1f525", "", t0)
@@ -203,7 +217,7 @@ func TestFrequentlyUsedExperiment(t *testing.T) {
 		"fire", "grinning", "tada", "slightly_smiling_face", "heart")
 }
 
-func TestEmojiIDs(t *testing.T) {
+func testEmojiIDs(t *testing.T) {
 	if EmojiID("1f44d", "+1") != "E1f44d" || EmojiID("", "parrot") != "Eparrot" || EmojiID("", "") != "" {
 		t.Error("EmojiID")
 	}
@@ -212,5 +226,37 @@ func TestEmojiIDs(t *testing.T) {
 	}
 	if m := EmojiUse([]byte(`"{\"tada\":2}"`)); m["tada"] != 2 {
 		t.Errorf("EmojiUse = %v", m)
+	}
+}
+
+// MostCommonWithPrefix is getMostCommonWithPrefixFromCache: records with
+// the prefix summed by id (an id's first visit adds the record under its
+// own id, which counts again when the traversal gets there), never a
+// _reduced record or another prefix's, highest first, at most n.
+func testMostCommonWithPrefix(t *testing.T) {
+	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
+	v := now.Add(-time.Minute).UnixMilli()
+	rec := func(id string, n int, reduced bool) string {
+		r := fmt.Sprintf(`{"id":%q,"count":%d,"visits":[%d]`, id, n, v)
+		if reduced {
+			r += `,"_reduced":true`
+		}
+		return r + "}"
+	}
+	c := Parse([]byte(`{"MAa":` + rec("MAa", 2, false) + `,"MAb":` + rec("MAb", 5, false) +
+		`,"tr":[` + rec("MAa", 1, false) + `,` + rec("Cother", 9, false) + `],"MAc":` + rec("MAc", 7, true) +
+		`,"E1f44d":` + rec("E1f44d", 9, false) + `}`))
+	got := c.MostCommonWithPrefix("MA", 10, now)
+	if len(got) != 2 || got[0].ID != "MAb" || got[1].ID != "MAa" {
+		t.Fatalf("got %+v, want MAb then MAa (no _reduced MAc, no other prefix)", got)
+	}
+	w := Score(&Record{ID: "x", Count: 1, Visits: []int64{v}}, now)
+	// MAb: its record twice (the first visit's own record, then itself) =
+	// 10w; MAa: twice 2w, then the query's 1w = 5w
+	if got[0].Score != 10*w || got[1].Score != 5*w {
+		t.Errorf("scores %v %v, want %v %v", got[0].Score, got[1].Score, 10*w, 5*w)
+	}
+	if one := c.MostCommonWithPrefix("MA", 1, now); len(one) != 1 || one[0].ID != "MAb" {
+		t.Errorf("n=1: %+v", one)
 	}
 }
