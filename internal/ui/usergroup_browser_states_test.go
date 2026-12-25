@@ -32,7 +32,15 @@ func groupsBrowser0(t *testing.T, e *perfEnv) *views.Directories {
 	return v
 }
 
-func TestUserGroupBrowserOffGridLikeSlack(t *testing.T) {
+func TestUserGroupBrowserCases(t *testing.T) {
+	t.Run("OffGridLikeSlack", testUserGroupBrowserOffGridLikeSlack)
+	t.Run("ErrorsLikeSlack", testUserGroupBrowserErrorsLikeSlack)
+	t.Run("BannerAfterFetchLikeSlack", testUserGroupBrowserBannerAfterFetchLikeSlack)
+	t.Run("GuestTabsLikeSlack", testUserGroupBrowserGuestTabsLikeSlack)
+	t.Run("NoGroupsLikeSlack", testUserGroupBrowserNoGroupsLikeSlack)
+}
+
+func testUserGroupBrowserOffGridLikeSlack(t *testing.T) {
 	e, fs := previewEnvWith(t, func(fs *fakeslack.Server) {
 		fs.OffGrid = true
 		fs.SetUsergroupDisabled(fakeslack.AdminsGroupID)
@@ -76,7 +84,7 @@ func TestUserGroupBrowserOffGridLikeSlack(t *testing.T) {
 // A failed fetch is Slack's empty page: nothing shown is "No results"
 // (no error state), a failed Load More keeps the rows and drops the
 // button, a new sort starts from nothing; Load More spins while it loads.
-func TestUserGroupBrowserErrorsLikeSlack(t *testing.T) {
+func testUserGroupBrowserErrorsLikeSlack(t *testing.T) {
 	var mu sync.Mutex
 	failFirst, failMore, hold := true, false, make(chan struct{})
 	held := false
@@ -136,7 +144,7 @@ func TestUserGroupBrowserErrorsLikeSlack(t *testing.T) {
 
 // The banner reads its rule on every render and writes its pref as it
 // unmounts: the first Load More takes it down for good (2,006 groups).
-func TestUserGroupBrowserBannerAfterFetchLikeSlack(t *testing.T) {
+func testUserGroupBrowserBannerAfterFetchLikeSlack(t *testing.T) {
 	e, fs := previewEnvWith(t, func(fs *fakeslack.Server) {
 		fs.Size.Usergroups = 2003
 		fs.UsergroupEditor = true
@@ -156,7 +164,7 @@ func TestUserGroupBrowserBannerAfterFetchLikeSlack(t *testing.T) {
 
 // A guest has neither User Groups nor External and Invitations; a
 // directories?tab=user_groups link shows People.
-func TestUserGroupBrowserGuestTabsLikeSlack(t *testing.T) {
+func testUserGroupBrowserGuestTabsLikeSlack(t *testing.T) {
 	e, _ := previewEnv(t)
 	v := groupsBrowser(t, e)
 	if !v.TabShown(2) || !v.TabShown(3) || !v.TabShown(4) {
@@ -183,7 +191,7 @@ func TestUserGroupBrowserGuestTabsLikeSlack(t *testing.T) {
 }
 
 // A workspace without user groups: "No user groups have been created yet".
-func TestUserGroupBrowserNoGroupsLikeSlack(t *testing.T) {
+func testUserGroupBrowserNoGroupsLikeSlack(t *testing.T) {
 	e, _ := previewEnvWith(t, func(fs *fakeslack.Server) {
 		fs.Size.Usergroups = 0
 		fs.SetUsergroups([]fakeslack.UsergroupFixture{})

@@ -240,11 +240,16 @@ func TestSystemDMToastLikeSlack(t *testing.T) {
 	})
 }
 
-// TestSystemDMToastPrefs: which prefs hold the system DM's posts back, as
+func TestSystemDMToastCases(t *testing.T) {
+	t.Run("Prefs", testSystemDMToastPrefs)
+	t.Run("PreviewsHidePluginText", testSystemDMToastPreviewsHidePluginText)
+}
+
+// testSystemDMToastPrefs: which prefs hold the system DM's posts back, as
 // Slack's maybeShowNotification and shouldShowNotificationForDirectMessage
 // decide. Every case is a new post; a case with a toast checks it is that
 // post's, so a toast a hold only delayed would show.
-func TestSystemDMToastPrefs(t *testing.T) {
+func testSystemDMToastPrefs(t *testing.T) {
 	e, fs, rec, _ := sysDMEnv(t)
 	a := e.a
 	c := a.Core()
@@ -466,14 +471,14 @@ func TestMacNotifierSystemDM(t *testing.T) {
 	})
 }
 
-// TestSystemDMToastPreviewsHidePluginText: a plugin's rewrite of the
+// testSystemDMToastPreviewsHidePluginText: a plugin's rewrite of the
 // toast's text (a showNotification wrapper changing message.text, as
 // Censorship does) shows with message previews on. With "Include a
 // preview of the message" off nothing of the text shows, the plugin's
 // included: Slack writes the body from the message the wrappers pass
 // (sharedNotificationOptions, getContentForNotification) and
 // shouldHideNotificationText empties a DM's.
-func TestSystemDMToastPreviewsHidePluginText(t *testing.T) {
+func testSystemDMToastPreviewsHidePluginText(t *testing.T) {
 	e, fs, rec, _ := sysDMEnv(t)
 	a := e.a
 	c := a.Core()

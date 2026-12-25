@@ -99,11 +99,17 @@ func TestOpenWindowBoundsLikeSlack(t *testing.T) {
 	}
 }
 
+func TestWinbounds(t *testing.T) {
+	t.Run("WindowSettingsLikeSlack", testWindowSettingsLikeSlack)
+	t.Run("MainWindowPlace", testMainWindowPlace)
+	t.Run("WindowPlaceRoundTrip", testWindowPlaceRoundTrip)
+}
+
 // MAIN_WINDOW_ACTIONS: the window's bounds, maximized and full screen
 // state; a maximized window's bounds are the default ones on its display
 // (Slack's rV(getDisplayMatching(getBounds())), node: 1200x840 at
 // (2600, 280) on the right display); off the screen nothing is kept.
-func TestWindowSettingsLikeSlack(t *testing.T) {
+func testWindowSettingsLikeSlack(t *testing.T) {
 	frame := wbRect(300, 200, 1000, 700)
 	s, ok := windowSettingsOf(app.Windowed, frame, wbPrimary)
 	if !ok || s.Maximized || s.FullScreen || s.Bounds == nil || s.Bounds.rect() != frame {
@@ -140,7 +146,7 @@ func wbOptions(opts []app.Option) app.Config {
 
 // mainWindowPlace's options: the validated bounds, then the saved mode;
 // none to place where Gio lists no displays, only a saved size.
-func TestMainWindowPlace(t *testing.T) {
+func testMainWindowPlace(t *testing.T) {
 	t.Cleanup(func() { displaysHook = nil })
 	a := New(Options{ConfigDir: t.TempDir(), NoRealtime: true}, nil)
 	displaysHook = func() []app.Display { return []app.Display{wbPrimary} }
@@ -177,7 +183,7 @@ func TestMainWindowPlace(t *testing.T) {
 // The settings a ConfigEvent brings are written to ui.json (soon, or at
 // the window's DestroyEvent), and the next launch opens there: written and
 // read back. A minimized or hidden window changes nothing.
-func TestWindowPlaceRoundTrip(t *testing.T) {
+func testWindowPlaceRoundTrip(t *testing.T) {
 	t.Cleanup(func() { displaysHook = nil })
 	displaysHook = func() []app.Display { return []app.Display{wbPrimary, wbRight} }
 	dir := t.TempDir()

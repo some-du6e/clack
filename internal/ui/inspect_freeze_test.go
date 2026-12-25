@@ -67,7 +67,14 @@ func (e *inspectEnv) freezeKey() {
 	e.frame()
 }
 
-func TestInspectFreezeHoverToolbar(t *testing.T) {
+func TestInspectFreezeCases(t *testing.T) {
+	t.Run("HoverToolbar", testInspectFreezeHoverToolbar)
+	t.Run("ClickReviews", testInspectFreezeClickReviews)
+	t.Run("Keys", testInspectFreezeKeys)
+	t.Run("MessageArrives", testInspectFreezeMessageArrives)
+}
+
+func testInspectFreezeHoverToolbar(t *testing.T) {
 	shots, copied := fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t) // the pointer on the pill: its message hovered, under its toolbar
@@ -153,7 +160,7 @@ func TestInspectFreezeHoverToolbar(t *testing.T) {
 // A plain click on the frozen frame opens the review over it, still
 // frozen; Enter copies the report and ends the session and the freeze.
 // A drag on the frozen frame grabs its region the same way.
-func TestInspectFreezeClickReviews(t *testing.T) {
+func testInspectFreezeClickReviews(t *testing.T) {
 	shots, copied := fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t)
@@ -208,7 +215,7 @@ func TestInspectFreezeClickReviews(t *testing.T) {
 // freeze ends its ops go, the composer still has the focus, and the
 // window catches up: the pointer left the message during the freeze, and
 // the message's hover (its toolbar) goes with the next frames.
-func TestInspectFreezeKeys(t *testing.T) {
+func testInspectFreezeKeys(t *testing.T) {
 	shots, _ := fakeShots(t)
 	e := newInspectEnv(t)
 	e.focusComposer(e.ch, "")
@@ -313,7 +320,7 @@ func TestInspectFreezeKeys(t *testing.T) {
 // A message that lands while the window is frozen shows nothing: no frame
 // is laid out, every one is drawn from the frozen ops. When the freeze
 // ends the window lays the message out.
-func TestInspectFreezeMessageArrives(t *testing.T) {
+func testInspectFreezeMessageArrives(t *testing.T) {
 	fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t)

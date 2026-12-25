@@ -92,9 +92,15 @@ func checkMenuKeepsPeek(t *testing.T, e *perfEnv, key string, m *popups.Menu, aw
 	}
 }
 
+func TestRailPeekActivityBadgesCases(t *testing.T) {
+	t.Run("ActivityBadges", testRailPeekActivityBadges)
+	t.Run("ActivityRowMenu", testRailPeekActivityRowMenu)
+	t.Run("LaterRowMenu", testRailPeekLaterRowMenu)
+}
+
 // The Activity peek under the inbox: DMs, Mentions and Threads badges
 // after the title (only the ones above 0), none without counts.
-func TestRailPeekActivityBadges(t *testing.T) {
+func testRailPeekActivityBadges(t *testing.T) {
 	e, _ := pagePeekEnvWith(t, func(fs *fakeslack.Server) {
 		fs.SetActivityBadges(map[string]int{"dm": 2, "at_user": 3, "keyword": 1, "thread_v2": 0})
 	})
@@ -131,7 +137,7 @@ func TestRailPeekActivityBadges(t *testing.T) {
 
 // Activity rows: a right-click opens the item menu over the card; the
 // card stays while the pointer is in it; "Open in home" closes the peek.
-func TestRailPeekActivityRowMenu(t *testing.T) {
+func testRailPeekActivityRowMenu(t *testing.T) {
 	e := pagePeekEnv(t)
 	a := e.a
 	away := image.Pt(e.size.X-20, e.size.Y-20)
@@ -249,7 +255,7 @@ func TestRailPeekDMsRowMenu(t *testing.T) {
 // Later rows: the ⋮ opens SavedItemActionsMenu (later_todos, peek
 // mode): Mark complete, the reminder submenu, Move to saved, Open in Home,
 // Clear; no split view in the peek.
-func TestRailPeekLaterRowMenu(t *testing.T) {
+func testRailPeekLaterRowMenu(t *testing.T) {
 	e := pagePeekEnv(t)
 	a := e.a
 	a.Core().SetExperimentGroup("later_todos", "on") // the test account's

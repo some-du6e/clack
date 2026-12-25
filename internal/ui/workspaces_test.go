@@ -1,24 +1,26 @@
 package ui
 
 import (
+	"encoding/json"
+	"errors"
 	"image"
-	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"gioui.org/io/key"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/theme"
-	"github.com/some-du6e/clack/internal/ui/theme/pixeltest"
 	"github.com/some-du6e/clack/internal/workspaces"
 )
 
@@ -105,10 +107,25 @@ func wsWait(t *testing.T, a *App, what string, ok func() bool) {
 	a.drain()
 }
 
+func TestWorkspaces(t *testing.T) {
+	t.Run("WorkspaceMenuRows", testWorkspaceMenuRows)
+	t.Run("WorkspaceMenuRowsWithoutHandlers", testWorkspaceMenuRowsWithoutHandlers)
+	t.Run("WorkspacePickAsksCaller", testWorkspacePickAsksCaller)
+	t.Run("CurrentWorkspaceIDFromMain", testCurrentWorkspaceIDFromMain)
+	t.Run("SwitchFailureReturnsToCard", testSwitchFailureReturnsToCard)
+	t.Run("SwitchTimesOut", testSwitchTimesOut)
+	t.Run("ChoicesOnSignInCard", testChoicesOnSignInCard)
+	t.Run("ChoicesAfterSessionEnd", testChoicesAfterSessionEnd)
+	t.Run("ChoicesFitSmallWindow", testChoicesFitSmallWindow)
+	t.Run("SwitchingCardRefusesSignIn", testSwitchingCardRefusesSignIn)
+	t.Run("SwitchWorkspaceCallsSwitchAccount", testSwitchWorkspaceCallsSwitchAccount)
+	t.Run("SwitchFailureSurvivesRestore", testSwitchFailureSurvivesRestore)
+}
+
 // The team menu's switcher: a "Switch workspaces" submenu holding rich Slack
 // workspace rows (with icons, domains, badges, and Mod+1..9 hints) and
 // "Add a workspace"; nothing without handlers or sign-in.
-func TestWorkspaceMenuRows(t *testing.T) {
+func testWorkspaceMenuRows(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil // signed in: the menu's rows
 	h := &wsHandlers{}
@@ -156,7 +173,7 @@ func TestWorkspaceMenuRows(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMenuRowsWithoutHandlers(t *testing.T) {
+func testWorkspaceMenuRowsWithoutHandlers(t *testing.T) {
 	a := loginApp(t, nil)
 	a.login = nil
 	if rows := a.workspaceMenuRows(); len(rows) != 0 {
@@ -175,7 +192,7 @@ func TestWorkspaceMenuRowsWithoutHandlers(t *testing.T) {
 
 // Picking another workspace from the menu asks the caller for its key; the
 // open one and an empty key ask for nothing.
-func TestWorkspacePickAsksCaller(t *testing.T) {
+func testWorkspacePickAsksCaller(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	h := &wsHandlers{}
@@ -196,7 +213,7 @@ func TestWorkspacePickAsksCaller(t *testing.T) {
 // The open workspace's key comes from the caller only: a Grid session's
 // key is checked on its row, the plain key of the same team and user is not,
 // and with no caller key nothing is checked and Back isn't offered.
-func TestCurrentWorkspaceIDFromMain(t *testing.T) {
+func testCurrentWorkspaceIDFromMain(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	h := &wsHandlers{}
@@ -227,9 +244,14 @@ func TestCurrentWorkspaceIDFromMain(t *testing.T) {
 	}
 }
 
+func TestBWorkspaces(t *testing.T) {
+	t.Run("BeginAddWorkspaceShowsCard", testBeginAddWorkspaceShowsCard)
+	t.Run("BackFromAddEndToEnd", testBackFromAddEndToEnd)
+}
+
 // Add workspace opens the sign-in card: the caller hears about it first and
 // the card is up with empty fields.
-func TestBeginAddWorkspaceShowsCard(t *testing.T) {
+func testBeginAddWorkspaceShowsCard(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	h := &wsHandlers{}
@@ -241,8 +263,17 @@ func TestBeginAddWorkspaceShowsCard(t *testing.T) {
 	}
 }
 
+func TestAddWorkspace(t *testing.T) {
+	t.Run("BackAsksCallerOnce", testAddWorkspaceBackAsksCallerOnce)
+	t.Run("EscGoesBack", testAddWorkspaceEscGoesBack)
+	t.Run("BackGuards", testAddWorkspaceBackGuards)
+	t.Run("IgnoresOutsideLink", testAddWorkspaceIgnoresOutsideLink)
+	t.Run("AllowsLinkAfterOpenSignIn", testAddWorkspaceAllowsLinkAfterOpenSignIn)
+	t.Run("NoClipboardCheck", testAddWorkspaceNoClipboardCheck)
+}
+
 // Back, Esc and the back button go to the workspace the card came from, once.
-func TestAddWorkspaceBackAsksCallerOnce(t *testing.T) {
+func testAddWorkspaceBackAsksCallerOnce(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	h := &wsHandlers{}
 	h.wire(a, twoWorkspaces)
@@ -263,7 +294,7 @@ func TestAddWorkspaceBackAsksCallerOnce(t *testing.T) {
 }
 
 // Esc closes Advanced first; on the card itself it goes back.
-func TestAddWorkspaceEscGoesBack(t *testing.T) {
+func testAddWorkspaceEscGoesBack(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	h := &wsHandlers{}
 	h.wire(a, twoWorkspaces)
@@ -284,7 +315,7 @@ func TestAddWorkspaceEscGoesBack(t *testing.T) {
 }
 
 // Back is not offered with nothing to return to, and a busy card ignores it.
-func TestAddWorkspaceBackGuards(t *testing.T) {
+func testAddWorkspaceBackGuards(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	h := &wsHandlers{}
 	h.wire(a, twoWorkspaces)
@@ -302,7 +333,7 @@ func TestAddWorkspaceBackGuards(t *testing.T) {
 // ends it, Back reconnects it through the caller, and the caller's
 // SwitchAccount attaches it. The card is gone at the end and shows
 // "Opening…" in between.
-func TestBackFromAddEndToEnd(t *testing.T) {
+func testBackFromAddEndToEnd(t *testing.T) {
 	fs, cache, a := fakeWorkspaceApp(t)
 	key := workspaces.Key(fs.Creds())
 	a.Attach(core.New(slack.New(fs.Creds()), store.New(cache)), cache)
@@ -349,7 +380,7 @@ func TestBackFromAddEndToEnd(t *testing.T) {
 
 // When the switch fails, the card says why and stays for another choice or
 // a sign-in; no session is opened.
-func TestSwitchFailureReturnsToCard(t *testing.T) {
+func testSwitchFailureReturnsToCard(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	const msg = "Clack couldn't open Acme. Try again, or sign in."
@@ -373,7 +404,7 @@ func TestSwitchFailureReturnsToCard(t *testing.T) {
 }
 
 // A switch that never reports back gives up after switchTimeout.
-func TestSwitchTimesOut(t *testing.T) {
+func testSwitchTimesOut(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	a.SetWorkspaceHandlers(func() []Workspace { return twoWorkspaces }, nil, func(string) {})
@@ -391,7 +422,7 @@ func TestSwitchTimesOut(t *testing.T) {
 
 // The saved workspaces are on the sign-in card after sign-out or a session
 // end, one button each. Nothing is signed in by itself: a button does it.
-func TestChoicesOnSignInCard(t *testing.T) {
+func testChoicesOnSignInCard(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	h := &wsHandlers{}
 	h.wire(a, twoWorkspaces)
@@ -414,7 +445,7 @@ func TestChoicesOnSignInCard(t *testing.T) {
 }
 
 // Session end: the card is rebuilt, and the saved choices come back on it.
-func TestChoicesAfterSessionEnd(t *testing.T) {
+func testChoicesAfterSessionEnd(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	h := &wsHandlers{}
@@ -427,7 +458,7 @@ func TestChoicesAfterSessionEnd(t *testing.T) {
 }
 
 // With several saved workspaces the card still fits a small window.
-func TestChoicesFitSmallWindow(t *testing.T) {
+func testChoicesFitSmallWindow(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	var many []Workspace
 	for i := 0; i < 5; i++ {
@@ -445,21 +476,9 @@ func TestChoicesFitSmallWindow(t *testing.T) {
 	}
 }
 
-// A failure from the menu path (no card: the session is still open) is a
-// toast, and it leaves no card behind.
-func TestSwitchFailureFromMenuIsToast(t *testing.T) {
-	a := loginApp(t, func(slack.SignInInput) error { return nil })
-	a.login = nil
-	a.SwitchWorkspaceFailed("Clack couldn't open Acme.")
-	waitFor(t, a, "the failure to post", func() bool { return true })
-	if a.login != nil {
-		t.Errorf("a menu switch failure opened the sign-in card")
-	}
-}
-
 // Sign-in links from outside Clack are not used while the add card is up,
 // unless the card is waiting after Open Slack sign-in.
-func TestAddWorkspaceIgnoresOutsideLink(t *testing.T) {
+func testAddWorkspaceIgnoresOutsideLink(t *testing.T) {
 	var mu sync.Mutex
 	var signedIn []string
 	a := loginApp(t, func(in slack.SignInInput) error {
@@ -486,7 +505,7 @@ func TestAddWorkspaceIgnoresOutsideLink(t *testing.T) {
 
 // After Open Slack sign-in (the card is waiting), the link that comes back
 // from the browser is accepted on the add card.
-func TestAddWorkspaceAllowsLinkAfterOpenSignIn(t *testing.T) {
+func testAddWorkspaceAllowsLinkAfterOpenSignIn(t *testing.T) {
 	var mu sync.Mutex
 	var signedIn []string
 	a := loginApp(t, func(in slack.SignInInput) error {
@@ -512,7 +531,7 @@ func TestAddWorkspaceAllowsLinkAfterOpenSignIn(t *testing.T) {
 
 // The window coming to the front doesn't read the clipboard for a link while
 // the add card is up (unless it's waiting).
-func TestAddWorkspaceNoClipboardCheck(t *testing.T) {
+func testAddWorkspaceNoClipboardCheck(t *testing.T) {
 	a := loginApp(t, nil)
 	l := a.login
 	l.adding = true
@@ -547,7 +566,7 @@ func TestAddWorkspacePasteStillSignsIn(t *testing.T) {
 }
 
 // While a switch is opening, the card takes no sign-in.
-func TestSwitchingCardRefusesSignIn(t *testing.T) {
+func testSwitchingCardRefusesSignIn(t *testing.T) {
 	var mu sync.Mutex
 	n := 0
 	a := loginApp(t, func(slack.SignInInput) error {
@@ -568,7 +587,7 @@ func TestSwitchingCardRefusesSignIn(t *testing.T) {
 
 // SwitchWorkspace with empty credentials shows the sign-in card, as
 // switchAccount does; with credentials it reaches SwitchAccount.
-func TestSwitchWorkspaceCallsSwitchAccount(t *testing.T) {
+func testSwitchWorkspaceCallsSwitchAccount(t *testing.T) {
 	a := loginApp(t, nil)
 	a.login = nil
 	var mu sync.Mutex
@@ -617,7 +636,7 @@ func fakeWorkspaceApp(t *testing.T) (*fakeslack.Server, string, *App) {
 
 // A switch that fails and restores the previous session: the failure stays as
 // a toast after the restoring Attach clears the card.
-func TestSwitchFailureSurvivesRestore(t *testing.T) {
+func testSwitchFailureSurvivesRestore(t *testing.T) {
 	fs, cache, a := fakeWorkspaceApp(t)
 	const msg = "Couldn't open Acme. Still signed in to Hack Club."
 	a.SetWorkspaceHandlers(func() []Workspace { return twoWorkspaces }, nil, func(string) {})
@@ -638,9 +657,24 @@ func TestSwitchFailureSurvivesRestore(t *testing.T) {
 	}
 }
 
+func TestWorkspacesCases(t *testing.T) {
+	t.Run("SwitchFailureToastText", testSwitchFailureToastText)
+	t.Run("WorkspaceShortcutsBound", testWorkspaceShortcutsBound)
+	t.Run("WorkspaceDigitsPickByPosition", testWorkspaceDigitsPickByPosition)
+	t.Run("WorkspaceDigitSameAndPastEnd", testWorkspaceDigitSameAndPastEnd)
+	t.Run("WorkspaceShortcutsWithoutSavedWorkspaces", testWorkspaceShortcutsWithoutSavedWorkspaces)
+	t.Run("WorkspaceShortcutsWhileBusy", testWorkspaceShortcutsWhileBusy)
+	t.Run("WorkspaceCycle", testWorkspaceCycle)
+	t.Run("WorkspaceCycleFromUnsavedOrNoSession", testWorkspaceCycleFromUnsavedOrNoSession)
+	t.Run("WorkspaceCycleSingle", testWorkspaceCycleSingle)
+	t.Run("WorkspaceBracketAndSwitcherShortcuts", testWorkspaceBracketAndSwitcherShortcuts)
+	t.Run("SignOutOrderOnSuccess", testSignOutOrderOnSuccess)
+	t.Run("SignOutTautFailureKeepsSession", testSignOutTautFailureKeepsSession)
+}
+
 // A menu switch that fails before the session ends shows its message as a
 // toast, and leaves no card.
-func TestSwitchFailureToastText(t *testing.T) {
+func testSwitchFailureToastText(t *testing.T) {
 	a := loginApp(t, func(slack.SignInInput) error { return nil })
 	a.login = nil
 	const msg = "Couldn't open Acme. Still signed in to Hack Club."
@@ -651,74 +685,504 @@ func TestSwitchFailureToastText(t *testing.T) {
 	}
 }
 
-// TestWorkspaceSwitcherShots renders the Slack IA4 rail workspace switcher
-// popover and the team menu with Switch workspaces when WS_SHOTS_DIR is set.
-func TestWorkspaceSwitcherShots(t *testing.T) {
-	dir := os.Getenv("WS_SHOTS_DIR")
-	if dir == "" {
-		t.Skip("WS_SHOTS_DIR is unset")
+// wsShortcutRig is an App with the workspace handlers wired: list is the
+// saved set in the order the caller returns it, cur the open session's key,
+// and got the ids requestSwitch asked switchTo for.
+type wsShortcutRig struct {
+	a   *App
+	got []string
+}
+
+func newWsShortcutRig(list []Workspace, cur string) *wsShortcutRig {
+	r := &wsShortcutRig{a: &App{}}
+	r.a.SetWorkspaceHandlers(
+		func() []Workspace { return list },
+		nil,
+		func(id string) { r.got = append(r.got, id) },
+	)
+	r.a.SetCurrentWorkspaceID(func() string { return cur })
+	return r
+}
+
+// press runs the binding registered for name and mods, as process does
+// after an exact modifier match.
+func (r *wsShortcutRig) press(t *testing.T, name key.Name, mods key.Modifiers) {
+	t.Helper()
+	for _, b := range r.a.defaultShortcuts().list {
+		if b.name == name && b.mods == mods {
+			b.do(r.a)
+			return
+		}
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	t.Fatalf("no binding for %q with %v", name, mods)
+}
+
+// digit presses Mod+n.
+func (r *wsShortcutRig) digit(t *testing.T, n int) {
+	t.Helper()
+	r.press(t, key.Name(itoa(n)), shortcut.Mod())
+}
+
+// tab presses Ctrl+Tab (back is false) or Ctrl+Shift+Tab (back is true).
+func (r *wsShortcutRig) tab(t *testing.T, back bool) {
+	t.Helper()
+	mods := key.ModCtrl
+	if back {
+		mods |= key.ModShift
+	}
+	r.press(t, key.NameTab, mods)
+}
+
+// wsTestList returns n saved workspaces with IDs T1..Tn.
+func wsTestList(n int) []Workspace {
+	var out []Workspace
+	for i := 1; i <= n; i++ {
+		out = append(out, Workspace{ID: "T" + itoa(i), Name: "Workspace " + itoa(i)})
+	}
+	return out
+}
+
+func wantSwitches(t *testing.T, what string, got []string, want ...string) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("%s: switchTo asked for %v, want %v", what, got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("%s: switchTo asked for %v, want %v", what, got, want)
+		}
+	}
+}
+
+// The bindings exist with exactly the modifiers process matches on: Mod+1..9
+// and Ctrl+Tab / Ctrl+Shift+Tab, each bound once, and Mod+0 still zooms.
+func testWorkspaceShortcutsBound(t *testing.T) {
+	s := (&App{}).defaultShortcuts()
+	count := func(name key.Name, mods key.Modifiers) int {
+		n := 0
+		for _, b := range s.list {
+			if b.name == name && b.mods == mods {
+				n++
+			}
+		}
+		return n
+	}
+	for i := 1; i <= 9; i++ {
+		if n := count(key.Name(itoa(i)), shortcut.Mod()); n != 1 {
+			t.Errorf("Mod+%d bound %d times, want once", i, n)
+		}
+	}
+	if n := count(key.NameTab, key.ModCtrl); n != 1 {
+		t.Errorf("Ctrl+Tab bound %d times, want once", n)
+	}
+	if n := count(key.NameTab, key.ModCtrl|key.ModShift); n != 1 {
+		t.Errorf("Ctrl+Shift+Tab bound %d times, want once", n)
+	}
+	if n := count("0", shortcut.Mod()); n != 1 {
+		t.Errorf("Mod+0 bound %d times, want the zoom reset", n)
+	}
+	// nothing else claims Ctrl+Tab either way, or a plain Tab
+	if n := count(key.NameTab, 0); n != 0 {
+		t.Errorf("plain Tab is bound %d times", n)
+	}
+}
+
+// Mod+1..9 take the first nine saved workspaces in list order.
+func testWorkspaceDigitsPickByPosition(t *testing.T) {
+	list := wsTestList(10)
+	list = append(list[2:], list[:2]...) // T3..T10, T1, T2: the caller's order
+	r := newWsShortcutRig(list, "")
+	for d := 1; d <= 9; d++ {
+		r.digit(t, d)
+	}
+	var want []string
+	for _, w := range list[:9] {
+		want = append(want, w.ID)
+	}
+	wantSwitches(t, "Mod+1..9 with ten saved", r.got, want...)
+}
+
+// The open workspace is never asked for again, and an unknown position asks
+// for nothing.
+func testWorkspaceDigitSameAndPastEnd(t *testing.T) {
+	r := newWsShortcutRig(wsTestList(3), "T2")
+	r.digit(t, 2) // already open
+	r.digit(t, 4) // only three saved
+	r.digit(t, 9)
+	wantSwitches(t, "Mod+2 open, Mod+4 and Mod+9 past the end", r.got)
+
+	r.digit(t, 3)
+	wantSwitches(t, "Mod+3", r.got, "T3")
+}
+
+// No saved workspace (nil or empty list) or no switchTo: nothing happens and
+// nothing panics.
+func testWorkspaceShortcutsWithoutSavedWorkspaces(t *testing.T) {
+	for _, list := range [][]Workspace{nil, {}} {
+		r := newWsShortcutRig(list, "")
+		r.digit(t, 1)
+		r.tab(t, false)
+		r.tab(t, true)
+		wantSwitches(t, "no saved workspace", r.got)
+	}
+
+	r := &wsShortcutRig{a: &App{}}
+	r.a.SetWorkspaceHandlers(func() []Workspace { return wsTestList(2) }, nil, nil)
+	r.digit(t, 1)
+	r.tab(t, false)
+	wantSwitches(t, "no switchTo handler", r.got)
+
+	// no list handler at all
+	bare := &wsShortcutRig{a: &App{}}
+	bare.digit(t, 1)
+	bare.tab(t, false)
+	wantSwitches(t, "no list handler", bare.got)
+}
+
+// While a sign-in or a switch is in progress the shortcuts ask for nothing.
+func testWorkspaceShortcutsWhileBusy(t *testing.T) {
+	for _, set := range []func(*loginScreen){
+		func(l *loginScreen) { l.switching = true },
+		func(l *loginScreen) { l.busy = true },
+	} {
+		r := newWsShortcutRig(wsTestList(3), "T1")
+		r.a.login = newLoginScreen()
+		set(r.a.login)
+		r.digit(t, 2)
+		r.tab(t, false)
+		r.tab(t, true)
+		wantSwitches(t, "while busy", r.got)
+	}
+}
+
+// Ctrl+Tab goes to the next saved workspace and Ctrl+Shift+Tab to the
+// previous one, wrapping at both ends.
+func testWorkspaceCycle(t *testing.T) {
+	list := wsTestList(3)
+	cases := []struct {
+		name string
+		cur  string
+		back bool
+		want string
+	}{
+		{"next", "T1", false, "T2"},
+		{"next from middle", "T2", false, "T3"},
+		{"next wraps", "T3", false, "T1"},
+		{"previous", "T2", true, "T1"},
+		{"previous wraps", "T1", true, "T3"},
+	}
+	for _, c := range cases {
+		r := newWsShortcutRig(list, c.cur)
+		r.tab(t, c.back)
+		wantSwitches(t, c.name, r.got, c.want)
+	}
+
+	// the caller's order, not the IDs'
+	r := newWsShortcutRig([]Workspace{{ID: "T9", Name: "a"}, {ID: "T1", Name: "b"}, {ID: "T5", Name: "c"}}, "T9")
+	r.tab(t, false)
+	wantSwitches(t, "next from T9", r.got, "T1")
+}
+
+// With no open workspace in the list, next starts at the first and previous
+// at the last. The open one is only ever a no-op through requestSwitch.
+func testWorkspaceCycleFromUnsavedOrNoSession(t *testing.T) {
+	list := wsTestList(3)
+	for _, cur := range []string{"", "T9"} {
+		r := newWsShortcutRig(list, cur)
+		r.tab(t, false)
+		wantSwitches(t, "next from "+cur, r.got, "T1")
+
+		r = newWsShortcutRig(list, cur)
+		r.tab(t, true)
+		wantSwitches(t, "previous from "+cur, r.got, "T3")
+	}
+}
+
+// One saved workspace, and it is the open one: Ctrl+Tab in either direction
+// asks for nothing. With no session open, it asks for that one.
+func testWorkspaceCycleSingle(t *testing.T) {
+	one := wsTestList(1)
+	r := newWsShortcutRig(one, "T1")
+	r.tab(t, false)
+	r.tab(t, true)
+	wantSwitches(t, "one workspace, open", r.got)
+
+	r = newWsShortcutRig(one, "")
+	r.tab(t, false)
+	wantSwitches(t, "one workspace, none open", r.got, "T1")
+}
+
+// Mod+Shift+[ / Mod+Shift+] (and shifted "{" / "}" reported on macOS) cycle
+// previous / next workspace, and Mod+Shift+S toggles the workspace switcher
+// popover when workspace switching is wired.
+func testWorkspaceBracketAndSwitcherShortcuts(t *testing.T) {
+	list := wsTestList(3)
+	modShift := shortcut.Mod() | key.ModShift
+	for _, c := range []struct {
+		name key.Name
+		want string
+	}{
+		{"[", "T1"},
+		{"{", "T1"},
+		{"]", "T3"},
+		{"}", "T3"},
+	} {
+		r := newWsShortcutRig(list, "T2")
+		r.press(t, c.name, modShift)
+		wantSwitches(t, "Mod+Shift+"+string(c.name), r.got, c.want)
+	}
+
+	r := newWsShortcutRig(list, "T1")
+	r.press(t, "S", modShift)
+	if !r.a.workspaceSwitcherOpen() {
+		t.Fatal("Mod+Shift+S did not open workspace switcher popover")
+	}
+	// Switching via Mod+2 closes the open switcher popover and asks for T2.
+	r.digit(t, 2)
+	if r.a.workspaceSwitcherOpen() {
+		t.Error("switching via Mod+2 left the workspace switcher open")
+	}
+	wantSwitches(t, "Mod+2 while switcher open", r.got, "T2")
+}
+
+// signOutRig is an attached session on a fake workspace, with the calls
+// Taut's cleanup and the stored-credentials callback make recorded.
+type signOutRig struct {
+	a        *App
+	steps    []string // in order: "taut", "stored"
+	tautErr  error
+	storeErr error
+	tautCred slack.Creds
+	savedDir string // the folder the offline edit was asked for
+	savedErr error
+}
+
+func newSignOutRig(t *testing.T, withTaut bool) *signOutRig {
+	t.Helper()
+	fs, cache, a := fakeWorkspaceApp(t)
+	r := &signOutRig{a: a}
+	a.Attach(core.New(slack.New(fs.Creds()), store.New(cache)), cache)
+	if withTaut {
+		dir := t.TempDir()
+		tt, err := taut.New(taut.Options{App: a.Core(), Dir: dir, CredsPath: filepath.Join(dir, "creds.json")})
+		if err != nil {
+			t.Fatalf("taut.New: %v", err)
+		}
+		a.data.taut = tt
+	}
+	prev := tautForget
+	tautForget = func(_ *taut.Taut, c slack.Creds) error {
+		r.steps = append(r.steps, "taut")
+		r.tautCred = c
+		return r.tautErr
+	}
+	t.Cleanup(func() { tautForget = prev })
+	prevSaved := tautForgetSaved
+	tautForgetSaved = func(dir string, _ slack.Creds) error {
+		r.steps = append(r.steps, "saved")
+		r.savedDir = dir
+		return r.savedErr
+	}
+	t.Cleanup(func() { tautForgetSaved = prevSaved })
+	a.opts.SignOut = func() error {
+		r.steps = append(r.steps, "stored")
+		return r.storeErr
+	}
+	return r
+}
+
+// signOutFailed is a failed sign-out's toast. It claims no signed-in state.
+const signOutFailed = "Couldn't finish signing out. Try again."
+
+// Success: Taut's copy goes first, then the stored credentials, then the
+// session is torn down and the sign-in card shows.
+func testSignOutOrderOnSuccess(t *testing.T) {
+	r := newSignOutRig(t, true)
+	fsCreds := r.a.Core().C.Creds
+	r.a.signOut()
+	if len(r.steps) != 2 || r.steps[0] != "taut" || r.steps[1] != "stored" {
+		t.Fatalf("steps %v, want [taut stored]", r.steps)
+	}
+	if r.tautCred.Team != fsCreds.Team || r.tautCred.UserID != fsCreds.UserID {
+		t.Errorf("Taut forgot %+v, the open workspace is %+v", r.tautCred, fsCreds)
+	}
+	if r.a.data != nil || r.a.login == nil {
+		t.Errorf("signed out: session %v, card %v", r.a.data != nil, r.a.login != nil)
+	}
+}
+
+// Taut's copy fails: nothing is forgotten, the session stays open, and the
+// sign-in card isn't shown.
+func testSignOutTautFailureKeepsSession(t *testing.T) {
+	r := newSignOutRig(t, true)
+	r.tautErr = errors.New("disk full")
+	r.a.signOut()
+	if len(r.steps) != 1 || r.steps[0] != "taut" {
+		t.Errorf("steps %v, want only the Taut step", r.steps)
+	}
+	if r.a.data == nil || r.a.login != nil {
+		t.Errorf("after a Taut failure: session %v, card %v; want the session kept", r.a.data != nil, r.a.login != nil)
+	}
+	if got := r.a.toast.text; got != signOutFailed {
+		t.Errorf("Taut failure toast %q, want %q", got, signOutFailed)
+	}
+}
+
+func TestSignOut(t *testing.T) {
+	t.Run("StoreFailureKeepsSession", testSignOutStoreFailureKeepsSession)
+	t.Run("WithoutTaut", testSignOutWithoutTaut)
+	t.Run("RuntimeAbsentEditsOffline", testSignOutRuntimeAbsentEditsOffline)
+	t.Run("RefusesWhileTautStarts", testSignOutRefusesWhileTautStarts)
+	t.Run("RefusesWhileTautCloses", testSignOutRefusesWhileTautCloses)
+	t.Run("OfflineFailureKeepsSession", testSignOutOfflineFailureKeepsSession)
+	t.Run("OfflineRemovesOnlyThisWorkspace", testSignOutOfflineRemovesOnlyThisWorkspace)
+}
+
+// The stored credentials can't be forgotten: the session stays open. A later
+// retry works.
+func testSignOutStoreFailureKeepsSession(t *testing.T) {
+	r := newSignOutRig(t, true)
+	r.storeErr = errors.New("locked")
+	r.a.signOut()
+	if r.a.data == nil || r.a.login != nil {
+		t.Fatalf("after a store failure: session %v, card %v; want the session kept", r.a.data != nil, r.a.login != nil)
+	}
+	if got := r.a.toast.text; got != signOutFailed {
+		t.Errorf("stored-credentials failure toast %q, want %q", got, signOutFailed)
+	}
+	r.storeErr = nil
+	r.a.signOut()
+	if r.a.data != nil || r.a.login == nil {
+		t.Errorf("retry: session %v, card %v; want signed out", r.a.data != nil, r.a.login != nil)
+	}
+}
+
+// Taut isn't running (it failed to start): sign-out still forgets the
+// stored credentials and tears down, and Taut's step is skipped.
+func testSignOutWithoutTaut(t *testing.T) {
+	r := newSignOutRig(t, false)
+	r.a.signOut()
+	if len(r.steps) != 2 || r.steps[0] != "saved" || r.steps[1] != "stored" {
+		t.Errorf("steps %v, want [saved stored]", r.steps)
+	}
+	if r.savedDir != "" {
+		t.Errorf("offline folder %q, want \"\" (Taut's default)", r.savedDir)
+	}
+	if r.a.data != nil {
+		t.Error("session still open after sign-out")
+	}
+}
+
+// No runtime, nothing starting or closing: the saved copy is edited offline,
+// in the inert folder's taut dir (the normal app: Taut's default, "").
+func testSignOutRuntimeAbsentEditsOffline(t *testing.T) {
+	r := newSignOutRig(t, false)
+	dir := t.TempDir()
+	r.a.inert, r.a.opts.ConfigDir = true, dir
+	r.a.signOut()
+	if len(r.steps) != 2 || r.steps[0] != "saved" || r.steps[1] != "stored" {
+		t.Fatalf("steps %v, want [saved stored]", r.steps)
+	}
+	if want := filepath.Join(dir, "taut"); r.savedDir != want {
+		t.Errorf("offline folder %q, want %q", r.savedDir, want)
+	}
+	if r.a.data != nil {
+		t.Error("session still open after sign-out")
+	}
+}
+
+// Taut still starting (its runtime may be built and write back): no offline
+// edit, no stored-credentials step, and the session stays.
+func testSignOutRefusesWhileTautStarts(t *testing.T) {
+	r := newSignOutRig(t, false)
+	r.a.data.tautStarting = true
+	r.a.signOut()
+	if len(r.steps) != 0 {
+		t.Errorf("steps %v, want none while Taut starts", r.steps)
+	}
+	if r.a.data == nil || r.a.login != nil {
+		t.Errorf("session %v, card %v; want the session kept", r.a.data != nil, r.a.login != nil)
+	}
+}
+
+// A detached runtime still closing (counted until closeTaut returns): same
+// refusal.
+func testSignOutRefusesWhileTautCloses(t *testing.T) {
+	r := newSignOutRig(t, false)
+	tautClosing.Add(1)
+	defer tautClosing.Add(-1)
+	r.a.signOut()
+	if len(r.steps) != 0 {
+		t.Errorf("steps %v, want none while a runtime closes", r.steps)
+	}
+	if r.a.data == nil {
+		t.Error("session torn down while a runtime was closing")
+	}
+}
+
+// The offline edit fails: nothing is forgotten, the session stays.
+func testSignOutOfflineFailureKeepsSession(t *testing.T) {
+	r := newSignOutRig(t, false)
+	r.savedErr = errors.New("taut: secrets.json is unreadable")
+	r.a.signOut()
+	if len(r.steps) != 1 || r.steps[0] != "saved" {
+		t.Errorf("steps %v, want only the offline step", r.steps)
+	}
+	if r.a.data == nil || r.a.login != nil {
+		t.Errorf("session %v, card %v; want the session kept", r.a.data != nil, r.a.login != nil)
+	}
+}
+
+// The real offline edit on disk, no runtime: this workspace's saved account
+// goes, the other workspace's entry and the other secrets stay byte for byte.
+func testSignOutOfflineRemovesOnlyThisWorkspace(t *testing.T) {
+	fs, cache, a := fakeWorkspaceApp(t)
+	dir := t.TempDir()
+	a.inert, a.opts.ConfigDir = true, dir
+	sdir := filepath.Join(dir, "taut")
+	if err := os.MkdirAll(sdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	fs, err := fakeslack.Start(fakeslack.Small)
+	creds := fs.Creds()
+	key := workspaces.Key(creds)
+	accounts := map[string]any{
+		key:     map[string]any{"userId": creds.UserID, "teamId": creds.Team, "xoxd": "xoxd-secret", "clackCreds": creds},
+		"T9/U9": map[string]any{"userId": "U9", "teamId": "T9", "xoxd": "xoxd-keep", "clackCreds": slack.Creds{Team: "T9", UserID: "U9", Token: "keep"}},
+	}
+	raw, _ := json.Marshal(accounts)
+	secrets := map[string]string{"accounts": string(raw), "other": "untouched"}
+	b, _ := json.Marshal(secrets)
+	path := filepath.Join(sdir, "secrets.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a.Attach(core.New(slack.New(creds), store.New(cache)), cache)
+	a.signOut()
+	if a.data != nil {
+		t.Fatal("session still open after sign-out")
+	}
+	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { fs.Close() })
-	e := startEnv(t, fs, t.TempDir())
-	if e.gpu == nil {
-		w, err := pixeltest.NewWindow(e.size.X, e.size.Y)
-		if err != nil {
-			t.Skipf("no GPU renderer: %v", err)
-		}
-		e.gpu = w
+	if strings.Contains(string(got), "xoxd-secret") {
+		t.Error("this workspace's saved secret is still on disk")
 	}
-	e.waitReady()
-	wsList := []Workspace{
-		{ID: "E01ACME/T01ACME/U01", Name: "Acme Corp", Domain: "acme.enterprise.slack.com"},
-		{ID: "T02LABS/U02", Name: "Northstar Labs", Domain: "northstar.slack.com"},
-		{ID: "T03STUDIO/U03", Name: "Studio Collective", Domain: "studio.slack.com"},
+	var after map[string]string
+	if err := json.Unmarshal(got, &after); err != nil {
+		t.Fatal(err)
 	}
-	e.a.opts.Login = func(slack.SignInInput) error { return nil }
-	e.a.SetCurrentWorkspaceID(func() string { return wsList[0].ID })
-	e.a.SetWorkspaceHandlers(func() []Workspace { return wsList }, func() {}, func(string) {})
-	e.a.SetBackgroundUnread(wsList[1].ID, core.UnreadSummary{Desktop: core.DesktopUnreads{Count: 3, HasUnreads: true}})
-	e.a.SetBackgroundUnread(wsList[2].ID, core.UnreadSummary{Desktop: core.DesktopUnreads{HasUnreads: true}})
-	e.a.drain()
-	e.settle(300 * time.Millisecond)
-
-	grab := func(name string) {
-		e.frame()
-		e.frame()
-		img := image.NewRGBA(image.Rectangle{Max: e.size})
-		if err := e.gpu.Screenshot(img); err != nil {
-			t.Fatal(err)
-		}
-		f, err := os.Create(filepath.Join(dir, name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		if err := png.Encode(f, img); err != nil {
-			t.Fatal(err)
-		}
+	if after["other"] != "untouched" {
+		t.Errorf("other secret changed: %q", after["other"])
 	}
-
-	// 1. Rail workspace switcher popover (light)
-	e.a.openWorkspaceSwitcher(e.a.ws.railRect)
-	grab("workspace-switcher-rail-light.png")
-	e.a.closeWorkspaceSwitcher()
-
-	// 2. Team menu with Switch workspaces submenu (light)
-	e.a.openTeamMenu(image.Pt(58, 91))
-	grab("workspace-team-menu-light.png")
-	e.a.dismissTop()
-
-	// 3. Rail workspace switcher popover (dark)
-	e.setDark(true)
-	e.a.openWorkspaceSwitcher(e.a.ws.railRect)
-	grab("workspace-switcher-rail-dark.png")
-	e.a.closeWorkspaceSwitcher()
-	e.setDark(false)
+	var accs map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(after["accounts"]), &accs); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := accs[key]; ok {
+		t.Errorf("this workspace's entry %q is still saved", key)
+	}
+	if _, ok := accs["T9/U9"]; !ok || !strings.Contains(after["accounts"], "xoxd-keep") {
+		t.Error("the other workspace's entry was lost")
+	}
 }

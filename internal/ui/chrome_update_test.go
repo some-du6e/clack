@@ -14,7 +14,12 @@ import (
 	"gioui.org/op/clip"
 )
 
-func TestParseUpdateNotes(t *testing.T) {
+func TestChromeUpdate(t *testing.T) {
+	t.Run("ParseUpdateNotes", testParseUpdateNotes)
+	t.Run("TopNavUpdatePopoverHoverScroll", testTopNavUpdatePopoverHoverScroll)
+}
+
+func testParseUpdateNotes(t *testing.T) {
 	raw := "## Bug Fixes\n\n### Messages & Clipboard\n- **Copy message skips embeds:** Copies only message text.\n- Plain bullet without bold\n"
 	got := parseUpdateNotes(raw)
 	if len(got) != 4 {
@@ -37,7 +42,7 @@ func TestParseUpdateNotes(t *testing.T) {
 // The popover stays open from the button across the gap onto the card, its
 // notes scroll under the wheel without scrolling what's behind, and it
 // closes once the pointer has left.
-func TestTopNavUpdatePopoverHoverScroll(t *testing.T) {
+func testTopNavUpdatePopoverHoverScroll(t *testing.T) {
 	a := updateApp(t, &fakeUpdater{release: make(chan error, 1)})
 	a.update.info = UpdateInfo{Tag: "v0.2.0", Notes: "## Changes\n" + strings.Repeat("- **A change:** what it does.\n", 40)}
 	a.update.phase = updAvailable

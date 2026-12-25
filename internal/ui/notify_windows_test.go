@@ -60,7 +60,13 @@ func uiScreenshot(t *testing.T, name string) {
 	}
 }
 
-func TestWindowsToastOpensConversation(t *testing.T) {
+func TestWindowsToastCases(t *testing.T) {
+	t.Run("OpensConversation", testWindowsToastOpensConversation)
+	t.Run("PrivateChannel", testWindowsToastPrivateChannel)
+	t.Run("Shots", testWindowsToastShots)
+}
+
+func testWindowsToastOpensConversation(t *testing.T) {
 	if os.Getenv("CLACK_WINDOWS_TOAST_TESTS") == "" {
 		t.Skip("set CLACK_WINDOWS_TOAST_TESTS=1 to show real toasts (the windows-applog job)")
 	}
@@ -143,12 +149,12 @@ func TestWindowsToastOpensConversation(t *testing.T) {
 	open = false
 }
 
-// TestWindowsToastPrivateChannel: a private channel's message, through
+// testWindowsToastPrivateChannel: a private channel's message, through
 // maybeNotify, reaches Notification Center titled with the channel's
 // bare name (getDisplayNameForChannel), and the channel's id shows
 // nowhere in it. The channel is core's and not in the sidebar's rows yet,
 // where Clack's title used to be the sender's ("New message from Ada").
-func TestWindowsToastPrivateChannel(t *testing.T) {
+func testWindowsToastPrivateChannel(t *testing.T) {
 	if os.Getenv("CLACK_WINDOWS_TOAST_TESTS") == "" {
 		t.Skip("set CLACK_WINDOWS_TOAST_TESTS=1 to show real toasts (the windows-applog job)")
 	}
@@ -236,11 +242,11 @@ func setWindowsTheme(t *testing.T, dark bool) {
 	time.Sleep(2 * time.Second)
 }
 
-// TestWindowsToastShots: a DM's toast and a channel message's in Chrome's
+// testWindowsToastShots: a DM's toast and a channel message's in Chrome's
 // layout (the title, the body, the workspace line, Clack's icon), and a
 // huddle invite's (Dismiss, Join), as Windows draws them, light and dark,
 // as banners and in Notification Center.
-func TestWindowsToastShots(t *testing.T) {
+func testWindowsToastShots(t *testing.T) {
 	if os.Getenv("CLACK_WINDOWS_TOAST_TESTS") == "" || os.Getenv("CLACK_TOAST_SHOTS") == "" {
 		t.Skip("set CLACK_WINDOWS_TOAST_TESTS=1 and CLACK_TOAST_SHOTS (the windows-applog job)")
 	}

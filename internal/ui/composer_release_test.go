@@ -223,11 +223,16 @@ func (f *fakeComposer) FocusTag() any                               { return &f.
 func (f *fakeComposer) Release()                                    { f.released++ }
 func (f *fakeComposer) DrawnLive(layout.Context) bool               { return f.drawn }
 
+func TestComposerRelease(t *testing.T) {
+	t.Run("UndrawnFocusedComposerReleased", testUndrawnFocusedComposerReleased)
+	t.Run("HistoryMenuNamesEvictedDMPartner", testHistoryMenuNamesEvictedDMPartner)
+}
+
 // Wherever a composer lives (the DMs tab's or Activity's conversation, any
 // pane the state model doesn't know), a focused one this frame didn't draw
 // is released at the end of the frame; inside a conversation the state
 // still shows, its missing draw is a glitch, left to KeepFocus.
-func TestUndrawnFocusedComposerReleased(t *testing.T) {
+func testUndrawnFocusedComposerReleased(t *testing.T) {
 	var r input.Router
 	var ops op.Ops
 	f := &fakeComposer{}
@@ -279,7 +284,7 @@ func TestUndrawnFocusedComposerReleased(t *testing.T) {
 // go: nothing else draws a closed DM's partner, so the menu looks the
 // partner up as it draws the entry (getMemberById), and it's there once
 // users/info answers.
-func TestHistoryMenuNamesEvictedDMPartner(t *testing.T) {
+func testHistoryMenuNamesEvictedDMPartner(t *testing.T) {
 	fs, err := fakeslack.Start(fakeslack.Small)
 	if err != nil {
 		t.Fatal(err)

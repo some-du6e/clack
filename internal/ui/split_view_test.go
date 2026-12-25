@@ -115,11 +115,18 @@ func (e *perfEnv) splitDrag(x int) {
 	e.a.split.rz.click = gesture.ClickRun{} // the next press is no double click
 }
 
+func TestSplitViewCases(t *testing.T) {
+	t.Run("ChannelMenu", testSplitViewChannelMenu)
+	t.Run("Resize", testSplitViewResize)
+	t.Run("SidebarAndModifierClick", testSplitViewSidebarAndModifierClick)
+	t.Run("HeaderFit", testSplitViewHeaderFit)
+}
+
 // The channel ⋮ menu's "Open in split view" puts the channel in the split
 // column (Slack's width: 30% of the workspace in a window over 1200px),
 // focused, with its composer posting to it; a thread opened inside it
 // stays in it with a back button; Escape closes it.
-func TestSplitViewChannelMenu(t *testing.T) {
+func testSplitViewChannelMenu(t *testing.T) {
 	e := splitEnv(t)
 	chA, chB := splitChannels(t, e)
 	posts := splitPosts(e)
@@ -228,7 +235,7 @@ func TestSplitViewChannelMenu(t *testing.T) {
 // The resizer: Slack's 300–1000 limits, 300 left for the primary view, a
 // snap to the default within 15px, a dragged width kept as "manual", a
 // double click back to the default.
-func TestSplitViewResize(t *testing.T) {
+func testSplitViewResize(t *testing.T) {
 	e, _ := previewEnv(t)
 	chA, chB := splitChannels(t, e)
 	e.openChannel(chA)
@@ -298,7 +305,7 @@ func TestSplitViewResize(t *testing.T) {
 // the conversation in the split view without leaving the open one; the
 // thread menu offers it outside the split view only; Simplified layout
 // mode has none of it.
-func TestSplitViewSidebarAndModifierClick(t *testing.T) {
+func testSplitViewSidebarAndModifierClick(t *testing.T) {
 	e, _ := previewEnv(t)
 	chA, chB := splitChannels(t, e)
 	e.openChannel(chA)
@@ -427,7 +434,7 @@ func (e *perfEnv) splitRowPos(ch string) (f32.Point, bool) {
 // useActionsToMoveToMenu does (view-header 1DLG): search under 550px, the
 // bell under 500px, the Huddle button once floor((w-340)/30) is 0; the
 // Slackbot DM only ever loses its bell.
-func TestSplitViewHeaderFit(t *testing.T) {
+func testSplitViewHeaderFit(t *testing.T) {
 	a := &App{}
 	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	ch := &convInfo{Kind: "channel"}

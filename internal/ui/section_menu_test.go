@@ -222,8 +222,13 @@ func channelSectionsPrefUI(t *testing.T, fs *fakeslack.Server) map[string]map[st
 	return out
 }
 
+func TestSectionMenuCases(t *testing.T) {
+	t.Run("Actions", testSectionMenuActions)
+	t.Run("Shots", testSectionMenuShots)
+}
+
 // Every item does what Slack's does, against the fake.
-func TestSectionMenuActions(t *testing.T) {
+func testSectionMenuActions(t *testing.T) {
 	e, fs := sectionEnv(t)
 	a := e.a
 	custom := func() *sbSection { return a.sectionByID("L0FAKE02") }
@@ -467,7 +472,7 @@ func TestSectionMenuActions(t *testing.T) {
 
 // With SECTION_MENU_SHOTS_DIR set (the section-menus workflow, under xvfb)
 // the menus and modals are rendered and saved.
-func TestSectionMenuShots(t *testing.T) {
+func testSectionMenuShots(t *testing.T) {
 	dir := os.Getenv("SECTION_MENU_SHOTS_DIR")
 	if dir == "" {
 		t.Skip("SECTION_MENU_SHOTS_DIR not set")

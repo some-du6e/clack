@@ -112,7 +112,13 @@ func checkAnswerRows(t *testing.T, what string, seen []string) {
 	}
 }
 
-func TestAgentThreadPaneAnswer(t *testing.T) {
+func TestAgentThreadCases(t *testing.T) {
+	t.Run("PaneAnswer", testAgentThreadPaneAnswer)
+	t.Run("PaneEditDuringLoad", testAgentThreadPaneEditDuringLoad)
+	t.Run("Header", testAgentThreadHeader)
+}
+
+func testAgentThreadPaneAnswer(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		mode := map[bool]string{false: "light", true: "dark"}[dark]
 		t.Run(mode, func(t *testing.T) {
@@ -139,7 +145,7 @@ func TestAgentThreadPaneAnswer(t *testing.T) {
 // The edit lands while the pane's first replies fetch is out (its answer
 // read the thread before the edit): the pane still ends on the answer
 // and never goes back to the placeholder.
-func TestAgentThreadPaneEditDuringLoad(t *testing.T) {
+func testAgentThreadPaneEditDuringLoad(t *testing.T) {
 	e := agentThreadEnv(t, false)
 	e.openChannel(fakeslack.AgentDMID)
 	e.settle(300 * time.Millisecond)
@@ -162,7 +168,7 @@ func TestAgentThreadPaneEditDuringLoad(t *testing.T) {
 // (EnsureAppViewType gives it a Channel view): "Thread" alone. Opened
 // from Activity it names the app's bot user by its real name (no display
 // name, the way users.info answers an app's bot user).
-func TestAgentThreadHeader(t *testing.T) {
+func testAgentThreadHeader(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		mode := map[bool]string{false: "light", true: "dark"}[dark]
 		t.Run(mode, func(t *testing.T) {

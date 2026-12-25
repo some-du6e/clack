@@ -94,7 +94,13 @@ func dropEnv(t *testing.T) (e *perfEnv, ch string, chZone, thZone image.Rectangl
 	return e, ch, chZone, thZone
 }
 
-func TestFileDropOverlayFollowsThePane(t *testing.T) {
+func TestFileDropCases(t *testing.T) {
+	t.Run("OverlayFollowsThePane", testFileDropOverlayFollowsThePane)
+	t.Run("AttachesToThePane", testFileDropAttachesToThePane)
+	t.Run("ArchivedChannelTakesNothing", testFileDropArchivedChannelTakesNothing)
+}
+
+func testFileDropOverlayFollowsThePane(t *testing.T) {
 	e, ch, chZone, thZone := dropEnv(t)
 	chc, thc := e.a.convoFor(ch, ""), e.a.convoFor(ch, fakeslack.ThreadRootTS)
 	if chZone.Overlaps(thZone) {
@@ -180,7 +186,7 @@ func TestFileDropOverlayFollowsThePane(t *testing.T) {
 	}
 }
 
-func TestFileDropAttachesToThePane(t *testing.T) {
+func testFileDropAttachesToThePane(t *testing.T) {
 	e, ch, chZone, thZone := dropEnv(t)
 	chc, thc := e.a.convoFor(ch, ""), e.a.convoFor(ch, fakeslack.ThreadRootTS)
 	dir := t.TempDir()
@@ -257,7 +263,7 @@ func TestFileDropAttachesToThePane(t *testing.T) {
 	}
 }
 
-func TestFileDropArchivedChannelTakesNothing(t *testing.T) {
+func testFileDropArchivedChannelTakesNothing(t *testing.T) {
 	sz := fakeslack.Small
 	sz.ThreadHeader = true
 	fs, err := fakeslack.Start(sz)
@@ -283,7 +289,12 @@ func TestFileDropArchivedChannelTakesNothing(t *testing.T) {
 	}
 }
 
-func TestDropSubtitleWraps(t *testing.T) {
+func TestDropSubtitleWrapsCases(t *testing.T) {
+	t.Run("SubtitleWraps", testDropSubtitleWraps)
+	t.Run("TimingAndNight", testDropTimingAndNight)
+}
+
+func testDropSubtitleWraps(t *testing.T) {
 	e, _, _, _ := dropEnv(t)
 	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	sub := "Hold \x00 to share immediately to #a-rather-long-channel-name"
@@ -313,7 +324,7 @@ func TestDropSubtitleWraps(t *testing.T) {
 	}
 }
 
-func TestDropTimingAndNight(t *testing.T) {
+func testDropTimingAndNight(t *testing.T) {
 	for _, c := range []struct{ x, want float64 }{{0, 0}, {1, 1}, {0.5, 0.5}} {
 		if got := cubicBezierY(0.42, 0, 0.58, 1, c.x); got < c.want-0.01 || got > c.want+0.01 {
 			t.Errorf("ease-in-out(%v) = %v, want %v", c.x, got, c.want)

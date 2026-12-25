@@ -107,7 +107,16 @@ func (noResolver) UsergroupName(string) string                 { return "" }
 func (noResolver) Emoji(string) (url, text string, found bool) { return "", "", false }
 func (noResolver) SelfID() string                              { return "" }
 
-func TestThreadsAuditNotificationTitles(t *testing.T) {
+func TestThreadsAuditBehavior(t *testing.T) {
+	t.Run("NotificationTitles", testThreadsAuditNotificationTitles)
+	t.Run("DesktopNotification", testThreadsAuditDesktopNotification)
+	t.Run("PaneWidth", testThreadsAuditPaneWidth)
+	t.Run("Escape", testThreadsAuditEscape)
+	t.Run("ReplyFocusLetsMarkGo", testThreadsAuditReplyFocusLetsMarkGo)
+	t.Run("Shots", testThreadsAuditShots)
+}
+
+func testThreadsAuditNotificationTitles(t *testing.T) {
 	_, ca, _ := fakePrefsApp(t)
 	b := &backend{core: ca}
 	const robin = "U0ROBIN0001"
@@ -142,7 +151,7 @@ func TestThreadsAuditNotificationTitles(t *testing.T) {
 }
 
 // shouldShowNotificationForDesktopNotification over the server's event.
-func TestThreadsAuditDesktopNotification(t *testing.T) {
+func testThreadsAuditDesktopNotification(t *testing.T) {
 	a, ca, _ := fakePrefsApp(t)
 	n := &titleNotifier{}
 	a.notify = n
@@ -185,7 +194,7 @@ func TestThreadsAuditDesktopNotification(t *testing.T) {
 
 // The pane's width (client-boot-render aTtQ): 40% of the panel until the
 // user drags it, at least 300, the primary keeping 300.
-func TestThreadsAuditPaneWidth(t *testing.T) {
+func testThreadsAuditPaneWidth(t *testing.T) {
 	a := &App{}
 	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	for _, c := range []struct {
@@ -262,7 +271,7 @@ func (e *perfEnv) threadsAuditShot(name string) {
 
 // Escape with the reply composer focused: the thread has unread replies,
 // so Escape marks it read (the pane stays); the next one closes the pane.
-func TestThreadsAuditEscape(t *testing.T) {
+func testThreadsAuditEscape(t *testing.T) {
 	e := threadsAuditEnv(t, false)
 	ch, root := fakeslack.ThreadsAuditChannel, fakeslack.ThreadsAuditAllUnread
 	e.openChannel(ch)
@@ -290,7 +299,7 @@ func TestThreadsAuditEscape(t *testing.T) {
 // threads the viewer marked unread (onFooterInputFocus:
 // removeThreadFromManuallyMarkedUnreadArray), so the pane may then mark
 // it read again.
-func TestThreadsAuditReplyFocusLetsMarkGo(t *testing.T) {
+func testThreadsAuditReplyFocusLetsMarkGo(t *testing.T) {
 	e := threadsAuditEnv(t, false)
 	ch, root := fakeslack.ThreadsAuditChannel, fakeslack.ThreadsAuditAllUnread
 	e.openChannel(ch)
@@ -313,7 +322,7 @@ func TestThreadsAuditReplyFocusLetsMarkGo(t *testing.T) {
 }
 
 // The pane's states for the side-by-sides (THREADS_AUDIT_SHOTS_DIR).
-func TestThreadsAuditShots(t *testing.T) {
+func testThreadsAuditShots(t *testing.T) {
 	if os.Getenv("THREADS_AUDIT_SHOTS_DIR") == "" {
 		t.Skip("THREADS_AUDIT_SHOTS_DIR unset")
 	}

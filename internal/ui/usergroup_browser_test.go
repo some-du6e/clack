@@ -35,7 +35,12 @@ func groupsBrowser(t *testing.T, e *perfEnv) *views.Directories {
 	return v
 }
 
-func TestUserGroupBrowserLikeSlack(t *testing.T) {
+func TestUserGroupBrowserLikeSlackCases(t *testing.T) {
+	t.Run("LikeSlack", testUserGroupBrowserLikeSlack)
+	t.Run("NoCreateLikeSlack", testUserGroupBrowserNoCreateLikeSlack)
+}
+
+func testUserGroupBrowserLikeSlack(t *testing.T) {
 	e, fs := previewEnvWith(t, func(fs *fakeslack.Server) {
 		fs.Size.Usergroups = 2003 // a warm Hack Club cache holds 2,003
 		fs.UsergroupEditor = true
@@ -152,7 +157,7 @@ func TestUserGroupBrowserLikeSlack(t *testing.T) {
 
 // A viewer without CREATE_USER_GROUPS (the fake's default): no Create
 // User Group, no banner, the groups all the same.
-func TestUserGroupBrowserNoCreateLikeSlack(t *testing.T) {
+func testUserGroupBrowserNoCreateLikeSlack(t *testing.T) {
 	e, _ := previewEnv(t)
 	v := groupsBrowser(t, e)
 	e.settle(800 * time.Millisecond) // the rights' answer

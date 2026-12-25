@@ -236,10 +236,17 @@ func (e *hcaEnv) check(what string, p f32.Point, card image.Rectangle) {
 	}
 }
 
+func TestHoverCardAnchorActivity(t *testing.T) {
+	t.Run("Scroll", testHoverCardAnchorActivityScroll)
+	t.Run("ProfilePane", testHoverCardAnchorActivityProfilePane)
+	t.Run("Tabs", testHoverCardAnchorActivityTabs)
+	t.Run("Layout", testHoverCardAnchorActivityLayout)
+}
+
 // Scrolling under a resting pointer: a little (the #channel stays under
 // it: the card stays where it opened) and far (the row leaves the list:
 // its card goes at once, with the row).
-func TestHoverCardAnchorActivityScroll(t *testing.T) {
+func testHoverCardAnchorActivityScroll(t *testing.T) {
 	e := newHCAEnv(t)
 	p, link, card := e.open("scroll a little")
 	e.scroll(image.Pt(int(p.X), int(p.Y)), float32(link.Dy()/3))
@@ -278,7 +285,7 @@ func (e *hcaEnv) locateQuiet(text string) (*richview.View, bool) {
 
 // Opening the profile pane narrows the inbox: the body wraps again under
 // the resting pointer.
-func TestHoverCardAnchorActivityProfilePane(t *testing.T) {
+func testHoverCardAnchorActivityProfilePane(t *testing.T) {
 	e := newHCAEnv(t)
 	p, _, card := e.open("profile pane")
 	e.a.OpenProfile(image.Point{}, "U0FAKE00002")
@@ -297,7 +304,7 @@ func TestHoverCardAnchorActivityProfilePane(t *testing.T) {
 // Karim's: another Activity tab and back. The row unmounts with its tab
 // (its card goes at once), and back on All with the pointer on the tab
 // strip no card opens.
-func TestHoverCardAnchorActivityTabs(t *testing.T) {
+func testHoverCardAnchorActivityTabs(t *testing.T) {
 	e := newHCAEnv(t)
 	e.a.OpenProfile(image.Point{}, "U0FAKE00002") // Karim's capture: page activity, pane profile
 	e.settle(300 * time.Millisecond)
@@ -323,7 +330,7 @@ func TestHoverCardAnchorActivityTabs(t *testing.T) {
 
 // New Activity items move the row under the resting pointer, and the
 // window resizes under it.
-func TestHoverCardAnchorActivityLayout(t *testing.T) {
+func testHoverCardAnchorActivityLayout(t *testing.T) {
 	e := newHCAEnv(t)
 	p, _, card := e.open("new items")
 	ts, _ := e.fs.PostQuiet(fakeslack.ViewsChannel, hcaUser, hcaText2)

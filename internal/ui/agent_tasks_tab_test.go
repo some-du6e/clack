@@ -104,11 +104,21 @@ func injectRaw(e *perfEnv, ev map[string]any) {
 	e.a.data.core.Inject(slack.Event{Type: typ, Raw: b})
 }
 
-// TestAgentTasksTabShows: Atlas's DM shows Messages, About and Tasks
+func TestAgentTasksTab(t *testing.T) {
+	t.Run("Shows", testAgentTasksTabShows)
+	t.Run("Off", testAgentTasksTabOff)
+	t.Run("Rows", testAgentTasksTabRows)
+	t.Run("Actions", testAgentTasksTabActions)
+	t.Run("Live", testAgentTasksTabLive)
+	t.Run("Empty", testAgentTasksTabEmpty)
+	t.Run("Error", testAgentTasksTabError)
+}
+
+// testAgentTasksTabShows: Atlas's DM shows Messages, About and Tasks
 // (L1V2's App3pAgentTasks after About, Atlas having no App Home) while
 // wfb_3p_agent_tasks_tab is on, and not without it; an open Tasks tab
 // that goes away falls back to Messages.
-func TestAgentTasksTabShows(t *testing.T) {
+func testAgentTasksTabShows(t *testing.T) {
 	e, _ := agentTasksEnv(t, nil)
 	dm := e.agentDM(t, "messages,about,tasks")
 	if drawn := e.drawnFrame(); !slices.Contains(drawn, "Tasks") {
@@ -125,9 +135,9 @@ func TestAgentTasksTabShows(t *testing.T) {
 	e.until("the Tasks tab back", 10*time.Second, func() bool { return strings.Join(dm.Tabs(), ",") == "messages,about,tasks" })
 }
 
-// TestAgentTasksTabOff: the developer's switch off (or messaging off,
+// testAgentTasksTabOff: the developer's switch off (or messaging off,
 // which the settings page couples it to) leaves Tasks out.
-func TestAgentTasksTabOff(t *testing.T) {
+func testAgentTasksTabOff(t *testing.T) {
 	for name, setup := range map[string]func(st *fakeslack.AgentTasksState){
 		"tasks_tab_off": func(st *fakeslack.AgentTasksState) { st.TasksTab = false },
 		"messages_off":  func(st *fakeslack.AgentTasksState) { st.MessagesTab = false },
@@ -148,10 +158,10 @@ func TestAgentTasksTabOff(t *testing.T) {
 	}
 }
 
-// TestAgentTasksTabRows: each task as AgentTaskItem draws it: published
+// testAgentTasksTabRows: each task as AgentTaskItem draws it: published
 // first then by title, PAUSED on the paused one, the schedule lines, and
 // the hover actions each state has.
-func TestAgentTasksTabRows(t *testing.T) {
+func testAgentTasksTabRows(t *testing.T) {
 	e, _ := agentTasksEnv(t, nil)
 	v := e.openTasks(t, e.agentDM(t, "messages,about,tasks"), "list")
 	want := []string{fakeslack.TaskTriage, fakeslack.TaskBriefing, fakeslack.TaskReview, fakeslack.TaskStandup,
@@ -210,11 +220,11 @@ func TestAgentTasksTabRows(t *testing.T) {
 	v.SetQuery("")
 }
 
-// TestAgentTasksTabActions: Pause task and Restart task (optimistic, the
+// testAgentTasksTabActions: Pause task and Restart task (optimistic, the
 // row re-sorted), a failed pause put back with Slack's toast, Run task now
 // (the prompt in the DM, Messages open on it) and Delete task (the
 // confirm, then the trigger's and the workflow's delete).
-func TestAgentTasksTabActions(t *testing.T) {
+func testAgentTasksTabActions(t *testing.T) {
 	e, fs := agentTasksEnv(t, nil)
 	dm := e.agentDM(t, "messages,about,tasks")
 	v := e.openTasks(t, dm, "list")
@@ -311,10 +321,10 @@ func TestAgentTasksTabActions(t *testing.T) {
 	}
 }
 
-// TestAgentTasksTabLive: a workflow event naming a deleted task takes the
+// testAgentTasksTabLive: a workflow event naming a deleted task takes the
 // row out on the very next frame; an unpublished one reads the list again
 // and the row shows PAUSED.
-func TestAgentTasksTabLive(t *testing.T) {
+func testAgentTasksTabLive(t *testing.T) {
 	e, fs := agentTasksEnv(t, nil)
 	v := e.openTasks(t, e.agentDM(t, "messages,about,tasks"), "list")
 
@@ -355,9 +365,9 @@ func TestAgentTasksTabLive(t *testing.T) {
 	}
 }
 
-// TestAgentTasksTabEmpty: no tasks is ThirdPartyAgentTasksEmptyState's
+// testAgentTasksTabEmpty: no tasks is ThirdPartyAgentTasksEmptyState's
 // card, with no search.
-func TestAgentTasksTabEmpty(t *testing.T) {
+func testAgentTasksTabEmpty(t *testing.T) {
 	e, _ := agentTasksEnv(t, func(st *fakeslack.AgentTasksState) {
 		st.Tasks = []*fakeslack.FakeTask{{ID: fakeslack.TaskDraft, Title: "Untitled task", Empty: true}}
 	})
@@ -374,9 +384,9 @@ func TestAgentTasksTabEmpty(t *testing.T) {
 	e.agentShots(t, "agent-tasks-empty")
 }
 
-// TestAgentTasksTabError: a failed list is the error row with Retry, and
+// testAgentTasksTabError: a failed list is the error row with Retry, and
 // Retry reads it again.
-func TestAgentTasksTabError(t *testing.T) {
+func testAgentTasksTabError(t *testing.T) {
 	e, fs := agentTasksEnv(t, func(st *fakeslack.AgentTasksState) { st.ListError = true })
 	v := e.openTasks(t, e.agentDM(t, "messages,about,tasks"), "error")
 	drawn := strings.Join(e.drawnFrame(), "\n")

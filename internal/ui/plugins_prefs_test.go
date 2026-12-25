@@ -22,10 +22,17 @@ var libraryIndexCategories = map[string][]string{
 	pluginlib.Slick: {"app", "appearance", "channels", "composer", "hackclub", "messages", "other", "people", "privacy", "sounds"},
 }
 
+func TestPluginsPrefs(t *testing.T) {
+	t.Run("PluginCategories", testPluginCategories)
+	t.Run("UnifiedPlugins", testUnifiedPlugins)
+	t.Run("PluginNav", testPluginNav)
+	t.Run("PluginKind", testPluginKind)
+}
+
 // One taxonomy for both systems: every key either system or the library
 // uses is mapped, no two shown groups mean the same thing, and the two
 // names for the message box are one group.
-func TestPluginCategories(t *testing.T) {
+func testPluginCategories(t *testing.T) {
 	keys, labels := map[string]bool{}, map[string]bool{}
 	for _, c := range pluginCategories {
 		norm := libNameKey(c.Label)
@@ -105,7 +112,7 @@ func testSettings() (*taut.Settings, *slick.Settings) {
 // Preferences > Plugins is Taut's list over both systems' plugins: under
 // Taut's groups (a Slick plugin in a category Taut doesn't have is one of
 // the User plugins, as Taut lists any), by name, with Taut's pills.
-func TestUnifiedPlugins(t *testing.T) {
+func testUnifiedPlugins(t *testing.T) {
 	ts, ss := testSettings()
 	ps := unifiedPlugins(ts, ss, nil)
 	var got []string
@@ -178,13 +185,18 @@ func TestUnifiedPlugins(t *testing.T) {
 	}
 }
 
+func TestLibraryGroupsCases(t *testing.T) {
+	t.Run("Groups", testLibraryGroups)
+	t.Run("Suggestions", testLibrarySuggestions)
+}
+
 // A plugin both systems have under one name is one Browse row with both
 // tags; while both run and neither has it, Install installs the better
 // version and its chevron offers both. installPick goes by how each works
 // in Clack first (Account Switcher's Taut version works fully, Slick's
 // partly), then the plugin bench, then Slick's: both Clear URLs work
 // fully, so with no bench data Install adds Slick's.
-func TestLibraryGroups(t *testing.T) {
+func testLibraryGroups(t *testing.T) {
 	a, _ := ttApp(t, t.TempDir())
 	ix := &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{
 		{System: pluginlib.Taut, ID: "ClearURLs", Name: "Clear URLs", Category: "messageBox", File: pluginlib.File{SHA256: "x"}},
@@ -280,7 +292,7 @@ func TestLibraryGroups(t *testing.T) {
 // After Slack's tabs: a divider, then Clack's own tabs (Preferences >
 // Clack, Plugins, Themes while Slick runs), then the plugins' own tabs. The old ids land on their new homes: the plugin
 // library, or Plugins > Advanced for Plugin settings.
-func TestPluginNav(t *testing.T) {
+func testPluginNav(t *testing.T) {
 	a, _ := ttApp(t, t.TempDir())
 	a.data.startTaut(a)
 	t.Cleanup(func() { a.data.stopTaut() })
@@ -336,7 +348,7 @@ func TestPluginNav(t *testing.T) {
 }
 
 // The install box tells Slick's files from Taut's.
-func TestPluginKind(t *testing.T) {
+func testPluginKind(t *testing.T) {
 	if pluginKind([]byte(libSlickPlugin)) != pluginlib.Slick || pluginKind([]byte(libSlickMain)) != pluginlib.Slick {
 		t.Error("a Slick file isn't Slick's")
 	}
@@ -372,7 +384,7 @@ func TestTautGroups(t *testing.T) {
 
 // A search that finds nothing installed suggests the library's plugins
 // that match it, leaving out what's installed already.
-func TestLibrarySuggestions(t *testing.T) {
+func testLibrarySuggestions(t *testing.T) {
 	a, _ := ttApp(t, t.TempDir())
 	ix := &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{
 		{System: pluginlib.Taut, ID: "OwlMode", Name: "Owl Mode", Description: "Lets you reply and react anonymously as the author of your owl confessions", Category: "messages", File: pluginlib.File{SHA256: "x"}},

@@ -304,9 +304,24 @@ func (x *rfEnv) click(p image.Point) {
 	x.frame()
 }
 
+func TestThreadsAuditReplyFocusCases(t *testing.T) {
+	t.Run("MenuT", testThreadsAuditReplyFocusMenuT)
+	t.Run("MenuTCached", testThreadsAuditReplyFocusMenuTCached)
+	t.Run("MenuClick", testThreadsAuditReplyFocusMenuClick)
+	t.Run("Toolbar", testThreadsAuditReplyFocusToolbar)
+	t.Run("ToolbarBroadcast", testThreadsAuditReplyFocusToolbarBroadcast)
+	t.Run("MenuBroadcastNot", testThreadsAuditReplyFocusMenuBroadcastNot)
+	t.Run("MenuOpenThreadNot", testThreadsAuditReplyFocusMenuOpenThreadNot)
+	t.Run("PermalinkNot", testThreadsAuditReplyFocusPermalinkNot)
+	t.Run("ClearedOnClose", testThreadsAuditReplyFocusClearedOnClose)
+	t.Run("ReplyBar", testThreadsAuditReplyFocusReplyBar)
+	t.Run("ReplyBarOpenNot", testThreadsAuditReplyFocusReplyBarOpenNot)
+	t.Run("ReplyBarSplitNot", testThreadsAuditReplyFocusReplyBarSplitNot)
+}
+
 // Right-click a channel message, press T (Karim's case): the thread opens
 // with its reply box focused.
-func TestThreadsAuditReplyFocusMenuT(t *testing.T) {
+func testThreadsAuditReplyFocusMenuT(t *testing.T) {
 	x := newRFEnv(t, false, false)
 	x.openMenu(x.root)
 	x.key("T", 0)
@@ -318,7 +333,7 @@ func TestThreadsAuditReplyFocusMenuT(t *testing.T) {
 // The same with the thread's box cached from an earlier open, so it draws
 // in the first frame after T: its focus has to stay over the menu
 // layer's give-back to its opener (slackc layers.go closeUnseen).
-func TestThreadsAuditReplyFocusMenuTCached(t *testing.T) {
+func testThreadsAuditReplyFocusMenuTCached(t *testing.T) {
 	x := newRFEnv(t, false, false)
 	x.a.OpenThread(x.ch, x.root)
 	x.waitThreadBox("the thread opened first")
@@ -343,7 +358,7 @@ func TestThreadsAuditReplyFocusMenuTCached(t *testing.T) {
 }
 
 // Clicking the menu's Reply in thread row is the same as T.
-func TestThreadsAuditReplyFocusMenuClick(t *testing.T) {
+func testThreadsAuditReplyFocusMenuClick(t *testing.T) {
 	x := newRFEnv(t, false, false)
 	x.openMenu(x.root)
 	var row image.Rectangle
@@ -367,7 +382,7 @@ func TestThreadsAuditReplyFocusMenuClick(t *testing.T) {
 }
 
 // The hover toolbar's Reply in thread (RwAt.onComment) focuses the box.
-func TestThreadsAuditReplyFocusToolbar(t *testing.T) {
+func testThreadsAuditReplyFocusToolbar(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	p := x.toolbarReply(x.root)
 	x.click(p)
@@ -378,7 +393,7 @@ func TestThreadsAuditReplyFocusToolbar(t *testing.T) {
 
 // On a broadcast reply the toolbar keys focusInput by its thread_ts, so
 // the parent thread's box focuses.
-func TestThreadsAuditReplyFocusToolbarBroadcast(t *testing.T) {
+func testThreadsAuditReplyFocusToolbarBroadcast(t *testing.T) {
 	x := newRFEnv(t, true, true)
 	p := x.toolbarReply(x.bc)
 	x.click(p)
@@ -389,7 +404,7 @@ func TestThreadsAuditReplyFocusToolbarBroadcast(t *testing.T) {
 
 // The channel list's menu passes no threadTs, so T on a broadcast reply
 // keys focusInput by the reply's ts and its parent's box stays unfocused.
-func TestThreadsAuditReplyFocusMenuBroadcastNot(t *testing.T) {
+func testThreadsAuditReplyFocusMenuBroadcastNot(t *testing.T) {
 	x := newRFEnv(t, false, true)
 	x.openMenu(x.bc)
 	x.key("T", 0)
@@ -399,7 +414,7 @@ func TestThreadsAuditReplyFocusMenuBroadcastNot(t *testing.T) {
 }
 
 // T on the thread already open: nothing remounts, nothing refocuses.
-func TestThreadsAuditReplyFocusMenuOpenThreadNot(t *testing.T) {
+func testThreadsAuditReplyFocusMenuOpenThreadNot(t *testing.T) {
 	x := newRFEnv(t, false, false)
 	x.a.OpenThread(x.ch, x.root)
 	x.waitThreadBox("the thread opened first")
@@ -413,7 +428,7 @@ func TestThreadsAuditReplyFocusMenuOpenThreadNot(t *testing.T) {
 
 // A permalink or a notification (Navigate to the thread route) sets no
 // focusInput.
-func TestThreadsAuditReplyFocusPermalinkNot(t *testing.T) {
+func testThreadsAuditReplyFocusPermalinkNot(t *testing.T) {
 	x := newRFEnv(t, false, false)
 	x.a.Navigate("c/" + x.ch + "/t/" + x.root)
 	x.waitThreadBox("the thread with its reply box")
@@ -423,7 +438,7 @@ func TestThreadsAuditReplyFocusPermalinkNot(t *testing.T) {
 
 // Closing the pane cancels its thread's focusInput (cancelFocusInput on
 // ThreadsFlexpane's unmount): a permalink to it afterwards doesn't focus.
-func TestThreadsAuditReplyFocusClearedOnClose(t *testing.T) {
+func testThreadsAuditReplyFocusClearedOnClose(t *testing.T) {
 	x := newRFEnv(t, false, false)
 	x.openMenu(x.root)
 	x.key("T", 0)
@@ -442,7 +457,7 @@ func TestThreadsAuditReplyFocusClearedOnClose(t *testing.T) {
 }
 
 // The reply bar's openThread sets focusInput: the box focuses.
-func TestThreadsAuditReplyFocusReplyBar(t *testing.T) {
+func testThreadsAuditReplyFocusReplyBar(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	p := x.replyBar()
 	x.click(p)
@@ -453,7 +468,7 @@ func TestThreadsAuditReplyFocusReplyBar(t *testing.T) {
 
 // The reply bar on the thread already open: nothing remounts, so the box
 // isn't refocused.
-func TestThreadsAuditReplyFocusReplyBarOpenNot(t *testing.T) {
+func testThreadsAuditReplyFocusReplyBarOpenNot(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	x.a.OpenThread(x.ch, x.root)
 	x.waitThreadBox("the thread opened first")
@@ -469,7 +484,7 @@ func TestThreadsAuditReplyFocusReplyBarOpenNot(t *testing.T) {
 // returns before setFocusInput (r0Yq.js:271-279): opening the thread in
 // the side pane afterwards from its route leaves its box unfocused (no
 // main-window conversation was left holding a focus request).
-func TestThreadsAuditReplyFocusReplyBarSplitNot(t *testing.T) {
+func testThreadsAuditReplyFocusReplyBarSplitNot(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	p := x.replyBar()
 	x.clickMods(p, shortcut.Mod()|key.ModAlt)
@@ -485,11 +500,16 @@ func TestThreadsAuditReplyFocusReplyBarSplitNot(t *testing.T) {
 	x.wantNoThreadFocus("the side pane's thread after the reply bar's split click")
 }
 
+func TestThreadsAuditReplyFocusBehavior(t *testing.T) {
+	t.Run("ToolbarSplitNot", testThreadsAuditReplyFocusToolbarSplitNot)
+	t.Run("SplitReplyBarNot", testThreadsAuditReplyFocusSplitReplyBarNot)
+}
+
 // The toolbar's Reply with the split modifier opens the thread in the
 // split view with focusInput set (0yz+ sets it on the tile branch too).
 // Closing the split unmounts that ThreadsFlexpane, which cancels the key:
 // the thread's route afterwards opens it in the side pane unfocused.
-func TestThreadsAuditReplyFocusToolbarSplitNot(t *testing.T) {
+func testThreadsAuditReplyFocusToolbarSplitNot(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	p := x.toolbarReply(x.root)
 	x.clickMods(p, shortcut.Mod()|key.ModAlt)
@@ -509,7 +529,7 @@ func TestThreadsAuditReplyFocusToolbarSplitNot(t *testing.T) {
 // with focusInput set; going back to the channel unmounts its
 // ThreadsFlexpane and cancels the key, so the thread's route in the main
 // window opens it unfocused.
-func TestThreadsAuditReplyFocusSplitReplyBarNot(t *testing.T) {
+func testThreadsAuditReplyFocusSplitReplyBarNot(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	x.a.OpenSplit("c/" + x.ch)
 	x.inSplit = true
@@ -530,15 +550,21 @@ func TestThreadsAuditReplyFocusSplitReplyBarNot(t *testing.T) {
 	x.wantNoThreadFocus("the side pane's thread after the split view's reply bar and Back")
 }
 
+func TestReplyBarOneClick(t *testing.T) {
+	t.Run("WithHover", testReplyBarOneClickWithHover)
+	t.Run("BetweenQuietFrames", testReplyBarOneClickBetweenQuietFrames)
+	t.Run("SwitchesOpenThread", testReplyBarOneClickSwitchesOpenThread)
+}
+
 // One click on the reply bar opens the thread, the way a real mouse
 // clicks it: the pointer comes onto the row from the list (the hover
 // toolbar draws, the bar's hover swaps "N replies"' text for "View
 // thread"), a frame or more passes, then the press and, a frame later,
 // the release. Karim, 2026-12-19: "i had to click 2 times to do shit
 // ... i think it was clicking the view thread replies thing". The
-// existing test (TestThreadsAuditReplyFocusReplyBar) queues move, press
+// existing test (testThreadsAuditReplyFocusReplyBar) queues move, press
 // and release in one frame, which never draws the hover in between.
-func TestReplyBarOneClickWithHover(t *testing.T) {
+func testReplyBarOneClickWithHover(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	p := x.replyBar()
 	r, _ := x.row(x.root)
@@ -576,7 +602,7 @@ func TestReplyBarOneClickWithHover(t *testing.T) {
 // emoji on screen: quiet.go's tryQuietFrame shows the last frame's ops
 // again), as on Karim's Mac since alpha.185: a press or release that
 // lands in a quiet frame must still reach the bar.
-func TestReplyBarOneClickBetweenQuietFrames(t *testing.T) {
+func testReplyBarOneClickBetweenQuietFrames(t *testing.T) {
 	x := newRFEnv(t, true, false)
 	p := x.replyBar()
 	x.move(f32.Pt(float32(p.X), float32(p.Y)))
@@ -618,7 +644,7 @@ func TestReplyBarOneClickBetweenQuietFrames(t *testing.T) {
 // had to be made twice. One click (the pointer moved onto the bar over
 // a few frames, press, release a frame later) switches the pane to the
 // other thread.
-func TestReplyBarOneClickSwitchesOpenThread(t *testing.T) {
+func testReplyBarOneClickSwitchesOpenThread(t *testing.T) {
 	x := openTopEnv(t)
 	// the newer thread open, then up to the older one (wheelTo scrolls
 	// up to find a row)

@@ -52,11 +52,18 @@ func untilRefusals(t *testing.T, base, n int64, d time.Duration) {
 	}
 }
 
+func TestPrefsWriteCases(t *testing.T) {
+	t.Run("WhileOpen", testPrefsWriteWhileOpen)
+	t.Run("GivesWayToNewer", testPrefsWriteGivesWayToNewer)
+	t.Run("RefusalLasts", testPrefsWriteRefusalLasts)
+	t.Run("ReadOnlyFailsAtOnce", testPrefsWriteReadOnlyFailsAtOnce)
+}
+
 // Windows refuses to replace ui.json while another handle has it open
 // without FILE_SHARE_DELETE. The write's rename is refused, tried again,
 // and goes in once the reader lets go, rather than being lost
 // (writePrefsFile).
-func TestPrefsWriteWhileOpen(t *testing.T) {
+func testPrefsWriteWhileOpen(t *testing.T) {
 	p, f := heldPrefs(t, `{"before":true}`)
 	base := prefsRenameRefusals.Load()
 	done := make(chan struct{})
@@ -78,7 +85,7 @@ func TestPrefsWriteWhileOpen(t *testing.T) {
 // quit, which has 3 s when Windows ends the session, waits out the
 // newest write's tries alone. The first write's seventh refusal leaves
 // it 640 ms to wait; the newer bytes' rename comes well before that.
-func TestPrefsWriteGivesWayToNewer(t *testing.T) {
+func testPrefsWriteGivesWayToNewer(t *testing.T) {
 	p, f := heldPrefs(t, `{"before":true}`)
 	s := &prefsSaver{path: p, pending: []byte(`{"first":true}`), busy: true, done: make(chan struct{})}
 	base := prefsRenameRefusals.Load()
@@ -101,7 +108,7 @@ func TestPrefsWriteGivesWayToNewer(t *testing.T) {
 
 // A refusal that outlasts the tries (8, about 1.3 s) ends the write,
 // logged, with ui.json as it was.
-func TestPrefsWriteRefusalLasts(t *testing.T) {
+func testPrefsWriteRefusalLasts(t *testing.T) {
 	p, _ := heldPrefs(t, `{"before":true}`)
 	base := prefsRenameRefusals.Load()
 	start := time.Now()
@@ -120,7 +127,7 @@ func TestPrefsWriteRefusalLasts(t *testing.T) {
 
 // A read-only ui.json refuses the rename for good: the write fails at
 // once, never tried again (it took every quit about 1.3 s).
-func TestPrefsWriteReadOnlyFailsAtOnce(t *testing.T) {
+func testPrefsWriteReadOnlyFailsAtOnce(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "ui.json")
 	if err := os.WriteFile(p, []byte(`{"before":true}`), 0o600); err != nil {
 		t.Fatal(err)

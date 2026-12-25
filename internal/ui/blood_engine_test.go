@@ -84,7 +84,18 @@ func bloodBinary(t *testing.T, dir string, mode os.FileMode) string {
 	return p
 }
 
-func TestFindBlood(t *testing.T) {
+func TestFindBloodCases(t *testing.T) {
+	t.Run("FindBlood", testFindBlood)
+	t.Run("WakeBlood", testWakeBlood)
+	t.Run("GoClackBinInAppImage", testGoClackBinInAppImage)
+	t.Run("WakeBloodDownloads", testWakeBloodDownloads)
+	t.Run("WakeBloodDownloadFails", testWakeBloodDownloadFails)
+	t.Run("WakeBloodUpdatesCache", testWakeBloodUpdatesCache)
+	t.Run("WakeBloodOffline", testWakeBloodOffline)
+	t.Run("WakeBloodLeavesOwnBinaries", testWakeBloodLeavesOwnBinaries)
+}
+
+func testFindBlood(t *testing.T) {
 	f := fakeBlood(t)
 	config := t.TempDir()
 	check := func(want string) {
@@ -115,7 +126,7 @@ func TestFindBlood(t *testing.T) {
 	}
 }
 
-func TestWakeBlood(t *testing.T) {
+func testWakeBlood(t *testing.T) {
 	f := fakeBlood(t)
 	a, _, _ := fakePrefsApp(t)
 	flushed := 0
@@ -154,7 +165,7 @@ func TestWakeBlood(t *testing.T) {
 	}
 }
 
-func TestGoClackBinInAppImage(t *testing.T) {
+func testGoClackBinInAppImage(t *testing.T) {
 	fakeBlood(t)
 	bloodExecutable = func() (string, error) { return "/tmp/.mount_ClackXYZ/usr/bin/clack", nil }
 	t.Setenv("APPIMAGE", "/opt/Clack.AppImage")
@@ -200,7 +211,7 @@ func bloodRelease(t *testing.T, goos, binSum, libSum string, status int) (hits *
 	return hits
 }
 
-func TestWakeBloodDownloads(t *testing.T) {
+func testWakeBloodDownloads(t *testing.T) {
 	for _, c := range []struct {
 		goos     string
 		requests int32 // the sums, the binary and on Linux its renderer
@@ -248,7 +259,7 @@ func TestWakeBloodDownloads(t *testing.T) {
 	}
 }
 
-func TestWakeBloodDownloadFails(t *testing.T) {
+func testWakeBloodDownloadFails(t *testing.T) {
 	good, bad := bloodDigest(bloodPayload), strings.Repeat("0", 64)
 	lib := bloodDigest(bloodLibrary)
 	for _, c := range []struct {
@@ -297,7 +308,7 @@ func bloodCached(t *testing.T, configDir, bin, lib string) (binPath, libPath str
 	return binPath, libPath
 }
 
-func TestWakeBloodUpdatesCache(t *testing.T) {
+func testWakeBloodUpdatesCache(t *testing.T) {
 	const oldBin, oldLib = "synthetic old vessel", "synthetic old renderer"
 	good, lib := bloodDigest(bloodPayload), bloodDigest(bloodLibrary)
 	bad := strings.Repeat("0", 64)
@@ -346,7 +357,7 @@ func TestWakeBloodUpdatesCache(t *testing.T) {
 }
 
 // With GitHub out of reach the cached copy still launches.
-func TestWakeBloodOffline(t *testing.T) {
+func testWakeBloodOffline(t *testing.T) {
 	f := fakeBlood(t) // bloodBaseURL refuses connections
 	a, _, _ := fakePrefsApp(t)
 	bloodGOOS, bloodGOARCH = "linux", "amd64"
@@ -360,7 +371,7 @@ func TestWakeBloodOffline(t *testing.T) {
 }
 
 // Only the downloaded copy is updated, not one the user chose.
-func TestWakeBloodLeavesOwnBinaries(t *testing.T) {
+func testWakeBloodLeavesOwnBinaries(t *testing.T) {
 	for _, where := range []string{"env", "env naming the cache", "sibling", "path"} {
 		t.Run(where, func(t *testing.T) {
 			f := fakeBlood(t)

@@ -217,9 +217,17 @@ func (e *hccEnv) insert(n int) image.Point {
 	return e.at().Min.Sub(before.Min)
 }
 
+func TestHoverCardAnchorCanvasCases(t *testing.T) {
+	t.Run("FollowsEdit", testHoverCardAnchorCanvasFollowsEdit)
+	t.Run("SlidesOffPointer", testHoverCardAnchorCanvasSlidesOffPointer)
+	t.Run("TakesWheel", testHoverCardAnchorCanvasTakesWheel)
+	t.Run("Decorated", testHoverCardAnchorCanvasDecorated)
+	t.Run("ScrollFromMention", testHoverCardAnchorCanvasScrollFromMention)
+}
+
 // A collaborator inserts a block above the mention while the pointer
 // rests on the card: the card goes with its mention and stays open.
-func TestHoverCardAnchorCanvasFollowsEdit(t *testing.T) {
+func testHoverCardAnchorCanvasFollowsEdit(t *testing.T) {
 	e := newHCCEnv(t)
 	e.rest(e.card.Dy() * 3 / 4) // low on the card: it moves down under the pointer
 	e.idle()
@@ -243,7 +251,7 @@ func TestHoverCardAnchorCanvasFollowsEdit(t *testing.T) {
 // The mention moves the card out from under the resting pointer: the card
 // goes with it, and the pointer leaving it starts the bubble's 250ms
 // dismiss, as Chromium's hover update after the layout tells the bubble.
-func TestHoverCardAnchorCanvasSlidesOffPointer(t *testing.T) {
+func testHoverCardAnchorCanvasSlidesOffPointer(t *testing.T) {
 	e := newHCCEnv(t)
 	e.rest(4) // at the card's top edge: any move down leaves the pointer
 	d := e.insert(3)
@@ -270,7 +278,7 @@ func TestHoverCardAnchorCanvasSlidesOffPointer(t *testing.T) {
 // A wheel on the card scrolls nothing under it (Quip's bubble is in the
 // document's body, outside the canvas's scroller), so the card stays by
 // its mention; the same wheel off the card scrolls the canvas.
-func TestHoverCardAnchorCanvasTakesWheel(t *testing.T) {
+func testHoverCardAnchorCanvasTakesWheel(t *testing.T) {
 	e := newHCCEnv(t)
 	p := e.rest(e.card.Dy() / 2)
 	before := e.at()
@@ -295,7 +303,7 @@ func TestHoverCardAnchorCanvasTakesWheel(t *testing.T) {
 // decorations), the router's areas sit the title bar's height below the
 // frame: the card must stay where its mention's report put it when the
 // pointer moves onto it, and follow the mention in the frame's coordinates.
-func TestHoverCardAnchorCanvasDecorated(t *testing.T) {
+func testHoverCardAnchorCanvasDecorated(t *testing.T) {
 	e := newHCCEnvDeco(t, image.Pt(0, 40))
 	e.rest(e.card.Dy() * 3 / 4)
 	d := e.insert(1)
@@ -312,7 +320,7 @@ func TestHoverCardAnchorCanvasDecorated(t *testing.T) {
 // when the card, following the mention, slides under the resting pointer
 // (Chromium latches the gesture to the scroller it began on); once it has
 // ended (500ms), a wheel that begins on the card scrolls nothing.
-func TestHoverCardAnchorCanvasScrollFromMention(t *testing.T) {
+func testHoverCardAnchorCanvasScrollFromMention(t *testing.T) {
 	e := newHCCEnv(t)
 	p := image.Pt(int(e.ptr.X), int(e.ptr.Y))
 	before := e.at()

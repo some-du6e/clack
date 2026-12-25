@@ -23,11 +23,20 @@ import (
 	"github.com/some-du6e/clack/internal/ui/views"
 )
 
+func TestSlackConnectCases(t *testing.T) {
+	t.Run("CarouselAsksHostForFrames", testSlackConnectCarouselAsksHostForFrames)
+	t.Run("ForkedIgnoreActsOnItsInvite", testSlackConnectForkedIgnoreActsOnItsInvite)
+	t.Run("AcceptInFlight", testSlackConnectAcceptInFlight)
+	t.Run("RevokeRereadFails", testSlackConnectRevokeRereadFails)
+	t.Run("FilterMenuOnce", testSlackConnectFilterMenuOnce)
+	t.Run("LoadMoreDedupes", testSlackConnectLoadMoreDedupes)
+}
+
 // The carousel's next quote (7 s on) and its 1 s slide: the router never
 // holds a wake-up the carousel executed mid-layout (it would replay the
 // unread input of what lays out after it: the org page, overlay scrims),
 // and the host's timer is out for the next quote instead.
-func TestSlackConnectCarouselAsksHostForFrames(t *testing.T) {
+func testSlackConnectCarouselAsksHostForFrames(t *testing.T) {
 	e, _ := hubEnv(t, func(fs *fakeslack.Server) {
 		fs.SetSlackConnectHub(fakeslack.SlackConnectHub{DMEligible: true})
 	})
@@ -63,7 +72,7 @@ func TestSlackConnectCarouselAsksHostForFrames(t *testing.T) {
 // Two forked Ignore modals: the older one's "Ignore this invitation" acts
 // on its own invite once the newer one is closed (the rows used to call
 // the host's latest).
-func TestSlackConnectForkedIgnoreActsOnItsInvite(t *testing.T) {
+func testSlackConnectForkedIgnoreActsOnItsInvite(t *testing.T) {
 	now := time.Now().Unix()
 	invs := []fakeslack.HubInvite{
 		{ID: "I0RECVA001", Sig: "sa", Kind: "channel", Direction: "incoming", Status: "sent", ChannelName: "partner-launch",
@@ -117,7 +126,7 @@ func TestSlackConnectForkedIgnoreActsOnItsInvite(t *testing.T) {
 // A double click on a verified team's DM invite: one canAccept, one
 // accept, the button loading while the flow runs (Slack's
 // SlackConnectAcceptDmInviteAction), not a refused second accept.
-func TestSlackConnectAcceptInFlight(t *testing.T) {
+func testSlackConnectAcceptInFlight(t *testing.T) {
 	now := time.Now().Unix()
 	inv := fakeslack.HubInvite{ID: "I0RECVDM01", Sig: fakeslack.ActivityInviteSig, Kind: "im", Direction: "incoming", Status: "sent",
 		DateCreated: now - 300, DateInvalid: now + 86400*14, InviterID: fakeslack.ExternalID, InviterName: "Sam Partner",
@@ -152,7 +161,7 @@ func TestSlackConnectAcceptInFlight(t *testing.T) {
 }
 
 // A revoke whose outgoing re-read fails still shows the invite revoked.
-func TestSlackConnectRevokeRereadFails(t *testing.T) {
+func testSlackConnectRevokeRereadFails(t *testing.T) {
 	e, fs := hubEnv(t, func(fs *fakeslack.Server) {
 		fs.SetSlackConnectHub(fakeslack.SlackConnectHub{Invites: hubInvites(), DMEligible: true})
 		fs.SetHook(func(method string, form url.Values) (any, bool) {
@@ -179,7 +188,7 @@ func TestSlackConnectRevokeRereadFails(t *testing.T) {
 
 // Filter by's menu is drawn once (the select drew its own and the row
 // another).
-func TestSlackConnectFilterMenuOnce(t *testing.T) {
+func testSlackConnectFilterMenuOnce(t *testing.T) {
 	e, _ := hubEnv(t, func(fs *fakeslack.Server) {
 		fs.SetSlackConnectHub(fakeslack.SlackConnectHub{Invites: hubInvites(), DMEligible: true})
 	})
@@ -204,7 +213,7 @@ func TestSlackConnectFilterMenuOnce(t *testing.T) {
 }
 
 // Load More with a page that repeats a team lists it once.
-func TestSlackConnectLoadMoreDedupes(t *testing.T) {
+func testSlackConnectLoadMoreDedupes(t *testing.T) {
 	team := func(id, name string) map[string]any {
 		return map[string]any{"id": id, "name": name, "icon": map[string]any{"image_default": true}}
 	}

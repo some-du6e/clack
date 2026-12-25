@@ -284,12 +284,19 @@ func (f *fakeCenter) respond(a *App, ev desktop.UserNotificationEvent) {
 	a.drain()
 }
 
-// TestMacNotifierMessages: a DM's notification is Slack's (the title, the
+func TestMacNotifierCases(t *testing.T) {
+	t.Run("Messages", testMacNotifierMessages)
+	t.Run("HuddleInvite", testMacNotifierHuddleInvite)
+	t.Run("ShowAndCheck", testMacNotifierShowAndCheck)
+	t.Run("StartsAtLaunch", testMacNotifierStartsAtLaunch)
+}
+
+// testMacNotifierMessages: a DM's notification is Slack's (the title, the
 // body, the reply box, silent), the center's delegate and the
 // authorization request come once, before the first; a click opens the
 // conversation; a reply in a thread's notification is sent there and
 // leaves the window where it was.
-func TestMacNotifierMessages(t *testing.T) {
+func testMacNotifierMessages(t *testing.T) {
 	a, ca, fs, _ := noteApp(t)
 	team := storeTeam(ca)
 	fc := newFakeCenter()
@@ -343,11 +350,11 @@ func TestMacNotifierMessages(t *testing.T) {
 	}
 }
 
-// TestMacNotifierHuddleInvite: an invite is titled with the workspace,
+// testMacNotifierHuddleInvite: an invite is titled with the workspace,
 // subtitled with its conversation, its first button (Dismiss) is the close
 // button and the rest are its buttons; Join joins, Decline declines,
 // dismissing does neither.
-func TestMacNotifierHuddleInvite(t *testing.T) {
+func testMacNotifierHuddleInvite(t *testing.T) {
 	a, ca, _, _ := noteApp(t)
 	team := storeTeam(ca)
 	fc := newFakeCenter()
@@ -389,11 +396,11 @@ func TestMacNotifierHuddleInvite(t *testing.T) {
 	}
 }
 
-// TestMacNotifierShowAndCheck: a notification the center never answers
+// testMacNotifierShowAndCheck: a notification the center never answers
 // counts as shown after h0's timeout; the delivery check runs after it
 // (at most every 5 minutes) and, while the permission is undetermined,
 // asks again: at most 3 times, 10 minutes apart.
-func TestMacNotifierShowAndCheck(t *testing.T) {
+func testMacNotifierShowAndCheck(t *testing.T) {
 	fc := newFakeCenter()
 	fc.noAnswer, fc.status = true, desktop.AuthNotDetermined
 	m := newMacNotifier(fc)
@@ -465,11 +472,11 @@ func TestMacNotifierShowAndCheck(t *testing.T) {
 	waitFor("the denied check", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.dropped == desktop.AuthDenied })
 }
 
-// TestMacNotifierStartsAtLaunch verifies that startNotifier registers the
+// testMacNotifierStartsAtLaunch verifies that startNotifier registers the
 // Notification Center delegate and requests macOS authorization at startup
 // before the first message arrives, respects the Notifications gate, and
 // runs once when Notifications is re-enabled.
-func TestMacNotifierStartsAtLaunch(t *testing.T) {
+func testMacNotifierStartsAtLaunch(t *testing.T) {
 	fc := newFakeCenter()
 	off := false
 	a := &App{notify: newMacNotifier(fc), prefs: prefs{Notifications: &off}}

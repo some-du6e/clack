@@ -171,9 +171,14 @@ func eachItem(menus []menubar.Menu, f func(menubar.Item)) {
 	}
 }
 
+func TestMacMenuCases(t *testing.T) {
+	t.Run("Actions", testMacMenuActions)
+	t.Run("FileItems", testMacMenuFileItems)
+}
+
 // Every item does something, and a Forward item's key is one Clack's
 // window binds on macOS (keys.go), or its key press would do nothing.
-func TestMacMenuActions(t *testing.T) {
+func testMacMenuActions(t *testing.T) {
 	a := &App{}
 	bound := map[[2]string]bool{}
 	for _, sc := range a.defaultShortcuts().list {
@@ -234,7 +239,13 @@ func darwinMods(m key.Modifiers) string {
 	return m.String()
 }
 
-func TestMenuStateSignedOut(t *testing.T) {
+func TestMenuStateSignedOutCases(t *testing.T) {
+	t.Run("MenuStateSignedOut", testMenuStateSignedOut)
+	t.Run("MenuStateRecent", testMenuStateRecent)
+	t.Run("ZoomLevels", testZoomLevels)
+}
+
+func testMenuStateSignedOut(t *testing.T) {
 	a := &App{}
 	s := a.menuState(menuKey{})
 	for id := range menuWorkspaceOnly {
@@ -255,7 +266,7 @@ func TestMenuStateSignedOut(t *testing.T) {
 // desktop_history_menu, newest first, one per place (the current one too),
 // places with no label left out, at most 15, then Show full history when
 // there are more.
-func TestMenuStateRecent(t *testing.T) {
+func testMenuStateRecent(t *testing.T) {
 	a := &App{}
 	for _, r := range []Route{"activity", "c/C1", "threads", "c/C1", "dms", "later", "files", "drafts", "unreads", "huddles"} {
 		a.router.Push(r)
@@ -298,7 +309,7 @@ func TestMenuStateRecent(t *testing.T) {
 	}
 }
 
-func TestZoomLevels(t *testing.T) {
+func testZoomLevels(t *testing.T) {
 	a := &App{}
 	if f := a.zoomFactor(); f != 1 {
 		t.Fatalf("default zoom %v", f)
@@ -328,7 +339,7 @@ func TestZoomLevels(t *testing.T) {
 // opened in full view, the invite modal with the click handler's source.
 // Slack leaves New Canvas out for frontline members and free teams, and
 // Invite People out when canUserSeeInviteModal says no.
-func TestMacMenuFileItems(t *testing.T) {
+func testMacMenuFileItems(t *testing.T) {
 	a, ca, _ := fakeApp(t, nil)
 	file := map[string]menubar.Item{}
 	var order []string
