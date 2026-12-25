@@ -4,9 +4,57 @@ import (
 	"fmt"
 	"image/color"
 	"math"
+	"reflect"
 	"strings"
+	"sync"
 	"testing"
 )
+
+func TestCSSEngine(t *testing.T) {
+	t.Run("Tokenizer", testTokenizer)
+	t.Run("ParseRecovery", testParseRecovery)
+	t.Run("CascadeOrder", testCascadeOrder)
+	t.Run("SheetsOrderAndSet", testSheetsOrderAndSet)
+	t.Run("Layers", testLayers)
+	t.Run("Selectors", testSelectors)
+	t.Run("DynamicPseudo", testDynamicPseudo)
+	t.Run("StructuralUnknownIndex", testStructuralUnknownIndex)
+	t.Run("HasNeverOnNatives", testHasNeverOnNatives)
+	t.Run("InvalidSelectorDropsRule", testInvalidSelectorDropsRule)
+	t.Run("Specificity", testSpecificity)
+	t.Run("PseudoElements", testPseudoElements)
+	t.Run("Nesting", testNesting)
+	t.Run("Media", testMedia)
+	t.Run("SupportsContainerScope", testSupportsContainerScope)
+	t.Run("Vars", testVars)
+	t.Run("SlackVars", testSlackVars)
+	t.Run("Shorthands", testShorthands)
+	t.Run("Colors", testColors)
+	t.Run("Units", testUnits)
+	t.Run("Compute", testCompute)
+	t.Run("InitialAndInheritance", testInitialAndInheritance)
+	t.Run("CursorsAndDisplays", testCursorsAndDisplays)
+	t.Run("FromReactStyle", testFromReactStyle)
+	t.Run("ParseDecls", testParseDecls)
+	t.Run("InlineRawShorthand", testInlineRawShorthand)
+	t.Run("ConcurrentSetCascade", testConcurrentSetCascade)
+	t.Run("NonMatchingAllocs", testNonMatchingAllocs)
+	t.Run("WavyDecoration", testWavyDecoration)
+	t.Run("BaseSheet", testBaseSheet)
+	t.Run("HasPluginForms", testHasPluginForms)
+	t.Run("ImageRendering", testImageRendering)
+	t.Run("HostBaseSheet", testHostBaseSheet)
+	t.Run("HostElementSheet", testHostElementSheet)
+	t.Run("FontFaceRules", testFontFaceRules)
+	t.Run("CoversRune", testCoversRune)
+	t.Run("RootFontFamily", testRootFontFamily)
+	t.Run("RootTokensNoSheets", testRootTokensNoSheets)
+	t.Run("RootTokensTheme", testRootTokensTheme)
+	t.Run("RootTokensUserCSSOverridesTheme", testRootTokensUserCSSOverridesTheme)
+	t.Run("ParseColorTriple", testParseColorTriple)
+	t.Run("TransitionFor", testTransitionFor)
+	t.Run("TransitionInheritance", testTransitionInheritance)
+}
 
 // --- a fake element tree ---
 
@@ -202,7 +250,7 @@ func near(a, b float32) bool { return math.Abs(float64(a-b)) < 0.01 }
 
 // --- tokenizer ---
 
-func TestTokenizer(t *testing.T) {
+func testTokenizer(t *testing.T) {
 	toks := tokenize(`a/* c */.b-c\31 x "s\"t\
 r" url( x.png ) url("q") #f00 12.5px -3% @media <!-- --> 1e3`)
 	var kinds []tokKind
@@ -233,7 +281,7 @@ r" url( x.png ) url("q") #f00 12.5px -3% @media <!-- --> 1e3`)
 	}
 }
 
-func TestParseRecovery(t *testing.T) {
+func testParseRecovery(t *testing.T) {
 	e := eng(`
 		.a { color: red; ; width: 10px }
 		.a { color: ; height: 5px }
@@ -254,7 +302,7 @@ func TestParseRecovery(t *testing.T) {
 
 // --- cascade order ---
 
-func TestCascadeOrder(t *testing.T) {
+func testCascadeOrder(t *testing.T) {
 	el := n("div#x.a.b.c")
 	cases := []struct {
 		css, inline, want string
@@ -282,7 +330,7 @@ func TestCascadeOrder(t *testing.T) {
 	}
 }
 
-func TestSheetsOrderAndSet(t *testing.T) {
+func testSheetsOrderAndSet(t *testing.T) {
 	el := n("div.a")
 	e := NewEngine()
 	if !e.Empty() {
@@ -320,7 +368,7 @@ func TestSheetsOrderAndSet(t *testing.T) {
 	}
 }
 
-func TestLayers(t *testing.T) {
+func testLayers(t *testing.T) {
 	el := n("div.a.b")
 	cases := []struct{ css, want string }{
 		{`@layer base, theme; @layer theme { .a { color: blue } } @layer base { .a.b { color: green } }`, "blue"},
@@ -344,7 +392,7 @@ func TestLayers(t *testing.T) {
 
 // --- selectors ---
 
-func TestSelectors(t *testing.T) {
+func testSelectors(t *testing.T) {
 	// <body.root>
 	//   <div#main.app data-qa="main-view" lang="en-US">
 	//     <span.first.x>   <p.second title="Hello World">   <span.third.x.y>   <button.btn disabled>
@@ -437,7 +485,7 @@ func TestSelectors(t *testing.T) {
 	}
 }
 
-func TestDynamicPseudo(t *testing.T) {
+func testDynamicPseudo(t *testing.T) {
 	el := n("button.b")
 	sheet := `.b:hover { color: red } .b:focus-visible { width: 1px } .b:active { height: 1px }
 		.b:checked { opacity: .5 } .b:focus-within { order: 2 } .b:placeholder-shown { z-index: 3 }`
@@ -454,7 +502,7 @@ func TestDynamicPseudo(t *testing.T) {
 	}
 }
 
-func TestStructuralUnknownIndex(t *testing.T) {
+func testStructuralUnknownIndex(t *testing.T) {
 	el := n("div.a")
 	el.noIndex = true
 	p := n("div.p", el)
@@ -465,7 +513,7 @@ func TestStructuralUnknownIndex(t *testing.T) {
 	}
 }
 
-func TestHasNeverOnNatives(t *testing.T) {
+func testHasNeverOnNatives(t *testing.T) {
 	kid := n("span.k")
 	p := n("div.p", kid)
 	e := eng(`.p:has(.k) { color: red }`)
@@ -477,7 +525,7 @@ func TestHasNeverOnNatives(t *testing.T) {
 	}
 }
 
-func TestInvalidSelectorDropsRule(t *testing.T) {
+func testInvalidSelectorDropsRule(t *testing.T) {
 	el := n("div.b")
 	for _, css := range []string{
 		`.a:unknown-thing, .b { color: red }`,
@@ -503,7 +551,7 @@ func TestInvalidSelectorDropsRule(t *testing.T) {
 	}
 }
 
-func TestSpecificity(t *testing.T) {
+func testSpecificity(t *testing.T) {
 	spec := func(sel string) uint32 {
 		s, ok := parseSelectorList(trimWS(tokenize(sel)), nil, false, false, false)
 		if !ok {
@@ -532,7 +580,7 @@ func TestSpecificity(t *testing.T) {
 	}
 }
 
-func TestPseudoElements(t *testing.T) {
+func testPseudoElements(t *testing.T) {
 	el := n("div.a").with("data-label", "Hi \"there\"")
 	e := eng(`.a::before { content: "\2014 x"; color: red } .a:after { content: attr(data-label) "!" }
 		.a::placeholder { color: gray } .a::after { content: attr(missing, "fb") }`)
@@ -571,7 +619,7 @@ func TestPseudoElements(t *testing.T) {
 
 // --- nesting and at-rules ---
 
-func TestNesting(t *testing.T) {
+func testNesting(t *testing.T) {
 	c := n("span.c")
 	d := n("span.d")
 	ee := n("span.e")
@@ -619,7 +667,7 @@ func TestNesting(t *testing.T) {
 	}
 }
 
-func TestMedia(t *testing.T) {
+func testMedia(t *testing.T) {
 	el := n("div.a")
 	css := `
 		@media (prefers-color-scheme: dark) { .a { color: white } }
@@ -674,7 +722,7 @@ func TestMedia(t *testing.T) {
 	}
 }
 
-func TestSupportsContainerScope(t *testing.T) {
+func testSupportsContainerScope(t *testing.T) {
 	el := n("div.a")
 	_ = n("div.s", el)
 	e := eng(`
@@ -698,7 +746,7 @@ func TestSupportsContainerScope(t *testing.T) {
 
 // --- var() ---
 
-func TestVars(t *testing.T) {
+func testVars(t *testing.T) {
 	root := n("div.root")
 	mid := n("div.mid")
 	leaf := n("span.leaf")
@@ -767,7 +815,7 @@ func TestVars(t *testing.T) {
 	}
 }
 
-func TestSlackVars(t *testing.T) {
+func testSlackVars(t *testing.T) {
 	l, d := SlackVars(false), SlackVars(true)
 	if len(l) < 300 || len(d) < 300 {
 		t.Fatalf("few tokens: %d %d", len(l), len(d))
@@ -784,7 +832,7 @@ func TestSlackVars(t *testing.T) {
 
 // --- shorthands ---
 
-func TestShorthands(t *testing.T) {
+func testShorthands(t *testing.T) {
 	cases := []struct {
 		decl string
 		want map[string]string
@@ -853,7 +901,7 @@ func TestShorthands(t *testing.T) {
 
 // --- colors ---
 
-func TestColors(t *testing.T) {
+func testColors(t *testing.T) {
 	cases := map[string]color.NRGBA{
 		"red":                               rgb(255, 0, 0),
 		"RebeccaPurple":                     rgb(0x66, 0x33, 0x99),
@@ -909,7 +957,7 @@ func TestColors(t *testing.T) {
 
 // --- units, calc ---
 
-func TestUnits(t *testing.T) {
+func testUnits(t *testing.T) {
 	leaf := n("span.c")
 	p := n("div.p", leaf)
 	_ = p
@@ -972,7 +1020,7 @@ func TestUnits(t *testing.T) {
 
 // --- computed values ---
 
-func TestCompute(t *testing.T) {
+func testCompute(t *testing.T) {
 	leaf := n("span.c").with("title", "t")
 	p := n("div.p", leaf)
 	_ = p
@@ -1067,7 +1115,7 @@ func TestCompute(t *testing.T) {
 	check("font-size", s.FontSize == 20)
 }
 
-func TestInitialAndInheritance(t *testing.T) {
+func testInitialAndInheritance(t *testing.T) {
 	leaf := n("span.c")
 	_ = n("div.p", leaf)
 	e := eng(`.p { color: red; width: 10px; font-size: 30px } .c { width: inherit; color: initial; font-size: unset }`)
@@ -1090,7 +1138,7 @@ func TestInitialAndInheritance(t *testing.T) {
 	}
 }
 
-func TestCursorsAndDisplays(t *testing.T) {
+func testCursorsAndDisplays(t *testing.T) {
 	for kw, want := range cursorKw {
 		ds := ParseDecls("cursor: " + kw)
 		c := Cascaded{Decls: ds}
@@ -1117,7 +1165,7 @@ func TestCursorsAndDisplays(t *testing.T) {
 
 // --- React styles ---
 
-func TestFromReactStyle(t *testing.T) {
+func testFromReactStyle(t *testing.T) {
 	ds := FromReactStyle(map[string]any{
 		"marginTop":       4,
 		"opacity":         0.5,
@@ -1161,7 +1209,7 @@ func TestFromReactStyle(t *testing.T) {
 	}
 }
 
-func TestParseDecls(t *testing.T) {
+func testParseDecls(t *testing.T) {
 	ds := ParseDecls(`color: red !important; /* c */ margin: 0 auto; --x: { a: b }; bad; : nope; width:10px`)
 	c := Cascaded{Decls: ds}
 	if v, _ := c.Get("color"); v != "red" || !ds[0].Important {
@@ -1178,7 +1226,7 @@ func TestParseDecls(t *testing.T) {
 	}
 }
 
-func TestInlineRawShorthand(t *testing.T) {
+func testInlineRawShorthand(t *testing.T) {
 	// callers may hand Cascade raw declarations
 	c := eng(".a { margin-top: 9px }").Cascade(n("div.a"), 0, Decls{{Prop: "margin", Value: "1px"}}, testEnv)
 	if v, _ := c.Get("margin-top"); v != "1px" {
@@ -1188,7 +1236,7 @@ func TestInlineRawShorthand(t *testing.T) {
 
 // --- concurrency ---
 
-func TestConcurrentSetCascade(t *testing.T) {
+func testConcurrentSetCascade(t *testing.T) {
 	e := NewEngine()
 	el := n("div.a")
 	done := make(chan bool)
@@ -1243,7 +1291,7 @@ func benchEls() (miss, hit *fakeEl) {
 	return
 }
 
-func TestNonMatchingAllocs(t *testing.T) {
+func testNonMatchingAllocs(t *testing.T) {
 	e := NewEngine()
 	e.Set("bench", benchSheet())
 	miss, hit := benchEls()
@@ -1308,7 +1356,7 @@ func BenchmarkCascadeHitCompute(b *testing.B) {
 
 // IdvStatus' `underline wavy <color>`: the wavy style and color survive the
 // shorthand and the longhands, and `text-decoration-line: none` keeps the style.
-func TestWavyDecoration(t *testing.T) {
+func testWavyDecoration(t *testing.T) {
 	leaf := n("span.idv")
 	_ = n("div", leaf)
 	s := styleOf(eng(`.idv { text-decoration: underline wavy #e01e5a !important; text-decoration-thickness: 1px !important }`), leaf, testEnv)
@@ -1328,7 +1376,7 @@ func TestWavyDecoration(t *testing.T) {
 // The base sheet (Slack's own rules, SetBase) comes first in source order,
 // competes by specificity and importance, and never makes the engine
 // non-empty.
-func TestBaseSheet(t *testing.T) {
+func testBaseSheet(t *testing.T) {
 	e := NewEngine()
 	e.SetBase(`.c-link { color: ` + NativeValue + ` } :where(b) { font-weight: ` + NativeValue + ` }`)
 	if !e.Empty() {
@@ -1376,11 +1424,11 @@ func TestBaseSheet(t *testing.T) {
 	}
 }
 
-// TestHasPluginForms: every :has() shape the Slick and Taut plugins and
+// testHasPluginForms: every :has() shape the Slick and Taut plugins and
 // Slick's themes use (child, descendant, next and later sibling, a
 // sibling's child, state inside, lists, nested in :is/:not, descendant
 // selectors inside, the :has() element as an ancestor or the subject).
-func TestHasPluginForms(t *testing.T) {
+func testHasPluginForms(t *testing.T) {
 	sel := n("button").with("aria-selected", "true")
 	tab1 := n("div.slick-chat-tabs__tab", sel)
 	tab2 := n("div.slick-chat-tabs__tab", n("button").with("aria-selected", "false"))
@@ -1473,7 +1521,7 @@ func TestHasPluginForms(t *testing.T) {
 
 // image-rendering: pixelated (Oneko's sprite) is computed, inherited, and
 // auto turns it back off.
-func TestImageRendering(t *testing.T) {
+func testImageRendering(t *testing.T) {
 	e := NewEngine()
 	e.Set("p", `#oneko { image-rendering: pixelated } .smooth { image-rendering: auto } .bad { image-rendering: blurry }`)
 	cat := n("div#oneko")
@@ -1504,7 +1552,7 @@ func (hostLike) HostNode() bool { return true }
 // carries the class; it comes after the base sheet, keeps its cascade
 // layers in their declared order, never makes the engine non-empty, and
 // HostStyled names the host nodes it may style.
-func TestHostBaseSheet(t *testing.T) {
+func testHostBaseSheet(t *testing.T) {
 	e := NewEngine()
 	e.SetBase(`.c-reaction_add { color: ` + NativeValue + ` }`)
 	e.SetHostBase(`@layer sk.foundation, sk.core;
@@ -1568,7 +1616,7 @@ func (ownBoxLike) OwnBox() bool   { return true }
 // before the host base sheet (Slack's .c-button--small precedes
 // .p-block_kit_button_element), never makes the engine non-empty, and
 // HostStyled names its subject classes.
-func TestHostElementSheet(t *testing.T) {
+func testHostElementSheet(t *testing.T) {
 	e := NewEngine()
 	e.SetHostElementBase(`.c-button--small{height:28px;padding:0 12px 1px}`)
 	e.SetHostBase(`.p-block_kit_button_element{padding:0 8px 1px}`)
@@ -1594,5 +1642,343 @@ func TestHostElementSheet(t *testing.T) {
 	}
 	if !e.HostStyled(hostLike{n("button.c-button--small")}) {
 		t.Error("HostStyled: false for a host element rule's subject class")
+	}
+}
+
+func testFontFaceRules(t *testing.T) {
+	e := NewEngine()
+	e.Set("t", `@import url('https://fonts.example/css2?family=A;wght@400;700');
+:root{--x:1}
+@font-face {
+  font-family: 'My Font';
+  font-style: italic;
+  font-weight: 100 900;
+  src: local("My Font"), url(data:font/ttf;base64,AAEA) format("truetype"), url("https://cdn.example/f.woff2") format('woff2');
+  unicode-range: U+0000-00FF, U+0131;
+}
+@media screen { @font-face { font-family: Other Font; src: url(https://cdn.example/o.otf) } }
+@font-face { font-family: NoSrc }`)
+	want := []FontFace{{
+		Family: "My Font", WeightMin: 100, WeightMax: 900, Italic: true, Range: "U+0000-00FF, U+0131",
+		Sources: []FontSource{{URL: "data:font/ttf;base64,AAEA", Format: "truetype"}, {URL: "https://cdn.example/f.woff2", Format: "woff2"}},
+	}, {
+		Family: "Other Font", WeightMin: 400, WeightMax: 400, Sources: []FontSource{{URL: "https://cdn.example/o.otf"}},
+	}}
+	if got := e.FontFaces(); !reflect.DeepEqual(got, want) {
+		t.Errorf("faces = %#v", got)
+	}
+	if got := e.FontImports(); !reflect.DeepEqual(got, []string{"https://fonts.example/css2?family=A;wght@400;700"}) {
+		t.Errorf("imports = %q", got)
+	}
+	e.Remove("t")
+	if got := e.FontFaces(); len(got) != 0 {
+		t.Errorf("faces after Remove = %#v", got)
+	}
+}
+
+func testCoversRune(t *testing.T) {
+	for r, want := range map[string]bool{"": true, "U+0000-00FF": true, "U+4??": false, "U+41": true, "U+0400-045F, U+2116": false} {
+		if CoversRune(r, 'A') != want {
+			t.Errorf("CoversRune(%q) = %v", r, !want)
+		}
+	}
+}
+
+func testRootFontFamily(t *testing.T) {
+	e := NewEngine()
+	e.Set("t", `:root{--font-family-default:"My Font",sans-serif} body{font-family:var(--font-family-default) !important}`)
+	if got := e.RootFontFamily(Env{}); got != "My Font, sans-serif" {
+		t.Errorf("RootFontFamily = %q", got)
+	}
+	e.Set("t", `:root{--font-family-default:"My Font",sans-serif}`)
+	if got := e.RootFontFamily(Env{}); got != "My Font, sans-serif" {
+		t.Errorf("RootFontFamily from the variable = %q", got)
+	}
+}
+
+const themeSel = ":root,html,body,.sk-client-theme--dark,.sk-client-theme--light"
+
+func testRootTokensNoSheets(t *testing.T) {
+	e := NewEngine()
+	tk := e.RootTokens(Env{Dark: true})
+	if tk.Overridden() || tk.Key() != 0 {
+		t.Fatal("empty engine reports overrides")
+	}
+	c, own, ok := tk.Color("var(--dt_color-base-pry)")
+	if !ok || own || c != (color.NRGBA{0x1a, 0x1d, 0x21, 0xff}) {
+		t.Fatalf("base-pry = %v own=%v ok=%v, want Slack's #1a1d21", c, own, ok)
+	}
+	if _, ok := tk.Background("p-theme_background"); ok {
+		t.Fatal("background without sheets")
+	}
+}
+
+func testRootTokensTheme(t *testing.T) {
+	e := NewEngine()
+	// Nord's shape: palette ramp + vars in Slick's one rule, raw css after.
+	e.Set("slick:theme", themeSel+"{--dt_color-plt-aubergine-0:46,52,64 !important;--dt_color-base-pry:#2e3440 !important;--sk_primary_background:46,52,64 !important}\n"+
+		".p-theme_background{background:#2e3440 !important;}\n"+
+		".p-view_contents--sidebar{background:linear-gradient(#000,#111),#3b4252 !important;--dt_color-content-pry:#aa0000}")
+	tk := e.RootTokens(Env{Dark: true})
+	if !tk.Overridden() || tk.Key() == 0 {
+		t.Fatal("theme not seen")
+	}
+	want := color.NRGBA{0x2e, 0x34, 0x40, 0xff}
+	for _, expr := range []string{"var(--dt_color-base-pry)", "rgb(var(--sk_primary_background))", "rgba(var(--dt_color-plt-aubergine-0),1)"} {
+		if c, own, ok := tk.Color(expr); !ok || !own || c != want {
+			t.Errorf("%s = %v own=%v ok=%v, want %v", expr, c, own, ok, want)
+		}
+	}
+	// the override propagates through Slack's own var() chain
+	// (theme-base-inv-pry is rgba(var(--dt_color-plt-aubergine-0), 1))
+	if c, own, ok := tk.Color("var(--dt_color-theme-base-inv-pry)"); !ok || !own || c != want {
+		t.Errorf("theme-base-inv-pry = %v own=%v ok=%v", c, own, ok)
+	}
+	// an untouched token keeps Slack's value and own=false
+	if c, own, ok := tk.Color("var(--dt_color-content-pry)"); !ok || own || c != (color.NRGBA{0xf8, 0xf8, 0xf8, 0xff}) {
+		t.Errorf("content-pry = %v own=%v ok=%v", c, own, ok)
+	}
+	if c, ok := tk.Background("p-theme_background"); !ok || c != want {
+		t.Errorf("window bg = %v %v", c, ok)
+	}
+	if c, ok := tk.Background("p-view_contents p-view_contents--sidebar"); !ok || c != (color.NRGBA{0x3b, 0x42, 0x52, 0xff}) {
+		t.Errorf("sidebar bg = %v %v", c, ok)
+	}
+	sb := tk.Scope("p-view_contents p-view_contents--sidebar")
+	if c, own, ok := sb.Color("var(--dt_color-content-pry)"); !ok || !own || c != (color.NRGBA{0xaa, 0, 0, 0xff}) {
+		t.Errorf("sidebar-scoped content-pry = %v own=%v ok=%v", c, own, ok)
+	}
+	if sb2 := tk.Scope("p-view_header"); sb2 != tk {
+		t.Error("a scope nothing targets should be the root tokens")
+	}
+	// light mode: the .sk-client-theme--light branch of the selector matches too
+	if c, own, ok := e.RootTokens(Env{}).Color("var(--dt_color-base-pry)"); !ok || !own || c != want {
+		t.Errorf("light base-pry = %v own=%v ok=%v", c, own, ok)
+	}
+}
+
+func testRootTokensUserCSSOverridesTheme(t *testing.T) {
+	e := NewEngine()
+	e.Set("slick:theme", themeSel+"{--dt_color-base-pry:#2e3440 !important;--dt_color-content-pry:#eceff4 !important}")
+	// user.css comes after the theme: the same selector with !important wins
+	e.Set("slick:user", themeSel+"{--dt_color-base-pry:#ff00ff !important}\n:root{--dt_color-content-pry:#00ff00}")
+	tk := e.RootTokens(Env{Dark: true})
+	if c, _, _ := tk.Color("var(--dt_color-base-pry)"); c != (color.NRGBA{0xff, 0, 0xff, 0xff}) {
+		t.Errorf("base-pry = %v, want user.css #ff00ff", c)
+	}
+	// a normal :root declaration loses to the theme's !important
+	if c, _, _ := tk.Color("var(--dt_color-content-pry)"); c != (color.NRGBA{0xec, 0xef, 0xf4, 0xff}) {
+		t.Errorf("content-pry = %v, want the theme's #eceff4", c)
+	}
+	e.Remove("slick:theme")
+	if c, own, _ := e.RootTokens(Env{Dark: true}).Color("var(--dt_color-content-pry)"); !own || c != (color.NRGBA{0, 0xff, 0, 0xff}) {
+		t.Errorf("content-pry without theme = %v own=%v, want user's #00ff00", c, own)
+	}
+}
+
+func testParseColorTriple(t *testing.T) {
+	for in, want := range map[string]color.NRGBA{
+		"46,52,64":             {46, 52, 64, 0xff},
+		" 0, 0, 0 ":            {0, 0, 0, 0xff},
+		"#eceff414":            {0xec, 0xef, 0xf4, 0x14},
+		"rgba(129,161,193,.4)": {129, 161, 193, 102},
+		"red":                  {0xff, 0, 0, 0xff},
+	} {
+		if c, ok := ParseColor(in); !ok || c != want {
+			t.Errorf("ParseColor(%q) = %v %v, want %v", in, c, ok, want)
+		}
+	}
+	for _, in := range []string{"", "var(--x)", "1px solid", "12px"} {
+		if _, ok := ParseColor(in); ok {
+			t.Errorf("ParseColor(%q) ok", in)
+		}
+	}
+}
+
+// Declares is per variable and per element: a sheet's own declaration,
+// not one its var() chain reaches; in dark mode, for Slack's names, only
+// one matching body or below, since Slack's body.sk-client-theme--dark
+// block shadows a :root-only declaration for everything in the client. A
+// sheet's own variables and light mode's :root declarations count.
+func TestRootTokensDeclares(t *testing.T) {
+	e := NewEngine()
+	e.Set("slick:user", ":root{--sk_foreground_low:255,0,0;--my-var:#123456}\n"+
+		themeSel+"{--dt_color-plt-aubergine-0:0,0,0 !important}\n"+
+		"body{--dt_color-theme-base-imp:#3b4252}")
+	dark := e.RootTokens(Env{Dark: true})
+	for name, want := range map[string]bool{
+		"--sk_foreground_low":          false, // :root only: Slack's body block shadows it
+		"--my-var":                     true,  // not Slack's: nothing on body redeclares it
+		"--dt_color-plt-aubergine-0":   true,  // the theme selector matches body too
+		"--dt_color-theme-base-imp":    true,  // declared on body
+		"--dt_color-theme-content-imp": false, // only its ramp is
+	} {
+		if got := dark.Declares(name); got != want {
+			t.Errorf("dark: Declares(%s) = %v, want %v", name, got, want)
+		}
+	}
+	if !e.RootTokens(Env{}).Declares("--sk_foreground_low") {
+		t.Error("light: a :root declaration of --sk_foreground_low doesn't count; Slack's light tokens live on :root")
+	}
+	// Color's own still follows the chain
+	if _, own, ok := dark.Color("var(--dt_color-theme-content-imp)"); !ok || !own {
+		t.Errorf("content-imp over the declared ramp: own=%v ok=%v", own, ok)
+	}
+}
+
+// The main window's theme hands its tokens to the huddle windows (huddleui
+// window_theme.go, invitewin.go, preview.go), which resolve them on their
+// own goroutines while the main window goes on resolving them on its own.
+// A lookup fills the memo, so two goroutines' first lookups wrote one map
+// at once: "fatal error: concurrent map writes" takes the whole client
+// down, and -race reports it. Every goroutine gets every token right.
+func TestRootTokensConcurrentColor(t *testing.T) {
+	const names = 600
+	e, want := concurrentSheet(names)
+	concurrently(t, func() *RootTokens { return e.RootTokens(Env{Dark: true}) }, func(tk *RootTokens, g int) string {
+		for i := 0; i < names; i++ {
+			n := (i*7 + g*names/concurrentGoroutines) % names // each goroutine starts elsewhere
+			if c, own, ok := tk.Color(fmt.Sprintf("var(--clack-x%d)", n)); !ok || !own || c != want {
+				return fmt.Sprintf("--clack-x%d = %v own=%v ok=%v, want %v", n, c, own, ok, want)
+			}
+		}
+		return ""
+	})
+}
+
+// Background and Scope build the root chain's computed styles once, on
+// whichever goroutine asks first; another goroutine read the chain while
+// it was being built (an empty one: "index out of range [-1]").
+func TestRootTokensConcurrentBackground(t *testing.T) {
+	e, want := concurrentSheet(1)
+	concurrently(t, func() *RootTokens { return e.RootTokens(Env{Dark: true}) }, func(tk *RootTokens, g int) string {
+		if g%2 == 1 {
+			tk.Scope("p-view_contents p-view_contents--sidebar")
+		}
+		if c, ok := tk.Background("p-theme_background"); !ok || c != want {
+			return fmt.Sprintf("the window background is %v %v, want %v", c, ok, want)
+		}
+		return ""
+	})
+}
+
+const concurrentGoroutines = 8
+
+// concurrentSheet is a Slick theme's shape with n tokens of its own, each
+// over the overridden --dt_color-base-pry (want).
+func concurrentSheet(n int) (*Engine, color.NRGBA) {
+	var sheet strings.Builder
+	sheet.WriteString(themeSel + "{--dt_color-base-pry:#2e3440 !important;")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&sheet, "--clack-x%d:var(--dt_color-base-pry);", i)
+	}
+	sheet.WriteString("}\n.p-theme_background{background:#2e3440 !important;}\n.p-view_contents--sidebar{--dt_color-content-pry:#aa0000}")
+	e := NewEngine()
+	e.Set("slick:theme", sheet.String())
+	return e, color.NRGBA{0x2e, 0x34, 0x40, 0xff}
+}
+
+// concurrently runs use on concurrentGoroutines goroutines at once over
+// one fresh RootTokens, a dozen rounds; use returns what went wrong.
+func concurrently(t *testing.T, fresh func() *RootTokens, use func(tk *RootTokens, g int) string) {
+	t.Helper()
+	for r := 0; r < 12; r++ {
+		tk := fresh() // a fresh memo and chain each round
+		start := make(chan struct{})
+		errs := make(chan string, concurrentGoroutines)
+		var wg sync.WaitGroup
+		for g := 0; g < concurrentGoroutines; g++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if msg := use(tk, g); msg != "" {
+					errs <- msg
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		for msg := range errs {
+			t.Fatalf("round %d: %s", r, msg)
+		}
+	}
+}
+
+func nearSec(a, b float32) bool { return math.Abs(float64(a-b)) < 1e-6 }
+
+// The transition shorthand and longhands compute as in a browser, and a
+// later longhand rule (Slick Snappy's override) wins over a shorthand.
+func testTransitionFor(t *testing.T) {
+	type want struct {
+		prop       string
+		dur, delay float32
+		ok         bool
+	}
+	cases := []struct {
+		name  string
+		sheet string
+		want  []want
+	}{
+		{"none set: initial all 0s 0s", ``,
+			[]want{{"opacity", 0, 0, true}}},
+		{"Slack's ghost line", `.x { transition: opacity .1s 3s }`,
+			[]want{{"opacity", .1, 3, true}, {"height", 0, 0, false}}},
+		{"two properties", `.x { transition: transform .3s, opacity .3s }`,
+			[]want{{"transform", .3, 0, true}, {"opacity", .3, 0, true}, {"color", 0, 0, false}}},
+		{"ms and an easing", `.x { transition: height 250ms ease-in-out 40ms }`,
+			[]want{{"height", .25, .04, true}}},
+		{"cubic-bezier, property last", `.x { transition: .2s cubic-bezier(.36,.19,.29,1) background }`,
+			[]want{{"background", .2, 0, true}}},
+		{"Snappy's override over the shorthand",
+			`.x { transition: opacity .1s 3s } .x { transition-duration: .01ms !important; transition-delay: 0s !important }`,
+			[]want{{"opacity", .00001, 0, true}}},
+		{"transition: none", `.x { transition: opacity .1s 3s } .x { transition: none }`,
+			[]want{{"opacity", 0, 0, false}}},
+		{"transition-property: none", `.x { transition: opacity .1s 3s; transition-property: none }`,
+			[]want{{"opacity", 0, 0, false}}},
+		{"all", `.x { transition: all .4s }`,
+			[]want{{"opacity", .4, 0, true}, {"height", .4, 0, true}}},
+		{"lists repeat", `.x { transition-property: opacity, transform, height; transition-duration: .1s, .2s; transition-delay: 1s }`,
+			[]want{{"opacity", .1, 1, true}, {"transform", .2, 1, true}, {"height", .1, 1, true}}},
+		{"the last entry for a property wins", `.x { transition: opacity .1s, opacity .5s 1s }`,
+			[]want{{"opacity", .5, 1, true}}},
+		{"invalid declarations drop out", `.x { transition: opacity .1s 3s } .x { transition: opacity 1 } .x { transition-duration: -1s } .x { transition: none, opacity 1s }`,
+			[]want{{"opacity", .1, 3, true}}},
+		{"negative delays are kept", `.x { transition: opacity .2s -.1s }`,
+			[]want{{"opacity", .2, -.1, true}}},
+		{"var()", `.x { --d: .3s; transition: opacity var(--d) }`,
+			[]want{{"opacity", .3, 0, true}}},
+		{"-webkit-transition", `.x { -webkit-transition: opacity .3s }`,
+			[]want{{"opacity", .3, 0, true}}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			el := n("div.x")
+			st := styleOf(eng(c.sheet), el, testEnv)
+			for _, w := range c.want {
+				d, dl, ok := st.TransitionFor(w.prop)
+				if ok != w.ok || ok && (!nearSec(d, w.dur) || !nearSec(dl, w.delay)) {
+					t.Errorf("%s: got %v %v %v, want %v %v %v (property %v duration %v delay %v)", w.prop, d, dl, ok, w.dur, w.delay, w.ok, st.TransitionProperty, st.TransitionDuration, st.TransitionDelay)
+				}
+			}
+		})
+	}
+}
+
+// Transitions aren't inherited, but inherit takes the parent's.
+func testTransitionInheritance(t *testing.T) {
+	kid := n("div.k")
+	n("div.p", kid)
+	e := eng(`.p { transition: opacity .3s }`)
+	st := styleOf(e, kid, testEnv)
+	if d, _, _ := st.TransitionFor("opacity"); d != 0 {
+		t.Errorf("inherited by default: %v", d)
+	}
+	e = eng(`.p { transition: opacity .3s } .k { transition: inherit }`)
+	st = styleOf(e, kid, testEnv)
+	if d, _, ok := st.TransitionFor("opacity"); !ok || !nearSec(d, .3) {
+		t.Errorf("transition: inherit gave %v %v", d, ok)
 	}
 }

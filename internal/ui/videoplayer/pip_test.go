@@ -1,10 +1,5 @@
 package videoplayer
 
-// Round 4, step 2: the mini player's rules (pip.go; yF7D, YPBt) on the
-// fake backend, with clips_pip on as the test account has it. Before it,
-// a playing video under 10% visible paused (round 3's stand-in for the
-// dock) and nothing docked.
-
 import (
 	"encoding/json"
 	"testing"
@@ -12,6 +7,21 @@ import (
 
 	"github.com/some-du6e/clack/internal/richtext"
 )
+
+func TestPlayerDocking(t *testing.T) {
+	t.Run("PipDocksOnScroll", testPipDocksOnScroll)
+	t.Run("PipObserverPerMount", testPipObserverPerMount)
+	t.Run("PipAutoDockOff", testPipAutoDockOff)
+	t.Run("PipDocksOnNavigate", testPipDocksOnNavigate)
+	t.Run("PipCloseResumes", testPipCloseResumes)
+	t.Run("PipViewerDockGallery", testPipViewerDockGallery)
+	t.Run("PipPendingResume", testPipPendingResume)
+}
+
+// Round 4, step 2: the mini player's rules (pip.go; yF7D, YPBt) on the
+// fake backend, with clips_pip on as the test account has it. Before it,
+// a playing video under 10% visible paused (round 3's stand-in for the
+// dock) and nothing docked.
 
 // playThen mounts r's f and waits until it plays a while.
 func playThen(t *testing.T, c *Controller, r *Row, f *richtext.File) {
@@ -112,7 +122,7 @@ func pipTileState(c *Controller) (playing, loading bool, errCode int, docked boo
 // A playing video crossing under 10% visible docks (useScrollDockTrigger):
 // not on the observer's first report; the inline player pauses and shows
 // only its pill; the mini player's own player plays on from its time.
-func TestPipDocksOnScroll(t *testing.T) {
+func testPipDocksOnScroll(t *testing.T) {
 	c, _ := fakeEnv(t)
 	r := c.Row("channel", "C1", "1.0", nil)
 	f := videoFile("F1")
@@ -150,7 +160,7 @@ func TestPipDocksOnScroll(t *testing.T) {
 // without it (its conversation left and opened again by Jump to message),
 // the tile's first report is the new observer's first callback, skipped,
 // whatever the old one last saw; a crossing after it docks.
-func TestPipObserverPerMount(t *testing.T) {
+func testPipObserverPerMount(t *testing.T) {
 	c, _ := fakeEnv(t)
 	r := c.Row("channel", "C1", "1.0", nil)
 	f := videoFile("F1")
@@ -172,7 +182,7 @@ func TestPipObserverPerMount(t *testing.T) {
 }
 
 // clips_pip_auto_dock false: a scrolled-away video plays on inline.
-func TestPipAutoDockOff(t *testing.T) {
+func testPipAutoDockOff(t *testing.T) {
 	c, p := fakeEnv(t)
 	p.vals["clips_pip_auto_dock"] = json.RawMessage(`false`)
 	r := c.Row("channel", "C1", "1.0", nil)
@@ -191,7 +201,7 @@ func TestPipAutoDockOff(t *testing.T) {
 
 // A playing video whose message goes docks (useNavigateDockTrigger), and
 // the mini player plays on while the list doesn't draw it.
-func TestPipDocksOnNavigate(t *testing.T) {
+func testPipDocksOnNavigate(t *testing.T) {
 	c, _ := fakeEnv(t)
 	r := c.Row("channel", "C1", "1.0", nil)
 	f := videoFile("F1")
@@ -212,7 +222,7 @@ func TestPipDocksOnNavigate(t *testing.T) {
 
 // Close gives the inline player the mini player's time, paused; Jump to
 // message plays it on there (useResumeAfterPipClose).
-func TestPipCloseResumes(t *testing.T) {
+func testPipCloseResumes(t *testing.T) {
 	c, _ := fakeEnv(t)
 	r := c.Row("channel", "C1", "1.0", nil)
 	f := videoFile("F1")
@@ -250,7 +260,7 @@ func TestPipCloseResumes(t *testing.T) {
 
 // The viewer's Dock to corner docks any video; one of a gallery can't play
 // inline, so Jump to message doesn't play it there.
-func TestPipViewerDockGallery(t *testing.T) {
+func testPipViewerDockGallery(t *testing.T) {
 	c, _ := fakeEnv(t)
 	r := c.Row("channel", "C1", "1.0", nil)
 	f := videoFile("F1")
@@ -269,7 +279,7 @@ func TestPipViewerDockGallery(t *testing.T) {
 
 // Closed while its inline player isn't laid out (its conversation left),
 // the time goes to that player when it is.
-func TestPipPendingResume(t *testing.T) {
+func testPipPendingResume(t *testing.T) {
 	defer func(d time.Duration) { unmountAfter = d }(unmountAfter)
 	unmountAfter = 200 * time.Millisecond
 	c, _ := fakeEnv(t)

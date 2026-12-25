@@ -9,7 +9,15 @@ import (
 	"time"
 )
 
-func TestClean(t *testing.T) {
+func TestNativeMenuState(t *testing.T) {
+	t.Run("Clean", testClean)
+	t.Run("Accel", testAccel)
+	t.Run("TagsAndState", testTagsAndState)
+	t.Run("StateEqual", testStateEqual)
+	t.Run("CallbacksOnlyHandOff", testCallbacksOnlyHandOff)
+}
+
+func testClean(t *testing.T) {
 	a, b := Item{ID: "a", Title: "A"}, Item{ID: "b", Title: "B"}
 	got := Clean([]Menu{
 		{Title: "M", Items: []Item{Sep, a, Sep, Sep, b, Sep, {Title: "Empty", Sub: []Item{Sep}}, Sep}},
@@ -32,7 +40,7 @@ func TestClean(t *testing.T) {
 	}
 }
 
-func TestAccel(t *testing.T) {
+func testAccel(t *testing.T) {
 	for _, c := range []struct {
 		it   Item
 		want string
@@ -51,7 +59,7 @@ func TestAccel(t *testing.T) {
 }
 
 // Tags are Flatten's depth-first order, which the native menus use.
-func TestTagsAndState(t *testing.T) {
+func testTagsAndState(t *testing.T) {
 	ran := make(chan string, 4)
 	menus := []Menu{
 		{Title: "One", Items: []Item{
@@ -107,7 +115,7 @@ func recv(t *testing.T, c chan string) string {
 	}
 }
 
-func TestStateEqual(t *testing.T) {
+func testStateEqual(t *testing.T) {
 	a := &State{Disabled: map[string]bool{"x": true}, Titles: map[string]string{"t": "T"}, Recent: []Recent{{"a", "r"}}}
 	b := &State{Disabled: map[string]bool{"x": true}, Titles: map[string]string{"t": "T"}, Recent: []Recent{{"a", "r"}}}
 	if !a.Equal(b) {
@@ -122,7 +130,7 @@ func TestStateEqual(t *testing.T) {
 // AppKit calls the exported callbacks on the main thread, where waiting
 // for Gio's window deadlocks (cmd/clack's TestEventsLoopOnlyHandsOff). They
 // may only read state; choosing an item starts a goroutine.
-func TestCallbacksOnlyHandOff(t *testing.T) {
+func testCallbacksOnlyHandOff(t *testing.T) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "menubar_darwin.go", nil, parser.ParseComments)
 	if err != nil {

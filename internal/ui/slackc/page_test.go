@@ -9,9 +9,65 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/input"
 	"gioui.org/io/pointer"
-
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 )
+
+func TestPageRendering(t *testing.T) {
+	t.Run("PageEmailSizing", testPageEmailSizing)
+	t.Run("PageLinkWhitespace", testPageLinkWhitespace)
+	t.Run("PageImagePercentHeight", testPageImagePercentHeight)
+	t.Run("PageStyles", testPageStyles)
+	t.Run("PageStrips", testPageStrips)
+	t.Run("PageTable", testPageTable)
+	t.Run("PageTableAuto", testPageTableAuto)
+	t.Run("PageNestedTables", testPageNestedTables)
+	t.Run("PageImages", testPageImages)
+	t.Run("PageLinkClick", testPageLinkClick)
+	t.Run("PageNothingToDraw", testPageNothingToDraw)
+	t.Run("PageDisplayTableText", testPageDisplayTableText)
+	t.Run("PageCenterTable", testPageCenterTable)
+	t.Run("PageLinkClickInTable", testPageLinkClickInTable)
+}
+
+// Slack's email page: its own sheet sizes the text (15px), not a browser's
+// 16px, and links aren't underlined.
+func testPageEmailSizing(t *testing.T) {
+	p := drawPage(t, `<html><head><style>body{font-size:15px;line-height:1.46668} a{text-decoration:none}</style></head>
+<body style="margin: 0; padding: 12px;"><p id="t">Acme News <a id="a" href="https://example.com">read</a></p></body></html>`, 600, nil)
+	if got := find(p, "t").st.FontSize; got != 15 {
+		t.Errorf("text %vpx, want 15", got)
+	}
+	if find(p, "a").st.TextDecoration.Lines() != 0 {
+		t.Error("the page's text-decoration:none lost to the UA underline")
+	}
+	if x, _ := absPos(find(p, "t")); x != 12 {
+		t.Errorf("text at x=%v, want the page's 12px padding", x)
+	}
+}
+
+// Spaces between links and the text around them stay; none are invented.
+func testPageLinkWhitespace(t *testing.T) {
+	p := drawPage(t, `<body style="margin:0"><table><tr><td id="spaced"><a href="https://example.com/1">One</a> | <a href="https://example.com/2">Two</a></td></tr>
+<tr><td id="tight"><a href="https://example.com/1">One</a>|<a href="https://example.com/2">Two</a></td></tr></table></body>`, 600, nil)
+	width := func(id string) float32 {
+		f := find(p, id).runs[0].f
+		return f.w
+	}
+	if s, n := width("spaced"), width("tight"); s <= n+4 {
+		t.Errorf("spaced row %v wide, tight row %v: the spaces around | were dropped", s, n)
+	}
+}
+
+// An image's percentage height in a cell of auto height is auto: the row
+// doesn't stretch it past its own shape.
+func testPageImagePercentHeight(t *testing.T) {
+	p := drawPage(t, `<body style="margin:0"><table><tr><td style="line-height:80px">Acme
+<a href="https://example.com"><img id="i" width="200" height="40" style="height:100%;vertical-align:middle" alt=""></a></td></tr></table></body>`, 600, nil)
+	i := find(p, "i")
+	if math.Abs(float64(i.w-200)) > 0.5 || math.Abs(float64(i.h-40)) > 0.5 {
+		t.Errorf("image %vx%v, want its 200x40", i.w, i.h)
+	}
+}
 
 // drawPage lays src out w px wide, a few frames so images and styles settle.
 func drawPage(t *testing.T, src string, w int, open func(string)) *Page {
@@ -63,7 +119,7 @@ func pageText(p *Page) string {
 	return s.String()
 }
 
-func TestPageStyles(t *testing.T) {
+func testPageStyles(t *testing.T) {
 	app := Styles.Version()
 	p := drawPage(t, `<html><head><style>.lead{color:#ff0000} @media (max-width:500px){.lead{color:#00ff00}}</style></head>
 <body bgcolor="#eeeeee"><p class="lead" id="a">styled</p><p class="lead" id="b" style="color:#0000ff;font-size:20px">inline</p>
@@ -95,7 +151,7 @@ func TestPageStyles(t *testing.T) {
 	}
 }
 
-func TestPageStrips(t *testing.T) {
+func testPageStrips(t *testing.T) {
 	p := drawPage(t, `<html><head><title>T</title><script>var bad=1</script></head><body>
 <script>alert(1)</script><iframe src="https://example.com">framed</iframe><object>obj</object><embed src="x">
 <form action="https://example.com"><input value="typed"><button onclick="x()">press</button></form>
@@ -114,7 +170,7 @@ func TestPageStrips(t *testing.T) {
 	}
 }
 
-func TestPageTable(t *testing.T) {
+func testPageTable(t *testing.T) {
 	p := drawPage(t, `<body style="margin:0"><table id="t" width="600" align="center" cellpadding="10" cellspacing="0">
 <tr><td id="logo" width="100" valign="top">a</td><td id="rest" bgcolor="ff0000">b<br>b<br>b</td></tr>
 <tr><td id="wide" colspan="2" align="center">footer</td></tr></table></body>`, 800, nil)
@@ -143,7 +199,7 @@ func TestPageTable(t *testing.T) {
 
 // A data table takes its content's width, and a narrow box squeezes a
 // layout table rather than overflowing it.
-func TestPageTableAuto(t *testing.T) {
+func testPageTableAuto(t *testing.T) {
 	src := `<body style="margin:0"><table id="t"><tr><td id="a">Builds</td><td id="b">42</td></tr></table>
 <table id="n" width="100%"><tr><td>` + strings.Repeat("several words of text ", 20) + `</td></tr></table></body>`
 	p := drawPage(t, src, 300, nil)
@@ -155,7 +211,7 @@ func TestPageTableAuto(t *testing.T) {
 	}
 }
 
-func TestPageNestedTables(t *testing.T) {
+func testPageNestedTables(t *testing.T) {
 	const depth = 24
 	src := strings.Repeat(`<table width="100%"><tr><td>x</td><td>`, depth) + "deep" + strings.Repeat(`</td></tr></table>`, depth)
 	t0 := time.Now()
@@ -167,7 +223,7 @@ func TestPageNestedTables(t *testing.T) {
 	}
 }
 
-func TestPageImages(t *testing.T) {
+func testPageImages(t *testing.T) {
 	for src, want := range map[string]string{
 		"cid:logo":                             "",
 		"/relative.png":                        "",
@@ -189,7 +245,7 @@ func TestPageImages(t *testing.T) {
 	}
 }
 
-func TestPageLinkClick(t *testing.T) {
+func testPageLinkClick(t *testing.T) {
 	var opened []string
 	p := NewPage(`<body style="margin:0"><a id="l" href="https://example.com/n" style="display:block;height:40px">read</a></body>`,
 		func(u string) { opened = append(opened, u) })
@@ -219,7 +275,7 @@ func TestPageLinkClick(t *testing.T) {
 	}
 }
 
-func TestPageNothingToDraw(t *testing.T) {
+func testPageNothingToDraw(t *testing.T) {
 	for _, src := range []string{"", "<frameset></frameset>", strings.Repeat("x", pageMaxHTML+1), strings.Repeat("<b></b>", pageMaxNodes+1)} {
 		if p := NewPage(src, nil); p != nil {
 			t.Errorf("a page for %d bytes of nothing drawable", len(src))
@@ -228,7 +284,7 @@ func TestPageNothingToDraw(t *testing.T) {
 }
 
 // display:table on a plain element (a button's wrapper) keeps its text.
-func TestPageDisplayTableText(t *testing.T) {
+func testPageDisplayTableText(t *testing.T) {
 	p := drawPage(t, `<body><div id="d" style="display:table">Confirm your address</div></body>`, 400, nil)
 	if d := find(p, "d"); d.h < 10 {
 		t.Errorf("the text is gone: the box is %v tall", d.h)
@@ -236,7 +292,7 @@ func TestPageDisplayTableText(t *testing.T) {
 }
 
 // <center> centres a table, not the text in it; CSS text-align inherits.
-func TestPageCenterTable(t *testing.T) {
+func testPageCenterTable(t *testing.T) {
 	p := drawPage(t, `<body><center><table><tr><td id="a">x</td></tr></table></center>
 <div style="text-align:center"><table><tr><td id="b">y</td></tr></table></div></body>`, 400, nil)
 	if got := find(p, "a").st.TextAlign; got == css.TextCenter {
@@ -249,7 +305,7 @@ func TestPageCenterTable(t *testing.T) {
 
 // A link clicks wherever it is drawn: inline in text, or a newsletter's
 // inline-block button in a centred table's cell.
-func TestPageLinkClickInTable(t *testing.T) {
+func testPageLinkClickInTable(t *testing.T) {
 	var opened []string
 	p := NewPage(`<html><head><style>body{margin:0}.btn{display:inline-block;padding:12px 24px;background:#1a73e8;color:#fff}</style></head><body>
 <center><table width="100%"><tr><td><p><a id="in" href="https://example.com/in">inline link</a></p>

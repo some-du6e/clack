@@ -11,9 +11,20 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/unit"
-
 	rt "github.com/some-du6e/clack/internal/richtext"
 )
+
+func TestCarouselBehaviour(t *testing.T) {
+	t.Run("CarouselLayout", testCarouselLayout)
+	t.Run("CarouselArrows", testCarouselArrows)
+	t.Run("CarouselWheel", testCarouselWheel)
+	t.Run("CarouselLabel", testCarouselLabel)
+	t.Run("CarouselCardsOwnOptions", testCarouselCardsOwnOptions)
+	t.Run("CarouselDepthCap", testCarouselDepthCap)
+	t.Run("CarouselArrowIsNoPlainClick", testCarouselArrowIsNoPlainClick)
+	t.Run("CarouselCardAnchors", testCarouselCardAnchors)
+	t.Run("CarouselWheelLatch", testCarouselWheelLatch)
+}
 
 // Synthetic fixtures only.
 
@@ -56,7 +67,7 @@ func cardFrame(t *testing.T, cv *View) image.Rectangle {
 // view's width and as tall as the tallest card, every card's frame
 // stretched to it; the right arrow while more is to come, no left one at
 // the start.
-func TestCarouselLayout(t *testing.T) {
+func testCarouselLayout(t *testing.T) {
 	hs := newHarness(kitDoc(t, carouselOf(4, "")), &recHandler{})
 	hs.w = 600
 	hs.frame()
@@ -96,7 +107,7 @@ func TestCarouselLayout(t *testing.T) {
 // An arrow scrolls a page (width - width % 356: 356 at 600px), clamped,
 // and to the end when that's under 50px away; the left arrow shows once
 // it's scrolled, the right one hides at the end.
-func TestCarouselArrows(t *testing.T) {
+func testCarouselArrows(t *testing.T) {
 	hs := newHarness(kitDoc(t, carouselOf(4, "")), &recHandler{})
 	hs.w = 600
 	hs.frame()
@@ -127,7 +138,7 @@ func TestCarouselArrows(t *testing.T) {
 }
 
 // A sideways wheel scroll over the cards moves them, up to the ends.
-func TestCarouselWheel(t *testing.T) {
+func testCarouselWheel(t *testing.T) {
 	hs := newHarness(kitDoc(t, carouselOf(4, "")), &recHandler{})
 	hs.w = 600
 	hs.frame()
@@ -145,7 +156,7 @@ func TestCarouselWheel(t *testing.T) {
 }
 
 // isLabelVisible draws the label above the scroller.
-func TestCarouselLabel(t *testing.T) {
+func testCarouselLabel(t *testing.T) {
 	v := layoutAt(newTestStyle(), kitDoc(t, carouselOf(2, `,"label":"Picks","is_label_visible":true`)), Options{}, 600)
 	if !hasWord(v, "Picks") {
 		t.Errorf("no visible label")
@@ -161,7 +172,7 @@ func TestCarouselLabel(t *testing.T) {
 // A card's view is none of the message's: an edited message's "(edited)"
 // and its line cap stay out of the cards, and the cards let go of what
 // they hold with the view (Release).
-func TestCarouselCardsOwnOptions(t *testing.T) {
+func testCarouselCardsOwnOptions(t *testing.T) {
 	v := layoutAt(newTestStyle(), kitDoc(t, carouselOf(2, "")), Options{Edited: true, EditedTS: "1.0", MaxLines: 3, Truncate: true}, 600)
 	for k := range 2 {
 		cv := v.CarouselCard(0, k)
@@ -189,7 +200,7 @@ func TestCarouselCardsOwnOptions(t *testing.T) {
 
 // A carousel in a carousel's card more than crMaxDepth deep draws nothing:
 // each level lays its cards out again (the cost doubles per level).
-func TestCarouselDepthCap(t *testing.T) {
+func testCarouselDepthCap(t *testing.T) {
 	b := rt.Block{Kind: rt.CardBlock, Card: &rt.Card{Title: []rt.Span{{Kind: rt.Text, Text: "leaf"}}}}
 	for range crMaxDepth + 4 {
 		b = rt.Block{Kind: rt.CarouselBlock, Carousel: &rt.Carousel{Label: "carousel"}, Children: []rt.Block{b}}
@@ -214,7 +225,7 @@ func (p *plainRec) PlainClick() { p.plain++ }
 
 // A click on a carousel's arrow is the arrow's: a search result's card
 // doesn't open its message for it (its own text still would).
-func TestCarouselArrowIsNoPlainClick(t *testing.T) {
+func testCarouselArrowIsNoPlainClick(t *testing.T) {
 	h := &plainRec{}
 	hs := newHarness(kitDoc(t, carouselOf(4, "")), h)
 	hs.w = 600
@@ -230,7 +241,7 @@ func TestCarouselArrowIsNoPlainClick(t *testing.T) {
 
 // A mention in a card opens its profile where the card is in the message:
 // the card's view adds its offset to its anchors (Origin).
-func TestCarouselCardAnchors(t *testing.T) {
+func testCarouselCardAnchors(t *testing.T) {
 	js := `[{"type":"carousel","block_id":"cr","elements":[{"type":"card","title":{"type":"plain_text","text":"Pick 0"}},` +
 		`{"type":"card","title":{"type":"plain_text","text":"Pick 1"},"body":{"type":"mrkdwn","text":"<@U1> picked it"}}]}]`
 	h := &recHandler{}
@@ -263,7 +274,7 @@ func TestCarouselCardAnchors(t *testing.T) {
 // window-wide observer) passes over a carousel to its scroller, as
 // Chromium's latch keeps a gesture on the scroller it began on; once it
 // ends, a gesture that begins on the carousel scrolls it.
-func TestCarouselWheelLatch(t *testing.T) {
+func testCarouselWheelLatch(t *testing.T) {
 	t.Cleanup(func() { wheelG.start, wheelG.last, wheelG.lastAt = 0, 0, time.Time{} })
 	hs := newHarness(kitDoc(t, carouselOf(4, "")), &recHandler{})
 	hs.w = 600

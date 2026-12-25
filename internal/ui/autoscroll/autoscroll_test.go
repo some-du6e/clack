@@ -19,6 +19,19 @@ import (
 	"gioui.org/unit"
 )
 
+func TestMiddleButtonScroll(t *testing.T) {
+	t.Run("SpeedCurve", testSpeedCurve)
+	t.Run("HoldScrollsAndReleaseStops", testHoldScrollsAndReleaseStops)
+	t.Run("ClickTogglesAndAnyClickStops", testClickTogglesAndAnyClickStops)
+	t.Run("OtherButtonStopsHeld", testOtherButtonStopsHeld)
+	t.Run("KeyStopsAndIsSwallowed", testKeyStopsAndIsSwallowed)
+	t.Run("NoStart", testNoStart)
+	t.Run("StallsAtTheEnd", testStallsAtTheEnd)
+	t.Run("ScrollerGoneStops", testScrollerGoneStops)
+	t.Run("SpeedInDp", testSpeedInDp)
+	t.Run("NestedPerAxis", testNestedPerAxis)
+}
+
 const frame = time.Second / 60
 
 var t0 = time.Date(2026, 11, 12, 12, 0, 0, 0, time.UTC)
@@ -40,7 +53,7 @@ func chromiumSpeed(d float64) float64 {
 	return -velocity * 5000
 }
 
-func TestSpeedCurve(t *testing.T) {
+func testSpeedCurve(t *testing.T) {
 	for _, d := range []float32{0, 1, 15, -15, 15.5, 16, -16, 30, 50, 100, -100, 200, 400} {
 		got, want := float64(gesture.AutoscrollSpeed(d)), chromiumSpeed(float64(d))
 		if math.Abs(got-want) > 1e-3*math.Max(1, math.Abs(want)) {
@@ -148,7 +161,7 @@ var origin = f32.Pt(150, 200)
 
 // Holding the middle button and moving away scrolls toward the pointer at
 // Chromium's speed, frame by frame; releasing after the move stops it.
-func TestHoldScrollsAndReleaseStops(t *testing.T) {
+func testHoldScrollsAndReleaseStops(t *testing.T) {
 	e := newEnv(t)
 	e.frame(e.at(0))
 	e.ev(pointer.Press, origin, pointer.ButtonTertiary)
@@ -205,7 +218,7 @@ func TestHoldScrollsAndReleaseStops(t *testing.T) {
 // Pressing and releasing the middle button without leaving the 15dp dead
 // zone leaves it running (toggled) until the next click, which stops it
 // and reaches nothing under the pointer.
-func TestClickTogglesAndAnyClickStops(t *testing.T) {
+func testClickTogglesAndAnyClickStops(t *testing.T) {
 	e := newEnv(t)
 	e.list.Position.First = 50
 	e.frame(e.at(0))
@@ -279,7 +292,7 @@ func TestQuickClickToggles(t *testing.T) {
 }
 
 // Another button pressed while the middle one is held stops it.
-func TestOtherButtonStopsHeld(t *testing.T) {
+func testOtherButtonStopsHeld(t *testing.T) {
 	e := newEnv(t)
 	e.frame(e.at(0))
 	e.ev(pointer.Press, origin, pointer.ButtonTertiary)
@@ -298,7 +311,7 @@ func TestOtherButtonStopsHeld(t *testing.T) {
 
 // Any key stops it and is swallowed, as Blink's KeyboardEventManager does;
 // the next key goes through.
-func TestKeyStopsAndIsSwallowed(t *testing.T) {
+func testKeyStopsAndIsSwallowed(t *testing.T) {
 	e := newEnv(t)
 	e.frame(e.at(0))
 	e.ev(pointer.Press, origin, pointer.ButtonTertiary)
@@ -328,7 +341,7 @@ func TestKeyStopsAndIsSwallowed(t *testing.T) {
 
 // No autoscroll where nothing overflows, over a link, or with it off
 // (Linux and macOS, as Chromium); the press goes on as usual.
-func TestNoStart(t *testing.T) {
+func testNoStart(t *testing.T) {
 	for _, c := range []struct {
 		name string
 		set  func(*env)
@@ -361,7 +374,7 @@ func TestNoStart(t *testing.T) {
 
 // At the end of the list it stops asking for frames (nothing would move)
 // while staying on; turned back toward the content it moves again.
-func TestStallsAtTheEnd(t *testing.T) {
+func testStallsAtTheEnd(t *testing.T) {
 	e := newEnv(t)
 	e.list.Position.First = 90 // 10 rows: 500px in a 400px window
 	e.frame(e.at(0))
@@ -390,7 +403,7 @@ func TestStallsAtTheEnd(t *testing.T) {
 }
 
 // The scroller going away (navigating elsewhere) ends it.
-func TestScrollerGoneStops(t *testing.T) {
+func testScrollerGoneStops(t *testing.T) {
 	e := newEnv(t)
 	e.frame(e.at(0))
 	e.ev(pointer.Press, origin, pointer.ButtonTertiary)
@@ -405,7 +418,7 @@ func TestScrollerGoneStops(t *testing.T) {
 
 // The distance is in dp: at 2 px per dp, 200px is Chromium's 100 DIPs,
 // at twice the pixels a second.
-func TestSpeedInDp(t *testing.T) {
+func testSpeedInDp(t *testing.T) {
 	e := newEnv(t)
 	e.metric = unit.Metric{PxPerDp: 2, PxPerSp: 2}
 	e.frame(e.at(0))
@@ -421,7 +434,7 @@ func TestSpeedInDp(t *testing.T) {
 // Nested scrollers: Chromium takes, per axis, the innermost box that can
 // scroll that way. A press over a row's sideways list scrolls it sideways
 // and the outer list up and down; the cursor shows both.
-func TestNestedPerAxis(t *testing.T) {
+func testNestedPerAxis(t *testing.T) {
 	e := newEnv(t)
 	e.nested = true
 	e.frame(e.at(0))

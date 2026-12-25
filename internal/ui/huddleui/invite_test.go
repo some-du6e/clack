@@ -3,19 +3,475 @@ package huddleui
 import (
 	"context"
 	"encoding/json"
+	"image"
 	"net/url"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"gioui.org/op"
+	"gioui.org/widget"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/huddle"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/taut"
+	"github.com/some-du6e/clack/internal/ui/chanent"
 	"github.com/some-du6e/clack/internal/ui/theme"
+	"github.com/some-du6e/clack/internal/ui/theme/pixeltest"
 )
+
+func TestHuddleInvites(t *testing.T) {
+	t.Run("InvitePrivateChannelTitle", testInvitePrivateChannelTitle)
+	t.Run("InviteNotificationButtons", testInviteNotificationButtons)
+	t.Run("InviteRingRunsTheHooks", testInviteRingRunsTheHooks)
+}
+
+// withEnt is v with the channel's entity e in the window's line and the
+// card (the states a lookup goes through, drawn without one).
+func withEnt(v inviteView, e chanent.Ent) inviteView {
+	swap := func(ss []span) []span {
+		out := append([]span(nil), ss...)
+		for i := range out {
+			if out[i].Ent != nil {
+				ent := e
+				out[i].Ent, out[i].Text = &ent, e.Text
+			}
+		}
+		return out
+	}
+	v.Line, v.CardText = swap(v.Line), swap(v.CardText)
+	if len(v.Line) == 3 {
+		v.Text = v.Line[0].Text + e.Title() + v.Line[2].Text
+	}
+	return v
+}
+
+// TestHuddleShotsInvitePrivate (CLACK_SHOTS, the huddles-audit-shots
+// workflow): the invite window and the sidebar card for a private channel
+// (lock-filled, the bare name), one still loading (the hash and the
+// MissingText bar) and one the viewer can't see (the Private channel
+// chip), light and dark: invite-{window,card}-{private,loading,gone}-{light,dark}.png.
+func TestHuddleShotsInvitePrivate(t *testing.T) {
+	const priv, gone = "C0SHOTPRIV1", "C0SHOTGONE1"
+	for _, dark := range []bool{false, true} {
+		mode := map[bool]string{false: "light", true: "dark"}[dark]
+		e := newShotEnv(t, dark)
+		e.h.app.S.PutConv(slack.Conversation{ID: priv, Name: "secret-plans", IsGroup: true, IsPrivate: true, IsMember: true})
+		e.h.app.S.SetChannelAccess(gone, richtext.ChannelHidden)
+		c := e.c
+		th := theme.New(dark)
+		var dec, soon, join widget.Clickable
+		var st cardState
+		for _, cs := range []struct {
+			name, ch string
+			ent      *chanent.Ent
+		}{
+			{"private", priv, nil},
+			{"loading", priv, &chanent.Ent{Text: "#", Bar: chanent.BarWidth(priv), Disp: chanent.UnknownName()}},
+			{"gone", gone, nil},
+		} {
+			inv := &incoming{Channel: cs.ch, Call: "R1", Sender: huddle.FakeRemoteUser, status: "pending", card: true}
+			v := c.view(inv)
+			if cs.ent != nil {
+				v = withEnt(v, *cs.ent)
+			}
+			if _, ent := lineText(v.Line); ent == nil {
+				t.Fatalf("%s: the window's line has no channel entity (%q)", cs.name, v.Text)
+			}
+			render(t, "invite-window-"+cs.name+"-"+mode, 380, 280, func(gtx C) {
+				layoutInviteWindow(gtx, th, c, v, &dec, &soon, &join)
+			})
+			render(t, "invite-card-"+cs.name+"-"+mode, 260, 240, func(gtx C) {
+				theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+				layoutCard(gtx, th, c, v, &st, gtx.Constraints.Max.X, false)
+			})
+		}
+	}
+}
+
+// A huddle invite to a private channel named it by its raw id and with a
+// "#" ("Remote Example in #C0THPRIVAT1"), as Karim saw in notifications.
+// Slack's invite window (HuddleInviteWindowText), sidebar card
+// (useHuddleInviteProps) and preview title (useGetTitlebarText) draw the
+// channel as InlineChannelEntity: lock-filled, then the bare name; the
+// notification (sharedHuddleNotificationOptions) names a channel with
+// getDisplayNameForChannel, only one that exists. A channel core can't
+// name yet is looked up, and the surfaces name it once it's in
+// (channel_entity.go). Synthetic channels only: fakeslack's
+// conversations.info serves the private th-secret-plans.
+
+// privInviteEnv is an invite env over fakeslack's thread-header
+// conversations; conversations.info for the private channel waits until
+// release is called (a lookup still running).
+func privInviteEnv(t *testing.T) (e *inviteEnv, release func()) {
+	t.Helper()
+	sz := fakeslack.Small
+	sz.ThreadHeader = true
+	e = newInviteEnvSize(t, sz, nil)
+	hold := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(hold) }) }
+	t.Cleanup(release)
+	e.fs.SetHook(func(method string, form url.Values) (any, bool) {
+		if method == "conversations.info" && form.Get("channel") == fakeslack.ThreadPrivateID {
+			<-hold
+		}
+		return nil, false
+	})
+	return e, release
+}
+
+// inviteView is the active invite as the window and the card draw it.
+func (e *inviteEnv) inviteView() inviteView {
+	e.t.Helper()
+	e.c.mu.Lock()
+	inv := e.c.inv
+	e.c.mu.Unlock()
+	if inv == nil {
+		e.t.Fatal("no invite")
+	}
+	return e.c.view(inv)
+}
+
+// lineText is spans as text, and the channel's entity among them.
+func lineText(ss []span) (string, *span) {
+	var b strings.Builder
+	var ent *span
+	for i := range ss {
+		b.WriteString(ss[i].Text)
+		if ss[i].Ent != nil {
+			ent = &ss[i]
+		}
+	}
+	return b.String(), ent
+}
+
+// checkPrivate fails unless v names the private channel th-secret-plans
+// the way Slack's InlineChannelEntity does: the lock, the bare name.
+func checkPrivate(t *testing.T, v inviteView, who string) {
+	t.Helper()
+	const id, name = fakeslack.ThreadPrivateID, "th-secret-plans"
+	if want := who + " in " + name; v.Text != want {
+		t.Errorf("window text %q, Slack %q (lock-filled before the name)", v.Text, want)
+	}
+	if txt, ent := lineText(v.Line); txt != v.Text || ent == nil || ent.Ent.Icon != "lock-filled" || ent.Ent.Text != name || !ent.Bold {
+		t.Errorf("window line %q (entity %+v), want the bold lock-filled %s", txt, ent, name)
+	}
+	txt, ent := lineText(v.CardText)
+	if want := who + " is inviting you to a huddle in " + name; txt != want {
+		t.Errorf("card %q, Slack %q", txt, want)
+	}
+	if ent == nil || ent.Ent.Icon != "lock-filled" || !ent.Bold {
+		t.Errorf("card's channel %+v, want the bold lock-filled entity", ent)
+	}
+	for _, s := range []string{v.Text, txt} {
+		if strings.Contains(s, id) || strings.Contains(s, "#"+name) {
+			t.Errorf("%q shows the id or a # before a private channel", s)
+		}
+	}
+}
+
+// drawInvite lays out the invite window and the card with v (the entity's
+// states draw).
+func drawInvite(t *testing.T, c *Controller, v inviteView) {
+	t.Helper()
+	th := theme.New(false)
+	var dec, soon, join widget.Clickable
+	var card cardState
+	var ops op.Ops
+	for range 2 {
+		ops.Reset()
+		layoutInviteWindow(shotCtx(&ops, 380, 280), th, c, v, &dec, &soon, &join)
+		ops.Reset()
+		gtx := shotCtx(&ops, 260, 240)
+		layoutCard(gtx, th, c, v, &card, gtx.Constraints.Max.X, false)
+	}
+}
+
+func testInvitePrivateChannelTitle(t *testing.T) {
+	const priv = fakeslack.ThreadPrivateID
+	t.Run("known to core", func(t *testing.T) {
+		e, release := privInviteEnv(t)
+		release()
+		e.app.S.PutConv(slack.Conversation{ID: priv, Name: "th-secret-plans", IsGroup: true, IsPrivate: true, IsMember: true})
+		e.invite(priv)
+		e.shown("the invite")
+		who := e.c.displayName(huddle.FakeRemoteUser)
+		checkPrivate(t, e.inviteView(), who)
+		drawInvite(t, e.c, e.inviteView())
+		waitFor(t, "the notification", func() bool { return len(e.h.notifications()) == 1 })
+		if n := e.h.notifications()[0]; n.Body != who+" is inviting you to a huddle in th-secret-plans" || n.Subtitle != "th-secret-plans" {
+			t.Errorf("notification %q, subtitle %q; Slack's getDisplayNameForChannel: the bare name", n.Body, n.Subtitle)
+		}
+		// the preview's title and the huddle button's tip
+		title, _, _ := e.c.previewTitle(priv)
+		if txt, ent := lineText(title); txt != "Start huddle in th-secret-plans" || ent == nil || ent.Ent.Icon != "lock-filled" {
+			t.Errorf("preview %q (%+v), Slack: Start huddle in [lock] th-secret-plans", txt, ent)
+		}
+		if tip := e.c.headerTip(priv, false, []string{"U1", "U2"}); tip != "Join huddle in th-secret-plans\n2 in the huddle" {
+			t.Errorf("tip %q", tip)
+		}
+	})
+	// a stub named by its id (a payload without the name): the
+	// notification leaves the place out (Slack's stub doesn't exist yet),
+	// the window and the card show the loading bar, then the name once
+	// conversations.info answers
+	t.Run("a stub named by its id", func(t *testing.T) {
+		e, release := privInviteEnv(t)
+		e.app.S.PutConv(slack.Conversation{ID: priv, Name: priv, IsGroup: true, IsPrivate: true, IsMember: true})
+		e.invite(priv)
+		e.shown("the invite")
+		who := e.c.displayName(huddle.FakeRemoteUser)
+		waitFor(t, "the notification", func() bool { return len(e.h.notifications()) == 1 })
+		if n := e.h.notifications()[0]; n.Body != who+" is inviting you to a huddle" || strings.Contains(n.Body, priv) || n.Subtitle != "" {
+			t.Errorf("notification %q, subtitle %q; Slack %q and none (no channel until it exists)", n.Body, n.Subtitle, who+" is inviting you to a huddle")
+		}
+		v := e.inviteView()
+		if _, ent := lineText(v.Line); ent == nil || !ent.Ent.Loading() || strings.Contains(v.Text, priv) {
+			t.Fatalf("while the lookup runs: %q %+v, want the loading bar, never the id", v.Text, ent)
+		}
+		drawInvite(t, e.c, v)
+		release()
+		waitFor(t, "the channel's name", func() bool { return e.inviteView().Text == who+" in th-secret-plans" })
+		checkPrivate(t, e.inviteView(), who)
+	})
+	t.Run("not in the store", func(t *testing.T) {
+		e, release := privInviteEnv(t)
+		e.invite(priv)
+		e.shown("the invite")
+		who := e.c.displayName(huddle.FakeRemoteUser)
+		if v := e.inviteView(); strings.Contains(v.Text, priv) || strings.Contains(v.Text, "#") {
+			t.Errorf("before the lookup: %q", v.Text)
+		}
+		release()
+		waitFor(t, "the channel's name", func() bool { return e.inviteView().Text == who+" in th-secret-plans" })
+		checkPrivate(t, e.inviteView(), who)
+	})
+	// a channel conversations.info doesn't know: BaseMissingChannel's
+	// Private channel chip
+	t.Run("a channel the viewer can't see", func(t *testing.T) {
+		e, _ := privInviteEnv(t)
+		const gone = "C0NOPE00001"
+		e.invite(gone)
+		e.shown("the invite")
+		who := e.c.displayName(huddle.FakeRemoteUser)
+		waitFor(t, "the lookup", func() bool { return e.inviteView().Text == who+" in Private channel" })
+		v := e.inviteView()
+		if _, ent := lineText(v.Line); ent == nil || !ent.Ent.Chip || ent.Ent.Icon != "lock" {
+			t.Errorf("window %+v, want the Private channel chip", ent)
+		}
+		if txt, _ := lineText(v.CardText); txt != who+" is inviting you to a huddle in Private channel" {
+			t.Errorf("card %q", txt)
+		}
+		drawInvite(t, e.c, v)
+	})
+}
+
+// A huddle invite in a conversation set to Nothing notifies, as Slack's
+// shouldShowNotificationForHuddle does: getCalculatedDesktopNotifySetting
+// reads "nothing" as mentions_dms, so its level check (14) never holds
+// one (docs/NOTIFY-RULES.md §6). Clack held it. The prefs are installed
+// as core installs users.prefs.get's (ParsePrefs), so the levels read
+// Nothing.
+func TestIncomingInviteNotifiesAtNothing(t *testing.T) {
+	e := newInviteEnv(t, map[string]any{"huddle_invite_sound_v2": ring,
+		"all_notifications_prefs": `{"channels":{"` + hcChannel + `":{"desktop":"nothing"}},"global":{"global_desktop":"nothing"}}`})
+	e.app.S.RLock()
+	raw := e.app.S.RawPrefs
+	e.app.S.RUnlock()
+	p, muted := store.ParsePrefs(raw)
+	e.app.S.SetPrefs(p, muted)
+	if got := e.app.Prefs(); got.GlobalDesktop != "nothing" || got.ChannelNotify[hcChannel].Desktop != "nothing" {
+		t.Fatalf("setup: global_desktop %q, the channel's desktop %q; want both nothing", got.GlobalDesktop, got.ChannelNotify[hcChannel].Desktop)
+	}
+	e.invite(hcChannel)
+	e.shown("the invite")
+	waitFor(t, "the invite's notification", func() bool { return len(e.h.notifications()) == 1 })
+}
+
+// The invite's notification as Slack's desktopHuddleNotificationOptions
+// hands it to the shell: the conversation, whose picture, the call, and
+// actionButtons (Dismiss and Join; Decline too under
+// desktop_notification_actions, with no URI: on Windows only a dismiss).
+// The missed one's: your own picture, Dismiss and View.
+func testInviteNotificationButtons(t *testing.T) {
+	e := newInviteEnv(t, nil)
+	team := e.c.teamID()
+	e.invite(dmChannel)
+	e.shown("the invite")
+	waitFor(t, "the notification", func() bool { return len(e.h.notifications()) == 1 })
+	n := e.h.notifications()[0]
+	if n.Channel != dmChannel || n.User != huddle.FakeRemoteUser || n.Call != inviteCall || n.Missed {
+		t.Errorf("the invite's payload: %+v", n)
+	}
+	keys := func(bs []NotifyAction) string {
+		var out []string
+		for _, b := range bs {
+			out = append(out, b.Key+"="+b.Label+"|"+b.URI)
+		}
+		return strings.Join(out, ", ")
+	}
+	want := "Dismiss=Dismiss|, Join=Join|slack://huddle?id=" + dmChannel + "&team=" + team
+	if got := keys(n.Buttons); got != want {
+		t.Errorf("buttons %s, want %s", got, want)
+	}
+	if n.Buttons[1].Do == nil || n.Buttons[0].Do != nil {
+		t.Errorf("Join acts and Dismiss doesn't: %+v", n.Buttons)
+	}
+	if len(n.Actions) != 2 || n.Actions[0].Key != "join" || n.Actions[1].Key != "decline" {
+		t.Errorf("the Linux buttons changed: %+v", n.Actions)
+	}
+	// sharedHuddleNotificationOptions' subtitle (macOS shows it): a DM's
+	// partner, by the name Slack shows (core's display name)
+	if who := e.c.displayName(huddle.FakeRemoteUser); n.Subtitle != who {
+		t.Errorf("the DM invite's subtitle %q, want the partner's name %q", n.Subtitle, who)
+	}
+
+	e.app.SetExperimentGroup(expNotificationActions, "on")
+	e.app.SetExperimentGroup(ExpMissedNotification, "on")
+	e.c.clearInvite(dmChannel)
+	e.c.MissedAfter = 150 * time.Millisecond
+	e.invite(hcChannel)
+	e.shown("the second invite")
+	waitFor(t, "its notification", func() bool { return len(e.h.notifications()) == 2 })
+	n = e.h.notifications()[1]
+	want = "Dismiss=Dismiss|, Join=Join|slack://huddle?id=" + hcChannel + "&team=" + team + ", Decline=Decline|"
+	if got := keys(n.Buttons); got != want {
+		t.Errorf("under desktop_notification_actions: %s, want %s", got, want)
+	}
+	// a press of Decline (macOS: handleNotificationAction) declines
+	if n.Buttons[2].Do == nil || n.Subtitle != "#huddle-test" {
+		t.Errorf("Decline acts: %t; the channel invite's subtitle %q, want #huddle-test", n.Buttons[2].Do != nil, n.Subtitle)
+	}
+	waitFor(t, "the missed notice", func() bool { return len(e.h.notifications()) == 3 })
+	m := e.h.notifications()[2]
+	want = "Dismiss=Dismiss|, View=View|slack://channel?team=" + team + "&id=" + hcChannel
+	if got := keys(m.Buttons); got != want || !m.Missed || m.User != huddle.FakeSelfUser || m.Channel != hcChannel || m.Subtitle != "" {
+		t.Errorf("missed: %+v buttons %s, want %s and no subtitle", m, got, want)
+	}
+}
+
+// Pictures of the incoming invite (CLACK_SHOTS: invite-*.png): the invite
+// window (a DM, a channel, after Be there soon), the sidebar card, and the
+// stickers on tiles and in the toolbar.
+func TestHuddleShotsInvite(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		mode := "light"
+		if dark {
+			mode = "dark"
+		}
+		e := newShotEnv(t, dark)
+		e.h.app.S.PutConv(slack.Conversation{ID: dmChannel, IsIM: true, User: huddle.FakeRemoteUser})
+		c := e.c
+		th := theme.New(dark)
+		k := invInkFor(th)
+		var dec, soon, join widget.Clickable
+
+		win := func(name string, inv *incoming) *image.RGBA {
+			c.mu.Lock()
+			c.inv = inv
+			c.mu.Unlock()
+			return render(t, name+"-"+mode, 380, 280, func(gtx C) {
+				layoutInviteWindow(gtx, th, c, c.view(inv), &dec, &soon, &join)
+			})
+		}
+		img := win("invite-window-dm", &incoming{Channel: dmChannel, Call: "R1", Sender: huddle.FakeRemoteUser, status: "pending"})
+		// the window's base-inv-pry background, and the Join circle in base-pry
+		if n := pixeltest.Count(img, image.Rect(4, 70*shotScale, 40*shotScale, 100*shotScale), k.bg, 6); n < 30*30*shotScale*shotScale/2 {
+			t.Fatalf("%s: window background (%d px)", mode, n)
+		}
+		if n := pixeltest.Count(img, image.Rect(0, 180*shotScale, 380*shotScale, 260*shotScale), k.join, 10); n < 600 {
+			t.Fatalf("%s: no Join button (%d px)", mode, n)
+		}
+		win("invite-window-channel", &incoming{Channel: hcChannel, Call: "R1", Sender: huddle.FakeRemoteUser, status: "pending"})
+		win("invite-window-soon", &incoming{Channel: dmChannel, Call: "R1", Sender: huddle.FakeRemoteUser, status: "joining_soon",
+			note: "Join when you’re ready!", noteAt: time.Now()})
+
+		// the sidebar card, on the sidebar's aubergine
+		var st cardState
+		for _, cs := range []struct {
+			name string
+			inv  *incoming
+		}{
+			{"invite-card-dm", &incoming{Channel: dmChannel, Call: "R1", Sender: huddle.FakeRemoteUser, status: "pending", card: true}},
+			{"invite-card-channel", &incoming{Channel: hcChannel, Call: "R1", Sender: huddle.FakeRemoteUser, status: "pending", card: true}},
+			{"invite-card-soon", &incoming{Channel: dmChannel, Call: "R1", Sender: huddle.FakeRemoteUser, status: "joining_soon", card: true,
+				note: "Join when you’re ready!", noteAt: time.Now()}},
+		} {
+			inv := cs.inv
+			img := render(t, cs.name+"-"+mode, 260, 240, func(gtx C) {
+				theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+				layoutCard(gtx, th, c, c.view(inv), &st, gtx.Constraints.Max.X, false)
+			})
+			if n := pixeltest.Count(img, image.Rect(14*shotScale, 14*shotScale, 246*shotScale, 200*shotScale), k.bg, 6); n < 2000 {
+				t.Fatalf("%s %s: no card (%d px)", cs.name, mode, n)
+			}
+			if n := pixeltest.Count(img, image.Rect(14*shotScale, 40*shotScale, 246*shotScale, 200*shotScale), k.join, 10); n < 400 {
+				t.Fatalf("%s %s: no Join button (%d px)", cs.name, mode, n)
+			}
+		}
+		c.mu.Lock()
+		c.inv = nil
+		c.mu.Unlock()
+	}
+
+	// stickers on the tiles: their raised hand, your Be right back, and the
+	// small-tile and Audio-only forms
+	e, s, _ := tileEnv(t)
+	now := time.Now()
+	self := huddle.Participant{UserID: huddle.FakeSelfUser, AttendeeID: "att-self", InMedia: true, Self: true, Sticker: "coffee"}
+	remote := huddle.Participant{UserID: huddle.FakeRemoteUser, AttendeeID: "att-remote", InMedia: true, Sticker: "raised_hand", StickerAt: now}
+	st := huddle.State{Phase: huddle.Connected, RoomID: huddle.FakeRoomID, Channel: hcChannel, Participants: []huddle.Participant{self, remote}}
+	img := render(t, "invite-tiles-stickers", 620, 320, func(gtx C) {
+		theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+		e.w.stage(gtx, s, st, image.Rectangle{Max: gtx.Constraints.Max}, now)
+	})
+	// the right tile's pill at its top left: white, wider than an emoji
+	g := shotCtx(nil, 620, 320)
+	rt := compactTiles(g, image.Rectangle{Max: g.Constraints.Max}, 2).tiles[1]
+	x0, y0 := rt.Min.X, rt.Min.Y
+	pill := image.Rect(x0+10*shotScale, y0+10*shotScale, x0+90*shotScale, y0+38*shotScale)
+	if n := pixeltest.Count(img, pill, hudWhite, 8); n < pill.Dx()*pill.Dy()/3 {
+		t.Fatalf("no sticker pill with its label (%d px)", n)
+	}
+	audio := remote
+	audio.Sticker = "speaker"
+	st.Participants = []huddle.Participant{self, audio}
+	render(t, "invite-tiles-audio-only", 620, 320, func(gtx C) {
+		theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+		e.w.stage(gtx, s, st, image.Rectangle{Max: gtx.Constraints.Max}, now)
+	})
+	render(t, "invite-tiles-small", 240, 120, func(gtx C) {
+		theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+		e.w.tile(gtx, s, remote, "", image.Rect(gtx.Dp(10), gtx.Dp(10), gtx.Dp(100), gtx.Dp(100)), now)
+	})
+
+	// the toolbar with your hand up (the sticker button lit), and the
+	// sticker picker open
+	if err := s.SetSticker("raised_hand"); err != nil {
+		t.Fatal(err)
+	}
+	st = s.State()
+	withPictures(e) // the raised hand is Slack's emoji image
+	toolbar := func(gtx C) {
+		theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+		e.w.toolbar(gtx, st, image.Rectangle{Max: gtx.Constraints.Max})
+	}
+	loadPictures(t, e, 620, 60, toolbar)
+	render(t, "invite-toolbar-hand", 620, 60, toolbar)
+	// the sticker caret's HuddleStickerGrid, above a caret at the bottom
+	sg := newStickerGrid(e.c, winHost{e.w}, image.Rect(300*shotScale, 300*shotScale, 328*shotScale, 340*shotScale))
+	render(t, "invite-sticker-picker", 620, 360, func(gtx C) {
+		theme.Fill(gtx, image.Rectangle{Max: gtx.Constraints.Max}, hudFrame)
+		e.w.stage(gtx, s, st, image.Rectangle{Max: gtx.Constraints.Max}, now)
+		sg.Layout(gtx)
+	})
+}
 
 // Incoming huddle invites against fakeslack (dnd.info,
 // rooms.inviteResponse) and the fake Chime (rooms.join on Join). Nothing
@@ -403,5 +859,43 @@ func TestPendingStatus(t *testing.T) {
 	}
 	if !strings.HasPrefix(slackSoundCDN, "https://a.slack-edge.com/") || slackSounds[ring] == "" {
 		t.Error("sound table")
+	}
+}
+
+// The invite ring goes through playHuddleInviteSound: a plugin that drops
+// it, or marks it silent, keeps it from ringing. Synthetic invites only.
+func testInviteRingRunsTheHooks(t *testing.T) {
+	for _, tc := range []struct {
+		name, patch string
+		rings       int
+	}{
+		{"dropped", `(orig) => () => () => Promise.resolve()`, 0},
+		{"silent", `(orig) => (args) => orig({ ...args, silent: true })`, 0},
+		{"passed on", `(orig) => (args) => orig(args)`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newInviteEnv(t, map[string]any{"huddle_invite_sound_v2": "boop.mp3"})
+			dir := t.TempDir()
+			tt, err := taut.New(taut.Options{App: e.app, Dir: dir, CredsPath: filepath.Join(dir, "creds.json")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tt.Close() })
+			rt, err := tt.JS()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := rt.Eval("ring.js", `globalThis.TautAPI.redux.patchThunk('playHuddleInviteSound', `+tc.patch+`)`); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the patch", func() bool { return tt.ThunkPatched("playHuddleInviteSound") })
+			e.h.tt = tt
+			e.invite(dmChannel)
+			// the notification goes out after the ring was decided
+			waitFor(t, "the notification", func() bool { return len(e.h.notifications()) == 1 })
+			if got := e.h.ringed(); len(got) != tc.rings {
+				t.Errorf("rang %q, want %d times", got, tc.rings)
+			}
+		})
 	}
 }

@@ -15,6 +15,18 @@ import (
 	"gioui.org/unit"
 )
 
+func TestScrollWheelCurve(t *testing.T) {
+	t.Run("WheelDuration", testWheelDuration)
+	t.Run("WheelCurveEasing", testWheelCurveEasing)
+	t.Run("WheelCurveAccumulates", testWheelCurveAccumulates)
+	t.Run("WheelCurveReverses", testWheelCurveReverses)
+	t.Run("WheelCurveClamps", testWheelCurveClamps)
+	t.Run("WheelPassthrough", testWheelPassthrough)
+	t.Run("ListWheelAnimates", testListWheelAnimates)
+	t.Run("ListWheelAccumulates", testListWheelAccumulates)
+	t.Run("ListPreciseScrollImmediate", testListPreciseScrollImmediate)
+}
+
 const frame = time.Second / 60
 
 // step is a 60 Hz frame that adds up to 200 ms in exactly 12 (1/60 s
@@ -43,7 +55,7 @@ func easeInOut(x float64) float64 {
 
 // Chromium's DurationBehavior::kInverseDelta: 12 frames of 60 Hz up to
 // 120px, 6 from 480px, linear between.
-func TestWheelDuration(t *testing.T) {
+func testWheelDuration(t *testing.T) {
 	for _, c := range []struct {
 		px   float64
 		want time.Duration
@@ -63,7 +75,7 @@ func TestWheelDuration(t *testing.T) {
 }
 
 // One notch follows ease-in-out over 200 ms and ends exactly on target.
-func TestWheelCurveEasing(t *testing.T) {
+func testWheelCurveEasing(t *testing.T) {
 	var c gesture.WheelCurve
 	c.Add(t0, 100, -1e6, 1e6)
 	if !c.Active() || c.Duration() != 200*time.Millisecond {
@@ -99,7 +111,7 @@ func track(c *gesture.WheelCurve, pos *float64, from, to time.Duration) []float6
 
 // A notch arriving mid-animation moves the target on by its distance and
 // keeps the scroll's speed: no jump, no restart from rest.
-func TestWheelCurveAccumulates(t *testing.T) {
+func testWheelCurveAccumulates(t *testing.T) {
 	var c gesture.WheelCurve
 	pos := 0.0
 	c.Add(t0, 100, -1e6, 1e6)
@@ -139,7 +151,7 @@ func TestWheelCurveAccumulates(t *testing.T) {
 
 // A notch the other way turns the scroll around and ends on the new
 // target.
-func TestWheelCurveReverses(t *testing.T) {
+func testWheelCurveReverses(t *testing.T) {
 	var c gesture.WheelCurve
 	pos := 0.0
 	c.Add(t0, 100, -1e6, 1e6)
@@ -157,7 +169,7 @@ func TestWheelCurveReverses(t *testing.T) {
 
 // The target stays inside the scroller's range, as Chromium clamps it to
 // the scroll extent.
-func TestWheelCurveClamps(t *testing.T) {
+func testWheelCurveClamps(t *testing.T) {
 	var c gesture.WheelCurve
 	pos := 0.0
 	c.Add(t0, 100, -50, 30)
@@ -176,7 +188,7 @@ func TestWheelCurveClamps(t *testing.T) {
 
 // Precise (touchpad) deltas apply at once and stop a running animation;
 // reduced motion makes notches instant too.
-func TestWheelPassthrough(t *testing.T) {
+func testWheelPassthrough(t *testing.T) {
 	big := pointer.ScrollRange{Min: -1e6, Max: 1e6}
 	var w gesture.Wheel
 	notch := pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Scroll: f32.Pt(0, 100), Notched: true}
@@ -223,7 +235,7 @@ func (e *listEnv) wants() bool { _, ok := e.r.WakeupTime(); return ok }
 
 // A wheel notch through Gio's router moves the list over the following
 // frames, asking for each, and lands on the notch's distance.
-func TestListWheelAnimates(t *testing.T) {
+func testListWheelAnimates(t *testing.T) {
 	e := new(listEnv)
 	e.frame(t0)
 	e.r.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(150, 200), Scroll: f32.Pt(0, 100), Notched: true})
@@ -261,7 +273,7 @@ func TestListWheelAnimates(t *testing.T) {
 
 // Two notches in a row add up; one toward the list's top while at the top
 // does nothing.
-func TestListWheelAccumulates(t *testing.T) {
+func testListWheelAccumulates(t *testing.T) {
 	e := new(listEnv)
 	e.frame(t0)
 	notch := func(dy float32) {
@@ -287,7 +299,7 @@ func TestListWheelAccumulates(t *testing.T) {
 
 // Without Notched (a touchpad, a test's synthetic scroll) the list moves
 // in the event's frame, as before.
-func TestListPreciseScrollImmediate(t *testing.T) {
+func testListPreciseScrollImmediate(t *testing.T) {
 	e := new(listEnv)
 	e.frame(t0)
 	e.r.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(150, 200), Scroll: f32.Pt(0, 37)})

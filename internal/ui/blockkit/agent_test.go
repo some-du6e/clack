@@ -1,31 +1,29 @@
 package blockkit
 
-// Agent blocks (agent.go): parsing and Slack's status rules, the
-// blocks.actions payloads, slot sizes for every state (collapsed, open,
-// streaming), a real click through Gio's router to fakeslack's
-// blocks.actions, and light/dark screenshots (BK_AGENT_SHOTS_DIR, the
-// bk-agent-shots workflow). Synthetic fixtures only (fakeslack/agents.go).
-
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/font"
 	"gioui.org/io/input"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/imgcache"
@@ -37,6 +35,700 @@ import (
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/theme/pixeltest"
 )
+
+// A slim plan task's caret (TaskItem 3fJq): .taskHeaderSlim is a
+// fit-content flex row (padding 4px 0, gap 4px) and .taskHeaderCaret sits
+// align-self start with margin-top 6px, so its 13px box starts 10px into
+// the header and centres on the title's x-height; a wrapped title takes
+// the whole width, the caret after it (the header's box, and its hit
+// area, is the full width).
+
+// inkCenterY is the darkness-weighted row of the ink in r (on white).
+func inkCenterY(img *image.RGBA, r image.Rectangle) (float64, bool) {
+	var sum, wsum float64
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			lum := (299*int(c.R) + 587*int(c.G) + 114*int(c.B)) / 1000
+			if d := 255 - lum; d > 40 {
+				sum += float64(d)
+				wsum += float64(d) * float64(y)
+			}
+		}
+	}
+	if sum == 0 {
+		return 0, false
+	}
+	return wsum / sum, true
+}
+
+func TestAgentTaskCaretPlace(t *testing.T) {
+	h := &agentHost{th: theme.New(false)}
+	now := time.Now().Add(time.Hour) // see TestAgentTaskShowMore
+	shot := func(fx, block string) (*agentShot, *op.Ops) {
+		m := agentMsg(t, fx)
+		s := newAgentShot(h, m)
+		st := s.rows[0].me.agentState()
+		st.open["plan\x00"+block] = true
+		st.open["task\x00"+block+"\x00t1"] = false // the header alone
+		var ops *op.Ops
+		for i := 0; i < 3; i++ {
+			now = now.Add(100 * time.Millisecond)
+			ops = s.frame(560, 300, now)
+		}
+		return s, ops
+	}
+
+	// wrapped: the header is the whole width (no GPU needed)
+	s, _ := shot("plan-caret-wrap", "p9")
+	sl := s.rows[0].v.ElementSlots()[0]
+	cw := sl.Dx() - 20 // the step gutter (12px) and its 8px gap
+	tp := s.rows[0].me.agentState().taps["task\x00p9\x00t1"]
+	if tp == nil || tp.sz.X != cw {
+		w := -1
+		if tp != nil {
+			w = tp.sz.X
+		}
+		t.Errorf("a wrapped title's header is %dpx wide, want the whole %dpx (the caret after the title's box)", w, cw)
+	}
+
+	// one line: the caret on the title's x-height (on a GPU)
+	s, ops := shot("plan-caret", "p8")
+	img := pixeltest.Render(t, 560, 300, ops)
+	sl = s.rows[0].v.ElementSlots()[0].Add(s.rows[0].at)
+	cx := sl.Min.X + 20
+	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	titleW := measure(gtx, h.th, 13, font.Normal, "run some scans")
+	y0, y1 := sl.Min.Y+21, sl.Max.Y // under the plan's toggle line
+	tc, ok1 := inkCenterY(img, image.Rect(cx, y0, cx+titleW, y1))
+	cc, ok2 := inkCenterY(img, image.Rect(cx+titleW+3, y0, cx+titleW+4+13+2, y1))
+	if !ok1 || !ok2 {
+		t.Fatalf("no ink: title %v caret %v (slot %v)", ok1, ok2, sl)
+	}
+	if d := cc - tc; d < -2 || d > 2 {
+		t.Errorf("caret centred at y %.1f, the title's x-height at %.1f (%+.1fpx): want the caret 10px into the header, on the title", cc, tc, d)
+	}
+}
+
+// The slim toggle line's caret is an atomic inline (inline-flex): when the
+// plan's title fits its line but the caret doesn't, the caret breaks onto
+// a line of its own and the bar grows a line, instead of running past the
+// block's edge where its clip hides it.
+
+func TestAgentToggleCaretBreaks(t *testing.T) {
+	h := &agentHost{th: theme.New(false)}
+	gtx0 := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
+	titleW := measure(gtx0, h.th, 13, font.Normal, "Thinking completed") // plan-complete's title
+	height := func(w int) int {
+		m := agentMsg(t, "plan-complete")
+		me := MessageElements(h, &m)
+		v := richview.New(m.Doc, richview.Options{Elements: me})
+		st := styleFor(h.th, nil)
+		var r input.Router
+		var hgt int
+		for i := 0; i < 2; i++ {
+			ops := new(op.Ops)
+			gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: time.Now(),
+				Constraints: layout.Constraints{Max: image.Pt(w, 400)}, Source: r.Source()}
+			v.Layout(gtx, st, &surfHandler{h: h})
+			r.Frame(ops)
+			if sl := v.ElementSlots(); len(sl) > 0 {
+				hgt = sl[0].Dy()
+			}
+		}
+		return hgt
+	}
+	roomy := height(480)
+	tight := height(20 + titleW + 8) // the title fits, the caret's 4+13px don't
+	if tight <= roomy {
+		t.Errorf("caret without room: the bar is %dpx, as tall as with room (%dpx): want the caret on a line of its own", tight, roomy)
+	}
+}
+
+// captureTaskIcons records the task icons drawn (agentIconHook) until the
+// test ends. The red-evidence commit replaces this file with a stub that
+// records nothing.
+func captureTaskIcons(t *testing.T) *[]string {
+	got := &[]string{}
+	agentIconHook = func(name string) { *got = append(*got, name) }
+	t.Cleanup(func() { agentIconHook = nil })
+	return got
+}
+
+// The slim ToggleBar's status icon sits as Slack's .toggleBarIconInline
+// does (vertical-align middle, top -.5px): its middle half the title's
+// x-height over the baseline. Clack centred it on the 19.5px line, about
+// 2px too high (Karim, 2026-11-24: "this icon seems misaligned", a failed
+// task's warning triangle above its title). Drawn, in each state, at zoom
+// 0 and +1 (1.1x).
+
+func TestAgentToggleIconAlignsWithTitle(t *testing.T) {
+	for _, name := range []string{"plan-error", "plan-complete", "plan-in-progress"} {
+		for _, scale := range []float32{1, 1.1} {
+			t.Run(fmt.Sprintf("%s/%.1fx", name, scale), func(t *testing.T) {
+				icon, text, ok := toggleLineInk(t, name, scale)
+				if !ok {
+					t.Fatal("no toggle line drawn")
+				}
+				// .toggleBarIconInline's top -.5px lifts the box over the
+				// x-height middle; the glyphs' ink sits within a dp of
+				// their box's middle (the triangle's about .75px over it)
+				want := text - 0.5*float64(scale)
+				if d := math.Abs(icon - want); d > float64(scale) {
+					t.Errorf("the icon's middle is %.1fpx from where Slack puts it, half a dp over the title's x-height middle (icon %.1f, text %.1f), want within 1dp", d, icon, text)
+				}
+			})
+		}
+	}
+}
+
+// toggleLineInk draws fixture name's message on white at scale and returns
+// the slim toggle bar's first line's icon middle (its ink's) and the
+// title's x-height middle (the commonest top and bottom of its letters'
+// ink: the x-height and the baseline), in px.
+func toggleLineInk(t *testing.T, name string, scale float32) (icon, text float64, ok bool) {
+	t.Helper()
+	h := &agentHost{th: theme.New(false)} // no core: slim
+	m := agentMsg(t, name)
+	me := MessageElements(h, &m)
+	v := richview.New(m.Doc, richview.Options{Elements: me})
+	st := styleFor(h.th, nil)
+	const w, hgt = 520, 300
+	var r input.Router
+	var ops *op.Ops
+	var slot image.Rectangle
+	now := time.Now().Add(time.Hour)
+	for i := 0; i < 3; i++ {
+		ops = new(op.Ops)
+		paint.FillShape(ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, clip.Rect{Max: image.Pt(w, hgt)}.Op())
+		now = now.Add(100 * time.Millisecond)
+		gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale}, Now: now,
+			Constraints: layout.Constraints{Max: image.Pt(w, hgt)}, Source: r.Source()}
+		v.Layout(gtx, st, &surfHandler{h: h})
+		r.Frame(ops)
+		if sl := v.ElementSlots(); len(sl) > 0 {
+			slot = sl[0]
+		}
+	}
+	if slot.Empty() {
+		return 0, 0, false
+	}
+	img := pixeltest.Render(t, w, hgt, ops)
+	px := func(v float32) int { return int(v*scale + 0.5) }
+	if dir := os.Getenv("BK_AGENT_SHOTS_DIR"); dir != "" { // the agents area's shot
+		if f, err := os.Create(filepath.Join(dir, fmt.Sprintf("agent-toggle-icon-%s-%.1fx.png", name, scale))); err == nil {
+			_ = png.Encode(f, img.SubImage(slot.Inset(-px(8))))
+			_ = f.Close()
+		}
+	}
+	y0, y1 := slot.Min.Y, slot.Min.Y+px(19.5)
+	ink := func(x, y, min int) bool {
+		c := img.RGBAAt(x, y)
+		return int(255-c.R)+int(255-c.G)+int(255-c.B) > min
+	}
+	inked := func(x, y int) bool { return ink(x, y, 150) }
+	lo, hi := -1, -1
+	for y := y0; y < y1; y++ {
+		for x := slot.Min.X; x < slot.Min.X+px(12); x++ {
+			if ink(x, y, 60) { // the spinner's faint track too: its arcs alone turn
+				if lo < 0 {
+					lo = y
+				}
+				hi = y
+			}
+		}
+	}
+	if lo < 0 {
+		return 0, 0, false
+	}
+	tops, bots := map[int]int{}, map[int]int{}
+	for x := slot.Min.X + px(20); x < min(slot.Max.X, slot.Min.X+px(200)); x++ {
+		t0, b0 := -1, -1
+		for y := y0; y < y1; y++ {
+			if inked(x, y) {
+				if t0 < 0 {
+					t0 = y
+				}
+				b0 = y
+			}
+		}
+		if t0 >= 0 {
+			tops[t0]++
+			bots[b0]++
+		}
+	}
+	mode := func(m map[int]int) int {
+		best, n := -1, -1
+		for k, c := range m {
+			if c > n || c == n && k < best {
+				best, n = k, c
+			}
+		}
+		return best
+	}
+	if len(tops) == 0 {
+		return 0, 0, false
+	}
+	return float64(lo+hi+1) / 2, float64(mode(tops)+mode(bots)+1) / 2, true
+}
+
+// A plan task's own icon (TaskItem's TaskIcon, IDPB): a Block Kit icon
+// name Slack knows (Qw/u deriveIconName) draws instead of the task's
+// status glyph, unless the task is running or failed; an unknown name or
+// a stray shape keeps the glyph, and never costs the block. Both looks.
+
+func TestAgentTaskIcons(t *testing.T) {
+	want := "rocket bug emoji-objects" // t1, t2, t5: the running, failed, unknown and string ones draw their glyphs
+	for _, look := range []struct {
+		name string
+		h    *agentHost
+	}{{"slim", &agentHost{th: theme.New(false)}}, {"cards", cardHost(false, "off")}} {
+		got := captureTaskIcons(t)
+		m := agentMsg(t, "plan-icons")
+		s := newAgentShot(look.h, m)
+		st := s.rows[0].me.agentState()
+		st.open["plan\x00p7"] = true
+		now := time.Now().Add(time.Hour)
+		s.frame(560, 900, now)
+		*got = (*got)[:0] // the next frame only draws (the first one measured too)
+		s.frame(560, 900, now.Add(100*time.Millisecond))
+		if g := strings.Join(*got, " "); g != want {
+			t.Errorf("%s: task icons drawn %q, want %q", look.name, g, want)
+		}
+		bt := agentButton(&s.rows[0].m, 0)
+		b := s.rows[0].me.agentBlock(&bt)
+		if b == nil || len(b.Tasks) != 7 {
+			t.Errorf("%s: the plan with a string icon didn't parse whole: %+v", look.name, b)
+		}
+	}
+}
+
+// setIndicatorActive makes the window active or not for the spinners
+// until the test ends. The red-evidence commit replaces this file with a
+// stub that does nothing (a9cebac9's spinners always ask for frames).
+func setIndicatorActive(t *testing.T, active bool) {
+	prev := IndicatorActive
+	IndicatorActive = func() bool { return active }
+	t.Cleanup(func() { IndicatorActive = prev })
+}
+
+// A running plan's spinner asks for its next frame (33ms) only while the
+// window is active, as ui's indicatorFrame does for every working agent's
+// indicator: an inactive window's spinners hold still.
+
+func TestAgentSpinnerInactiveWindow(t *testing.T) {
+	h := &agentHost{th: theme.New(false)}
+	s := newAgentShot(h, agentMsg(t, "plan-in-progress"))
+	now := time.Now().Add(time.Hour)
+	setIndicatorActive(t, false)
+	s.frame(560, 300, now)
+	s.r.WakeupTime() // read what the first frame asked for
+	s.frame(560, 300, now.Add(100*time.Millisecond))
+	if at, ok := s.r.WakeupTime(); ok {
+		t.Errorf("an inactive window's spinner asked for a frame (+%v)", at.Sub(now))
+	}
+	setIndicatorActive(t, true)
+	s.frame(560, 300, now.Add(200*time.Millisecond))
+	if _, ok := s.r.WakeupTime(); !ok {
+		t.Errorf("an active window's spinner asked for no frame")
+	}
+}
+
+// A slim plan task's or task card's content as Slack's TaskItem draws it:
+// details and output past 3 lines or 250 characters cut, with Show more
+// (TruncatedBlocks), clicked through Gio's router; and the MCP task card
+// that closes when its task is done
+// (slackbot_mcp_tasks_card_auto_collapse_when_complete). Shots go to
+// BK_AGENT_SHOTS_DIR (agent-slim-content-{light,dark}.png). Only helpers
+// that predate the fix, so the file also runs against the old code.
+
+// drawnLabels collects what theme.Text draws (labels, not message bodies).
+type drawnLabels struct{ s []string }
+
+func captureLabels(t *testing.T) *drawnLabels {
+	d := &drawnLabels{}
+	theme.DrawHook = func(s string) { d.s = append(d.s, s) }
+	t.Cleanup(func() { theme.DrawHook = nil })
+	return d
+}
+
+func (d *drawnLabels) count(s string) int {
+	n := 0
+	for _, x := range d.s {
+		if x == s {
+			n++
+		}
+	}
+	return n
+}
+
+// viewTexts is the text of each of the message's rich text views that
+// starts with prefix.
+func viewTexts(st *agentState, prefix string) []string {
+	var out []string
+	for _, at := range st.views {
+		if at == nil || at.view == nil || at.view.v == nil {
+			continue
+		}
+		v := at.view.v
+		if s := strings.TrimSpace(v.TextRange(0, v.PlainLen())); strings.HasPrefix(s, prefix) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// hoverFind moves the pointer down the column at x, a frame a step, until
+// the tap at key reports the hover: where the tap is drawn.
+func (s *agentShot) hoverFind(st *agentState, key string, x, y0, y1, w, hgt int, now time.Time) (image.Point, bool) {
+	for y := y0; y < y1; y += 2 {
+		s.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(float32(x), float32(y))})
+		s.frame(w, hgt, now)
+		if tp := st.taps[key]; tp != nil && tp.g.Hovered() {
+			return image.Pt(x, y), true
+		}
+	}
+	return image.Point{}, false
+}
+
+// slotH is the height of the row's first element slot as last drawn.
+func slotH(t *testing.T, r *agentRow) int {
+	t.Helper()
+	sl := r.v.ElementSlots()
+	if len(sl) == 0 {
+		t.Fatal("no element slot")
+	}
+	return sl[0].Dy()
+}
+
+func TestAgentTaskShowMore(t *testing.T) {
+	drawn := captureLabels(t)
+	h := &agentHost{th: theme.New(false)} // no core: slim, as the account
+	m := agentMsg(t, "plan-long-details")
+	s := newAgentShot(h, m)
+	row := s.rows[0]
+	st := row.me.agentState()
+	st.open["plan\x00p5"] = true
+	const w, hgt = 560, 900
+	// Slot sizes are measured on the wall clock (Message.scratch) and drawn
+	// on the frame's: frames an hour ahead end every height transition in
+	// a few frames, however slow the runner.
+	now := time.Now().Add(time.Hour)
+	tick := func(n int) {
+		for i := 0; i < n; i++ {
+			now = now.Add(100 * time.Millisecond)
+			if i == n-1 {
+				drawn.s = nil // the labels of the last frame
+			}
+			s.frame(w, hgt, now)
+		}
+	}
+	// two frames: the first also measures the slot, and theme.DrawHook
+	// sees that pass's labels too
+	tick(2)
+	// the long details and the five-line ones are cut; "All green." isn't
+	if n := drawn.count("Show more"); n != 2 {
+		t.Errorf("Show more drawn %d times, want 2 (labels %q)", n, drawn.s)
+	}
+	long := fakeslack.AgentLongDetail
+	cut := strings.TrimRight(long[:250], " ") + "\u2026"
+	if got := viewTexts(st, long[:40]); len(got) != 1 || got[0] != cut {
+		t.Errorf("long details drawn as %q, want the first 250 characters and an ellipsis %q", got, cut)
+	}
+	if got := viewTexts(st, "Opened the fixture."); len(got) != 1 || got[0] != "Opened the fixture.\nFound the start date.\nIt is a year early." {
+		t.Errorf("five-line details drawn as %q, want their first three lines (no ellipsis)", got)
+	}
+	closedH := slotH(t, row)
+
+	// Show more under the long details: the whole text and Show less
+	sl := row.v.ElementSlots()[0].Add(row.at)
+	moreKey := "task\x00p5\x00t1\x00d\x00more"
+	p, ok := s.hoverFind(st, moreKey, sl.Min.X+20+12, sl.Min.Y, sl.Max.Y, w, hgt, now)
+	if !ok {
+		t.Fatalf("no Show more tap under the long details (slot %v)", sl)
+	}
+	s.click(p)
+	tick(6) // the height transition, then a frame that measures and one that only draws
+	if n, m := drawn.count("Show less"), drawn.count("Show more"); n != 1 || m != 1 {
+		t.Errorf("after Show more: Show less %d, Show more %d, want 1 and 1 (the other task's)", n, m)
+	}
+	if got := viewTexts(st, long[:40]); !containsStr(got, long) {
+		t.Errorf("after Show more the details are %q, want the whole text", got)
+	}
+	openH := slotH(t, row)
+	if openH <= closedH {
+		t.Errorf("Show more: slot %d, not taller than the cut %d", openH, closedH)
+	}
+
+	// Show less cuts it again
+	sl2 := row.v.ElementSlots()[0].Add(row.at)
+	p, ok = s.hoverFind(st, moreKey, sl2.Min.X+20+12, sl2.Min.Y, sl2.Max.Y, w, hgt, now)
+	if !ok {
+		t.Fatal("no Show less tap")
+	}
+	s.click(p)
+	tick(6) // the height transition, then a frame that measures and one that only draws
+	if n := drawn.count("Show more"); n != 2 {
+		t.Errorf("after Show less: Show more drawn %d times, want 2", n)
+	}
+	if got := slotH(t, row); got != closedH {
+		t.Errorf("after Show less: slot %d, want the cut %d", got, closedH)
+	}
+
+	// open it, close the plan and open it again: TaskItem remounts, cut
+	p, _ = s.hoverFind(st, moreKey, sl.Min.X+20+12, sl.Min.Y, sl.Max.Y, w, hgt, now)
+	s.click(p)
+	tick(6) // the height transition, then a frame that measures and one that only draws
+	toggle := image.Pt(sl.Min.X+24, sl.Min.Y+9)
+	s.click(toggle)
+	tick(6)
+	s.click(toggle)
+	tick(6)
+	if n, l := drawn.count("Show more"), drawn.count("Show less"); n != 2 || l != 0 {
+		t.Errorf("plan reopened: Show more %d, Show less %d, want 2 and 0 (TaskItem starts over)", n, l)
+	}
+	if got := slotH(t, row); got != closedH {
+		t.Errorf("plan reopened: slot %d, want the cut %d", got, closedH)
+	}
+}
+
+func containsStr(xs []string, s string) bool {
+	for _, x := range xs {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// mcpHost is a slim host whose core has
+// slackbot_mcp_tasks_card_auto_collapse_when_complete in group.
+func mcpHost(dark bool, group string) *agentHost {
+	app := core.New(slack.New(slack.Creds{Token: "xoxc-test", UserID: "U1", Team: "T1"}), store.New(""))
+	app.SetExperimentGroup("agent_streaming_slimmer_task_cards", "on")
+	app.SetExperimentGroup("slackbot_mcp_tasks_card_auto_collapse_when_complete", group)
+	return &agentHost{app: app, th: theme.New(dark)}
+}
+
+// streamTo is m with fixture name's blocks: the stream's next update of
+// the same message (same ts, so the same block state).
+func streamTo(t *testing.T, m core.Message, name string) core.Message {
+	t.Helper()
+	n := agentMsg(t, name)
+	n.TS = m.TS
+	return n
+}
+
+func TestAgentMCPCardAutoCollapse(t *testing.T) {
+	const w, hgt = 560, 400
+	const closedMax = 30 // the 19.5px toggle line and its margin
+	run := func(group string, toggles int, done string) (running, settled, mid int) {
+		h := mcpHost(false, group)
+		m := agentMsg(t, "task-card-mcp-running")
+		s := newAgentShot(h, m)
+		now := time.Now().Add(time.Hour) // see TestAgentTaskShowMore
+		tick := func(n int) {
+			for i := 0; i < n; i++ {
+				now = now.Add(100 * time.Millisecond)
+				s.frame(w, hgt, now)
+			}
+		}
+		tick(2)
+		running = slotH(t, s.rows[0])
+		sl := s.rows[0].v.ElementSlots()[0].Add(s.rows[0].at)
+		for i := 0; i < toggles; i++ {
+			s.click(image.Pt(sl.Min.X+30, sl.Min.Y+9))
+			tick(6)
+		}
+		// the stream's update: same message, the task done
+		s.rows[0].m = streamTo(t, m, done)
+		me := MessageElements(h, &s.rows[0].m)
+		s.rows[0].me = me
+		s.rows[0].v.Set(s.rows[0].m.Doc, richview.Options{Elements: me})
+		now = now.Add(16 * time.Millisecond)
+		s.frame(w, hgt, now)
+		mid = slotH(t, s.rows[0])
+		tick(6)
+		settled = slotH(t, s.rows[0])
+		return
+	}
+	running, settled, mid := run("on", 0, "task-card-mcp-done")
+	if running < 40 {
+		t.Errorf("running MCP card: slot %d, want it open", running)
+	}
+	if settled > closedMax {
+		t.Errorf("MCP card done: slot %d, want it closed (at most %d)", settled, closedMax)
+	}
+	if mid <= settled {
+		t.Errorf("MCP card done: the first frame is %d, want the .25s height transition from %d", mid, running)
+	}
+	// opened and closed by the viewer: left as they had it
+	if r, sd, _ := run("on", 2, "task-card-mcp-done"); sd != r {
+		t.Errorf("toggled MCP card done: slot %d, want it still open (%d)", sd, r)
+	}
+	// without the experiment it stays open
+	if r, sd, _ := run("off", 0, "task-card-mcp-done"); sd != r {
+		t.Errorf("experiment off, MCP card done: slot %d, want it still open (%d)", sd, r)
+	}
+
+	// already done when first drawn: closed; without the experiment open
+	for _, c := range []struct {
+		group string
+		open  bool
+	}{{"on", false}, {"off", true}, {"", true}} {
+		h := mcpHost(false, c.group)
+		m := agentMsg(t, "task-card-mcp-done")
+		s := newAgentShot(h, m)
+		s.frame(w, hgt, time.Now().Add(time.Hour))
+		got := slotH(t, s.rows[0]) > closedMax
+		if got != c.open {
+			t.Errorf("group %q: a done MCP card starts open=%v, want %v", c.group, got, c.open)
+		}
+	}
+}
+
+// A plan the app updates (chat.update, the same block) while it is open
+// grows to its new height with .block's .25s height transition from the
+// height on screen, as Slack's ExpandableContent does, instead of jumping;
+// collapsed, a title that wraps anew does the same. The toggle's own
+// transition is the same rule.
+func TestAgentPlanUpdateTransition(t *testing.T) {
+	const w, hgt = 560, 600
+	for _, c := range []struct {
+		name     string
+		open     bool
+		from, to string
+	}{
+		{"open", true, "plan-grow-1", "plan-grow-2"},
+		{"collapsed", false, "plan-grow-1", "plan-grow-title"},
+	} {
+		h := &agentHost{th: theme.New(false)}
+		m := agentMsg(t, c.from)
+		s := newAgentShot(h, m)
+		if c.open {
+			s.rows[0].me.agentState().open["plan\x00p6"] = true
+		}
+		now := time.Now().Add(time.Hour) // see TestAgentTaskShowMore
+		tick := func(n int) {
+			for i := 0; i < n; i++ {
+				now = now.Add(100 * time.Millisecond)
+				s.frame(w, hgt, now)
+			}
+		}
+		tick(2)
+		before := slotH(t, s.rows[0])
+		r := s.rows[0]
+		r.m = streamTo(t, m, c.to)
+		r.me = MessageElements(h, &r.m)
+		r.v.Set(r.m.Doc, richview.Options{Elements: r.me})
+		now = now.Add(16 * time.Millisecond)
+		s.frame(w, hgt, now)
+		first := slotH(t, r)
+		tick(6)
+		after := slotH(t, r)
+		if after <= before {
+			t.Errorf("%s: the update left the plan %dpx tall, was %d: want it taller", c.name, after, before)
+		}
+		if first != before {
+			t.Errorf("%s: the frame after the update is %dpx, want the %dpx on screen (the transition to %d starts there)", c.name, first, before, after)
+		}
+	}
+}
+
+// TestAgentSlimContentShots: a plan's cut details with Show more, the
+// same plan with its long details shown in full (Show less), the running
+// MCP card and the same card once done, and the plan the app updates
+// (open, then grown; collapsed, then its title wrapped), settled.
+func TestAgentSlimContentShots(t *testing.T) {
+	for _, dark := range []bool{false, true} {
+		h := mcpHost(dark, "on")
+		cut, full := agentMsg(t, "plan-long-details"), agentMsg(t, "plan-long-details")
+		running, done := agentMsg(t, "task-card-mcp-running"), agentMsg(t, "task-card-mcp-running")
+		grow, wrap := agentMsg(t, "plan-grow-1"), agentMsg(t, "plan-grow-1")
+		s := newAgentShot(h, cut, full, running, done, grow, wrap)
+		for _, i := range []int{0, 1} {
+			s.rows[i].me.agentState().open["plan\x00p5"] = true
+		}
+		s.rows[4].me.agentState().open["plan\x00p6"] = true
+		s.rows[1].me.agentState().open["task\x00p5\x00t1\x00d\x00more"] = true
+		const w, hgt = 560, 1400
+		now := time.Now().Add(time.Hour) // see TestAgentTaskShowMore
+		var ops *op.Ops
+		for i := 0; i < 2; i++ {
+			now = now.Add(100 * time.Millisecond)
+			ops = s.frame(w, hgt, now)
+		}
+		for i, to := range map[int]string{3: "task-card-mcp-done", 4: "plan-grow-2", 5: "plan-grow-title"} {
+			r := s.rows[i]
+			r.m = streamTo(t, r.m, to)
+			r.me = MessageElements(h, &r.m)
+			r.v.Set(r.m.Doc, richview.Options{Elements: r.me})
+		}
+		for i := 0; i < 6; i++ {
+			now = now.Add(100 * time.Millisecond)
+			ops = s.frame(w, hgt, now)
+		}
+		img := pixeltest.Render(t, w, hgt, ops)
+		if dir := os.Getenv("BK_AGENT_SHOTS_DIR"); dir != "" {
+			name := "agent-slim-content-light.png"
+			if dark {
+				name = "agent-slim-content-dark.png"
+			}
+			f, err := os.Create(filepath.Join(dir, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = png.Encode(f, img)
+			_ = f.Close()
+		}
+	}
+}
+
+// taskStateKey is the open-state key of the plan block's task id at index
+// i. The red-evidence commit replaces this file with a stub giving the
+// old block/task_id/index key.
+func taskStateKey(block, id string, i int) string { return "task\x00" + block + "\x00" + id }
+
+// A plan task's state follows its task_id (Slack's PlanTaskList keys its
+// items by task_id): a task the viewer closed stays closed when the app's
+// update puts another task ahead of it.
+
+func TestAgentTaskStateFollowsTaskID(t *testing.T) {
+	h := &agentHost{th: theme.New(false)}
+	now := time.Now().Add(time.Hour) // see TestAgentTaskShowMore
+	tick := func(s *agentShot, n int) {
+		for i := 0; i < n; i++ {
+			now = now.Add(100 * time.Millisecond)
+			s.frame(560, 600, now)
+		}
+	}
+	// the reference: the updated plan with every task open
+	ref := newAgentShot(h, agentMsg(t, "plan-follow-2"))
+	ref.rows[0].me.agentState().open["plan\x00p10"] = true
+	tick(ref, 3)
+	allOpen := slotH(t, ref.rows[0])
+
+	m := agentMsg(t, "plan-follow-1")
+	s := newAgentShot(h, m)
+	st := s.rows[0].me.agentState()
+	st.open["plan\x00p10"] = true
+	st.open[taskStateKey("p10", "t2", 1)] = false // the viewer closed "Ran the smoke tests"
+	tick(s, 3)
+	r := s.rows[0]
+	r.m = streamTo(t, m, "plan-follow-2") // t0 goes in ahead of it
+	r.me = MessageElements(h, &r.m)
+	r.v.Set(r.m.Doc, richview.Options{Elements: r.me})
+	tick(s, 6)
+	if got := slotH(t, r); got >= allOpen {
+		t.Errorf("after the update the plan is %dpx, as tall as with every task open (%dpx): the closed task opened again when it moved", got, allOpen)
+	}
+}
+
+// Agent blocks (agent.go): parsing and Slack's status rules, the
+// blocks.actions payloads, slot sizes for every state (collapsed, open,
+// streaming), a real click through Gio's router to fakeslack's
+// blocks.actions, and light/dark screenshots (BK_AGENT_SHOTS_DIR, the
+// bk-agent-shots workflow). Synthetic fixtures only (fakeslack/agents.go).
 
 type agentHost struct {
 	app *core.App
@@ -647,5 +1339,164 @@ func TestAgentHostMisses(t *testing.T) {
 	}
 	if got := v.TextRange(0, v.PlainLen()); !strings.Contains(got, "Thinking completed") {
 		t.Errorf("no plan in the host's blocks: text %q, want the plan's title", got)
+	}
+}
+
+// TestAgentTaskTruncation: the Go port of Slack's BLFT
+// truncateRichTextElements gives exactly what Slack's own module gives
+// (testdata/agent_truncate.json: Slack's code run in node over these
+// cases, maxChars 250, maxLines 3, block-level expand button).
+func TestAgentTaskTruncation(t *testing.T) {
+	b, err := os.ReadFile("testdata/agent_truncate.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Cases []struct {
+			Name     string          `json:"name"`
+			Elements []any           `json:"elements"`
+			MaxChars int             `json:"maxChars"`
+			MaxLines int             `json:"maxLines"`
+			Expected json.RawMessage `json:"expected"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(b, &f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Cases) < 10 {
+		t.Fatalf("%d cases", len(f.Cases))
+	}
+	for _, c := range f.Cases {
+		got := truncateRichTextElements(c.Elements, c.MaxChars, c.MaxLines)
+		gb, _ := json.Marshal(got)
+		var g, w any
+		_ = json.Unmarshal(gb, &g)
+		_ = json.Unmarshal(c.Expected, &w)
+		if !reflect.DeepEqual(g, w) {
+			t.Errorf("%s:\n got  %s\n want %s", c.Name, gb, c.Expected)
+		}
+	}
+}
+
+// TestAgentTaskContentCut: what the slim task draws collapsed: the cut
+// block, the truncation element as an ellipsis, no expand section (Show
+// more is drawn under it).
+func TestAgentTaskContentCut(t *testing.T) {
+	long := `{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"` +
+		`aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}`
+	out, cut := truncateTaskContent(json.RawMessage(long))
+	if !cut {
+		t.Fatal("a 254-character detail isn't cut")
+	}
+	var blk struct {
+		Elements []struct {
+			Type     string `json:"type"`
+			Elements []struct {
+				Type, Text string
+			} `json:"elements"`
+		} `json:"elements"`
+	}
+	if err := json.Unmarshal(out, &blk); err != nil {
+		t.Fatal(err)
+	}
+	if len(blk.Elements) != 1 || len(blk.Elements[0].Elements) != 2 {
+		t.Fatalf("cut block %s", out)
+	}
+	if e := blk.Elements[0].Elements; len(e[0].Text) != 250 || e[1].Type != "text" || e[1].Text != "\u2026" {
+		t.Errorf("cut block %s", out)
+	}
+	short := `{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"Read the logs."}]}]}`
+	if out, cut := truncateTaskContent(json.RawMessage(short)); cut || string(out) != short {
+		t.Errorf("a short detail was cut: %s", out)
+	}
+}
+
+// twoDrawings is two drawings of me's elements (InView), and openIn opens
+// a block in one of them. The red-evidence commit replaces this file with
+// a stub drawing both through the shared host.
+func twoDrawings(me *Message) (richview.Elements, richview.Elements) {
+	return InView(me, NewViewID()), InView(me, NewViewID())
+}
+
+func openIn(el richview.Elements, key string) {
+	v := el.(elemView)
+	prev := v.me.inst
+	v.me.inst = v.id
+	v.me.agentState().open[key] = true
+	v.me.inst = prev
+}
+
+// The same plan drawn in two places at once (a thread's root in the
+// channel and in the thread pane): each drawing has its own toggle and
+// its own height transition, as each of Slack's rendered PlanBlocks keeps
+// its state. Opened in one, the other stays closed; open in both at
+// different widths, each settles at its own height and the frames go
+// quiet after the .25s transition (no relayout, no frame asked for).
+
+func TestAgentPlanTwoViews(t *testing.T) {
+	h := &agentHost{th: theme.New(false)}
+	m := agentMsg(t, "plan-long-details")
+	me := MessageElements(h, &m)
+	a, b := twoDrawings(me)
+	va := richview.New(m.Doc, richview.Options{Elements: a})
+	vb := richview.New(m.Doc, richview.Options{Elements: b})
+	st := styleFor(h.th, nil)
+	hand := &surfHandler{h: h}
+	var r input.Router
+	now := time.Now().Add(time.Hour) // ahead of the measuring wall clock (TestAgentTaskShowMore)
+	frame := func() {
+		now = now.Add(100 * time.Millisecond)
+		ops := new(op.Ops)
+		gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: now,
+			Constraints: layout.Exact(image.Pt(1000, 1400)), Source: r.Source()}
+		for _, d := range []struct {
+			v *richview.View
+			x int
+			w int
+		}{{va, 20, 480}, {vb, 540, 300}} {
+			off := op.Offset(image.Pt(d.x, 12)).Push(ops)
+			g := gtx
+			g.Constraints = layout.Constraints{Max: image.Pt(d.w, 1400)}
+			d.v.Layout(g, st, hand)
+			off.Pop()
+		}
+		r.Frame(ops)
+	}
+	slot := func(v *richview.View) int {
+		sl := v.ElementSlots()
+		if len(sl) == 0 {
+			t.Fatal("no slot")
+		}
+		return sl[0].Dy()
+	}
+	frame()
+	closed := slot(va)
+	openIn(a, "plan\x00p5")
+	for i := 0; i < 6; i++ {
+		frame()
+	}
+	if ha, hb := slot(va), slot(vb); ha <= closed+40 || hb != closed {
+		t.Errorf("opened in one view: %d there and %d in the other, want it open there and %d (closed) in the other", ha, hb, closed)
+	}
+	openIn(b, "plan\x00p5")
+	for i := 0; i < 8; i++ {
+		frame()
+	}
+	ha, hb := slot(va), slot(vb)
+	if hb <= ha {
+		t.Errorf("open in both: %d at 480px, %d at 300px, want the narrower one taller", ha, hb)
+	}
+	v0 := me.ElementsVersion()
+	r.WakeupTime() // read (and clear) what the frames so far asked for
+	frame()
+	frame()
+	if a2, b2 := slot(va), slot(vb); a2 != ha || b2 != hb {
+		t.Errorf("settled heights moved: %d, %d then %d, %d", ha, hb, a2, b2)
+	}
+	if v := me.ElementsVersion(); v != v0 {
+		t.Errorf("not quiet after the transition: the elements' version moved %d to %d (relayout every frame)", v0, v)
+	}
+	if at, ok := r.WakeupTime(); ok {
+		t.Errorf("not quiet after the transition: a frame asked for another at %v", at.Sub(now))
 	}
 }
