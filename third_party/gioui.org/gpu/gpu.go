@@ -1756,7 +1756,11 @@ func (d *drawState) materialFor(rect f32.Rectangle, off f32.Point, partTrans f32
 		m.color2 = f32color.LinearFromSRGB(d.color2)
 		m.opaque = m.color1.A == 1.0 && m.color2.A == 1.0
 
-		m.uvTrans = partTrans.Mul(gradientSpaceTransform(clip, off, d.stop1, d.stop2))
+		if t, _ := transformOffset(d.t); t == f32.AffineId() {
+			m.uvTrans = partTrans.Mul(gradientSpaceTransform(clip, off, d.stop1, d.stop2))
+		} else {
+			m.uvTrans = gradientTransform(clip, d.t, d.stop1, d.stop2) // Clack patch 69
+		}
 	case materialTexture:
 		m.material = materialTexture
 		dr := rect.Add(off).Round()
@@ -1980,6 +1984,17 @@ func gradientSpaceTransform(clip image.Rectangle, off f32.Point, stop1, stop2 f3
 		Offset(zp.Sub(stop1)).                         // offset to first stop point
 		Rotate(zp, a).                                 // rotate to align gradient
 		Scale(zp, f32.Pt(1/l, 1/l))                    // scale gradient to right size
+}
+
+// gradientTransform maps the unit quad drawn over clip to a gradient's
+// space, as gradientSpaceTransform does, under a transform t that isn't
+// a whole-pixel offset (Clack patch 69): each pixel goes back through t to
+// where stop1 and stop2 are, so a scaled, rotated or sheared gradient is
+// scaled, rotated or sheared with what it's painted on.
+func gradientTransform(clip image.Rectangle, t f32.Affine2D, stop1, stop2 f32.Point) f32.Affine2D {
+	quad := f32.AffineId().Scale(f32.Point{}, layout.FPt(clip.Size())).Offset(layout.FPt(clip.Min))
+	unit := gradientSpaceTransform(image.Rect(0, 0, 1, 1), f32.Point{}, stop1, stop2)
+	return unit.Mul(t.Invert()).Mul(quad)
 }
 
 // clipSpaceTransform returns the scale and offset that transforms the given

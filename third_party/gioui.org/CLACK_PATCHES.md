@@ -3524,3 +3524,21 @@ Tests: `app/clack_buttons_test.go` (`TestClackStaleButtons`) and
 window, a posted right press with no release, then a left click and then
 a `mouseMoved:`; cocoatest's `PostButton` and `PostMoved`), in ci's macos
 job and flake-check's lost-release.
+
+## 69. gpu: a linear gradient follows the transform it's painted under
+
+`gpu/gpu.go`. Upstream moves a `paint.LinearGradientOp`'s stops by the
+transform's whole-pixel offset only (its own `TestLinearGradient` is
+skipped: "linear gradients don't support transformations"). Under a scale
+the shape grew and the gradient didn't. Clack's bug report draws the
+window's frame again at 2x, so a fade's end came before its box began: the
+search card's fade was a solid block over the text it should dim, and the
+report showed an empty gap the window didn't have.
+
+`materialFor` now maps each pixel back through the inverse of the paint's
+transform (`gradientTransform`) and then to the stops. A paint under a
+whole-pixel offset, nearly all of them, keeps upstream's arithmetic.
+
+Tests: `internal/ui/theme/pixeltest` (`TestGradientFollowsTransform`) and
+`internal/ui/popups` (`TestSearchClippedBodyFades`, a card at 1x, at 2x,
+and laid out at 1x and drawn at 2x).
