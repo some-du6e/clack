@@ -1,15 +1,5 @@
 package views
 
-// An edit that brings in what a plugin rewrites, in the views drawn from
-// viewMsg (Saved, the Pins tab, Threads, Unreads, Activity). Slack runs a
-// messages slice patch inside the render, so an edit that brings a word
-// Censorship masks into a message it had left alone draws masked: the
-// word never shows. viewMsg drew core's copy of the edit until JS's came,
-// the word in clear for a JS round trip (the reviews). Under plugins that
-// rewrite text the view of the revision before now stands while JS
-// answers, at most taut.EditHold; a patch that rewrites no text
-// (ShowRealUser's sender) draws the edit at once. Synthetic data only.
-
 import (
 	"encoding/json"
 	"fmt"
@@ -19,7 +9,6 @@ import (
 	"time"
 
 	"gioui.org/layout"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/jsrt"
@@ -27,6 +16,16 @@ import (
 	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 )
+
+// An edit that brings in what a plugin rewrites, in the views drawn from
+// viewMsg (Saved, the Pins tab, Threads, Unreads, Activity). Slack runs a
+// messages slice patch inside the render, so an edit that brings a word
+// Censorship masks into a message it had left alone draws masked: the
+// word never shows. viewMsg drew core's copy of the edit until JS's came,
+// the word in clear for a JS round trip (the reviews). Under plugins that
+// rewrite text the view of the revision before now stands while JS
+// answers, at most taut.EditHold; a patch that rewrites no text
+// (ShowRealUser's sender) draws the edit at once. Synthetic data only.
 
 // maskSliceJS masks "job" in the text and rich text of the messages
 // slice, as Slick Censorship's patchSlice does.
@@ -180,4 +179,125 @@ func TestViewsEditUnderASenderPatchDrawsAtOnce(t *testing.T) {
 	if got := v.viewMsg(&now).Text; got != "lunch at one?" {
 		t.Errorf("the first read of the edit drew %q, not the edit: a pass-through patch held it", got)
 	}
+}
+
+// A view a plugin rewrites outside the text stands while the plugins' JS
+// is busy: a relay bot's post that a plugin credits to the member who sent
+// it (ShowRealUser's sentBy: user set; username, icons and bot_profile
+// dropped; the text untouched) keeps the member as its author through a
+// reaction that marks the message, in the views that draw viewMsg (Saved,
+// the Pins tab, Threads, Unreads, Activity). They drew core's copy on any
+// read that wasn't ready, so the relay bot's name and icon flashed back on
+// every reaction for as long as JS was busy (the reviews). Synthetic data
+// only.
+
+// relayAuthorJS credits the relay bot B0RELAY0001's posts to U0FAKE00001,
+// patching the messages slice as ShowRealUser's modifyMessageObject does.
+const relayAuthorJS = `(() => {
+const TautPlugin = globalThis.TautPlugin
+class RelayAuthor extends TautPlugin {
+  static id = 'RelayAuthor'
+  static pluginName = 'Relay author (test)'
+  static description = 'test: credits a relay bot post to the member who sent it'
+  static authors = ['clack']
+  static category = 'messages'
+  static defaultConfig = { enabled: true }
+  start() {
+    const { patchSlice, mapEntries } = this.api.redux
+    const credit = (m) => (m && m.bot_id === 'B0RELAY0001' ?
+      { ...m, user: 'U0FAKE00001', username: undefined, icons: undefined, bot_profile: undefined, bot_id: undefined, subtype: undefined } : m)
+    patchSlice('messages', (ch, bucket) => (bucket && typeof bucket === 'object' ? mapEntries(bucket, (ts, m) => credit(m)) : bucket))
+  }
+  stop() {}
+}
+return RelayAuthor
+})()`
+
+func TestViewsKeepARewrittenAuthorWhileJSIsBusy(t *testing.T) {
+	app, fs := pfCore(t)
+	tt, rt, _ := lmPluginWith(t, app, []byte(relayAuthorJS), func(tt *taut.Taut) bool { return tt.SlicePatched("messages") }, "the relay author patch")
+	h := pfHostFor(t, app, fs, false)
+	h.cfHost.filesHost.vaHost.slickHost.tt = tt
+	v := NewChannelPins(h, fakeslack.PinsChannelID) // any of the views
+	ch := fakeslack.PinsChannelID
+	relay := slack.Message{Type: "message", Subtype: "bot_message", TS: "1762800100.000100", BotID: "B0RELAY0001", Username: "relay",
+		Text: "a synthetic relayed post"}
+	app.S.SetLatest(ch, []slack.Message{relay}, false)
+	src := app.MessageFromSlack(ch, &relay)
+	e := &vaEnv{size: image.Pt(1100, 900)}
+	e.draw = func(gtx layout.Context) {
+		slackc.Pump()
+		v.Layout(gtx)
+	}
+	e.until(t, "the plugins' view crediting the member", func() bool {
+		v.frame()
+		return v.viewMsg(&src).User == "U0FAKE00001"
+	})
+
+	// the plugins' JS busy from here; someone's reaction marks the message
+	started, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = rt.Do(func(*jsrt.Ctx) error {
+			close(started)
+			<-done
+			return nil
+		})
+	}()
+	<-started
+	defer close(done)
+	raw, _ := json.Marshal(map[string]any{"type": "reaction_added", "user": "U0FAKE00002", "reaction": "tada",
+		"item": map[string]any{"type": "message", "channel": ch, "ts": relay.TS}})
+	app.Inject(slack.Event{Type: "reaction_added", Raw: raw})
+	// the mirror marks it: JS's copy isn't ready while JS is busy, which
+	// is the case the views must stand through
+	e.until(t, "the plugins' view not ready after the reaction", func() bool {
+		_, _, ready, ok := tt.MessageViewState(ch, relay.TS, false, 0)
+		return ok && !ready
+	})
+	sm, ok := app.S.Find(ch, relay.TS)
+	if !ok || len(sm.Reactions) == 0 {
+		t.Fatal("the reaction didn't reach core's copy")
+	}
+	now := app.MessageFromSlack(ch, &sm)
+	for i := 0; i < 8; i++ {
+		v.frame()
+		if got := v.viewMsg(&now); got.User != "U0FAKE00001" || got.Username == "relay" {
+			t.Fatalf("read %d with the plugins' JS busy: the author is %q (%q), the relay bot's, not the member the plugin credits", i, got.User, got.Username)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// A message fetched by id that the store held no copy of (an Activity
+// entry the socket pushes, in a conversation whose messages the plugins
+// read already) draws its plugins' view a JS round trip after it lands, as
+// Slack's patched selector reads what fetchObjectWithId put in its one
+// store in the same render. No change announces a message new to the
+// store (a new revision of one it held goes out as an "update"), so
+// nothing marked it for the plugins' mirror, and its row drew core's copy
+// (a word Censorship masks, a relay bot's name) until the mirror's next
+// sweep, up to 750 ms (the reviews). The sweep is an hour here: only the
+// mark brings the view. Synthetic data only.
+
+func TestActivityFetchedViewWithoutTheSweep(t *testing.T) {
+	defer taut.SetSweepEvery(time.Hour)()
+	e := newLmEnv(t, lmOpts{texts: true})
+	e.e.until(t, "the plugin's patch on the fetched vote", func() bool { return strings.Contains(e.drawn(lmVote), "Ups: 1") })
+
+	// a new entry: its message, in the channel the plugins read, is held
+	// nowhere until Activity fetches it by id
+	e.f.mu.Lock()
+	e.f.mention2 = "<@" + fakeslack.SelfID + "> Upvotes for the synthetic retro, please"
+	e.f.mu.Unlock()
+	if _, held := e.app.S.FindHeld(lmChan, lmMention2); held {
+		t.Fatal("the store holds the new mention already: the test checks nothing")
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "activity", "subtype": "activity_updated", "key": lmMention2Key,
+		"entry": map[string]any{"key": lmMention2Key, "feed_ts": lmMention2, "is_unread": true, "item": map[string]any{
+			"type": "at_user", "message": map[string]any{"ts": lmMention2, "channel": lmChan, "author_user_id": "U0FAKE00002"}}}})
+	e.app.Inject(slack.Event{Type: "activity", Subtype: "activity_updated", Raw: raw})
+	e.e.until(t, "the new entry drawn", func() bool { return e.drawn(lmMention2) != "" })
+	e.e.until(t, "the plugin's patch on the new entry, with no sweep", func() bool {
+		return strings.Contains(e.drawn(lmMention2), "Ups for the synthetic retro")
+	})
 }

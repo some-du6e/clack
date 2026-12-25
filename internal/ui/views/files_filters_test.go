@@ -110,7 +110,7 @@ func pickDate(t *testing.T, m *popups.FilesFiltersModal, label string) {
 // first filters sort by Last updated), the button shows "2 Filters" in its
 // active fill, the sort select offers Most relevant and Last updated, and
 // Clear Filters then Done takes it all back.
-func TestFilesViewFilters(t *testing.T) {
+func testFilesViewFilters(t *testing.T) {
 	v, _, e, fs := filesView(t)
 	if v.filtersLabel() != "" || v.advCount != 0 {
 		t.Fatalf("Filters before any: label %q", v.filtersLabel())
@@ -213,7 +213,7 @@ func TestFilesViewFiltersCreatedByYou(t *testing.T) {
 
 // The Date trigger's labels and the menu's selected row, as Slack's
 // +hyT and CniK give them (getDatePresetStringValuesMap's ranges).
-func TestFilesViewFiltersDates(t *testing.T) {
+func testFilesViewFiltersDates(t *testing.T) {
 	now := time.Date(2026, 11, 21, 15, 4, 0, 0, time.Local)
 	for _, c := range []struct{ after, before, want string }{
 		{"", "", "Any time"},
@@ -289,7 +289,7 @@ func TestFilesViewFiltersShots(t *testing.T) {
 // search_exclude_bots pref on, excludeBots counts too, so a date alone
 // makes "2 Filters" and Clear Filters is on from the start; Clear Filters
 // turns it off for this save (the pref stays).
-func TestFilesViewFiltersExcludeBotsCount(t *testing.T) {
+func testFilesViewFiltersExcludeBotsCount(t *testing.T) {
 	v, h, e, _ := filesView(t)
 	h.Core().S.SetRawPrefs(map[string]json.RawMessage{"search_exclude_bots": json.RawMessage("true")})
 	m := openFiltersModal(t, v, e)
@@ -327,7 +327,7 @@ func searchFiles(t *testing.T, v *Files, e *vaEnv, fs *fakeslack.Server, q, want
 // Clearing the search (onResetSearch, t8): Most relevant goes back to
 // Recently viewed with no filters, but stays, listed and sent, while
 // advanced filters are set.
-func TestFilesViewFiltersSearchClear(t *testing.T) {
+func testFilesViewFiltersSearchClear(t *testing.T) {
 	v, _, e, fs := filesView(t)
 	if p := searchFiles(t, v, e, fs, "plan", "plan "+filesAllTypes); p.Get("sort") != "score" {
 		t.Fatalf("search sort %q", p.Get("sort"))
@@ -355,7 +355,7 @@ func TestFilesViewFiltersSearchClear(t *testing.T) {
 
 // A From set under All files stays under Created by you: the modal hides
 // it, counts it (aI) and Done keeps it (onSave's fromSelections).
-func TestFilesViewFiltersCreatedByYouKeepsFrom(t *testing.T) {
+func testFilesViewFiltersCreatedByYouKeepsFrom(t *testing.T) {
 	v, _, e, fs := filesView(t)
 	m := openFiltersModal(t, v, e)
 	pickFrom(t, v, e, m, filesFiltersPerson)
@@ -384,7 +384,7 @@ func TestFilesViewFiltersCreatedByYouKeepsFrom(t *testing.T) {
 
 // A picked group DM reopens under the name its option row had (the
 // members, as getDisplayNameForChannel gives it), not its mpdm- name.
-func TestFilesViewFiltersGroupDMName(t *testing.T) {
+func testFilesViewFiltersGroupDMName(t *testing.T) {
 	v, h, e, _ := filesView(t)
 	const g = "G0FFMPIM001"
 	h.Core().S.PutConv(slack.Conversation{ID: g, Name: "mpdm-ada--grace--self-1", IsMPIM: true, IsGroup: true,
@@ -400,7 +400,7 @@ func TestFilesViewFiltersGroupDMName(t *testing.T) {
 
 // Escape with From's list open closes the list (MultiSelectInput's
 // onEscape stops the event); a second Escape closes the modal.
-func TestFilesViewFiltersEscapeClosesListFirst(t *testing.T) {
+func testFilesViewFiltersEscapeClosesListFirst(t *testing.T) {
 	v, _, e, _ := filesView(t)
 	m := openFiltersModal(t, v, e)
 	m.From().Focus()
@@ -420,5 +420,22 @@ func TestFilesViewFiltersEscapeClosesListFirst(t *testing.T) {
 	esc()
 	if !m.Modal().Dismissed() {
 		t.Error("second Escape left the modal open")
+	}
+}
+
+func TestFilesViewFilterModal(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"Filters", testFilesViewFilters},
+		{"FiltersCreatedByYouKeepsFrom", testFilesViewFiltersCreatedByYouKeepsFrom},
+		{"FiltersDates", testFilesViewFiltersDates},
+		{"FiltersEscapeClosesListFirst", testFilesViewFiltersEscapeClosesListFirst},
+		{"FiltersExcludeBotsCount", testFilesViewFiltersExcludeBotsCount},
+		{"FiltersGroupDMName", testFilesViewFiltersGroupDMName},
+		{"FiltersSearchClear", testFilesViewFiltersSearchClear},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

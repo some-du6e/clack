@@ -162,7 +162,7 @@ func (e *cdTestEnv) settingsReady() {
 // Posting permissions first in the permissions section, with Slack's
 // three bullets; the modal loads the prefs, saves only after a change,
 // and sends channels.prefs.set with formatWhoCanPostApi's value.
-func TestDetailsPostingPermissionsSave(t *testing.T) {
+func testDetailsPostingPermissionsSave(t *testing.T) {
 	srv := &cdTestServer{people: 3, allowed: `["MANAGE_CHANNEL_PERMISSIONS"]`}
 	prefs := map[string]string{
 		core.PrefWhoCanPost: `{"type":["regular"]}`, core.PrefCanThread: `{"type":["ra"]}`,
@@ -231,7 +231,7 @@ func TestDetailsPostingPermissionsSave(t *testing.T) {
 
 // A plain member (no grants) doesn't get the row; a refused save shows
 // Slack's restricted_action text in the modal.
-func TestDetailsPostingPermissionsHiddenAndRefused(t *testing.T) {
+func testDetailsPostingPermissionsHiddenAndRefused(t *testing.T) {
 	srv := &cdTestServer{people: 3}
 	e, _ := newW14Env(t, srv, "C1", postingPrefsExtra(nil, nil))
 	e.settingsReady()
@@ -265,7 +265,7 @@ func TestDetailsPostingPermissionsHiddenAndRefused(t *testing.T) {
 // apps.index.list's categories, offers Add for an installed app whose bot
 // isn't in the channel (edge channels/membership), and Add invites the
 // bot (conversations.invite) and closes.
-func TestDetailsAddAppOpensBrowser(t *testing.T) {
+func testDetailsAddAppOpensBrowser(t *testing.T) {
 	srv := &cdTestServer{people: 3}
 	index := `{"ok":true,"total_apps_installed":2,"categories":[{"id":"Ai01","display_name":"Installed apps","apps":[` +
 		`{"app_id":"A1","name":"Polly","short_description":"Polls","bot_user_id":"UPOLLY","bot_id":"B1","is_installed":true},` +
@@ -493,7 +493,7 @@ func TestDetailsDMAddPeopleCustomHistory(t *testing.T) {
 
 // A first message from today: no From today or Custom, and From the
 // beginning selected with "(Today)".
-func TestDetailsDMAddPeopleHistoryFromToday(t *testing.T) {
+func testDetailsDMAddPeopleHistoryFromToday(t *testing.T) {
 	now := time.Now()
 	srv := &cdTestServer{}
 	e, _ := newW14Env(t, srv, "D1", historyExtra(dayStart(now).Add(time.Minute), nil, nil))

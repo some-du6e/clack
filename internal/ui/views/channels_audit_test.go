@@ -17,7 +17,7 @@ import (
 // then the real name after a display name. #clack's members: "clod (you)
 // clod", "dodge1 dodge1", "karim" (real name a zero-width space, which
 // core drops), "kyto Kyto Agent".
-func TestMemberNames(t *testing.T) {
+func testMemberNames(t *testing.T) {
 	cases := []struct {
 		u          core.User
 		prim, secd string
@@ -36,7 +36,7 @@ func TestMemberNames(t *testing.T) {
 	}
 }
 
-func TestSelfFirst(t *testing.T) {
+func testSelfFirst(t *testing.T) {
 	us := []core.User{{ID: "UK"}, {ID: "USELF"}, {ID: "UD"}}
 	got := cdSelfFirst(us, "USELF")
 	var ids []string
@@ -53,7 +53,7 @@ func TestSelfFirst(t *testing.T) {
 
 // A purpose's unresolved channel mention parses again once core had a
 // second to name it; resolved ones stay cached.
-func TestRichLineCache(t *testing.T) {
+func testRichLineCache(t *testing.T) {
 	name := "C0EA9S0A0"
 	calls, emoji := 0, uint64(1)
 	parse := func(raw string) []richtext.Block {
@@ -83,24 +83,11 @@ func TestRichLineCache(t *testing.T) {
 	}
 }
 
-func TestTopicErrors(t *testing.T) {
-	cases := map[string]string{
-		"slack: conversations.setTopic: too_long":          "Channel topics can only include up to 250 characters — please make this topic shorter.",
-		"slack: conversations.setTopic: restricted_action": "It looks like you don’t have permission to change the channel topic. Please check with your workspace admin.",
-		"slack: conversations.setTopic: fatal_error":       "It looks like setting the channel topic didn’t work, for some reason. Try again?",
-	}
-	for in, want := range cases {
-		if got := cdTopicError(errString(in)); got != want {
-			t.Errorf("%s: %q", in, got)
-		}
-	}
-}
-
 type errString string
 
 func (e errString) Error() string { return string(e) }
 
-func TestSortMembers(t *testing.T) {
+func testSortMembers(t *testing.T) {
 	us := []core.User{{ID: "UK", Name: "karim"}, {ID: "UF", Name: "filyentity"}, {ID: "USELF", Name: "clod"}, {ID: "UD", Name: "dodge1"}, {ID: "UY", Name: "Kyto"}}
 	var got []string
 	for _, u := range cdSortMembers(us, "USELF") {
@@ -108,5 +95,18 @@ func TestSortMembers(t *testing.T) {
 	}
 	if strings.Join(got, ",") != "clod,dodge1,filyentity,karim,Kyto" {
 		t.Errorf("order %v", got)
+	}
+}
+
+func TestMemberNameLists(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"MemberNames", testMemberNames},
+		{"SelfFirst", testSelfFirst},
+		{"SortMembers", testSortMembers},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

@@ -141,7 +141,7 @@ func eventually(t *testing.T, what string, f func() bool) {
 	}
 }
 
-func TestViewsUnpatchedZeroCost(t *testing.T) {
+func testViewsUnpatchedZeroCost(t *testing.T) {
 	h, _ := newTautViews(t)
 	b := newBase(h)
 	b.frame()
@@ -171,7 +171,7 @@ func TestViewsUnpatchedZeroCost(t *testing.T) {
 	}
 }
 
-func TestViewsReadPatchedViewsAndDispatch(t *testing.T) {
+func testViewsReadPatchedViewsAndDispatch(t *testing.T) {
 	h, api := newTautViews(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -216,4 +216,16 @@ func TestViewsReadPatchedViewsAndDispatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "unpatched", func() bool { b.frame(); return !b.viewsPatched() && b.userName(tAlice) == "alice" })
+}
+
+func TestViewsPatched(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"UnpatchedZeroCost", testViewsUnpatchedZeroCost},
+		{"ReadPatchedViewsAndDispatch", testViewsReadPatchedViewsAndDispatch},
+	} {
+		t.Run(c.name, c.run)
+	}
 }

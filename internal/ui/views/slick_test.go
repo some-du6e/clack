@@ -419,7 +419,7 @@ func (e *slickEnv) actRowH(v *Activity, key string) int {
 	return 0
 }
 
-func TestSlickViewBetterBlockActivity(t *testing.T) {
+func testSlickViewBetterBlockActivity(t *testing.T) {
 	e := newSlickEnv(t)
 	e.install("BetterBlock", map[string]any{"blockedUsers": map[string]any{sAlice: "alice"}})
 	e.patched("ActivityItem", "ActivityThread", "ActivityDM", "ActivityRowContentMultiLine", "ActivityRowContentDense")
@@ -477,7 +477,7 @@ func dmShown(d *DMs, ch string) bool {
 	return false
 }
 
-func TestSlickViewBetterBlockDMs(t *testing.T) {
+func testSlickViewBetterBlockDMs(t *testing.T) {
 	e := newSlickEnv(t)
 	e.install("BetterBlock", map[string]any{"blockedUsers": map[string]any{sAlice: "alice"}})
 	e.patched("DmsList", "DmsListItem", "DmsChannel")
@@ -516,7 +516,7 @@ func has(xs []string, x string) bool {
 	return false
 }
 
-func TestSlickViewBetterBlockPeople(t *testing.T) {
+func testSlickViewBetterBlockPeople(t *testing.T) {
 	e := newSlickEnv(t)
 	e.install("BetterBlock", map[string]any{"blockedUsers": map[string]any{sAlice: "alice"}})
 	e.patched("PeopleGrid")
@@ -592,7 +592,7 @@ func TestSlickViewBetterHuddles(t *testing.T) {
 // data-qa="reactji") in its tree, as in a channel, so the reactors' avatars
 // the plugin adds inside the button are drawn (they weren't: the views drew
 // a native pill with no boundary).
-func TestSlickViewWhoReactedInViews(t *testing.T) {
+func testSlickViewWhoReactedInViews(t *testing.T) {
 	e := newSlickEnv(t)
 	drew := drawnImages(t, e.app, e.h.th)
 	alice, bob := sUser(sAlice, "alice", "Alice Example"), sUser(sBob, "bob", "Bob Example")
@@ -638,7 +638,7 @@ func TestSlickViewWhoReactedInViews(t *testing.T) {
 // Censorship in the Activity feed: ActivityItem hands its native a masked
 // copy of the message (msg, its text and blocks), and the row previews
 // that copy, as Slack does (it previewed the store's message).
-func TestSlickViewCensorshipActivity(t *testing.T) {
+func testSlickViewCensorshipActivity(t *testing.T) {
 	e := newSlickEnv(t)
 	e.install("Censorship", map[string]any{"terms": "mention"})
 	e.patched("ActivityItem")
@@ -683,7 +683,7 @@ func TestSlickViewCensorshipActivity(t *testing.T) {
 // as in a channel, so the plugin's copy chip (rendered after
 // ReactionAddButton, with the reactors from ReactionBar's props through
 // React context) shows in the row.
-func TestSlickViewCopyReactedInViews(t *testing.T) {
+func testSlickViewCopyReactedInViews(t *testing.T) {
 	e := newSlickEnv(t)
 	e.install("CopyReacted", nil)
 	e.patched("ReactionBar", "ReactionAddButton")
@@ -747,5 +747,21 @@ func drawnImages(t *testing.T, app *core.App, th *theme.Theme) func(sub string) 
 			}
 		}
 		return false
+	}
+}
+
+func TestSlickViewPlugins(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"BetterBlockActivity", testSlickViewBetterBlockActivity},
+		{"BetterBlockDMs", testSlickViewBetterBlockDMs},
+		{"BetterBlockPeople", testSlickViewBetterBlockPeople},
+		{"CensorshipActivity", testSlickViewCensorshipActivity},
+		{"WhoReactedInViews", testSlickViewWhoReactedInViews},
+		{"CopyReactedInViews", testSlickViewCopyReactedInViews},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

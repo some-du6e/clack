@@ -60,7 +60,7 @@ func actMenuLabels(items []popups.MenuItem) string {
 // ActivityRowContentActions: Mark as read while unread, Mark as unread
 // once read (never for reactions), Clear with a key (Restore notification
 // in Cleared items), More actions with a ts.
-func TestActivityHoverButtonsLikeSlack(t *testing.T) {
+func testActivityHoverButtonsLikeSlack(t *testing.T) {
 	v, _, _, _ := vaActivity(t, false)
 	name := func(bs []actBtn) string {
 		var out []string
@@ -100,7 +100,7 @@ func TestActivityHoverButtonsLikeSlack(t *testing.T) {
 }
 
 // getActivityItemMenuTemplate's rows for the activity inbox.
-func TestActivityItemMenuLikeSlack(t *testing.T) {
+func testActivityItemMenuLikeSlack(t *testing.T) {
 	v, h, _, _ := vaActivity(t, false)
 	remind := "Remind me about this[In 20 minutes,In 1 hour,In 3 hours,Tomorrow,Next week,Custom…]"
 	// the inbox's copy_link is the message's Copy link (the Copy ▸ name /
@@ -128,7 +128,7 @@ func TestActivityItemMenuLikeSlack(t *testing.T) {
 // A row click selects the item, opens it in the preview pane and marks it
 // read (activity.markRead with its key); Mark as unread on the hover bar
 // writes activity.markUnread; Clear writes activity.archive.
-func TestActivityClicksMarkRead(t *testing.T) {
+func testActivityClicksMarkRead(t *testing.T) {
 	v, _, e, log := vaActivity(t, false)
 	it := actItem(t, v, "k-at-user")
 	key := actKey(it)
@@ -168,7 +168,7 @@ func TestActivityClicksMarkRead(t *testing.T) {
 
 // A right-click on a row opens the item menu at the pointer (Slack's
 // ActivityItem context menu, origin "context_menu").
-func TestActivityRowContextMenu(t *testing.T) {
+func testActivityRowContextMenu(t *testing.T) {
 	v, h, e, _ := vaActivity(t, false)
 	// the first row sits under the header, the filter bar and the first
 	// day divider (the synthetic feed is from 2023)
@@ -195,7 +195,7 @@ func TestActivityRowContextMenu(t *testing.T) {
 }
 
 // activity_deleted (handleActivityRTMEvent) drops the entry.
-func TestActivityRealtimeDelete(t *testing.T) {
+func testActivityRealtimeDelete(t *testing.T) {
 	v, _, e, _ := vaActivity(t, false)
 	n := len(actPage(v).Items)
 	v.notes.mu.Lock()
@@ -212,57 +212,10 @@ func TestActivityRealtimeDelete(t *testing.T) {
 	}
 }
 
-// TestActivityParityShots saves the hover bar, the item menu (with the
-// Remind submenu's parent highlighted) and the "Clear all before this?"
-// dialog, light and dark (VIEWS_SHOTS_DIR, the activity-shots workflow).
-func TestActivityParityShots(t *testing.T) {
-	if os.Getenv("VIEWS_SHOTS_DIR") == "" {
-		t.Skip("VIEWS_SHOTS_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
-		v, h, e, _ := vaActivity(t, dark)
-		e.draw = func(gtx layout.Context) {
-			v.Layout(gtx)
-			for _, o := range h.open() {
-				o.Layout(gtx)
-			}
-		}
-		// hover the first row: its action bar
-		p := f32.Pt(400, float32(actHeadH+actBarTop+actBarH+16+50+40))
-		e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p})
-		e.frame()
-		vaShot(t, e, "activity-hover", dark)
-		// the item menu of an unread mention
-		it := actItem(t, v, "k-at-user")
-		v.actMenuOpen(image.Pt(700, 200), *it, actKey(it), true)
-		e.frame()
-		vaShot(t, e, "activity-item-menu", dark)
-		// Clear all before… opens Slack's dialog
-		var clearRow *popups.MenuItem
-		items := v.itemMenu(h, *it, actKey(it), true)
-		for i := range items {
-			if items[i].Key == "clear_all_before" {
-				clearRow = &items[i]
-			}
-		}
-		if clearRow == nil {
-			t.Fatal("no Clear all before… row")
-		}
-		for _, o := range h.open() {
-			if d, ok := o.(interface{ Dismiss() }); ok {
-				d.Dismiss()
-			}
-		}
-		clearRow.Do()
-		e.frame()
-		vaShot(t, e, "activity-clear-before", dark)
-	}
-}
-
 // The Dense/Detailed choice is Slack's global Activity pref: it loads from
 // activity.views (prefs.density) and the header toggle writes
 // activity.prefs.update {density}.
-func TestActivityDensityPersists(t *testing.T) {
+func testActivityDensityPersists(t *testing.T) {
 	actViewsDensity = "dense"
 	defer func() { actViewsDensity = "compact" }()
 	v, _, e, log := vaActivity(t, false)
@@ -287,7 +240,7 @@ func TestActivityDensityPersists(t *testing.T) {
 
 // Dense rows are Slack's single line: 50px each, the type icon after the
 // sender, the time in a 54px column at the right.
-func TestActivityDenseRowLikeSlack(t *testing.T) {
+func testActivityDenseRowLikeSlack(t *testing.T) {
 	v, _, e, _ := vaActivity(t, false)
 	v.dense = true
 	e.frame()
@@ -502,5 +455,22 @@ func actSaveOps(t *testing.T, ops *op.Ops, w, h int, path string) {
 	defer f.Close()
 	if err := png.Encode(f, img); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestActivityItemActions(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"HoverButtonsLikeSlack", testActivityHoverButtonsLikeSlack},
+		{"ItemMenuLikeSlack", testActivityItemMenuLikeSlack},
+		{"RowContextMenu", testActivityRowContextMenu},
+		{"RealtimeDelete", testActivityRealtimeDelete},
+		{"DensityPersists", testActivityDensityPersists},
+		{"DenseRowLikeSlack", testActivityDenseRowLikeSlack},
+		{"DenseNarrowLikeSlack", testActivityDenseNarrowLikeSlack},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

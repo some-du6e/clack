@@ -69,7 +69,7 @@ const actTypesRows = "DMs|Mentions|Threads|Channels set to \"all new posts\"|Rea
 // vQqF and lCwf: the rows, rules and headings in each group of
 // exclude_automations_filter, activity_bot_item_type_reads and
 // activity_automations_only, on the All tab and in a custom view.
-func TestActivityFilterMenuGroups(t *testing.T) {
+func testActivityFilterMenuGroups(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	c := v.h.Core()
 	// the account: exclude_automations_filter on
@@ -122,7 +122,7 @@ func TestActivityFilterMenuGroups(t *testing.T) {
 // "Notifications from": People only asks for exclude_automations and
 // disables Apps, Apps and agents only asks for automations_only, lists
 // the automations' entries and disables DMs and Reminders.
-func TestActivityFilterSourceLikeSlack(t *testing.T) {
+func testActivityFilterSourceLikeSlack(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	var rec actFeedForms
 	rec.hook(fs)
@@ -187,7 +187,7 @@ func TestActivityFilterSourceLikeSlack(t *testing.T) {
 // The mention sub-filters: the caret opens them under Mentions, one asks
 // for its types, all four check Mentions and count four; Apps and agents
 // only closes them and widens a partial pick.
-func TestActivityMentionSubFiltersLikeSlack(t *testing.T) {
+func testActivityMentionSubFiltersLikeSlack(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	var rec actFeedForms
 	rec.hook(fs)
@@ -265,7 +265,7 @@ func TestActivityMentionSubFiltersLikeSlack(t *testing.T) {
 // IKpm: "Specific channel or section" turns the picker on and opens it;
 // a pick filters the feed by channel_ids and names the pill; closing it
 // empty turns it off.
-func TestActivityInPickerLikeSlack(t *testing.T) {
+func testActivityInPickerLikeSlack(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	var rec actFeedForms
 	rec.hook(fs)
@@ -346,7 +346,7 @@ func TestActivityInPickerLikeSlack(t *testing.T) {
 // The tabs: views by position (the default ones too), the badges from
 // activity_v2 in each group of activity_entry_layout_revisions_2, the
 // icon-only strip without it, and a drag that writes next_view_id.
-func TestActivityTabsLikeSlack(t *testing.T) {
+func testActivityTabsLikeSlack(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	e.until(t, "the saved views", func() bool { return v.viewsLoaded })
 	app := v.h.Core()
@@ -449,7 +449,7 @@ func TestActivityTabsLikeSlack(t *testing.T) {
 // activity_inbox_remove_persistent_detail_panel: the inbox at the full
 // width (the account), else in the sidebar column beside Primary, which
 // shows ActivityEmptyView until a row is opened.
-func TestActivityDetailPanelGroups(t *testing.T) {
+func testActivityDetailPanelGroups(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	app := v.h.Core()
 	e.frame()
@@ -490,7 +490,7 @@ func TestActivityDetailPanelGroups(t *testing.T) {
 // agent_status_in_activity: a channel post in a session channel that's
 // processing shows the spinner ("Working") ahead of its badge, a
 // suspended thread root "Needs attention"; none with the experiment off.
-func TestActivityAgentStatusRowsLikeSlack(t *testing.T) {
+func testActivityAgentStatusRowsLikeSlack(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	app := v.h.Core()
 	props, _ := json.Marshal(map[string]any{"agent_session": map[string]any{"status": "processing"}, "code_channel": map[string]any{}})
@@ -523,7 +523,7 @@ func TestActivityAgentStatusRowsLikeSlack(t *testing.T) {
 // an automation's entry skips "Exclude automations" with
 // activity_bot_item_type_reads, a person's skips "Automations only" with
 // activity_automations_only.
-func TestActivityLiveAutomationFilters(t *testing.T) {
+func testActivityLiveAutomationFilters(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	app := v.h.Core()
 	entry := func(key string, bot bool) map[string]any {
@@ -566,7 +566,7 @@ func TestActivityLiveAutomationFilters(t *testing.T) {
 
 // The new view's grid (lCwf ADD_TAB): the sub-filters open after
 // Mentions, the select over it, a row the source disables.
-func TestActivityAddTabRowsLikeSlack(t *testing.T) {
+func testActivityAddTabRowsLikeSlack(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	m := &actViewModal{v: v, kind: actCreateTab}
 	var labels []string
@@ -608,7 +608,7 @@ func TestActivityAddTabRowsLikeSlack(t *testing.T) {
 // activity_entry_layout_revisions_2's day dividers: none over the first
 // row with it, "Yesterday"-style over it without (the fixture's days are
 // all in the past).
-func TestActivityDayDividersGroups(t *testing.T) {
+func testActivityDayDividersGroups(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	app := v.h.Core()
 	e.frame()
@@ -622,4 +622,42 @@ func TestActivityDayDividersGroups(t *testing.T) {
 		t.Errorf("without revisions: the list starts with %v, want a divider", v.vis[:min(3, len(v.vis))])
 	}
 	vaShot(t, e, "activity-no-revisions", false)
+}
+
+func TestActivityFilters(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"FilterMenuGroups", testActivityFilterMenuGroups},
+		{"FilterSourceLikeSlack", testActivityFilterSourceLikeSlack},
+		{"MentionSubFiltersLikeSlack", testActivityMentionSubFiltersLikeSlack},
+		{"InPickerLikeSlack", testActivityInPickerLikeSlack},
+		{"InPickerSuggestionsLikeSlack", testActivityInPickerSuggestionsLikeSlack},
+		{"LiveAutomationFilters", testActivityLiveAutomationFilters},
+		{"AddTabRowsLikeSlack", testActivityAddTabRowsLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func TestActivityChrome(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"TabsLikeSlack", testActivityTabsLikeSlack},
+		{"TabsMoreLikeSlack", testActivityTabsMoreLikeSlack},
+		{"StripMeasureLikeSlack", testActivityStripMeasureLikeSlack},
+		{"DayDividersGroups", testActivityDayDividersGroups},
+		{"DetailPanelGroups", testActivityDetailPanelGroups},
+		{"SortNewBadgeLikeSlack", testActivitySortNewBadgeLikeSlack},
+		{"BulkTooltipsLikeSlack", testActivityBulkTooltipsLikeSlack},
+		{"ImportanceIconLikeSlack", testActivityImportanceIconLikeSlack},
+		{"LeadInLikeSlack", testActivityLeadInLikeSlack},
+		{"VIPHeaderNotStuckAtTopLikeSlack", testActivityVIPHeaderNotStuckAtTopLikeSlack},
+		{"StickySectionHeadersLikeSlack", testActivityStickySectionHeadersLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
 }

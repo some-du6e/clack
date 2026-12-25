@@ -1,14 +1,8 @@
 package views
 
-// The Activity rows' marks and buttons (activity_rows.go) against
-// internal/fakeslack's feed: the read rows' marks, Mark Complete and
-// Reschedule, the Slack Connect invite buttons and their modals, the
-// footers' Slackbot and file labels, the item menu's new rows, the
-// clear-all toast, the offline footer and the saved views' density.
-// Synthetic content only; every write is fakeslack's recorded one.
-
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"image"
 	"net"
@@ -19,14 +13,21 @@ import (
 	"time"
 
 	"gioui.org/layout"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
+
+// The Activity rows' marks and buttons (activity_rows.go) against
+// internal/fakeslack's feed: the read rows' marks, Mark Complete and
+// Reschedule, the Slack Connect invite buttons and their modals, the
+// footers' Slackbot and file labels, the item menu's new rows, the
+// clear-all toast, the offline footer and the saved views' density.
+// Synthetic content only; every write is fakeslack's recorded one.
 
 // vaFakeActivity is the Activity view on fakeslack's feed, with the
 // conversations the rows' marks read cached: your reply after the
@@ -90,7 +91,7 @@ func actFakeWrite(fs *fakeslack.Server, method string, ok func(url.Values) bool)
 // your reply (getYouRepliedMessageTs), your reaction, the channel's draft
 // (before the reply), the completed to-do; unread rows keep the badge and
 // rows without any have none.
-func TestActivityReadMarksLikeSlack(t *testing.T) {
+func testActivityReadMarksLikeSlack(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	cases := []struct{ key, icon, tip string }{
 		{"fa-at-channel", "check-filled", "You replied"},
@@ -125,7 +126,7 @@ func TestActivityReadMarksLikeSlack(t *testing.T) {
 // the completed check; Dense puts Mark Complete and Reschedule in the
 // hover bar ahead of the rest; Reschedule is RemindMenu (ReminderTimeMenu)
 // and writes saved.update date_due.
-func TestActivityReminderActionsLikeSlack(t *testing.T) {
+func testActivityReminderActionsLikeSlack(t *testing.T) {
 	v, h, e, fs := vaFakeActivity(t, false)
 	it := actItem(t, v, "fa-reminder")
 	if !v.reminderIncomplete(it) {
@@ -203,7 +204,7 @@ func TestActivityReminderActionsLikeSlack(t *testing.T) {
 // (DM); "Block invitations" writes *.ignoreUser. Accept on the DM checks
 // sharedInvites.canAccept and, the organisation not verified, opens the
 // trust modal, whose Accept Invitation writes sharedInvites.accept.
-func TestActivityInviteButtonsLikeSlack(t *testing.T) {
+func testActivityInviteButtonsLikeSlack(t *testing.T) {
 	v, h, e, fs := vaFakeActivity(t, false)
 	dm, ch := actItem(t, v, "fa-ext-dm-invite"), actItem(t, v, "fa-ext-invite")
 	if got := v.inviteActions(dm); len(got) != 2 || got[0] != core.InviteActIgnore || got[1] != core.InviteActAcceptDM {
@@ -272,7 +273,7 @@ func TestActivityInviteButtonsLikeSlack(t *testing.T) {
 // VeYL: an app destination that's your Slackbot DM reads "Slackbot" with
 // slackbot_unread_v2; a file reminder names the file ("Reminder from" the
 // file icon and its title).
-func TestActivityFooterLabelsLikeSlack(t *testing.T) {
+func testActivityFooterLabelsLikeSlack(t *testing.T) {
 	v, _, _, _ := vaFakeActivity(t, false)
 	if d := v.rowFor("fa-slackbot").d; d.ft.name != "Slackbot" || d.loc != "Slackbot" {
 		t.Errorf("Slackbot DM footer %+v loc %q", d.ft, d.loc)
@@ -291,7 +292,7 @@ func TestActivityFooterLabelsLikeSlack(t *testing.T) {
 // setting, Move channel / Move to new section, "Don’t notify for @here
 // and @channel" (at_channel), Add to VIP (a DM), Copy link (the
 // message's), Remind ▸ Custom….
-func TestActivityItemMenuNewRows(t *testing.T) {
+func testActivityItemMenuNewRows(t *testing.T) {
 	v, h, e, fs := vaFakeActivity(t, false)
 	popups.MoveChannelItems = func(string) ([]popups.MenuItem, bool) { return nil, false }
 	popups.CreateSectionWith = func(string) {}
@@ -329,7 +330,7 @@ func TestActivityItemMenuNewRows(t *testing.T) {
 // activity_clear_all_completed raises "Notifications cleared. Undo"; Undo
 // writes activity.clearAll {undo_key} and the toast says "We brought back
 // your notifications".
-func TestActivityClearAllToast(t *testing.T) {
+func testActivityClearAllToast(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _, e, fs := vaFakeActivity(t, dark)
 		v.clearAllCompleted("uk-fake")
@@ -348,7 +349,7 @@ func TestActivityClearAllToast(t *testing.T) {
 
 // ActivityRowLoader offline: a page that failed for want of a network
 // shows InlineOfflineIndicator instead of the retry.
-func TestActivityOfflineFooter(t *testing.T) {
+func testActivityOfflineFooter(t *testing.T) {
 	if !actOffline(&url.Error{Op: "Post", URL: "https://x", Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}) {
 		t.Error("a dial error isn't offline")
 	}
@@ -374,7 +375,7 @@ func TestActivityOfflineFooter(t *testing.T) {
 // With activity_global_settings off the toggle saves each saved view:
 // the All view only changes the page, Mentions writes
 // activity.views.update {view_id, sort, density}.
-func TestActivitySavedViewDensity(t *testing.T) {
+func testActivitySavedViewDensity(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	v.h.Core().SetExperimentGroup("activity_global_settings", "off")
 	v.densityReq = false
@@ -395,4 +396,191 @@ func TestActivitySavedViewDensity(t *testing.T) {
 	})
 	e.frame()
 	vaShot(t, e, "activity-filter-bar-toggle", false)
+}
+
+func TestActivityInvites(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"InviteButtonsLikeSlack", testActivityInviteButtonsLikeSlack},
+		{"AcceptChannelInviteLikeSlack", testActivityAcceptChannelInviteLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// vbBadgeText is the text an Activity badge's tooltip quotes (the red
+// evidence run swaps this file for the old code's raw text).
+func vbBadgeText(c *core.App, s string) string { return actMrkdwnPlain(c, s) }
+
+// A draft's badge quotes the draft's text as it is: core.Draft.Text is
+// already the plain text of the draft's document, so reading it as mrkdwn
+// again would eat its asterisks and angle brackets (the badges' mrkdwn
+// is for the messages' text).
+func testActivityDraftBadgeQuotesPlainText(t *testing.T) {
+	v, _, _, fs := vaFakeActivity(t, false)
+	const plain = "Tom & Jerry: *literal* stars <here>"
+	blocks, _ := json.Marshal([]any{map[string]any{"type": "rich_text", "elements": []any{map[string]any{"type": "rich_text_section",
+		"elements": []any{map[string]any{"type": "text", "text": plain}}}}}})
+	dest, _ := json.Marshal([]any{map[string]any{"channel_id": fakeslack.ViewsChannel}})
+	fs.AddDraft(fakeslack.Draft{Blocks: blocks, Destinations: dest})
+	if _, err := v.h.Core().Drafts(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if d, ok := v.h.Core().DraftFor(fakeslack.ViewsChannel, ""); !ok || d.Text != plain {
+		t.Fatalf("the channel's draft is %q (%v), want %q", d.Text, ok, plain)
+	}
+	mk, ok := v.readMark(actItem(t, v, "fa-channel"))
+	if want := `Draft: "` + plain + `"`; !ok || mk.tip != want {
+		t.Errorf("the draft badge says %q (%v), want %q", mk.tip, ok, want)
+	}
+}
+
+func TestActivityBadges(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"DraftBadgeQuotesPlainText", testActivityDraftBadgeQuotesPlainText},
+		{"BadgeTextResolvesMentions", testActivityBadgeTextResolvesMentions},
+		{"FollowImportant", testActivityBadgesFollowImportant},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// The "You replied" and draft badges quote their text the way Slack's
+// RepliedTooltipContent does (useReplyMessagePreview through Mrkdwn):
+// mentions and channel links as @name and #name, never the raw <@U…> and
+// <#C…> tokens (the 2026-11-22 relatives of the search title's fix).
+func testActivityBadgeTextResolvesMentions(t *testing.T) {
+	app, _ := vaFake(t)
+	got := vbBadgeText(app, "ask <@"+fakeslack.SelfID+"> in <#"+fakeslack.ViewsChannel+">")
+	if strings.Contains(got, "<@") || strings.Contains(got, "<#") {
+		t.Fatalf("raw tokens in %q", got)
+	}
+	if !strings.Contains(got, "#views-fixtures") || !strings.Contains(got, "@") {
+		t.Errorf("badge text %q, want the mention's name and #views-fixtures", got)
+	}
+	if plain := vbBadgeText(app, "just words"); plain != "just words" {
+		t.Errorf("plain text changed: %q", plain)
+	}
+}
+
+// activityItem is Slack's shape: the thread's unread bounds and the person
+// behind an item without a message, which plugins filter rows by.
+func testActivityItemShapeFields(t *testing.T) {
+	r := &actRow{v: &Activity{}, it: &core.ActivityItem{Type: "thread_v2", ThreadTS: "1.0",
+		LatestTS: "3.0", MinUnreadTS: "2.0", Priority: true, Archived: true}}
+	p := r.itemShape()
+	for k, want := range map[string]any{"latestTs": "3.0", "minUnreadTs": "2.0", "isPriority": true, "isArchived": true} {
+		if p[k] != want {
+			t.Errorf("%s = %v, want %v", k, p[k], want)
+		}
+	}
+	for typ, f := range map[string][2]string{
+		"quietly_added_to_channel": {"quietlyAddedToChannelPayload", "inviter_user_id"},
+		"unjoined_channel_mention": {"unjoinedChannelMentionPayload", "inviter_user_id"},
+		"list_user_mentioned":      {"listUserMentionPayload", "mentioned_by"},
+		"list_record_edited":       {"listEditPayload", "edited_by"},
+		"list_record_assigned":     {"listPayload", "assigned_by"},
+	} {
+		r.it = &core.ActivityItem{Type: typ, Actor: "U_SYNTH"}
+		got, _ := r.itemShape()[f[0]].(slackc.Props)
+		if got[f[1]] != "U_SYNTH" {
+			t.Errorf("%s: %s = %v", typ, f[0], got)
+		}
+	}
+	r.it = &core.ActivityItem{Type: "team_joiner_invite", Actor: "U_SYNTH"}
+	if got := r.itemShape()["invite"]; got != "U_SYNTH" {
+		t.Errorf("joiner invite = %v", got)
+	}
+}
+
+// The avatar slot: "small" 28px Detailed rows, "large" 36px only in the
+// peek, density "dense" in both, as Slack's rows pass it.
+func testActivityAvatarSlotSize(t *testing.T) {
+	v := &Activity{}
+	r := &actRow{v: v, it: &core.ActivityItem{}}
+	for _, c := range []struct {
+		dense, peek bool
+		size        string
+		px          int
+	}{{false, false, "small", 28}, {true, false, "small", 20}, {false, true, "large", 36}} {
+		v.dense, v.pk.peeking = c.dense, c.peek
+		p := r.avatarProps()
+		if p["size"] != c.size || int(r.avSize()) != c.px || p["density"] != "dense" || p["isCentered"] != c.dense {
+			t.Errorf("dense=%v peek=%v: size %v, %vpx, density %v, centred %v", c.dense, c.peek, p["size"], r.avSize(), p["density"], p["isCentered"])
+		}
+	}
+}
+
+func TestActivityRows(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"ItemShapeFields", testActivityItemShapeFields},
+		{"AvatarSlotSize", testActivityAvatarSlotSize},
+		{"TimeLikeSlack", testActivityTimeLikeSlack},
+		{"FooterLabelsLikeSlack", testActivityFooterLabelsLikeSlack},
+		{"ReadMarksLikeSlack", testActivityReadMarksLikeSlack},
+		{"ItemMenuNewRows", testActivityItemMenuNewRows},
+		{"OfflineFooter", testActivityOfflineFooter},
+		{"ClearAllToast", testActivityClearAllToast},
+		{"SavedViewDensity", testActivitySavedViewDensity},
+		{"ReminderActionsLikeSlack", testActivityReminderActionsLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// Slack's rK (0Rg1) for an Activity row, branch by branch, both variants
+// (narrow: the Dense row; wide: a Detailed row over 285px).
+func testActivityTimeLikeSlack(t *testing.T) {
+	now := time.Date(2026, time.November, 10, 15, 0, 0, 0, time.Local) // a Tuesday
+	for _, c := range []struct {
+		name         string
+		at           time.Time
+		wide, narrow string
+	}{
+		{"8 hours: the time", now.Add(-7 * time.Hour), clock(now.Add(-7 * time.Hour)), clock(now.Add(-7 * time.Hour))},
+		{"yesterday", time.Date(2026, time.November, 9, 23, 0, 0, 0, time.Local), "Yesterday", "Yesterday"},
+		{"under 8 hours, yesterday: the time", time.Date(2026, time.November, 9, 23, 30, 0, 0, time.Local), "", ""},
+		{"the week: the weekday", now.Add(-6*24*time.Hour - 20*time.Hour), "Tuesday", "Tuesday"},
+		{"a week ago on its weekday", now.Add(-7*24*time.Hour - 2*time.Hour), "Tuesday", "Tuesday"},
+		{"a week and a day", now.Add(-8 * 24 * time.Hour), "November 2nd", "Nov 2nd"},
+		{"the 11th", time.Date(2026, time.September, 11, 9, 0, 0, 0, time.Local), "September 11th", "Sep 11th"},
+		{"the 23rd last year, within 365 days", time.Date(2025, time.December, 23, 9, 0, 0, 0, time.Local), "December 23rd", "Dec 23rd"},
+		{"365 days on: the year", time.Date(2025, time.November, 9, 9, 0, 0, 0, time.Local), "November 9th, 2025", "Nov 9th, 2025"},
+	} {
+		now := now
+		if c.wide == "" { // just past midnight: within 8 hours beats Yesterday
+			now = time.Date(2026, time.November, 10, 2, 0, 0, 0, time.Local)
+			c.wide, c.narrow = clock(c.at), clock(c.at)
+		}
+		if got := actWhen(now, c.at, false); got != c.wide {
+			t.Errorf("%s: wide %q, want %q", c.name, got, c.wide)
+		}
+		if got := actWhen(now, c.at, true); got != c.narrow {
+			t.Errorf("%s: narrow %q, want %q", c.name, got, c.narrow)
+		}
+	}
+	if actWhen(now, time.Time{}, true) != "" {
+		t.Error("no time: want nothing")
+	}
+	// within the hour: Math.round of the minutes
+	for _, c := range []struct {
+		age  time.Duration
+		want string
+	}{
+		{30 * time.Second, "Just now"}, {-time.Minute, "Just now"}, {time.Minute, "1 min"},
+		{89 * time.Second, "1 min"}, {90 * time.Second, "2 mins"}, {59*time.Minute + 40*time.Second, "60 mins"},
+	} {
+		got, left := actRel(c.age)
+		if got != c.want || left <= 0 {
+			t.Errorf("actRel(%v) = %q, %v; want %q", c.age, got, left, c.want)
+		}
+	}
 }

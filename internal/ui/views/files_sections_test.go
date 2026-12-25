@@ -8,7 +8,6 @@ package views
 import (
 	"context"
 	"image"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,7 +24,6 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/ui/popups"
-	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // ToastUndo records the toast and keeps its Undo (tests).
@@ -144,7 +142,7 @@ func TestFilesViewSectionsSidebar(t *testing.T) {
 
 // Moving a file: files.favorites.add {file_id, collection_id}, the row
 // under its new section, "Added {file} to {section}." with Undo.
-func TestFilesViewSectionsMove(t *testing.T) {
+func testFilesViewSectionsMove(t *testing.T) {
 	v, h, e, fs, id := sectionsView(t)
 	starred, _ := h.Core().FileCollection(fakeslack.StarredCollectionID)
 	it := *v.item(fakeslack.CanvasShared)
@@ -185,7 +183,7 @@ func TestFilesViewSectionsMove(t *testing.T) {
 // Recently viewed: a canvas FileOpened joins it (not one in a section);
 // the × and the context menu's "Remove from recently viewed" take it out;
 // the collections' header and divider under it.
-func TestFilesViewRecentlyViewed(t *testing.T) {
+func testFilesViewRecentlyViewed(t *testing.T) {
 	v, h, e, _ := filesView(t)
 	a := h.Core()
 	e.until(t, "files.collections.list", func() bool { _, ok := a.FileCollections(); return ok })
@@ -224,7 +222,7 @@ func TestFilesViewRecentlyViewed(t *testing.T) {
 
 // Bulk manage files: the gear's one item; picks, Move to… (one toast with
 // Undo), Remove from {section}, which ends edit mode.
-func TestFilesViewBulkManage(t *testing.T) {
+func testFilesViewBulkManage(t *testing.T) {
 	v, h, e, fs, id := sectionsView(t)
 	if got := menuLabels(v.gearMenuItems()); got != "Bulk manage files" {
 		t.Fatalf("gear menu %q", got)
@@ -270,7 +268,7 @@ func TestFilesViewBulkManage(t *testing.T) {
 // section; "New" follows the section; the gear has Bulk manage files (not
 // on a free plan). File sections are everyone's since Slack dropped
 // custom_file_sections (the 2026-11-21 drift).
-func TestFilesViewCreateMenus(t *testing.T) {
+func testFilesViewCreateMenus(t *testing.T) {
 	v, h, _, _ := filesView(t)
 	h.Core().SetExperimentGroup("custom_file_sections", "off") // the dropped gate: no change
 	if got := menuLabels(v.plusMenuItems()); got != "Canvas|List|Sidebar section" {
@@ -295,7 +293,7 @@ func TestFilesViewCreateMenus(t *testing.T) {
 }
 
 // Paging: getCurrentPageRange, the page asked for, and the sorts.
-func TestFilesViewPages(t *testing.T) {
+func testFilesViewPages(t *testing.T) {
 	for _, c := range []struct {
 		page, total int
 		want        string
@@ -334,68 +332,11 @@ func TestFilesViewPages(t *testing.T) {
 	}
 }
 
-// TestFilesViewSectionsShots saves the sidebar's sections with Recently
-// viewed, the section header's ⋮, Move to…, the section modals, the
-// create menus, Bulk manage and the pagination row, light and dark
-// (VIEWS_SHOTS_DIR, the files-view workflow).
-func TestFilesViewSectionsShots(t *testing.T) {
-	if os.Getenv("VIEWS_SHOTS_DIR") == "" {
-		t.Skip("VIEWS_SHOTS_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
-		v, h, e, fs, id := sectionsView(t)
-		h.th = theme.New(dark)
-		a := h.Core()
-		a.FileOpened(fakeslack.CanvasChannel)
-		a.FileOpened(fakeslack.ListKitchen)
-		starred, _ := a.FileCollection(fakeslack.StarredCollectionID)
-		v.moveToCollection(v.item(fakeslack.CanvasDM).File, starred, true)
-		e.until(t, "the starred canvas", func() bool { return len(fs.StarredFiles()) == 1 })
-		e.until(t, "the recent rows", func() bool { return hasRow(v, fakeslack.CanvasChannel) && hasRow(v, fakeslack.ListKitchen) })
-		e.frame()
-		vaShot(t, e, "files-sections", dark)
-		v.openCollectionMenu(id, image.Rect(300, 330, 320, 350))
-		e.frame()
-		vaShot(t, e, "files-section-menu", dark)
-		dismissAll(h)
-		if it := v.item(fakeslack.CanvasShared); it != nil {
-			v.openMoveMenu(*it, image.Rect(1086, 316, 1114, 344))
-			e.frame()
-			vaShot(t, e, "files-move-menu", dark)
-			dismissAll(h)
-		}
-		v.sectionModal("")
-		e.frame()
-		vaShot(t, e, "files-section-create", dark)
-		dismissAll(h)
-		v.deleteSection(id)
-		e.frame()
-		vaShot(t, e, "files-section-delete", dark)
-		dismissAll(h)
-		v.openMenuAt(v.plusMenuItems(), image.Rect(292, 12, 320, 40), "bottom-left", 0)
-		e.frame()
-		vaShot(t, e, "files-plus-menu", dark)
-		dismissAll(h)
-		v.openMenuAt(v.newMenuItems(), image.Rect(1100, 14, 1176, 42), "bottom-right", 250)
-		e.frame()
-		vaShot(t, e, "files-new-menu", dark)
-		dismissAll(h)
-		v.startOrganize()
-		v.picked[fakeslack.CanvasShared] = true
-		e.frame()
-		vaShot(t, e, "files-bulk-manage", dark)
-		v.stopOrganize()
-		v.pages, v.page = 7, 3
-		e.frame()
-		vaShot(t, e, "files-pagination", dark)
-	}
-}
-
 // Gio hands a click on a button laid out inside a row's Clickable to the
 // row's handler too (the router delivers to the hit handler and every
 // enclosing one), so the Files rows ignore their own click when one of
 // their buttons took it.
-func TestFilesViewNestedClicks(t *testing.T) {
+func testFilesViewNestedClicks(t *testing.T) {
 	var outer, inner widget.Clickable
 	var r input.Router
 	var ops op.Ops
@@ -462,7 +403,7 @@ func TestFilesViewNestedClicks(t *testing.T) {
 // account (boot-render's peek rows: FileActions renderFavoriteButton, the
 // section button), and its click opens FileSectionMoveToMenu. With file
 // sections everyone's since the 2026-11-21 drift, the old star never draws.
-func TestFilesPeekSectionButton(t *testing.T) {
+func testFilesPeekSectionButton(t *testing.T) {
 	v, h, e, _, _ := sectionsView(t)
 	v.PeekOpened(func() {})
 	e.draw = func(gtx layout.Context) {
@@ -510,4 +451,23 @@ func TestFilesPeekSectionButton(t *testing.T) {
 		}
 		return false
 	})
+}
+
+func TestFilesViewSidebar(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"BulkManage", testFilesViewBulkManage},
+		{"CreateMenus", testFilesViewCreateMenus},
+		{"NestedClicks", testFilesViewNestedClicks},
+		{"Pages", testFilesViewPages},
+		{"RecentlyViewed", testFilesViewRecentlyViewed},
+		{"SectionsMove", testFilesViewSectionsMove},
+		{"FilesPeekSectionButton", testFilesPeekSectionButton},
+		{"FilesSidebarStarred", testFilesSidebarStarred},
+		{"FilesEmptyCopy", testFilesEmptyCopy},
+	} {
+		t.Run(c.name, c.run)
+	}
 }

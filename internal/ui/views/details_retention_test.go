@@ -1,5 +1,13 @@
 package views
 
+import (
+	"slices"
+	"testing"
+
+	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/slack"
+)
+
 // Settings' Message history row and export section
 // (details_retention.go): who sees them (the rules are core's,
 // channel_retention.go; here the sections Slack's i+kN builds from them),
@@ -7,13 +15,6 @@ package views
 // setDataRetention requests, and ExportChannelHistoryModal's
 // conversations.export. The expected strings and values are Slack's
 // (admin-channel-modal oWlM, CDN build 35b42de8b870).
-
-import (
-	"slices"
-	"testing"
-
-	"github.com/some-du6e/clack/internal/slack"
-)
 
 // retViewerAs makes the viewer a workspace owner and/or admin.
 func retViewerAs(e *cdTestEnv, owner, admin bool) {
@@ -42,7 +43,7 @@ func retOpen(t *testing.T, srv *cdTestServer, ch string, prep func(e *cdTestEnv)
 	return e
 }
 
-func TestDetailsRetentionSections(t *testing.T) {
+func testDetailsRetentionSections(t *testing.T) {
 	t.Run("member of a public channel", func(t *testing.T) {
 		e := retOpen(t, &cdTestServer{people: 3}, "C1", func(e *cdTestEnv) {
 			retPaid(e)
@@ -109,7 +110,7 @@ func TestDetailsRetentionSections(t *testing.T) {
 	})
 }
 
-func TestDetailsRetentionModal(t *testing.T) {
+func testDetailsRetentionModal(t *testing.T) {
 	srv := &cdTestServer{people: 3, self: `"is_owner":true`, replies: map[string]string{
 		"conversations.getRetention": `{"ok":true,"retention":{"retention_type":1,"retention_duration":30}}`,
 	}}
@@ -185,7 +186,7 @@ func TestDetailsRetentionModal(t *testing.T) {
 	}
 }
 
-func TestDetailsExportModal(t *testing.T) {
+func testDetailsExportModal(t *testing.T) {
 	srv := &cdTestServer{people: 1}
 	e := retOpen(t, srv, "C9", func(e *cdTestEnv) {
 		retPaid(e)
@@ -282,7 +283,7 @@ func TestRetentionTextsLikeSlack(t *testing.T) {
 // values a 64-bit int would wrap into range (365 × 5508753709683126373 ≡ 1,
 // 365 × -758085372892173354 ≡ 30) stay invalid, and parseInt reads
 // numbers past 2^63 instead of failing.
-func TestRetentionDurationBoundsLikeSlack(t *testing.T) {
+func testRetentionDurationBoundsLikeSlack(t *testing.T) {
 	const tooLong = "Slack can only keep messages for up to 99 years, but thanks for your vote of confidence."
 	const tooShort = "Messages must be kept for at least 1 day."
 	for _, c := range []struct {
@@ -318,7 +319,7 @@ func TestRetentionDurationBoundsLikeSlack(t *testing.T) {
 	}
 }
 
-func TestDetailsRetentionModalEdges(t *testing.T) {
+func testDetailsRetentionModalEdges(t *testing.T) {
 	owner := func(e *cdTestEnv) { retPaid(e); retViewerAs(e, true, false) }
 	edit := func(t *testing.T, srv *cdTestServer) *cdTestEnv {
 		e := retOpen(t, srv, "C1", owner)
@@ -378,7 +379,7 @@ func TestDetailsRetentionModalEdges(t *testing.T) {
 
 // A DM's Settings tab shows only when settingsSections has a section, so
 // it never opens blank or appears and then goes away.
-func TestDetailsRetentionDMTabStable(t *testing.T) {
+func testDetailsRetentionDMTabStable(t *testing.T) {
 	t.Run("archived group DM with exports on", func(t *testing.T) {
 		e := newCDTestEnv(t, &cdTestServer{people: 3}, "G8")
 		retPaid(e)
@@ -410,3 +411,119 @@ func TestDetailsRetentionDMTabStable(t *testing.T) {
 		}
 	})
 }
+
+func TestDetailsRetention(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"Sections", testDetailsRetentionSections},
+		{"Modal", testDetailsRetentionModal},
+		{"ModalEdges", testDetailsRetentionModalEdges},
+		{"DMTabStable", testDetailsRetentionDMTabStable},
+		{"ExportModal", testDetailsExportModal},
+		{"RetentionDurationBoundsLikeSlack", testRetentionDurationBoundsLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// What details_retention_test.go reaches of details_retention.go and
+// core's retention API (a red run stubs this file alone).
+
+const retSecExport = cdSecExport
+
+type retR struct{ Type, Duration int }
+
+func retPaid(e *cdTestEnv) { e.h.app.SetTeamPlan("enterprise", "E1") }
+
+func retHistoryShown(e *cdTestEnv) bool {
+	inf, _, _ := e.d.info.get()
+	return e.d.historyShown(inf)
+}
+
+func retRowText(e *cdTestEnv) string {
+	inf, _, _ := e.d.info.get()
+	return e.d.retentionRowText(inf)
+}
+
+func retSettingsTab(e *cdTestEnv) bool { return slices.Contains(e.d.tabKinds, cdSettings) }
+
+func retLoaded(e *cdTestEnv) bool { rt := e.d.x.dlg.rt; return rt != nil && rt.loaded }
+
+func retType(e *cdTestEnv) int {
+	if rt := e.d.x.dlg.rt; rt != nil {
+		return rt.typ
+	}
+	return -1
+}
+
+func retDuration(e *cdTestEnv) string {
+	if rt := e.d.x.dlg.rt; rt != nil {
+		return rt.dur.Text()
+	}
+	return ""
+}
+
+func retSetDuration(e *cdTestEnv, s string) {
+	if rt := e.d.x.dlg.rt; rt != nil {
+		rt.dur.SetText(s)
+	}
+}
+
+// retPickUnit picks the select's option i (0 days, 1 years) as a click
+// on the menu does.
+func retPickUnit(e *cdTestEnv, i int) {
+	if rt := e.d.x.dlg.rt; rt != nil {
+		rt.unitDD.picked = i + 1
+	}
+}
+
+func retErr(e *cdTestEnv) string {
+	if rt := e.d.x.dlg.rt; rt != nil {
+		return rt.err
+	}
+	return ""
+}
+
+func retText(r retR) string { return cdRetentionText(core.Retention(r)) }
+
+func retTeamDesc(dur, typ int) string { return cdTeamRetentionDescription(dur, typ) }
+
+func retWarning(typ, n int, unit int, team retR, admin bool) string {
+	return cdRetentionWarning(typ, float64(n), true, unit, core.Retention(team), admin)
+}
+
+func retDurErr(n, unit int) string { return cdRetentionDurationError(float64(n), unit) }
+
+// retValidText is isRetentionValid over the box's text as parseInt reads it.
+func retValidText(typ int, text string, unit int) bool {
+	n, ok := cdParseInt(text)
+	return cdRetentionValid(typ, n, ok, unit)
+}
+
+// retDurErrText is the error line for the box's text.
+func retDurErrText(text string, unit int) string {
+	n, _ := cdParseInt(text)
+	return cdRetentionDurationError(n, unit)
+}
+
+// retLoadSettled: getDataRetention answered (or failed).
+func retLoadSettled(e *cdTestEnv) bool {
+	rt := e.d.x.dlg.rt
+	if rt == nil {
+		return false
+	}
+	_, done, _ := rt.load.get()
+	return done && !rt.load.busy()
+}
+
+func retOpenUnitMenu(e *cdTestEnv) {
+	if rt := e.d.x.dlg.rt; rt != nil {
+		rt.unitDD.open = true
+	}
+}
+
+func retUnitMenuOpen(e *cdTestEnv) bool { rt := e.d.x.dlg.rt; return rt != nil && rt.unitDD.open }
+
+func retTitle(name string) string { return cdRetentionTitle(name) }

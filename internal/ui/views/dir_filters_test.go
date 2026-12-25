@@ -1,14 +1,19 @@
 package views
 
 import (
+	"errors"
+	"fmt"
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -30,7 +35,7 @@ func optLabels(os []dirPickOpt) string {
 // SearchFilterTitle / SearchFilterLocation: the selections, "Clear all"
 // after two, then up to five suggestions not chosen; a query lists the
 // matching suggestions and echoes itself.
-func TestDirFacetOpts(t *testing.T) {
+func testDirFacetOpts(t *testing.T) {
 	p := newDirPick("Ex. Director", true)
 	fs := []core.Facet{{Value: "Engineer", Count: 3}, {Value: "Designer", Count: 2}, {Value: "Director", Count: 2}, {Value: "Writer", Count: 1}, {Value: "Organizer", Count: 1}, {Value: "Sixth", Count: 1}}
 	if got := optLabels(facetOpts(&p, nil, fs)); got != "[Suggestions] |   Engineer |   Designer |   Director |   Writer |   Organizer" {
@@ -52,7 +57,7 @@ func TestDirFacetOpts(t *testing.T) {
 }
 
 // getFilterTriggerContent's texts, and a pick toggling a multi select.
-func TestDirPickTriggerAndApply(t *testing.T) {
+func testDirPickTriggerAndApply(t *testing.T) {
 	d := &Directories{}
 	for _, c := range []struct {
 		label string
@@ -100,7 +105,7 @@ func TestDirPickTriggerAndApply(t *testing.T) {
 }
 
 // hydrateFacetSuggestions: merged by value, at most every 4 minutes.
-func TestDirTakeFacets(t *testing.T) {
+func testDirTakeFacets(t *testing.T) {
 	d := &Directories{}
 	t0 := time.Unix(1000, 0)
 	d.takeFacets(t0, []core.Facet{{Value: "A", Count: 1}}, []core.Facet{{Value: "X", Count: 2}})
@@ -139,7 +144,7 @@ func (h *leaveHost) MaybeLeaveChannel(name, kind string, general bool, leave fun
 
 // The row's Leave is Slack's maybeLeaveChannel (the host's dialogs), not
 // an inline confirmation.
-func TestDirLeaveAsksTheHost(t *testing.T) {
+func testDirLeaveAsksTheHost(t *testing.T) {
 	h := &leaveHost{}
 	d := &Directories{base: newBase(h)}
 	d.leave(core.ChannelHit{ID: "G1", Name: "plans", Kind: "private", IsMember: true})
@@ -149,5 +154,72 @@ func TestDirLeaveAsksTheHost(t *testing.T) {
 	}
 	if len(d.ops) != 0 {
 		t.Error("left before the host said so")
+	}
+}
+
+func TestDirFilters(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"FacetOpts", testDirFacetOpts},
+		{"PickTriggerAndApply", testDirPickTriggerAndApply},
+		{"TakeFacets", testDirTakeFacets},
+		{"LeaveAsksTheHost", testDirLeaveAsksTheHost},
+		{"ectoryRemovalSupersedesVerification", testDirectoryRemovalSupersedesVerification},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testDirectoryRemovalSupersedesVerification(t *testing.T) {
+	d := &Directories{member: map[string]bool{"C": true}, opSeq: map[string]int{"C": 1}}
+	d.applyMembership(dirMemberNote{id: "C", ev: true})
+	d.applyMembership(dirMemberNote{id: "C", member: true, seq: 1})
+	if d.member["C"] {
+		t.Fatal("old verification restored removed channel membership")
+	}
+	d.applyMembership(dirMemberNote{id: "C", member: true, seq: d.opSeq["C"]})
+	if !d.member["C"] {
+		t.Fatal("fresh verification ignored")
+	}
+}
+
+type dirToastRec struct {
+	parts []i18n.Part
+	retry func()
+	plain string
+}
+
+func (r *dirToastRec) Toast(s string) { r.plain = s }
+func (r *dirToastRec) ToastRetry(p []i18n.Part, icon string, retry func()) {
+	r.parts, r.retry = p, retry
+}
+func (r *dirToastRec) ToastParts(p []i18n.Part, icon string, c color.NRGBA, d time.Duration) {
+	r.parts, r.retry = p, nil
+}
+
+// The channel list's join or leave failure is search's ErrorToast:
+// "Couldn’t join #x." bold, the blip line and Try again, which runs the
+// same action; a leave the org's policy refuses explains that, with no
+// Try again. No error text either way.
+func TestDirErrorToast(t *testing.T) {
+	var r dirToastRec
+	again := 0
+	dirErrorToast(&r, true, "design", errors.New("core: Join: dial tcp: i/o timeout"), func() { again++ })
+	if got := i18n.Plain(r.parts); got != "Couldn’t join #design. This could be a connection issue, or just a little blip.Try again" {
+		t.Errorf("join: %q", got)
+	}
+	if r.parts[0].Tag != "strong" || r.parts[len(r.parts)-1].Tag != "link" || r.retry == nil {
+		t.Fatalf("join: %+v, retry %v", r.parts, r.retry != nil)
+	}
+	r.retry()
+	if again != 1 {
+		t.Errorf("Try again ran the join %d times", again)
+	}
+	r = dirToastRec{}
+	dirErrorToast(&r, false, "general", fmt.Errorf("core: Leave: %w", &slack.Error{Method: "conversations.leave", Code: "cant_leave_general"}), func() {})
+	if got := i18n.Plain(r.parts); got != "Couldn’t leave #general. Your organization requires everyone to be in it, so no one misses important info." || r.retry != nil {
+		t.Errorf("policy leave: %q (retry %v)", got, r.retry != nil)
 	}
 }

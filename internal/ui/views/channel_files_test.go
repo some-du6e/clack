@@ -1,13 +1,5 @@
 package views
 
-// The channel's Files & links tab (channel_files.go) against
-// internal/fakeslack's #files-gallery (synthetic files and links only),
-// driven through the input router: the rows Slack's
-// useChannelAttachmentsExplorer builds, the Attachment type radios, Sort,
-// Load More, the cards, opening files and links, the ⋮ menus and the
-// keyboard; plus light and dark screenshots (VIEWS_SHOTS_DIR, the
-// files-view workflow).
-
 import (
 	"bytes"
 	"context"
@@ -15,7 +7,6 @@ import (
 	"image/png"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -25,7 +16,6 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/widget"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/imgcache"
@@ -33,6 +23,14 @@ import (
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
+
+// The channel's Files & links tab (channel_files.go) against
+// internal/fakeslack's #files-gallery (synthetic files and links only),
+// driven through the input router: the rows Slack's
+// useChannelAttachmentsExplorer builds, the Attachment type radios, Sort,
+// Load More, the cards, opening files and links, the ⋮ menus and the
+// keyboard; plus light and dark screenshots (VIEWS_SHOTS_DIR, the
+// files-view workflow).
 
 // cfHost is filesHost with the fake's pictures (thumbs and favicons).
 type cfHost struct {
@@ -149,7 +147,7 @@ func cfKinds(rows []cfRow) []int {
 // All: the controls, "Photos and videos" with one grid row, the spacer,
 // the files and links newest first, and the Links card (links have a
 // second page); the reads are Slack's three browsers.
-func TestChannelFilesAll(t *testing.T) {
+func testChannelFilesAll(t *testing.T) {
 	v, _, e, fs := cfView(t, false)
 	e.frame()
 	rows := v.rowsFor()
@@ -252,7 +250,7 @@ func TestChannelFilesRadiosAndPaging(t *testing.T) {
 		}
 	}
 	// the links read goes out on its own goroutine (as the search's does,
-	// TestChannelFilesSearch): wait for it, then every links read since the
+	// testChannelFilesSearch): wait for it, then every links read since the
 	// sort is oldest first (train-207's full-test 45177193228 read the
 	// last form before it landed: "links sort_dir \"desc\"")
 	e.until(t, "the oldest-first links read", func() bool {
@@ -278,7 +276,7 @@ func TestChannelFilesRadiosAndPaging(t *testing.T) {
 
 // A search (Enter) goes to every browser; outside All the sort becomes
 // Most relevant, and clearing the text resets it.
-func TestChannelFilesSearch(t *testing.T) {
+func testChannelFilesSearch(t *testing.T) {
 	v, _, e, fs := cfView(t, false)
 	v.setType(cfFiles)
 	n := len(fs.SearchForms("search.modules.files"))
@@ -328,7 +326,7 @@ func TestChannelFilesSearch(t *testing.T) {
 
 // Opening: a canvas row in the side panel, a link in the browser, a
 // media cell in the viewer; Enter on the keyboard's active row opens it.
-func TestChannelFilesOpen(t *testing.T) {
+func testChannelFilesOpen(t *testing.T) {
 	v, h, e, _ := cfView(t, false)
 	e.size = image.Pt(1100, 1500) // every row of All in view
 	e.frame()
@@ -393,7 +391,7 @@ func TestChannelFilesOpen(t *testing.T) {
 }
 
 // The ⋮ menus: a file's is the Files view's items, a link's Copy link.
-func TestChannelFilesMenus(t *testing.T) {
+func testChannelFilesMenus(t *testing.T) {
 	v, h, e, _ := cfView(t, false)
 	e.frame()
 	var it *fileItem
@@ -427,7 +425,7 @@ func TestChannelFilesMenus(t *testing.T) {
 
 // Row heights stay put when a row is hovered (the action text and the
 // buttons draw over the same box).
-func TestChannelFilesStableRows(t *testing.T) {
+func testChannelFilesStableRows(t *testing.T) {
 	v, _, e, _ := cfView(t, false)
 	e.frame()
 	var key string
@@ -447,70 +445,62 @@ func TestChannelFilesStableRows(t *testing.T) {
 	}
 }
 
-// TestChannelFilesShots saves the tab: All, its hover, Media, Links, the
-// file and link menus, a search with no results and the loading rows,
-// light and dark (VIEWS_SHOTS_DIR, the files-view workflow).
-func TestChannelFilesShots(t *testing.T) {
-	if os.Getenv("VIEWS_SHOTS_DIR") == "" {
-		t.Skip("VIEWS_SHOTS_DIR not set")
+func TestChannelFilesViews(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"All", testChannelFilesAll},
+		{"Search", testChannelFilesSearch},
+		{"Open", testChannelFilesOpen},
+		{"Menus", testChannelFilesMenus},
+		{"StableRows", testChannelFilesStableRows},
+		{"Gallery", testChannelFilesGallery},
+		{"GridKeys", testChannelFilesGridKeys},
+		{"HoverActions", testChannelFilesHoverActions},
+		{"LinkDetails", testChannelFilesLinkDetails},
+		{"Suggestions", testChannelFilesSuggestions},
+		{"VideoDownloadIsTheFile", testChannelFilesVideoDownloadIsTheFile},
+		{"UnthumbedImage", testChannelFilesUnthumbedImage},
+	} {
+		t.Run(c.name, c.run)
 	}
-	for _, dark := range []bool{false, true} {
-		v, h, e, _ := cfView(t, dark)
-		settle := func() {
-			deadline := time.Now().Add(3 * time.Second)
-			for time.Now().Before(deadline) && (v.media.data.busy() || v.files.data.busy() || v.links.data.busy()) {
-				e.frame()
-				time.Sleep(10 * time.Millisecond)
-			}
-			for range 20 { // the thumbs and favicons arrive
-				e.frame()
-				time.Sleep(15 * time.Millisecond)
-			}
-		}
-		settle()
-		vaShot(t, e, "chfiles-all", dark)
-		// a file row's hover (Files: the action text and FileActions)
-		v.setType(cfFiles)
-		settle()
-		for _, r := range v.rowsFor() {
-			if r.kind == cfrFile && r.file.Mode == "hosted" {
-				top, _, _ := v.kb.top(r.key)
-				e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(float32(e.size.X/2), float32(cfListY+top+20))})
-				break
-			}
-		}
-		e.frame()
-		vaShot(t, e, "chfiles-hover", dark)
-		e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(2, 2)})
-		v.setType(cfMedia)
-		settle()
-		vaShot(t, e, "chfiles-media", dark)
-		v.setType(cfLinks)
-		settle()
-		vaShot(t, e, "chfiles-links", dark)
-		v.openLinkMenu(v.links.links[0], image.Rect(950, 120, 978, 148))
-		e.frame()
-		vaShot(t, e, "chfiles-link-menu", dark)
-		dismissAll(h.filesHost)
-		v.setType(cfFiles)
-		settle()
-		for i := range v.files.items {
-			if v.files.items[i].isCanvas() {
-				v.openFileMenu(v.files.items[i], image.Rect(950, 120, 978, 148))
-				break
-			}
-		}
-		e.frame()
-		vaShot(t, e, "chfiles-file-menu", dark)
-		dismissAll(h.filesHost)
-		v.sortOpen = true
-		e.frame()
-		vaShot(t, e, "chfiles-sort", dark)
-		v.sortOpen = false
-		v.setType(cfAll)
-		v.search.ed.SetText("zzz-nothing")
-		v.runSearch("zzz-nothing")
-		settle()
-		vaShot(t, e, "chfiles-empty", dark)
+}
+
+// The channel Files tab's Download of a video saves the file itself. Not
+// in channel_files_video_test.go, which files-shots copies onto ui
+// (before-ui), where core.File has no MP4.
+
+// The Files tab's Download (its row's button, DownloadFile: f.URL, else
+// f.Download) and the viewer's More actions' Download (videoDownload:
+// f.Download, else f.URL) save the video itself, url_private as for
+// every file; only playback takes Slack's mp4 transcode. Download saved
+// the mp4 after 312afcac. The fixture's video is its own mp4, so this one
+// isn't.
+func testChannelFilesVideoDownloadIsTheFile(t *testing.T) {
+	app, fs := cfFake(t)
+	base := &cfHost{filesHost: &filesHost{vaHost: &vaHost{slickHost: &slickHost{app: app, th: theme.New(false)}}}, imgs: cfImages(fs.URL)}
+	h := &cfVideoHost{cfHost: base}
+	v := NewChannelFiles(h, fakeslack.FilesChannelID)
+	orig := fs.URL + "files-pri/" + fakeslack.TeamID + "-F0CFDLVID1/walkthrough.mov"
+	mp4 := fs.URL + "files-tmb/" + fakeslack.TeamID + "-F0CFDLVID1-1a2b3c/walkthrough.mp4"
+	it := fileItem{File: core.File{ID: "F0CFDLVID1", Name: "walkthrough.mov", Filetype: "mov", PrettyType: "QuickTime Movie",
+		Mime: "video/quicktime", URL: orig, MP4: mp4, IsVideo: true, Thumb: fs.URL + "files-tmb/F0CFDLVID1/thumb_video.png",
+		Permalink: fs.URL + "files/F0CFDLVID1/walkthrough.mov"}}
+	if f := cfRich(&it); f.URL != orig || f.Download != orig && f.Download != "" || f.Permalink != it.Permalink {
+		t.Errorf("the Files tab's Download gets %q (Download %q), Copy link %q; want the file itself %q and its permalink",
+			f.URL, f.Download, f.Permalink, orig)
+	}
+	v.media.items = []fileItem{it}
+	v.openMedia(it)
+	if len(h.items) != 1 || h.items[0].File == nil {
+		t.Fatalf("the viewer opened %+v, want the video", h.items)
+	}
+	f := h.items[0].File
+	if f.URL != mp4 {
+		t.Errorf("the viewer plays %q, want the mp4 %q", f.URL, mp4)
+	}
+	if f.Download != orig {
+		t.Errorf("the viewer's Download gets %q (its URL %q), want the file itself %q", f.Download, f.URL, orig)
 	}
 }

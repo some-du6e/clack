@@ -10,7 +10,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +72,7 @@ func sugFileIDs(v *ChannelFiles) []string {
 // search.autocomplete.files for "in:<#C> q" and the top hit with the echo
 // under it; the radio filters the files; ↑/↓ pick; a file row opens the
 // file, the echo searches.
-func TestChannelFilesSuggestions(t *testing.T) {
+func testChannelFilesSuggestions(t *testing.T) {
 	v, h, e, fs := cfView(t, false)
 	cfType(e, v, "report")
 	if !v.sug.open {
@@ -140,7 +139,7 @@ func TestChannelFilesSuggestions(t *testing.T) {
 // lists; Share opens the file share dialog. Slack dropped
 // custom_file_sections and kept its on path (the 2026-11-21 drift), so
 // the old gate forced off still draws the section button.
-func TestChannelFilesHoverActions(t *testing.T) {
+func testChannelFilesHoverActions(t *testing.T) {
 	v, h, e, _ := cfView(t, false)
 	h.Core().SetExperimentGroup("custom_file_sections", "off")
 	e.frame()
@@ -199,7 +198,7 @@ func TestChannelFilesHoverActions(t *testing.T) {
 
 // View link details goes to the host with the link and LinkEntity's
 // title; the pane finds the conversations that shared it, oldest first.
-func TestChannelFilesLinkDetails(t *testing.T) {
+func testChannelFilesLinkDetails(t *testing.T) {
 	v, h, e, fs := cfView(t, false)
 	e.frame()
 	var l = v.links.links[0]
@@ -229,7 +228,7 @@ func TestChannelFilesLinkDetails(t *testing.T) {
 
 // A media cell opens the viewer with the media browser's images to page
 // through, at the clicked one.
-func TestChannelFilesGallery(t *testing.T) {
+func testChannelFilesGallery(t *testing.T) {
 	v, h, e, _ := cfView(t, false)
 	v.setType(cfMedia)
 	e.frame()
@@ -266,7 +265,7 @@ func TestChannelFilesGallery(t *testing.T) {
 // The grid's arrows (byyT): → and ← step with wrapping, ↓ / ↑ by a row,
 // ↑ on the first row goes back to the list; in All's strip a move into a
 // hidden row is taken and the cell stays.
-func TestChannelFilesGridKeys(t *testing.T) {
+func testChannelFilesGridKeys(t *testing.T) {
 	v, _, e, _ := cfView(t, false)
 	e.size = image.Pt(700, 900) // a few columns
 	v.setType(cfMedia)
@@ -320,86 +319,6 @@ func TestChannelFilesGridKeys(t *testing.T) {
 	v.kb.setActive(cell(0), true)
 	if !press(key.NameDownArrow) || v.kb.active != cell(0) {
 		t.Errorf("↓ in the strip: taken and stays, got %s", v.kb.active)
-	}
-}
-
-// TestChannelFilesMoreShots: the suggestions, the hover groups, the share
-// dialog, the link details pane and the media viewer, light and dark.
-func TestChannelFilesMoreShots(t *testing.T) {
-	if os.Getenv("VIEWS_SHOTS_DIR") == "" {
-		t.Skip("VIEWS_SHOTS_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
-		v, h, e, _ := cfView(t, dark)
-		h.showGallery = true
-		settle := func() {
-			for range 25 {
-				e.frame()
-				time.Sleep(15 * time.Millisecond)
-			}
-		}
-		settle()
-		cfType(e, v, "report")
-		e.until(t, "the suggestions", func() bool { return !v.sug.remote.busy() && len(v.sug.rows) >= 2 })
-		settle()
-		vaShot(t, e, "chfiles-suggest", dark)
-		cfType(e, v, "")
-		// a canvas row's hover: the section button (and the PDF's Share)
-		v.setType(cfFiles)
-		settle()
-		hover := func(pred func(r cfRow) bool) {
-			for _, r := range v.rowsFor() {
-				if pred(r) {
-					top, _, _ := v.kb.top(r.key)
-					e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(float32(e.size.X/2), float32(cfListY+top+20))})
-					break
-				}
-			}
-			e.frame()
-			e.frame()
-		}
-		hover(func(r cfRow) bool { return r.kind == cfrFile && r.file.isCanvas() })
-		vaShot(t, e, "chfiles-hover-star", dark)
-		hover(func(r cfRow) bool { return r.kind == cfrFile && r.file.ID == "F0FILESPDF01" })
-		vaShot(t, e, "chfiles-hover-share", dark)
-		v.setType(cfLinks)
-		settle()
-		hover(func(r cfRow) bool { return r.kind == cfrLink })
-		vaShot(t, e, "chfiles-link-hover", dark)
-		e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(2, 2)})
-		// the share dialog
-		v.setType(cfFiles)
-		settle()
-		for i := range v.files.items {
-			if v.files.items[i].ID == "F0FILESPDF01" {
-				v.openShare(v.files.items[i])
-			}
-		}
-		settle()
-		vaShot(t, e, "chfiles-share", dark)
-		dismissAll(h.filesHost)
-		// the media viewer, paging
-		v.setType(cfMedia)
-		settle()
-		for i := range v.media.items {
-			if v.media.items[i].isImage() {
-				v.openMedia(v.media.items[i])
-				break
-			}
-		}
-		settle()
-		vaShot(t, e, "chfiles-viewer", dark)
-		dismissAll(h.filesHost)
-		// the link details pane
-		d := NewLinkDetails(h, fakeslack.LinkSharedTwice, "Roadmap: Q1 2026", v.links.links[0].IconURL)
-		pe := &vaEnv{size: image.Pt(420, 900)}
-		pe.draw = func(gtx layout.Context) { d.Layout(gtx) }
-		pe.until(t, "the shares", func() bool { _, done := d.Shares(); return done })
-		for range 10 {
-			pe.frame()
-			time.Sleep(15 * time.Millisecond)
-		}
-		vaShot(t, pe, "chfiles-link-details", dark)
 	}
 }
 

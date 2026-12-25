@@ -1,10 +1,5 @@
 package views
 
-// The Huddles page against Slack's code (Igs2 and its rows): synthetic
-// fixtures on internal/fakeslack only, nothing starts or joins a huddle.
-// HUDDLES_PAGE_SHOTS set (the huddles-audit-shots workflow) also saves
-// light and dark screenshots of each state.
-
 import (
 	"bytes"
 	"context"
@@ -25,7 +20,6 @@ import (
 	"gioui.org/f32"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
-
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/i18n"
@@ -34,6 +28,11 @@ import (
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
+
+// The Huddles page against Slack's code (Igs2 and its rows): synthetic
+// fixtures on internal/fakeslack only, nothing starts or joins a huddle.
+// HUDDLES_PAGE_SHOTS set (the huddles-audit-shots workflow) also saves
+// light and dark screenshots of each state.
 
 const (
 	hpAda      = "U0FAKE00001"
@@ -208,7 +207,7 @@ func hpHas(items []hpItem, k hpKind) bool {
 // hero, the active section, "Recent huddles", the filters, the ended
 // huddles (first/last), the footer; each row's title, time and length as
 // Slack writes them.
-func TestHuddlesPageHistoryLikeSlack(t *testing.T) {
+func testHuddlesPageHistoryLikeSlack(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		hpHistoryCase(t, dark)
 	}
@@ -283,7 +282,7 @@ func hpHistoryCase(t *testing.T, dark bool) {
 // huddle_page_enhancements on: no "Recent huddles", the day groups
 // (Today, Yesterday, …) with their own first/last rows, and dates over a
 // day old as {date_long}.
-func TestHuddlesPageEnhancementsGroups(t *testing.T) {
+func testHuddlesPageEnhancementsGroups(t *testing.T) {
 	now := time.Now()
 	for _, dark := range []bool{false, true} {
 		env := hpStart(t, dark, image.Pt(1000, 900), func(app *core.App, fs *fakeslack.Server) {
@@ -316,7 +315,7 @@ func TestHuddlesPageEnhancementsGroups(t *testing.T) {
 // transformFiltersForApi's args (missed_huddles_only and users_only
 // always, false included; users and channels comma-joined); a filter
 // that leaves nothing shows NoResults; Reset clears them.
-func TestHuddlesPageFiltersLikeSlack(t *testing.T) {
+func testHuddlesPageFiltersLikeSlack(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		hpFiltersCase(t, dark)
 	}
@@ -368,7 +367,7 @@ func hpFiltersCase(t *testing.T, dark bool) {
 
 // The list's end asks for the next page: fetchAndUpsertHuddleHistory
 // {cursor, ...the filters' args}, appended.
-func TestHuddlesPagePaginates(t *testing.T) {
+func testHuddlesPagePaginates(t *testing.T) {
 	now := time.Now()
 	env := hpStart(t, false, image.Pt(1000, 900), func(_ *core.App, fs *fakeslack.Server) {
 		var hs []fakeslack.HuddleFixture
@@ -410,7 +409,7 @@ func TestHuddlesPagePaginates(t *testing.T) {
 
 // The hero hides once HUDDLE_PAGE_BANNER (or the external one) has a
 // Dismiss; its close button records one (users.interactions.set).
-func TestHuddlesPageHeroDismiss(t *testing.T) {
+func testHuddlesPageHeroDismiss(t *testing.T) {
 	env := hpStart(t, false, image.Pt(1000, 900), nil)
 	v := env.v
 	if v.heroOff || v.dismissed(hdBannerPage) {
@@ -441,7 +440,7 @@ func TestHuddlesPageHeroDismiss(t *testing.T) {
 // without you, three cards) and the channel suggestions; a card opens
 // HuddleInviteStartModal with the person picked. hide_suggested_huddles
 // on shows the (empty) active section instead.
-func TestHuddlesPageSuggestionsLikeSlack(t *testing.T) {
+func testHuddlesPageSuggestionsLikeSlack(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		env := hpStart(t, dark, image.Pt(1100, 900), func(_ *core.App, fs *fakeslack.Server) { fs.SetPeopleBrowser(hpUsers) })
 		v := env.v
@@ -470,7 +469,7 @@ func TestHuddlesPageSuggestionsLikeSlack(t *testing.T) {
 // A live huddle in a channel you're in: huddles.get once for its card,
 // which shows with its background's preview; muted channels' huddles
 // don't show. The card's timer is ZvaB's duration.
-func TestHuddlesPageLiveCardsLikeSlack(t *testing.T) {
+func testHuddlesPageLiveCardsLikeSlack(t *testing.T) {
 	now := time.Now()
 	for _, dark := range []bool{false, true} {
 		env := hpStart(t, dark, image.Pt(1000, 900), func(_ *core.App, fs *fakeslack.Server) {
@@ -608,4 +607,64 @@ func hpShot(t *testing.T, env *hpEnv, name string, dark bool) {
 	}
 	env.e.frame()
 	vaShotTo(t, env.e, "HUDDLES_PAGE_SHOTS", name, dark)
+}
+
+func TestHuddlesPage(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"HistoryLikeSlack", testHuddlesPageHistoryLikeSlack},
+		{"EnhancementsGroups", testHuddlesPageEnhancementsGroups},
+		{"FiltersLikeSlack", testHuddlesPageFiltersLikeSlack},
+		{"Paginates", testHuddlesPagePaginates},
+		{"HeroDismiss", testHuddlesPageHeroDismiss},
+		{"SuggestionsLikeSlack", testHuddlesPageSuggestionsLikeSlack},
+		{"LiveCardsLikeSlack", testHuddlesPageLiveCardsLikeSlack},
+		{"NewHuddle", testHuddlesPageNewHuddle},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+type huddleStartHost struct {
+	tautTestHost
+	opened  []string
+	started []string
+}
+
+func (h *huddleStartHost) OpenHuddleStart(entry string) { h.opened = append(h.opened, entry) }
+func (h *huddleStartHost) StartHuddle(ch string)        { h.started = append(h.started, ch) }
+
+// The Huddles page's New Huddle (useStartHuddleClick without standalone
+// huddles) opens HuddleInviteStartModal, the "Start a Huddle" picker,
+// instead of telling you to go use a channel header.
+func testHuddlesPageNewHuddle(t *testing.T) {
+	h := &huddleStartHost{}
+	newHuddle(h, nil)
+	if len(h.opened) != 1 || h.opened[0] != "huddles_page_start_huddle" || len(h.started) != 0 {
+		t.Fatalf("opened %q, started %q", h.opened, h.started)
+	}
+	// a person on the page: a huddle in your DM with them, natively
+	startHuddle(h, nil, startHuddleArgs{ChannelID: "D0TESTDM01"})
+	if len(h.started) != 1 || h.started[0] != "D0TESTDM01" {
+		t.Fatalf("started %q", h.started)
+	}
+}
+
+// Synthetic fixtures only (scraping policy): no real message content.
+
+func TestRoomFromEvent(t *testing.T) {
+	raw := json.RawMessage(`{"type":"sh_room_join","room":{"id":"R1","date_start":100,"participants":["U1","U2"],"channels":["C1"]}}`)
+	r, ok := roomFromEvent(raw)
+	if !ok || r.ID != "R1" || !r.Active || len(r.Participants) != 2 || r.Channels[0] != "C1" {
+		t.Fatalf("room = %+v ok=%v", r, ok)
+	}
+	ended := json.RawMessage(`{"type":"sh_room_update","room":{"id":"R1","date_start":100,"date_end":200,"participants":[]}}`)
+	if r, ok := roomFromEvent(ended); !ok || r.Active {
+		t.Fatalf("ended room = %+v", r)
+	}
+	if _, ok := roomFromEvent(json.RawMessage(`{"type":"sh_room_join"}`)); ok {
+		t.Fatal("event without room should not decode")
+	}
 }

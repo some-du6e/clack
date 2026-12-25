@@ -1,14 +1,5 @@
 package views
 
-// What a reload keeps besides its page (activity_order.go actReloadKeeps):
-// ui's rows (actMerge, actRetained) in Slack's order. The rows the page's
-// span no longer lists are gone, the newest one too (an invitation you
-// ignored or accepted); the later pages stay under every view but Unreads,
-// the VIP sort included; a thread twin the mention dedupe keeps out of the
-// list doesn't hide that the page reaches them; a copy a realtime entry
-// brought while the request was out wins over the page's older one.
-// Synthetic entries only.
-
 import (
 	"slices"
 	"strconv"
@@ -17,6 +8,15 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 )
+
+// What a reload keeps besides its page (activity_order.go actReloadKeeps):
+// ui's rows (actMerge, actRetained) in Slack's order. The rows the page's
+// span no longer lists are gone, the newest one too (an invitation you
+// ignored or accepted); the later pages stay under every view but Unreads,
+// the VIP sort included; a thread twin the mention dedupe keeps out of the
+// list doesn't hide that the page reaches them; a copy a realtime entry
+// brought while the request was out wins over the page's older one.
+// Synthetic entries only.
 
 // actOrderSet is items' keys, sorted: what's listed, whatever the order.
 func actOrderSet(items []core.ActivityItem) string {
@@ -194,4 +194,44 @@ func TestActivityReloadKeepsTheSocketsCopy(t *testing.T) {
 	if want := actOrderKeysOf("thread_v2-C1-100.0", "a", "b"); actOrderSet(got.Items) != want {
 		t.Errorf("rows %s, want %s", actOrderSet(got.Items), want)
 	}
+}
+
+// The reload rule's way in for the tests (activity_order.go
+// actReloadKeeps), kept apart so a red run on an older tree can map it
+// onto that tree's load options.
+
+// actReloadCase is a reload's view and what happened while it was out.
+type actReloadCase struct {
+	before  []string // the list's keys when the request went out (nil: cur's)
+	touched []string // the keys a realtime entry upserted meanwhile
+	marks   []string // the rows marked unread here (Unreads)
+	unreads bool     // the Unreads view
+	vip     bool     // the VIP sort
+	filters bool     // a type tab (Mentions, Threads, DMs) or another filter
+}
+
+// actReloadTest joins a reload's page to the list cur as load does.
+func actReloadTest(page, cur core.ActivityPage, c actReloadCase) core.ActivityPage {
+	o := actUpsertOpts{reload: true, sticky: c.unreads, vip: c.vip, before: map[string]bool{}}
+	if c.before == nil {
+		for i := range cur.Items {
+			o.before[actKey(&cur.Items[i])] = true
+		}
+	}
+	for _, k := range c.before {
+		o.before[k] = true
+	}
+	if len(c.touched) > 0 {
+		o.touched = map[string]bool{}
+		for _, k := range c.touched {
+			o.touched[k] = true
+		}
+	}
+	if c.unreads && len(c.marks) > 0 {
+		o.unreadMarks = map[string]bool{}
+		for _, k := range c.marks {
+			o.unreadMarks[k] = true
+		}
+	}
+	return actUpsertPage(page, cur, o)
 }

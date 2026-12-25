@@ -1,11 +1,7 @@
 package views
 
-// Every Activity item type through the real view, from the synthetic feed
-// in internal/core/testdata (made-up ids and text, a fake Web API, no
-// network). ACTIVITY_SHOTS_DIR set (the activity-shots workflow) also
-// saves screenshots of the feed.
-
 import (
+	"encoding/json"
 	"image"
 	"image/png"
 	"net/http"
@@ -14,19 +10,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
-
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/fakeslack"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/theme/pixeltest"
 )
+
+// Every Activity item type through the real view, from the synthetic feed
+// in internal/core/testdata (made-up ids and text, a fake Web API, no
+// network). ACTIVITY_SHOTS_DIR set (the activity-shots workflow) also
+// saves screenshots of the feed.
 
 // actViewsDensity is the layout the fake activity.views answers.
 var actViewsDensity = "compact"
@@ -139,11 +142,11 @@ func actFrame(ops *op.Ops, sz image.Point) layout.Context {
 	return layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(sz), Now: time.Now()}
 }
 
-// TestActivityEveryItemTypeRenders: no item type draws an empty row (a
+// testActivityEveryItemTypeRenders: no item type draws an empty row (a
 // bare avatar square and a time). The "all new posts" channel item was
 // one (Karim, 2026-11-08: a plain message in a channel set to every
 // message).
-func TestActivityEveryItemTypeRenders(t *testing.T) {
+func testActivityEveryItemTypeRenders(t *testing.T) {
 	app := actFeedApp(t)
 	h := &slickHost{app: app, th: theme.New(false)}
 	v := NewActivity(h)
@@ -328,7 +331,7 @@ func actShots(t *testing.T, app *core.App) {
 // ActivityDecoupledTypeIcon hand vbPY's Emoji ":name:" with
 // renderEmojiFallback, which draws an <img> with no src and that alt
 // text, clipped to the emoji box ("Reacted :ta").
-func TestActivityReactionWithoutEmojiImage(t *testing.T) {
+func testActivityReactionWithoutEmojiImage(t *testing.T) {
 	app := actFeedApp(t)
 	v := NewActivity(&slickHost{app: app, th: theme.New(false)})
 	var ops op.Ops
@@ -376,7 +379,7 @@ func TestActivityReactionWithoutEmojiImage(t *testing.T) {
 // ActivityEntryTypeIcon read the reaction's emoji at render (karim-1113c,
 // Karim's Dense row drew a clipped ":na" where the emoji goes). The
 // Detailed "Reacted {emoji} to:" is span.reaction_prefix, weight 700.
-func TestActivityReactionEmojiAtRender(t *testing.T) {
+func testActivityReactionEmojiAtRender(t *testing.T) {
 	app := actFeedApp(t)
 	v := NewActivity(&slickHost{app: app, th: theme.New(false)})
 	var ops op.Ops
@@ -428,7 +431,7 @@ func TestActivityReactionEmojiAtRender(t *testing.T) {
 // message list's dark palette Text is #b9babd, content-sec, which drew an
 // unread row's message dimmer than its "Reacted to:"), and the Detailed
 // prefix reports its baseline so the message shares its line.
-func TestActivityReactionTextLikeSlack(t *testing.T) {
+func testActivityReactionTextLikeSlack(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		for _, dense := range []bool{false, true} {
 			v, _, e, _ := vaActivity(t, dark)
@@ -466,5 +469,530 @@ func TestActivityReactionTextLikeSlack(t *testing.T) {
 				t.Errorf("dark %v: prefix %+v reports no baseline at or below its labels' (%+v)", dark, d, lab)
 			}
 		}
+	}
+}
+
+func TestActivityItemRendering(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"EveryItemTypeRenders", testActivityEveryItemTypeRenders},
+		{"ReactionEmojiAtRender", testActivityReactionEmojiAtRender},
+		{"ReactionTextLikeSlack", testActivityReactionTextLikeSlack},
+		{"ReactionWithoutEmojiImage", testActivityReactionWithoutEmojiImage},
+		{"ReactionRowReactionsLikeSlack", testActivityReactionRowReactionsLikeSlack},
+		{"SubtextInlineLikeSlack", testActivitySubtextInlineLikeSlack},
+		{"TypingStatusLikeSlack", testActivityTypingStatusLikeSlack},
+		{"PreviewAgentMessages", testActivityPreviewAgentMessages},
+		{"ItemOpensAtItsMessage", testActivityItemOpensAtItsMessage},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// An Activity row's body is Slack's SimpleMessagePreview (ActivityMessage
+// /ad9 → cjey): an agent's footer message (a context line and feedback
+// buttons) previews as its text, where Clack drew the context line (Karim,
+// 2026-11-12: "done in under a", cut off); its edited answer as the
+// answer, without "(edited)".
+func testActivityPreviewAgentMessages(t *testing.T) {
+	app, fs := vaFake(t)
+	h := &vaHost{slickHost: &slickHost{app: app, th: theme.New(false)}}
+	b := newBase(h)
+	ft := fs.AgentDMFooter2()
+	footer := app.MessageFromSlack(fakeslack.AgentDMID, &ft)
+	if got := richtext.PlainText(b.actPreviewDoc(&footer)); got != "done in under a second" {
+		t.Errorf("the footer previews %q, want its text", got)
+	}
+	ans := fs.AgentDMAnswer(time.Now())
+	answer := app.MessageFromSlack(fakeslack.AgentDMID, &ans)
+	if got := richtext.PlainText(b.actPreviewDoc(&answer)); got != "pong" {
+		t.Errorf("the answer previews %q, want pong", got)
+	}
+	if answer.DisplaysEdited() {
+		t.Error("the app's edited answer would show (edited)")
+	}
+}
+
+// Opening an Activity item lands on its message, as GMkG
+// handleOnClickActivityItem does (Karim, α.89: "the thing to hop to the
+// desired message when clicking a notif doesn't work"): with
+// activity_inbox_remove_persistent_detail_panel beside the inbox at the
+// message (toMessage: startTs and highlightTs) or in its thread at the
+// reply (toThread's replyTs), the conversation itself for a channel item;
+// without it the view's own pane jumps there (jumpToMessage in the
+// Primary). Synthetic feed (core/testdata/activity_feed.json).
+
+// jumpHost is slickHost with the ui root's secondary column, recording
+// what each item opened.
+type jumpHost struct {
+	*slickHost
+	got              string
+	secCh, secThread string
+}
+
+func (h *jumpHost) OpenChannelSecondary(ch string) {
+	h.got, h.secCh, h.secThread = "channel "+ch, ch, ""
+}
+func (h *jumpHost) SecondaryShows(ch, ts string) bool {
+	return ch != "" && ch == h.secCh && ts == h.secThread
+}
+func (h *jumpHost) OpenDetailSecondary(key string, _ layout.Widget) { h.got = "detail " + key }
+func (h *jumpHost) SecondaryShowsDetail(string) bool                { return false }
+func (h *jumpHost) OpenMessageSecondary(ch, ts string) {
+	h.got, h.secCh, h.secThread = "message "+ch+" "+ts, ch, ""
+}
+func (h *jumpHost) OpenThreadAt(ch, thread, ts string) {
+	h.got, h.secCh, h.secThread = "thread "+ch+" "+thread+" "+ts, ch, thread
+}
+func (h *jumpHost) OpenThread(ch, thread string) {
+	h.got, h.secCh, h.secThread = "thread "+ch+" "+thread, ch, thread
+}
+func (h *jumpHost) SecondaryAt() (string, string) { return "", "" }
+func (h *jumpHost) JumpPane(ch, thread, ts string) {
+	h.got = "pane " + ch + " " + thread + " " + ts
+}
+
+func testActivityItemOpensAtItsMessage(t *testing.T) {
+	app := actFeedApp(t)
+	for _, exp := range []string{"activity_inbox", "nested_secondary_view", "activity_inbox_remove_persistent_detail_panel"} {
+		app.SetExperimentGroup(exp, "on")
+	}
+	h := &jumpHost{slickHost: &slickHost{app: app, th: theme.New(false)}}
+	v := NewActivity(h)
+	var ops op.Ops
+	sz := image.Pt(1200, 800)
+	deadline := time.Now().Add(10 * time.Second)
+	for len(actPage(v).Items) < actFeedLen {
+		if time.Now().After(deadline) {
+			t.Fatalf("feed never loaded (%d items)", len(actPage(v).Items))
+		}
+		v.Layout(actFrame(&ops, sz))
+		time.Sleep(10 * time.Millisecond)
+	}
+	open := func(key string) string {
+		t.Helper()
+		h.got = ""
+		v.selOK = false
+		v.choose(actItem(t, v, key), key, v.rowFor(key))
+		v.Layout(actFrame(&ops, sz))
+		return h.got
+	}
+
+	// beside the inbox
+	for _, c := range []struct{ key, want string }{
+		{"k-at-user", "message C1 1700000105.000100"},                      // a mention: R9 at the message
+		{"k-keyword", "message C1 1700000109.000100"},                      // a keyword match
+		{"k-dm", "message D1 1700000104.000100"},                           // an unread DM: its latest message
+		{"k-mine", "message C1 1700000142.000100"},                         // your own, read: still at it (not a DM)
+		{"k-thread", "thread C1 1700000110.000100 1700000111.000100"},      // unread thread_v2: no min_unread_ts, its reply
+		{"k-thread-many", "thread C1 1700000134.000100 1700000136.000100"}, // read thread_v2 under the inbox: feedTs
+		{"k-channel", "channel C1"},                                        // a channel item: toChannel
+	} {
+		if got := open(c.key); got != c.want {
+			t.Errorf("%s beside the inbox opened %q, want %q", c.key, got, c.want)
+		}
+	}
+
+	// the persistent detail panel: the view's own pane, jumped
+	app.SetExperimentGroup("activity_inbox_remove_persistent_detail_panel", "off")
+	v.Layout(actFrame(&ops, sz))
+	for _, c := range []struct{ key, want string }{
+		{"k-at-user", "pane C1  1700000105.000100"},
+		{"k-thread", "pane C1 1700000110.000100 1700000111.000100"},
+		{"k-channel", ""}, // the conversation as it is
+	} {
+		if got := open(c.key); got != c.want {
+			t.Errorf("%s in the detail panel: %q, want %q", c.key, got, c.want)
+		}
+		if !v.paneInView() {
+			t.Errorf("%s: the item isn't in the view's own pane", c.key)
+		}
+	}
+}
+
+// Karim's Activity breakage, 2026-11-13: the All tab failed with "json:
+// cannot unmarshal string into Go struct field .items.item.invite of
+// type core.actInvite" with the Unreads filter on and off (Slack's feed
+// sends item.invite as an id string), and a ping didn't show up live.
+// Synthetic content only.
+
+func actStringInviteView(t *testing.T) (*Activity, *vaEnv) {
+	t.Helper()
+	app, fs := vaFake(t)
+	fs.SetActivityInviteIDs(true)
+	h := &vaHost{slickHost: &slickHost{app: app, th: theme.New(true)}}
+	v := NewActivity(h)
+	e := &vaEnv{size: image.Pt(1200, 1400)}
+	e.draw = func(gtx layout.Context) { v.Layout(gtx) }
+	return v, e
+}
+
+// The All tab loads with string invites, Unreads off and on, and the
+// external invites' rows have their invite (connectInvites.list).
+func testActivityStringInviteLoads(t *testing.T) {
+	v, e := actStringInviteView(t)
+	for _, unread := range []bool{false, true} {
+		if unread {
+			v.unread.Value = true
+			v.load(actFresh)
+		}
+		e.until(t, "the feed", func() bool {
+			_, loaded, err := v.data.get()
+			return loaded && !v.data.busy() || err != nil
+		})
+		p, _, err := v.data.get()
+		if err != nil {
+			t.Fatalf("unread %v: the page failed: %v", unread, err)
+		}
+		if len(p.Items) < 5 {
+			t.Fatalf("unread %v: %d items", unread, len(p.Items))
+		}
+		found := 0
+		for _, it := range p.Items {
+			if it.Type == "external_channel_invite" || it.Type == "external_dm_invite" {
+				found++
+				if it.Invite == nil || it.Invite.Sig == "" {
+					t.Errorf("unread %v: %s has no invite", unread, it.Key)
+				}
+			}
+			if unread && !it.Unread {
+				t.Errorf("%s read under Unreads", it.Key)
+			}
+		}
+		if found != 2 {
+			t.Errorf("unread %v: %d external invites, want 2", unread, found)
+		}
+		e.frame()
+	}
+}
+
+// A realtime at_user ping shows in Activity at once, at the top, also
+// when the entry carries a field of an odd shape (a string invite).
+func testActivityRealtimeMentionAppearsAtOnce(t *testing.T) {
+	v, _, e, _ := vaFakeActivity(t, false)
+	app := v.h.Core()
+	n := len(actPage(v).Items)
+	for _, odd := range []bool{false, true} {
+		key, ts := "fa-ping", "1762702300.000100"
+		item := map[string]any{"type": "at_user", "message": map[string]any{"ts": "1762700100.000100", "channel": fakeslack.ViewsChannel, "author_user_id": "U0FAKE00001"}}
+		if odd {
+			key, ts = "fa-ping-odd", "1762702400.000100"
+			item["invite"] = "I0ODD"
+		}
+		raw, _ := json.Marshal(map[string]any{"type": "activity", "subtype": "activity_updated", "key": key,
+			"entry": map[string]any{"key": key, "feed_ts": ts, "is_unread": true, "item": item}})
+		app.Inject(slack.Event{Type: "activity", Subtype: "activity_updated", Raw: raw})
+		n++
+		want := n
+		e.until(t, key+" in the list", func() bool { return len(actPage(v).Items) == want })
+		if k := actPage(v).Items[0].Key; k != key {
+			t.Errorf("first row %s, want %s", k, key)
+		}
+	}
+}
+
+// ~30 unread mentions over pages of 20, with string invites in the feed:
+// the list keeps paging as it scrolls (infinite scroll, Slack's limit
+// 20) until every entry is in, with Unreads off and on.
+func TestActivityPagedListShowsEveryEntry(t *testing.T) {
+	app, fs := vaFake(t)
+	fs.SetActivityInviteIDs(true)
+	fs.SetActivityBulk(30)
+	h := &vaHost{slickHost: &slickHost{app: app, th: theme.New(false)}}
+	v := NewActivity(h)
+	e := &vaEnv{size: image.Pt(1200, 900)}
+	e.draw = func(gtx layout.Context) { v.Layout(gtx) }
+	for _, unread := range []bool{false, true} {
+		if unread {
+			v.unread.Value = true
+			v.load(actFresh)
+		}
+		bulk := func() int {
+			n := 0
+			for _, it := range actPage(v).Items {
+				if len(it.Key) > 8 && it.Key[:8] == "fa-bulk-" {
+					n++
+				}
+			}
+			return n
+		}
+		e.until(t, "every page", func() bool {
+			// scroll to the end: the list asks for the next page there
+			v.list.Position.First = len(v.vis)
+			return bulk() == 30 && actPage(v).Next == ""
+		})
+		if _, _, err := v.data.get(); err != nil || v.failedCursor != "" {
+			t.Errorf("unread %v: paging failed (%v, cursor %q)", unread, err, v.failedCursor)
+		}
+	}
+}
+
+func TestActivityStringInviteAndLiveEntries(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"StringInviteLoads", testActivityStringInviteLoads},
+		{"RealtimeMentionAppearsAtOnce", testActivityRealtimeMentionAppearsAtOnce},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// Activity rows named a channel the store couldn't name by its raw id
+// ("Mention in #C0…", Karim's "pruvate channels in notifs … like
+// CKJOIRJWEIO", 2026-11-14), wrote "#" before private channels, and kept
+// that once the name came in. Slack's rows draw the destination as
+// InlineChannelEntity (VeYL, PcpC; internal/ui/chanent): lock-filled and
+// the bare name for a private channel, the hash and the name for a public
+// one, the loading bar while the store fetches an unknown channel (and
+// the name once it's in), the Private channel chip for one the viewer
+// can't see. A synthetic feed over a fake Web API, made-up ids and names.
+
+const (
+	anPrivKnown = "C0ACTPRIV01" // private, in the store: secret-plans
+	anPrivLater = "C0ACTPRIV02" // private, not in the store: conversations.info says later-plans
+	anStub      = "C0ACTSTUB01" // private, in the store named by its id: conversations.info says stub-plans
+	anGone      = "C0ACTGONE01" // conversations.info: channel_not_found
+	anPublic    = "C0ACTPUBL01" // public, in the store: launch-notes
+)
+
+// actNamesFeed is the feed: a mention in each channel, an invite to the
+// private one, a DM.
+func actNamesFeed() []byte {
+	mention := func(key, ts, ch string) map[string]any {
+		return map[string]any{"key": key, "feed_ts": ts, "is_unread": true,
+			"item": map[string]any{"type": "at_user", "message": map[string]any{"ts": ts, "channel": ch, "author_user_id": "U1"}}}
+	}
+	invite := mention("k-priv-invite", "1700000295.000100", anPrivKnown)
+	invite["item"].(map[string]any)["type"] = "internal_channel_invite"
+	b, _ := json.Marshal(map[string]any{"ok": true, "items": []any{
+		mention("k-priv-known", "1700000300.000100", anPrivKnown),
+		mention("k-priv-later", "1700000299.000100", anPrivLater),
+		mention("k-stub", "1700000298.000100", anStub),
+		mention("k-gone", "1700000297.000100", anGone),
+		mention("k-public", "1700000296.000100", anPublic),
+		invite,
+		map[string]any{"key": "k-dm", "feed_ts": "1700000294.000100", "is_unread": true, "item": map[string]any{"type": "dm",
+			"bundle_info": map[string]any{"unread_count": 1, "payload": map[string]any{"dm_entry": map[string]any{
+				"latest_message": map[string]any{"ts": "1700000294.000100", "channel": "D1"}}}}}},
+	}})
+	return b
+}
+
+// actNamesApp is a core over the fake API; conversations.info for
+// anPrivLater waits until release (a lookup still running), and calls
+// counts its calls per channel.
+func actNamesApp(t *testing.T) (app *core.App, calls func(ch string) int, release func()) {
+	t.Helper()
+	feed := actNamesFeed()
+	hold := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(hold) }) }
+	var mu sync.Mutex
+	n := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.ParseMultipartForm(1<<20) != nil {
+			_ = r.ParseForm()
+		}
+		write := func(s string) { _, _ = w.Write([]byte(s)) }
+		switch strings.TrimPrefix(r.URL.Path, "/api/") {
+		case "activity.feed":
+			_, _ = w.Write(feed)
+		case "messages.list":
+			// every message asked for exists (a mention's row with no
+			// message renders null, as Slack's ActivityAtMention does)
+			var want []struct {
+				Channel    string   `json:"channel"`
+				Timestamps []string `json:"timestamps"`
+			}
+			_ = json.Unmarshal([]byte(r.Form.Get("message_ids")), &want)
+			msgs := map[string][]map[string]any{}
+			for _, w := range want {
+				for _, ts := range w.Timestamps {
+					msgs[w.Channel] = append(msgs[w.Channel], map[string]any{"type": "message", "ts": ts, "user": "U1", "text": "a synthetic mention <@USELF>"})
+				}
+			}
+			b, _ := json.Marshal(map[string]any{"ok": true, "messages": msgs})
+			_, _ = w.Write(b)
+		case "activity.views":
+			write(`{"ok":true,"views":[{"id":"V1","view_type":"all","density":"compact"}],"prefs":{"sort":"newest","density":"compact"}}`)
+		case "conversations.info":
+			ch := r.Form.Get("channel")
+			mu.Lock()
+			n[ch]++
+			mu.Unlock()
+			switch ch {
+			case anPrivLater:
+				<-hold
+				write(`{"ok":true,"channel":{"id":"` + anPrivLater + `","name":"later-plans","is_group":true,"is_private":true,"is_member":true}}`)
+			case anStub:
+				write(`{"ok":true,"channel":{"id":"` + anStub + `","name":"stub-plans","is_group":true,"is_private":true,"is_member":true}}`)
+			default:
+				write(`{"ok":false,"error":"channel_not_found"}`)
+			}
+		default:
+			write(`{"ok":true}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(release) // before Close: a held call has to answer
+	c := slack.New(slack.Creds{Token: "xoxc-test", Cookie: "xoxd-test", UserID: "USELF", Team: "T1", EnterpriseID: "E1",
+		TeamURL: srv.URL + "/", EnterpriseURL: srv.URL + "/"})
+	c.EdgeURL = srv.URL + "/edge/"
+	s := store.New("")
+	s.Lock()
+	s.TeamID, s.TeamName = "T1", "Synthetic Club"
+	s.Unlock()
+	s.PutUsers([]slack.User{{ID: "USELF", Name: "self", RealName: "Test Self"}, {ID: "U1", Name: "alice", RealName: "Alice Example"}})
+	s.PutConv(slack.Conversation{ID: anPrivKnown, Name: "secret-plans", IsGroup: true, IsPrivate: true, IsMember: true})
+	s.PutConv(slack.Conversation{ID: anStub, Name: anStub, IsGroup: true, IsPrivate: true, IsMember: true})
+	s.PutConv(slack.Conversation{ID: anPublic, Name: "launch-notes", IsChannel: true, IsMember: true})
+	s.PutConv(slack.Conversation{ID: "D1", IsIM: true, User: "U1", IsMember: true})
+	app = core.New(c, s)
+	if u, ok := s.User("USELF"); ok {
+		app.S.Self = *u
+	}
+	app.ServeOffline()
+	return app, func(ch string) int {
+		mu.Lock()
+		defer mu.Unlock()
+		return n[ch]
+	}, release
+}
+
+// drawActRows draws every row of the page in v's density.
+func drawActRows(t *testing.T, v *Activity) {
+	t.Helper()
+	var ops op.Ops
+	gtx := actFrame(&ops, image.Pt(1000, 400))
+	page := actPage(v)
+	for i := range page.Items {
+		g := gtx
+		g.Constraints = layout.Constraints{Min: image.Pt(1000, 0), Max: image.Pt(1000, 400)}
+		if h := v.row(g, &page.Items[i], i).Size.Y; h <= 0 {
+			t.Errorf("%s: an empty row", page.Items[i].Key)
+		}
+	}
+}
+
+func testActivityChannelNamesNeverIDs(t *testing.T) {
+	app, calls, release := actNamesApp(t)
+	v := NewActivity(&slickHost{app: app, th: theme.New(false)})
+	e := &vaEnv{size: image.Pt(1200, 900)}
+	e.draw = func(gtx layout.Context) { v.Layout(gtx) }
+	e.until(t, "the feed", func() bool { return len(actPage(v).Items) == 7 })
+	e.frame()
+	row := func(key string) actDesc { return v.rowFor(key).d }
+
+	// a private channel the store has: lock-filled, then its bare name
+	if d := row("k-priv-known"); d.title != "secret-plans" || d.foot != "Mention in secret-plans" || !d.ft.ent || d.ft.nameIcon != "lock-filled" ||
+		d.loc != "secret-plans" || !d.locEnt || d.locIcon != "lock-filled" {
+		t.Errorf("private: title %q, footer %q (%q, entity %v), location %q (%q), Slack: Mention in [lock-filled] secret-plans",
+			d.title, d.foot, d.ft.nameIcon, d.ft.ent, d.loc, d.locIcon)
+	}
+	// its invite: "invited you to <#C|label>", getDisplayNameForChannel's bare name
+	if d := row("k-priv-invite"); d.body != "invited you to secret-plans" {
+		t.Errorf("invite body %q, Slack \"invited you to secret-plans\"", d.body)
+	}
+	// a public channel: the hash (as text) and the name, no icon
+	if d := row("k-public"); d.title != "#launch-notes" || d.foot != "Mention in #launch-notes" || d.ft.nameIcon != "" || d.loc != "#launch-notes" {
+		t.Errorf("public: %q / %q (%q) / %q", d.title, d.foot, d.ft.nameIcon, d.loc)
+	}
+	// a DM is no channel entity
+	if d := row("k-dm"); d.entOn || d.foot != "Direct message" {
+		t.Errorf("DM: footer %q, entity %v", d.foot, d.entOn)
+	}
+
+	// a channel the store doesn't have: the unknown stub (the hash and
+	// the loading bar, no text) while conversations.info runs
+	if d := row("k-priv-later"); !d.ent.Loading() || d.title != "" || d.foot != "Mention in " || !d.ft.ent || !d.locEnt {
+		t.Errorf("while the lookup runs: title %q, footer %q, entity %+v; want the loading bar", d.title, d.foot, d.ent)
+	}
+	drawActRows(t, v)
+	v.dense, v.dirty = true, true
+	e.frame()
+	drawActRows(t, v)
+	v.dense, v.dirty = false, true
+	release()
+	// the row is described again once the name is in ("names")
+	e.until(t, "the looked-up channel's name", func() bool { return row("k-priv-later").title == "later-plans" })
+	if d := row("k-priv-later"); d.foot != "Mention in later-plans" || d.ft.nameIcon != "lock-filled" || d.locIcon != "lock-filled" || d.ent.Loading() {
+		t.Errorf("after the lookup: footer %q (%q), location icon %q", d.foot, d.ft.nameIcon, d.locIcon)
+	}
+	// a stub named by its id is looked up the same way
+	e.until(t, "the stub's name", func() bool { return row("k-stub").title == "stub-plans" })
+	if d := row("k-stub"); d.ft.nameIcon != "lock-filled" {
+		t.Errorf("stub: icon %q", d.ft.nameIcon)
+	}
+	// conversations.info doesn't know it: the Private channel chip
+	e.until(t, "the Private channel chip", func() bool { return row("k-gone").ent.Chip })
+	if d := row("k-gone"); d.title != "Private channel" || d.foot != "Mention in Private channel" || d.ft.nameIcon != "lock" || d.loc != "Private channel" {
+		t.Errorf("gone: title %q, footer %q (%q), location %q", d.title, d.foot, d.ft.nameIcon, d.loc)
+	}
+	drawActRows(t, v)
+
+	// no row shows an id, nor a "#" before a private channel
+	page := actPage(v)
+	for i := range page.Items {
+		it := &page.Items[i]
+		d := row(actKey(it))
+		for _, s := range []string{d.title, d.foot, d.loc, d.body, d.prev} {
+			if it.Channel != "" && strings.Contains(s, it.Channel) {
+				t.Errorf("%s shows its channel's id: %q", it.Key, s)
+			}
+			if strings.Contains(s, "#secret-plans") || strings.Contains(s, "#later-plans") || strings.Contains(s, "#stub-plans") {
+				t.Errorf("%s: %q puts a # before a private channel", it.Key, s)
+			}
+		}
+	}
+	// one lookup per channel the store couldn't name, none for the rest
+	for ch, want := range map[string]int{anPrivLater: 1, anStub: 1, anGone: 1, anPrivKnown: 0, anPublic: 0} {
+		if got := calls(ch); got != want {
+			t.Errorf("%d conversations.info calls for %s, want %d", got, ch, want)
+		}
+	}
+}
+
+// convTitle, which other views name conversations with, is
+// getDisplayNameForChannel's text: never the id, no "#" before a private
+// channel, formatChannelName's "unknown-channel" while a channel loads.
+func testConvTitleNeverID(t *testing.T) {
+	app, _, release := actNamesApp(t)
+	b := NewActivity(&slickHost{app: app, th: theme.New(false)})
+	if got := b.convTitle(anPrivKnown, nil); got != "secret-plans" {
+		t.Errorf("private: %q, want secret-plans", got)
+	}
+	if got := b.convTitle(anPublic, nil); got != "#launch-notes" {
+		t.Errorf("public: %q, want #launch-notes", got)
+	}
+	if got := b.convTitle(anPrivLater, nil); got != "unknown-channel" {
+		t.Errorf("loading: %q, want unknown-channel", got)
+	}
+	release()
+	deadline := time.Now().Add(10 * time.Second)
+	for b.convTitle(anPrivLater, nil) != "later-plans" {
+		if time.Now().After(deadline) {
+			t.Fatalf("convTitle stayed %q after the lookup", b.convTitle(anPrivLater, nil))
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := b.convTitle("D1", nil); got != "Alice Example" && got != "alice" {
+		t.Errorf("DM: %q", got)
+	}
+}
+
+func TestActivityNames(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"ChannelNamesNeverIDs", testActivityChannelNamesNeverIDs},
+		{"ConvTitleNeverID", testConvTitleNeverID},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

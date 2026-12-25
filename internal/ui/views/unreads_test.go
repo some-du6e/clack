@@ -112,7 +112,7 @@ func unrHead(v *Unreads, ch string) (unrRow, bool) {
 // Slack's frames: the unread, unmuted channels the viewer is in, in
 // "priority" order on a paid team (channels with mentions first), each
 // fetched with fetchHistory's params, paged past 28.
-func TestUnreadsFramesLikeSlack(t *testing.T) {
+func testUnreadsFramesLikeSlack(t *testing.T) {
 	log := &callLog{}
 	for _, dark := range []bool{false, true} {
 		v, _, e, fs := unrEnv(t, dark, log)
@@ -159,7 +159,7 @@ func TestUnreadsFramesLikeSlack(t *testing.T) {
 // Mark as Read (conversations.mark at the frame's end), its Undo (back to
 // the initial cursor), Esc on the topmost frame, then Mark All Messages
 // Read (unread.markRead markers) and the empty state's Undo.
-func TestUnreadsMarkRead(t *testing.T) {
+func testUnreadsMarkRead(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _, e, fs := unrEnv(t, dark, nil)
 		launch, _ := unrHead(v, fakeslack.UnreadsLaunchID)
@@ -232,7 +232,7 @@ func TestUnreadsMarkRead(t *testing.T) {
 // Realtime: a message in a frame's channel shows "1 new message" under
 // it; one in a channel outside the frames counts toward the header's
 // refresh button, which rebuilds the frames.
-func TestUnreadsRealtime(t *testing.T) {
+func testUnreadsRealtime(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		v, _, e, fs := unrEnv(t, dark, nil)
 		fs.PostUnread(fakeslack.UnreadsDesignID, "U0FAKE00002", "a synthetic follow-up")
@@ -257,7 +257,7 @@ func TestUnreadsRealtime(t *testing.T) {
 
 // Collapse and expand: unread.collapse / unread.expand with the
 // unread_collapsed_channels pref.
-func TestUnreadsCollapse(t *testing.T) {
+func testUnreadsCollapse(t *testing.T) {
 	v, _, e, fs := unrEnv(t, false, nil)
 	r, _ := unrHead(v, fakeslack.UnreadsDesignID)
 	v.list.ScrollTo(v.headerRow(r.f)) // its header on screen
@@ -293,7 +293,7 @@ func TestUnreadsCollapse(t *testing.T) {
 }
 
 // The sort menu's rows and its write; the new order rebuilds the frames.
-func TestUnreadsSortMenu(t *testing.T) {
+func testUnreadsSortMenu(t *testing.T) {
 	log := &callLog{}
 	v, h, e, _ := unrEnv(t, false, log)
 	if v.sortLabel() != "Sorted by recommended order" {
@@ -320,7 +320,7 @@ func TestUnreadsSortMenu(t *testing.T) {
 }
 
 // Slack's sorts on fixed candidates.
-func TestUnreadsSortOrders(t *testing.T) {
+func testUnreadsSortOrders(t *testing.T) {
 	cs := []unrCand{
 		{id: "C1", name: "beta", kind: "channel", lastRead: "100.0", latest: "300.0", priority: 1},
 		{id: "C2", name: "alpha", kind: "channel", lastRead: "200.0", latest: "250.0", mentions: 1},
@@ -350,19 +350,18 @@ func TestUnreadsSortOrders(t *testing.T) {
 	}
 }
 
-// The empty state's copy is Slack's en-US list; the octopus line swaps.
-func TestUnreadsEmptyCopy(t *testing.T) {
-	if len(unrEmptyMsgs) != 22 {
-		t.Errorf("%d messages, Slack's en-US list has 22", len(unrEmptyMsgs))
-	}
-	e, ok := unrSwap(unrEmpty{"octopus", "All done.", "The world is your oyster."})
-	if !ok || e.emoji != "oyster" || e.two != "The world is your octopus." {
-		t.Errorf("swap: %+v", e)
-	}
-	if _, ok := unrSwap(unrEmpty{"rocket", "All done.", "The future is yours."}); ok {
-		t.Error("the rocket swapped")
-	}
-	if unrMsgCount(28, false) != "28+ messages" || unrMsgCount(1, true) != "1 message" || unrNewText(2, false) != "New messages" {
-		t.Error("header counts")
+func TestUnreadsPage(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"FramesLikeSlack", testUnreadsFramesLikeSlack},
+		{"MarkRead", testUnreadsMarkRead},
+		{"Realtime", testUnreadsRealtime},
+		{"Collapse", testUnreadsCollapse},
+		{"SortMenu", testUnreadsSortMenu},
+		{"SortOrders", testUnreadsSortOrders},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

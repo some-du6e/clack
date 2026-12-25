@@ -1,17 +1,15 @@
 package views
 
 import (
-	"os"
 	"strings"
 	"testing"
 
 	"github.com/some-du6e/clack/internal/fakeslack"
-	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // The unified files browser's empty states, as Slack words them
 // (useUnifiedFilesExplorer, the canvases explorer, the lists NUX header).
-func TestFilesEmptyCopy(t *testing.T) {
+func testFilesEmptyCopy(t *testing.T) {
 	for _, tc := range []struct {
 		kind             string
 		search, adv, all bool
@@ -54,7 +52,7 @@ func TestFilesEmptyCopy(t *testing.T) {
 // never the old plain "Starred" sub-header: Slack dropped
 // custom_file_sections and kept its on path (the 2026-11-21 drift), so the
 // old gate forced off changes nothing.
-func TestFilesSidebarStarred(t *testing.T) {
+func testFilesSidebarStarred(t *testing.T) {
 	v, h, e, _ := filesView(t)
 	app := h.Core()
 	app.SetExperimentGroup("custom_file_sections", "off")
@@ -76,32 +74,5 @@ func TestFilesSidebarStarred(t *testing.T) {
 	e.frame()
 	if app.FileCollectionCollapsed(fakeslack.StarredCollectionID) {
 		t.Error("a second click didn't open it again")
-	}
-}
-
-// TestFilesEmptyShots saves the sidebar's empty Starred row in both
-// sidebar layouts and the browser's filtered empty state, light and dark
-// (VIEWS_SHOTS_DIR, the files-view workflow).
-func TestFilesEmptyShots(t *testing.T) {
-	if os.Getenv("VIEWS_SHOTS_DIR") == "" {
-		t.Skip("VIEWS_SHOTS_DIR not set")
-	}
-	for _, dark := range []bool{false, true} {
-		v, h, e, _ := filesView(t)
-		h.th = theme.New(dark)
-		app := h.Core()
-		app.SetExperimentGroup("unified_files_3p_primary_custom_sections", "on")
-		e.until(t, "files.collections.list", func() bool { _, ok := app.FileCollections(); return ok })
-		e.frame()
-		vaShot(t, e, "files-sidebar-collections", dark)
-		app.SetExperimentGroup("unified_files_3p_primary_custom_sections", "off")
-		e.frame()
-		vaShot(t, e, "files-sidebar-starred", dark)
-		for i := range v.typeOn { // every type off: "No files found" and Clear Filters
-			v.typeOn[i] = false
-		}
-		e.frame()
-		e.frame()
-		vaShot(t, e, "files-empty-filtered", dark)
 	}
 }

@@ -467,7 +467,7 @@ func cmDrawn(e *vaEnv) map[string]bool {
 // natively and under a plugin that patches ActivityItem: the canvas icon
 // (not a private channel's lock) and the title's text, its emoji drawn as
 // an image, never the channel's ":shortcode:" name.
-func TestActivityCanvasMentionRow(t *testing.T) {
+func testActivityCanvasMentionRow(t *testing.T) {
 	for _, o := range []cmOpts{
 		{dense: true, rev2: true, inbox: true}, {dense: false, rev2: true, inbox: true},
 		{dense: true, rev2: false, inbox: true}, {dense: false, rev2: false, inbox: true},
@@ -586,7 +586,7 @@ func TestActivityCanvasMentionRowLateFilesInfo(t *testing.T) {
 // is Slack's jumpToMessage, which opens the canvas in Primary beside the
 // Sidebar's inbox: the jump goes to the view's own pane, and the pane
 // draws the canvas. Never the file channel's messages, never another page.
-func TestActivityCanvasMentionClickPersistent(t *testing.T) {
+func testActivityCanvasMentionClickPersistent(t *testing.T) {
 	v, h, e, _ := cmActivity(t, cmOpts{dense: true, rev2: true})
 	v.StepItem(1, false) // the newest row: the canvas mention
 	e.frame()
@@ -634,7 +634,7 @@ func TestActivityCanvasMentionClickInbox(t *testing.T) {
 // and leaves out Open in home and Remind me about this. Open in split view
 // stays: toChannel, or toThread for a comment's thread, in the split view.
 // An ordinary channel's item keeps both.
-func TestActivityCanvasItemMenu(t *testing.T) {
+func testActivityCanvasItemMenu(t *testing.T) {
 	v, h, _, _ := cmActivity(t, cmOpts{dense: true, rev2: true, inbox: true, comments: true, lists: true})
 	keysOf := func(key string, split bool) []string {
 		var keys []string
@@ -675,7 +675,7 @@ func TestActivityCanvasItemMenu(t *testing.T) {
 // does (toQuipCommentThread). With the persistent panel the reply jumps to
 // its message, the canvas with the thread (jumpToMessage, isSpaceship),
 // while the thread_v2 item opens its comment thread in the pane.
-func TestActivityCanvasCommentItems(t *testing.T) {
+func testActivityCanvasCommentItems(t *testing.T) {
 	t.Run("rows", func(t *testing.T) {
 		v, _, e, _ := cmActivity(t, cmOpts{dense: true, rev2: true, inbox: true, comments: true})
 		for _, k := range []string{fakeslack.CanvasCommentKey, fakeslack.CanvasCommentThreadKey} {
@@ -767,7 +767,7 @@ func TestActivityFileItemFollowsLateView(t *testing.T) {
 // list's file channel. In the inbox that's the record's item pane in the
 // column, and the row follows it; with the persistent panel it's the jump
 // to the list at the record, in the pane.
-func TestActivityListCommentOpensRecord(t *testing.T) {
+func testActivityListCommentOpensRecord(t *testing.T) {
 	t.Run("inbox", func(t *testing.T) {
 		v, h, e, _ := cmActivity(t, cmOpts{dense: true, rev2: true, inbox: true, lists: true})
 		cmChoose(t, v, e, fakeslack.ListCommentKey)
@@ -803,7 +803,7 @@ func TestActivityListCommentOpensRecord(t *testing.T) {
 // image drawn from the store), and a title converted before the emoji map
 // had the emoji keeps it as one, without an image, for the surface to
 // resolve when it draws (richtext.TitleBlocks).
-func TestActivityCanvasMentionTitleSpans(t *testing.T) {
+func testActivityCanvasMentionTitleSpans(t *testing.T) {
 	v, _, _, _ := cmActivity(t, cmOpts{dense: true, rev2: true, inbox: true})
 	d := v.rows[fakeslack.CanvasMentionKey].d
 	var emoji *richtext.Span
@@ -826,7 +826,7 @@ func TestActivityCanvasMentionTitleSpans(t *testing.T) {
 // as its characters) stays its characters in the canvas entity, even when
 // a custom emoji has its name; an emoji TitleBlocks kept is drawn as its
 // image.
-func TestActivityCanvasTitleHiddenEmoji(t *testing.T) {
+func testActivityCanvasTitleHiddenEmoji(t *testing.T) {
 	v, h, _, fs := cmActivity(t, cmOpts{dense: true, rev2: true, inbox: true})
 	const hidden = "late-hidden-fixture"
 	hiddenURL := fs.URL + "img/64x64/" + fakeslack.TeamID + "/" + hidden + "/00000000000000f4.png"
@@ -862,3 +862,30 @@ func (noEmoji) ChannelName(string) string           { return "" }
 func (noEmoji) UsergroupName(string) string         { return "" }
 func (noEmoji) Emoji(string) (string, string, bool) { return "", "", false }
 func (noEmoji) SelfID() string                      { return "" }
+
+func TestActivityCanvasMentions(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"CanvasMentionRow", testActivityCanvasMentionRow},
+		{"CanvasMentionClickPersistent", testActivityCanvasMentionClickPersistent},
+		{"CanvasMentionTitleSpans", testActivityCanvasMentionTitleSpans},
+		{"CanvasTitleHiddenEmoji", testActivityCanvasTitleHiddenEmoji},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func TestActivityCanvasItems(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"CanvasCommentItems", testActivityCanvasCommentItems},
+		{"CanvasItemMenu", testActivityCanvasItemMenu},
+		{"ListCommentOpensRecord", testActivityListCommentOpensRecord},
+	} {
+		t.Run(c.name, c.run)
+	}
+}

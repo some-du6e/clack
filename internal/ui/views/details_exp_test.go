@@ -72,7 +72,7 @@ func TestDetailsMpdmTitle(t *testing.T) {
 // restrict_message_and_file_sharing (read-only for another reason,
 // hidden for disallowed_action); Restrict opens the modal, whose button
 // is conversations.setProperties. Without the experiment it never shows.
-func TestDetailsSharingField(t *testing.T) {
+func testDetailsSharingField(t *testing.T) {
 	srv := &cdTestServer{people: 3, canSet: `[{"prop":"restrict_guests","can_set":false,"reason":"disallowed_action"},` +
 		`{"prop":"restrict_message_and_file_sharing","can_set":true}]`}
 	e := newCDTestEnv(t, srv, "C1")
@@ -108,7 +108,7 @@ func TestDetailsSharingField(t *testing.T) {
 // ManageChannelTabs: without move_channel_tabs_settings the "who can
 // manage tabs" field heads the Tabs tab (and Settings has no
 // tab-permissions section); with it, the field lives in Settings.
-func TestDetailsTabPermissionsPlacement(t *testing.T) {
+func testDetailsTabPermissionsPlacement(t *testing.T) {
 	srv := &cdTestServer{people: 3}
 	e := newCDTestEnv(t, srv, "C1")
 	e.until("info", e.loaded)
