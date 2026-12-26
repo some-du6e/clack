@@ -29,6 +29,10 @@ type UIHooks struct {
 	Attached func(b *Bridge)
 	// Deliver installs a host tree for a root (slackc.Deliver).
 	Deliver func(root uint64, tree []byte)
+	// ReconcilerRecovered says a JS timeout cut React off and every root
+	// mounted so far is gone from JS: mount them again after wait
+	// (slackc.RemountAll; jsrt's Options.OnReconcilerRecover).
+	ReconcilerRecovered func(wait time.Duration)
 	// SetPatched is the full set of patched component names (slackc.SetPatched).
 	SetPatched func(names []string)
 	// CallGo runs a slackc Go func that crossed into JS as {"$gofn":id}.

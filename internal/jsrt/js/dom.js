@@ -2947,6 +2947,7 @@
   __clack.fnById = (id) => fnTable.get(id);
   const hasOwn = Object.prototype.hasOwnProperty;
   jr.releaseFns = (node) => { if (node._fnIds) { for (const id of node._fnIds.values()) fnTable.delete(id); node._fnIds = null; } };
+  jr.releaseTree = (node) => { jr.releaseFns(node); if (node._c) for (const c of node._c) jr.releaseTree(c); };
   const isElement = (v) => v !== null && typeof v === 'object' && (v.$$typeof === Symbol.for('react.transitional.element') || v.$$typeof === Symbol.for('react.element'));
   // plain JSON-able copy of a native component's props
   const nativeProps = (node, v, path, depth) => {
@@ -3104,10 +3105,11 @@
   __clack.flush = () => {
     flushQueued = false;
     if (dirtyRoots.size) {
-      const list = [...dirtyRoots];
-      dirtyRoots.clear();
-      for (const c of list) {
-        if (!roots.has(c._rootId)) continue;
+      // one at a time, each off the list before it's serialized: an
+      // interrupt keeps the ones behind it, and a root whose props never
+      // finish serializing isn't tried forever
+      for (const c of [...dirtyRoots]) {
+        if (!dirtyRoots.delete(c) || roots.get(c._rootId) !== c) continue;
         H.commit(c._rootId, '[' + serChildren(c) + ']');
       }
     }
@@ -3119,6 +3121,10 @@
       if (hp !== lastHtmlP || bp !== lastBodyP) { lastHtmlP = hp; lastBodyP = bp; H.documentProps(hp, bp); }
     }
   };
+
+  // after an interrupt: a flush cut short (or never started) runs again for
+  // what is still dirty. Left true, flushQueued stopped every later flush.
+  jr.resumeFlush = () => { flushQueued = false; if (dirtyRoots.size || docDirty) queueFlush(); };
 
   // ---- globals ----
   const globals = {

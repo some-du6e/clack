@@ -56,6 +56,14 @@ type Options struct {
 	// Timeout bounds one JS task (a Do, a timer callback, an event). A task
 	// running longer is interrupted with an uncatchable error. Default 5 s.
 	Timeout time.Duration
+	// OnReconcilerRecover is called, on the JS thread, after an interrupt
+	// cut React off mid-work and it was replaced: every Root (and portal)
+	// rendered so far is gone from JS and delivers nothing more until it is
+	// rendered again. Unmount it and render a new one, or render it again.
+	// Wait that long first: 0 the first time, longer while mounting is
+	// interrupted again (a component that always hangs). Roots JS made
+	// (OnCommit) are rendered again without Go's help. It must not block.
+	OnReconcilerRecover func(wait time.Duration)
 	// MemoryLimit for the JS heap in bytes. Default 512 MiB.
 	MemoryLimit int
 	// OpenURL opens a link (window.open, <a href> clicks, location.assign).

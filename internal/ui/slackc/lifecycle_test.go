@@ -206,6 +206,67 @@ func TestRemountKeyedInPane(t *testing.T) {
 	}
 }
 
+// The JS runtime lost its roots: RemountAll drops them all, an empty tree
+// still on its way for one is ignored, the native draws until JS answers,
+// and the fresh root's tree installs as any other.
+func TestRemountAll(t *testing.T) {
+	b, at := sweepEnv(t)
+	natives := 0
+	frame := func() {
+		LockFrame()
+		defer UnlockFrame()
+		gtx := cardCtx(at)
+		Frame(gtx)
+		for _, k := range []string{"c1", "c2"} {
+			Render(gtx, "Card", Props{"$key": k, "card": k}, func(gtx layout.Context, p Props) layout.Dimensions {
+				natives++
+				return layout.Dimensions{Size: image.Pt(100, 40)}
+			})
+		}
+		at = at.Add(20 * time.Millisecond)
+	}
+	deliver := func(root uint64, tree string) {
+		if err := Deliver(root, []byte(tree)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	frame()
+	old := map[string]uint64{"c1": b.root["c1"], "c2": b.root["c2"]}
+	deliver(old["c1"], "[]")
+	deliver(old["c2"], "[]")
+	natives = 0
+	frame()
+	if natives != 0 {
+		t.Fatalf("%d natives drew under empty trees; want none", natives)
+	}
+
+	LockFrame()
+	n := RemountAll()
+	UnlockFrame()
+	if n != 2 || !b.gone(old["c1"]) || !b.gone(old["c2"]) {
+		t.Fatalf("RemountAll dropped %d, unmounted %v; want both of %v", n, b.unmounted, old)
+	}
+	deliver(old["c1"], "[]")
+	frame()
+	deliver(old["c2"], "[]")
+	frame()
+	if natives != 4 {
+		t.Errorf("%d natives drew over 2 frames before JS answered; want 4", natives)
+	}
+	renders := len(b.renders)
+	for _, k := range []string{"c1", "c2"} {
+		if b.root[k] == old[k] {
+			t.Errorf("%s kept its root %d", k, old[k])
+		}
+		deliver(b.root[k], cardTree)
+	}
+	natives = 0
+	frame()
+	if natives < 2 || len(b.renders) != renders {
+		t.Errorf("with the fresh roots' trees: %d natives, %d more renders; want 2 or more (a measure pass) and 0", natives, len(b.renders)-renders)
+	}
+}
+
 // A component kept for a plugin draws its native inside the reserved
 // insets, at full size, until released; then it fills the space again.
 func TestReservedSlot(t *testing.T) {

@@ -243,16 +243,22 @@ function withLock(name, fn) {
 
 /** calls `cb` once after the current JS task, coalescing repeated requests */
 function batcher(cb) {
-  let queued = false
+  const run = () => {
+    if (queuedBatches.delete(run)) cb()
+  }
   return () => {
-    if (queued) return
-    queued = true
-    queueMicrotask(() => {
-      queued = false
-      cb()
-    })
+    if (queuedBatches.has(run)) return
+    queuedBatches.add(run)
+    queueMicrotask(run)
   }
 }
+const queuedBatches = new Set()
+// A JS timeout can cut a batch's microtask off before it starts: queued
+// again, or its batcher would wait for it forever (no store change would
+// reach a plugin again)
+host.onInterrupt?.(() => {
+  for (const run of queuedBatches) queueMicrotask(run)
+})
 
 // ---- values crossing to Go: functions become ids, Go functions become callables ----
 

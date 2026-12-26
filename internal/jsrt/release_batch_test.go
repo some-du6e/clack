@@ -20,6 +20,9 @@ func TestReact(t *testing.T) {
 	t.Run("DocumentProps", testDocumentProps)
 	t.Run("PortalRootSeesParentContext", testPortalRootSeesParentContext)
 	t.Run("ReconcilerRecoversAfterInterrupt", testReconcilerRecoversAfterInterrupt)
+	t.Run("RecoversAfterMicrotaskInterrupt", testRecoversAfterMicrotaskInterrupt)
+	t.Run("RecoversAfterSchedulerInterrupt", testRecoversAfterSchedulerInterrupt)
+	t.Run("InterruptOutsideReact", testInterruptOutsideReact)
 	t.Run("EnqueueWithRoomAllocatesNothing", testEnqueueWithRoomAllocatesNothing)
 }
 
@@ -724,6 +727,177 @@ func testReconcilerRecoversAfterInterrupt(t *testing.T) {
 		d := find(ns, func(n node) bool { return n.T == "div" })
 		return d != nil && d.text() == "ok:2"
 	})
+}
+
+// recoverRT is a runtime whose log lines and recoveries are recorded, with
+// the components the recovery tests render.
+type recoverRT struct {
+	*Runtime
+	mu    sync.Mutex
+	logs  []string
+	waits []time.Duration
+}
+
+func newRecoverRT(t *testing.T) *recoverRT {
+	t.Helper()
+	x := &recoverRT{}
+	x.Runtime = newTest(t, func(o *Options) {
+		o.Timeout = 400 * time.Millisecond
+		o.Log = func(level, msg string) {
+			x.mu.Lock()
+			x.logs = append(x.logs, msg)
+			x.mu.Unlock()
+			t.Logf("js %s: %s", level, msg)
+		}
+		o.OnReconcilerRecover = func(wait time.Duration) {
+			x.mu.Lock()
+			x.waits = append(x.waits, wait)
+			x.mu.Unlock()
+		}
+	})
+	evalString(t, x.Runtime, `(() => {
+		const h = React.createElement;
+		globalThis.Ctx = React.createContext('default');
+		globalThis.store = { v: 0, subs: new Set(), set(v) { this.v = v; for (const f of [...this.subs]) f(); } };
+		const sub = (f) => { store.subs.add(f); return () => store.subs.delete(f); };
+		const Hang = (p) => { while (p.on) {} return null; };
+		// hangs once the store or its state says so, under a provider
+		globalThis.Risky = () => {
+			const v = React.useSyncExternalStore(sub, () => store.v);
+			const [s, set] = React.useState(0);
+			globalThis.setRisky = set;
+			return h(Ctx.Provider, { value: 'pushed' }, h('b', null, 'risky'), h(Hang, { on: v === 'hang' || s === 'hang' }));
+		};
+		globalThis.Good = (p) => {
+			const [n, set] = React.useState(p.n);
+			globalThis.setGood = set;
+			return h('div', null, React.useContext(Ctx) + ':' + n);
+		};
+		return 'ok';
+	})()`)
+	return x
+}
+
+func (x *recoverRT) recoveries() []time.Duration {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return append([]time.Duration(nil), x.waits...)
+}
+
+func (x *recoverRT) logged(s string) bool {
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	return strings.Contains(strings.Join(x.logs, "\n"), s)
+}
+
+func waitUntil(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+	}
+}
+
+// interruptedAndBack hangs React by running src and checks that it comes
+// back: a root JS made, one Go renders anew, and the scheduler, whose
+// concurrent renders stopped for good before.
+func interruptedAndBack(t *testing.T, x *recoverRT, src, where string) {
+	t.Helper()
+	r := x.Runtime
+	text := func(want string) func([]node) bool {
+		return func(ns []node) bool {
+			d := find(ns, func(n node) bool { return n.T == "div" })
+			return d != nil && d.text() == want
+		}
+	}
+	jsRec, riskyRec, goodRec := newRecv(), newRecv(), newRecv()
+	deliver := jsRec.cb(t)
+	r.OnCommit(func(_ uint64, tree []byte) { deliver(tree) })
+	evalString(t, r, `globalThis.live = 0; globalThis.Own = () => {
+		React.useEffect(() => { live++; return () => { live--; }; }, []);
+		return React.createElement('div', null, 'own');
+	}; __clack.render(__clack.createRoot(), React.createElement(Own)); 'ok'`)
+	jsRec.waitFor(t, "the root JS made", text("own"))
+	waitUntil(t, "its effect", func() bool { return evalString(t, r, `String(live)`) == "1" })
+	risky := r.NewRoot(riskyRec.cb(t))
+	renderJS(t, r, risky, `React.createElement(Risky)`)
+	riskyRec.waitFor(t, "the first render", func(ns []node) bool { return len(ns) == 1 })
+
+	evalString(t, r, src+`; 'ok'`)
+	waitUntil(t, "the recovery", func() bool { return len(x.recoveries()) > 0 })
+	if !x.logged(where) {
+		t.Errorf("the interrupt wasn't %q: the test hung React somewhere else", where)
+	}
+	jsRec.waitFor(t, "the root JS made, again", text("own"))
+	waitUntil(t, "the discarded tree's effect cleanup", func() bool { return evalString(t, r, `String(live)`) == "1" })
+
+	evalString(t, r, `store.v = 0; 'ok'`)
+	good := r.NewRoot(goodRec.cb(t))
+	renderJS(t, r, good, `React.createElement(Good, { n: 1 })`)
+	goodRec.waitFor(t, "a new root, with no provider's value left over", text("default:1"))
+	evalString(t, r, `setGood(2); 'ok'`) // not from an event: through the scheduler
+	goodRec.waitFor(t, "a concurrent render", text("default:2"))
+	evalString(t, r, `globalThis.ran = 0; __clack_scheduler.unstable_scheduleCallback(3, () => { ran = 1; }); 'ok'`)
+	waitUntil(t, "a plugin's scheduler callback", func() bool { return evalString(t, r, `String(ran)`) == "1" })
+	for len(riskyRec.ch) > 0 {
+		if ns := <-riskyRec.ch; len(ns) == 0 {
+			t.Error("the discarded root sent Go an empty tree")
+		}
+	}
+	renderJS(t, r, risky, `React.createElement(Risky)`)
+	riskyRec.waitFor(t, "the interrupted root, rendered again", func(ns []node) bool { return len(ns) == 1 })
+	if got := evalString(t, r, `String(live)`); got != "1" {
+		t.Errorf("%s of the JS root's effects are live; want 1, the discarded tree's cleaned up", got)
+	}
+	if w := x.recoveries(); len(w) != 1 || w[0] != 0 {
+		t.Errorf("recoveries %v; want one, to mount again at once", w)
+	}
+
+	// it hangs again right away: what comes back waits
+	evalString(t, r, src+`; 'ok'`)
+	waitUntil(t, "the second recovery", func() bool { return len(x.recoveries()) > 1 })
+	if w := x.recoveries()[1]; w < 5*time.Second {
+		t.Errorf("mounting again after a second hang waits %v; want about 10 s", w)
+	}
+}
+
+// A store subscription's render runs in React's own microtask. Interrupted
+// there, no recovery ran and every root answered [] for good.
+func testRecoversAfterMicrotaskInterrupt(t *testing.T) {
+	interruptedAndBack(t, newRecoverRT(t), `queueMicrotask(() => store.set('hang'))`, "uncaught (in job)")
+}
+
+// A state update outside an event renders in the scheduler's setImmediate.
+// Interrupted there, the scheduler itself never ran a task again.
+func testRecoversAfterSchedulerInterrupt(t *testing.T) {
+	interruptedAndBack(t, newRecoverRT(t), `setRisky('hang')`, "uncaught in setImmediate")
+}
+
+// An interrupt outside React leaves React alone, and what waited behind the
+// interrupted code still runs: microtasks (the checkpoint after it used to
+// run past the deadline, which cut the first one off), immediates, frames.
+func testInterruptOutsideReact(t *testing.T) {
+	x := newRecoverRT(t)
+	err := x.Do(func(js *Ctx) error {
+		_, err := js.Eval("hang.js", `globalThis.did = [];
+			Promise.resolve().then(() => { did.push('micro'); });
+			setImmediate(() => { for (;;) {} });
+			setImmediate(() => { did.push('immediate'); });
+			requestAnimationFrame(() => { for (;;) {} });
+			requestAnimationFrame(() => { did.push('frame'); });
+			for (;;) {}`)
+		return err
+	})
+	if err == nil {
+		t.Fatal("the loop wasn't interrupted")
+	}
+	waitUntil(t, "the work behind the interrupted code", func() bool {
+		return evalString(t, x.Runtime, `did.slice().sort().join()`) == "frame,immediate,micro"
+	})
+	if w := x.recoveries(); len(w) != 0 {
+		t.Errorf("React was replaced %d times though it wasn't running", len(w))
+	}
 }
 
 // React commits a root whenever an update ran in it, also when the update

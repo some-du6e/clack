@@ -930,7 +930,7 @@ func (r *Runtime) runTask(t task) {
 			r.afterPanic(p)
 		}
 		if !r.closed.Load() && r.interrupts.Load() != wasInt {
-			r.recoverReconciler()
+			r.afterInterrupt(t)
 		}
 		r.logSlowGC()
 	}()
@@ -944,10 +944,14 @@ func (r *Runtime) runTask(t task) {
 	r.deadline.Store(start + int64(r.opts.Timeout))
 	t.f()
 	if !r.closed.Load() && r.interrupts.Load() != wasInt {
-		r.recoverReconciler()
+		// no checkpoint: the deadline has passed, so it would interrupt the
+		// first microtask queued, whoever's it is (afterInterrupt's task
+		// runs them)
+		r.afterInterrupt(t)
 		wasInt = r.interrupts.Load()
+	} else {
+		r.checkpoint()
 	}
-	r.checkpoint()
 	if t.hold && t.kind == "Call" && monoNow()-t.root <= int64(userChain) {
 		r.armHold(t.root) // a send's call answers Go, which goes on with the chain
 	}
@@ -1002,7 +1006,7 @@ func SetQueueHook(f func(QueuedTask)) {
 // queued a Post or Do), never arguments.
 type task struct {
 	f     func()
-	kind  string  // "Call", "Do", "Post", "timer", "setImmediate", "release", "boot"
+	kind  string  // "Call", "Do", "Post", "timer", "setImmediate", "release", "resume", "boot"
 	what  string  // the Call's path, the timer's id
 	pc    uintptr // who queued it (Post, Do): a return address, 0 = none
 	start time.Time
@@ -1094,17 +1098,40 @@ func (r *Runtime) checkpoint() {
 	if r.eng == nil {
 		return
 	}
+	n := r.interrupts.Load()
 	r.eng.runJobs(r.js)
-	r.flushRender()
+	if r.interrupts.Load() == n { // past the deadline a flush would only be cut off too (afterInterrupt's task flushes)
+		r.flushRender()
+	}
 	r.eng.gcFloor()
 	if r.eng != nil && r.eng.fns["jr_heap"] != nil && r.eng.mod != nil {
 		r.heap.Store(r.eng.call("jr_heap"))
 	}
 }
 
-// recoverReconciler resets the React reconciler if a QuickJS timeout
-// interrupt unwound past its finally blocks and left its internal render
-// flags stuck.
+// afterInterrupt puts JS back in order once t was interrupted: the event
+// loop, and React if it was cut off mid-work. The microtasks and flushes
+// left over run in a task of their own, with a deadline of its own; one
+// more only, so a microtask chain that never ends isn't kept going.
+func (r *Runtime) afterInterrupt(t task) {
+	defer func() { // it runs in runTask's own defer too, past its recover
+		if p := recover(); p != nil {
+			r.afterPanic(p)
+		}
+	}()
+	r.recoverReconciler()
+	if r.eng != nil {
+		r.eng.gcFloor()
+	}
+	if t.kind != "resume" {
+		r.enqueue(task{kind: "resume", f: func() {}})
+	}
+}
+
+// recoverReconciler has react-host.js replace the React reconciler and
+// scheduler if a QuickJS timeout interrupt unwound past their finally
+// blocks and left their internal flags stuck, and says so
+// (Options.OnReconcilerRecover).
 func (r *Runtime) recoverReconciler() {
 	if r.eng == nil || r.js == nil {
 		return
@@ -1119,7 +1146,14 @@ func (r *Runtime) recoverReconciler() {
 	if !fn.IsFunction() {
 		return
 	}
-	_, _ = fn.Call()
+	v, err := fn.Call()
+	if err != nil {
+		r.logError("recover from an interrupt", err)
+		return
+	}
+	if f := r.opts.OnReconcilerRecover; f != nil && v.IsNumber() { // false: React wasn't cut off
+		f(time.Duration(v.Float() * float64(time.Millisecond)))
+	}
 }
 
 // watchdog backs up the interrupt handler. QuickJS polls it in JS code,

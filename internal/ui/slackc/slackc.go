@@ -765,11 +765,7 @@ func pump() {
 
 // Reset drops every instance (plugins disabled / runtime closed).
 func Reset() {
-	b := bridge()
-	for k, in := range insts {
-		delete(insts, k)
-		dropRoot(in, b)
-	}
+	RemountAll()
 	patched.Store(nil)
 }
 

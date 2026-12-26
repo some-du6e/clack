@@ -298,6 +298,10 @@ let patchVersion = 0
 const patchListeners = new Set()
 const failed = new WeakSet()
 let running
+// a JS timeout unwinds past guarded's finally
+host.onInterrupt?.(() => {
+  running = undefined
+})
 
 function guarded(owner, fallback, run) {
   if (failed.has(owner)) return fallback

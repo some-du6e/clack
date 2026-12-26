@@ -28,6 +28,9 @@
       f(module, module.exports, jr.require);
       return module.exports;
     },
+    // evaluates the module again, so later require()s get a fresh instance
+    // (react-host.js: the scheduler, once an interrupt wedged it)
+    reload(name) { cache.delete(name); return jr.require(name); },
   };
   def(G, '__jr', jr);
   if (!G.__clack) def(G, '__clack', {});
@@ -161,7 +164,7 @@
 
   // setImmediate / MessageChannel: one Go macrotask runs every queued callback
   // that existed when it started (later ones run in the next macrotask).
-  let imm = [], immScheduled = false;
+  let imm = [], immScheduled = false, immRun = null, immAt = 0; // immRun: the batch running, from immAt
   const immIds = new Map();
   jr.immediate = (fn) => {
     imm.push(fn);
@@ -169,11 +172,13 @@
   };
   jr.runImmediates = () => {
     immScheduled = false;
-    const q = imm;
+    const q = immRun = imm;
     imm = [];
-    for (let i = 0; i < q.length; i++) {
-      try { q[i](); } catch (e) { reportError(e); }
+    for (immAt = 0; immAt < q.length;) {
+      const fn = q[immAt++];
+      try { fn(); } catch (e) { reportError(e); }
     }
+    immRun = null;
   };
   let immN = 1;
   def(G, 'setImmediate', (fn, ...args) => {
@@ -185,20 +190,32 @@
   def(G, 'clearImmediate', (id) => immIds.delete(id));
 
   // requestAnimationFrame: ~60 Hz batches; all callbacks of a frame get the same timestamp.
-  let rafs = new Map(), rafN = 1, rafTimer = 0;
+  let rafs = new Map(), rafN = 1, rafTimer = 0, rafRun = null; // rafRun: what the running frame has yet to call
+  const armFrame = () => { rafTimer = setTimer(runFrame, 16 - (H.now() % 16), [], false); };
   const runFrame = () => {
     rafTimer = 0;
-    const q = rafs;
+    const q = rafRun = rafs;
     rafs = new Map();
     const now = H.now();
-    for (const fn of q.values()) { try { fn(now); } catch (e) { reportError(e); } }
+    for (const [id, fn] of q) { q.delete(id); try { fn(now); } catch (e) { reportError(e); } }
+    rafRun = null;
   };
   def(G, 'requestAnimationFrame', (fn) => {
     const id = rafN++;
     rafs.set(id, fn);
-    if (!rafTimer) rafTimer = setTimer(runFrame, 16 - (H.now() % 16), [], false);
+    if (!rafTimer) armFrame();
     return id;
   });
+  // A timeout interrupt unwinds past the loops above without running their
+  // catch or finally: the callbacks behind the interrupted one go back in
+  // line (the interrupted one doesn't). Called after every interrupt.
+  jr.resumeTasks = () => {
+    if (immRun) { imm = immRun.slice(immAt).concat(imm); immRun = null; }
+    if (imm.length) { immScheduled = true; H.wake(); }
+    if (rafRun) { rafs = new Map([...rafRun, ...rafs]); rafRun = null; }
+    if (rafTimer && !timers.has(rafTimer)) rafTimer = 0;
+    if (rafs.size && !rafTimer) armFrame();
+  };
   def(G, 'cancelAnimationFrame', (id) => rafs.delete(id));
   def(G, 'requestIdleCallback', (fn, opts) => setTimer(() => {
     const end = H.now() + 50;

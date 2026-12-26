@@ -51,6 +51,21 @@ func RemountKeyed(key string) int {
 	return n
 }
 
+// RemountAll is RemountKeyed for every instance: the JS runtime lost all
+// its React roots (jsrt Options.OnReconcilerRecover). Until JS answers the
+// next draw's fresh roots the natives draw, and a tree still on its way for
+// an old root is dropped (Deliver). UI goroutine, with the frame lock held,
+// as work the ui root runs from App.Post is.
+func RemountAll() int {
+	b := bridge()
+	n := len(insts)
+	for k, in := range insts {
+		delete(insts, k)
+		dropRoot(in, b)
+	}
+	return n
+}
+
 // RemountKeyedIn is RemountKeyed for the instances drawn in pane (Pane;
 // "" outside any): one composer's missing box remounts its own roots, not
 // those of another place's composer for the same conversation (the

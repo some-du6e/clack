@@ -938,12 +938,16 @@ type testUI struct {
 	links     []string // slack:// links UIHooks.DeepLink opened
 	// invalidations counts UIHooks.Invalidate calls (a redraw asked for)
 	invalidations atomic.Int64
+	// recoveries counts UIHooks.ReconcilerRecovered calls
+	recoveries atomic.Int64
 }
 
 func (u *testUI) hooks() UIHooks {
 	return UIHooks{
 		Attached:   func(b *Bridge) { u.mu.Lock(); u.attached = b; u.mu.Unlock() },
 		Invalidate: func() { u.invalidations.Add(1) },
+
+		ReconcilerRecovered: func(time.Duration) { u.recoveries.Add(1) },
 		Deliver: func(root uint64, tree []byte) {
 			u.mu.Lock()
 			u.trees[root] = append([]byte(nil), tree...)
@@ -1777,6 +1781,27 @@ func TestDispatchSeqOutlivesItsContext(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Error("the native never ran: its dispatch's context ended while the JS was behind")
 	}
+}
+
+// A component a plugin mounts hangs until the watchdog interrupts it: the
+// UI hears that React's roots are gone, and store changes still reach
+// plugins.
+func TestReconcilerRecoveredReachesTheUI(t *testing.T) {
+	h := newHarness(t)
+	h.tt.opts.TaskTimeout = 500 * time.Millisecond // before the runtime starts
+	h.js(`const box = document.createElement('div')
+		ReactDOM.createRoot(box).render(React.createElement(() => { for (;;) {} }))
+		return 1`)
+	eventually(t, 30*time.Second, "the recovery", func() bool { return h.ui.recoveries.Load() > 0 })
+	h.js(`globalThis.__heard = 0
+		api.redux.getStore().subscribe(() => { globalThis.__heard++ })
+		return 1`)
+	h.rt().post("invalidate", []map[string]any{{"slice": "messages"}})
+	eventually(t, 10*time.Second, "a store change", func() bool {
+		var n int
+		h.jsInto(`return globalThis.__heard`, &n)
+		return n > 0
+	})
 }
 
 // The send checks' grace (a check an interrupted task left pending

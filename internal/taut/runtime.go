@@ -79,6 +79,8 @@ func (t *Taut) startRuntime() (*runtime, error) {
 		PickFiles:      t.opts.PickFiles,
 		Media:          t.opts.Media,
 		Audio:          t.opts.Audio,
+
+		OnReconcilerRecover: t.opts.UI.ReconcilerRecovered,
 	}
 	rt, err := jsrt.New(opts)
 	if err != nil {

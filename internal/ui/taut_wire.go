@@ -168,6 +168,7 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string, deferJS boo
 	// the bridge the UI goroutine bound for this runtime (Attached): its
 	// patched names reach slackc only while it's tautOwner
 	var bound atomic.Pointer[taut.Bridge]
+	var remounting atomic.Bool // a remount is on its way (ReconcilerRecovered)
 	t, err := taut.New(taut.Options{
 		DeferStart:     deferJS,
 		Dir:            a.inertPluginDir("taut"), // "": Taut's own (clackHome)
@@ -217,6 +218,26 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string, deferJS boo
 				if err := slackc.Deliver(root, tree); err != nil {
 					log.Printf("slackc: deliver %d: %v", root, err)
 				}
+			},
+			// A JS timeout cut React off: its roots are gone. Views keep
+			// their last trees until they are mounted again.
+			ReconcilerRecovered: func(wait time.Duration) {
+				if remounting.Swap(true) {
+					return
+				}
+				time.AfterFunc(wait, func() {
+					a.Post(func() { // holds slackc's frame lock (drain)
+						remounting.Store(false)
+						br := bound.Load()
+						if br == nil || tautOwner.Load() != br {
+							return // signed out or switched meanwhile
+						}
+						n := slackc.RemountAll()
+						a.tautGen++ // Preferences' plugin subtrees too
+						log.Printf("ui: remounted %d plugin roots after a JS interrupt", n)
+						a.Invalidate()
+					})
+				})
 			},
 			SetPatched: func(names []string) {
 				patchMu.Lock()
