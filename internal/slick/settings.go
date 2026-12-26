@@ -7,7 +7,7 @@ import (
 )
 
 // The model for Preferences > Slick, shaped like Slick's own settings UI
-// (src/app/settings.tsx): an overview tab (global switch), Plugins (filter
+// (src/app/settings.tsx): an overview tab, Plugins (filter
 // pills, search, plugins grouped by category, a detail view with the
 // settings form, workspaces and source), Themes (cards, imported themes,
 // custom CSS) and Install plugins (file, URL, updates). ui-shell draws it
@@ -16,8 +16,6 @@ import (
 
 // Settings is everything Preferences > Slick shows.
 type Settings struct {
-	// Enabled is Slick's global switch (off: plugins and the theme don't run).
-	Enabled bool
 	// ConfigError is set when settings.json can't be parsed (nothing is saved until fixed).
 	ConfigError string
 	// Plugins are every installed plugin, sorted by name.
@@ -63,7 +61,7 @@ type PluginInfo struct {
 	Source                string // the URL it updates from, "" for a file
 	DefaultEnabled        bool
 	Enabled               bool // its switch
-	Active                bool // should run here (global, switch, workspace)
+	Active                bool // should run here (switch, workspace)
 	Running               bool
 	StartError            string
 	WorkspaceAllowed      bool
@@ -91,7 +89,7 @@ type PluginInfo struct {
 type OptionInfo struct {
 	Key, Type, Label, Description string
 	Value, Default                any
-	Stored                        bool // set in settings.json (Reset applies)
+	Stored                        bool // set in plugins.json (Reset applies)
 	Min, Max                      *float64
 	MaxLength                     int
 	Accept                        string
@@ -123,7 +121,6 @@ func (s *Slick) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := Settings{
-		Enabled:     s.cfg.globallyEnabled(),
 		Theme:       s.cfg.theme(),
 		UserCSS:     s.userCSS,
 		AutoUpdates: s.prefs["autoUpdate"] != "off",
@@ -233,7 +230,7 @@ func (s *Slick) infoLocked(p *plugin, ws string) PluginInfo {
 	for _, k := range m.RelaunchSettings {
 		relaunch[k] = true
 	}
-	stored := s.cfg.Plugins[p.id]
+	stored := s.stored(p.id)
 	for _, k := range m.Settings.Keys {
 		set := m.Settings.Settings[k]
 		_, isStored := stored[k]

@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/some-du6e/clack/internal/pluginconfig"
 )
 
 // The model behind Preferences > Taut. ui-shell draws it with native
@@ -30,7 +32,7 @@ var Categories = []struct{ Key, Label string }{
 type Settings struct {
 	Categories []SettingsCategory
 	UserCSS    string // the custom CSS box (Taut's user.css → setStyle key "user")
-	// ConfigError is why config.json can't be read (edits are refused until fixed).
+	// ConfigError is why plugins.json can't be read (edits are refused until fixed).
 	ConfigError string
 	// RuntimeError is why the JS runtime couldn't start.
 	RuntimeError string
@@ -64,7 +66,7 @@ type PluginInfo struct {
 type OptionState struct {
 	Option
 	Current json.RawMessage // what the plugin gets (default when not set)
-	Set     bool            // saved in config.json (offer "reset")
+	Set     bool            // saved in plugins.json (offer "reset")
 	Problem string          // why the saved value isn't used
 	// SecretSet says a secret option has a value (the value itself is
 	// read with Taut.Secret only when the field is revealed).
@@ -151,8 +153,8 @@ func (t *Taut) Settings() Settings {
 		byCat[info.Category] = append(byCat[info.Category], info)
 	}
 	s := Settings{UserCSS: css, Tabs: t.PreferencesTabs()}
-	if t.cfg.err != nil {
-		s.ConfigError = t.cfg.err.Error()
+	if err := t.cfg.err(); err != nil {
+		s.ConfigError = err.Error()
 	}
 	if rtErr != nil {
 		s.RuntimeError = rtErr.Error()
@@ -220,7 +222,7 @@ func (t *Taut) info(p *plugin) PluginInfo {
 	return info
 }
 
-// Dir is the plugin directory (config.json, user.css, plugins/).
+// Dir is the plugin directory (user.css, plugins/).
 func (t *Taut) Dir() string { return t.dir }
 
 // Code returns a plugin's installed code (for "Update code" / export).
@@ -250,21 +252,14 @@ func (t *Taut) SetUserCSS(css string) error {
 	return nil
 }
 
-// WriteConfig replaces config.json with text (Preferences > Advanced's
-// editor; the caller checked it's a JSON object) and applies it.
-func (t *Taut) WriteConfig(ctx context.Context, text []byte) error {
-	if err := writeFileAtomic(filepath.Join(t.dir, "config.json"), text, 0o600); err != nil {
-		return err
-	}
-	return t.ReloadConfig(ctx)
-}
+// Config is plugins.json, which Taut shares with Slick.
+func (t *Taut) Config() *pluginconfig.Store { return t.cfg.store }
 
-// ReloadConfig re-reads config.json (edited by hand) and applies it: like
-// Taut's file watcher, plugins whose resolved config changed restart.
+// ReloadConfig applies what plugins.json says now: like Taut's file
+// watcher, plugins whose resolved config changed restart.
 func (t *Taut) ReloadConfig(ctx context.Context) error {
-	cfg, err := loadConfig(filepath.Join(t.dir, "config.json"))
+	err := t.cfg.store.Refresh()
 	t.mu.Lock()
-	t.cfg = cfg
 	ids := make([]string, 0, len(t.plugins))
 	for id := range t.plugins {
 		ids = append(ids, id)
@@ -280,12 +275,17 @@ func (t *Taut) ReloadConfig(ctx context.Context) error {
 			continue
 		}
 		unlock := t.lock(id)
+		if t.closed.Load() || t.get(id) != p { // removed or replaced meanwhile
+			unlock()
+			continue
+		}
 		should := t.enabled(p) && t.runsHere(p)
 		cur, _ := json.Marshal(t.cfg.block(id))
 		t.mu.Lock()
-		running, blk := p.running, p.block
+		running, blk, failed := p.running, p.block, p.err != ""
 		t.mu.Unlock()
-		if should == running && jsonEqual(cur, blk) {
+		// one that failed stays failed until its own settings change
+		if (should == running || failed) && jsonEqual(cur, blk) {
 			unlock()
 			continue
 		}
@@ -294,25 +294,34 @@ func (t *Taut) ReloadConfig(ctx context.Context) error {
 		}
 		unlock()
 	}
-	if b, err := os.ReadFile(filepath.Join(t.dir, "user.css")); err == nil && string(b) != t.userCSS {
-		_ = t.SetUserCSS(string(b))
-	}
 	t.changed()
 	return nil
 }
 
-// watchFiles applies hand edits to config.json and user.css (Taut watches
-// them too). It polls their modification times every 2 s, and only while
-// at least one plugin is installed.
+// watchFiles applies changes to plugins.json (from Slick's side, the JSON
+// editor or an edit on disk) and hand edits to user.css (Taut watches them
+// too), looked at every 2 s, and only while a plugin is installed.
 func (t *Taut) watchFiles(stop <-chan struct{}) {
-	stat := func(name string) time.Time {
-		fi, err := os.Stat(filepath.Join(t.dir, name))
+	unwatch := t.cfg.store.Watch(func() {
+		if t.closed.Load() {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := t.ReloadConfig(ctx); err != nil {
+			t.logf("taut: plugins.json: %v", err)
+		}
+	})
+	defer unwatch()
+	cssPath := filepath.Join(t.dir, "user.css")
+	stat := func() time.Time {
+		fi, err := os.Stat(cssPath)
 		if err != nil {
 			return time.Time{}
 		}
 		return fi.ModTime()
 	}
-	cfgAt, cssAt := stat("config.json"), stat("user.css")
+	cssAt := stat()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
@@ -321,22 +330,17 @@ func (t *Taut) watchFiles(stop <-chan struct{}) {
 			return
 		case <-tick.C:
 		}
+		at := stat()
+		if at.Equal(cssAt) {
+			continue
+		}
+		cssAt = at
 		t.mu.Lock()
-		n := len(t.plugins)
+		css := t.userCSS
 		t.mu.Unlock()
-		if n == 0 {
-			continue
+		if b, err := os.ReadFile(cssPath); err == nil && string(b) != css {
+			_ = t.SetUserCSS(string(b))
 		}
-		c, s := stat("config.json"), stat("user.css")
-		if c.Equal(cfgAt) && s.Equal(cssAt) {
-			continue
-		}
-		cfgAt, cssAt = c, s
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := t.ReloadConfig(ctx); err != nil {
-			t.logf("taut: config.json: %v", err)
-		}
-		cancel()
 	}
 }
 

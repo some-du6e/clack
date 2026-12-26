@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/some-du6e/clack/internal/pluginconfig"
 )
 
 // Meta is what a plugin class declares, read once from its code (in JS) and
@@ -400,7 +402,7 @@ func (t *Taut) migrate(ctx context.Context, p *plugin) {
 func secretName(id, key string) string { return "plugin:" + id + ":" + key }
 
 // readSecrets returns the set opt.secret values; with move, a value typed
-// into config.json moves to secrets.json.
+// into plugins.json moves to secrets.json.
 func (t *Taut) readSecrets(p *plugin, move bool) map[string]string {
 	out := map[string]string{}
 	for _, o := range p.meta.Options {
@@ -414,8 +416,9 @@ func (t *Taut) readSecrets(p *plugin, move bool) map[string]string {
 				if raw, ok := b[o.Key]; ok && json.Unmarshal(raw, &inFile) == nil && inFile != "" {
 					t.data.writeSecret(name, inFile)
 					key := o.Key
+					t.cfg.store.DropCopy(pluginconfig.Taut)
 					if err := t.cfg.edit(p.id, func(b map[string]json.RawMessage) { delete(b, key) }); err != nil {
-						t.logf("taut: moved %s.%s to secret storage, but couldn't remove it from config.json", p.id, o.Key)
+						t.logf("taut: moved %s.%s to secret storage, but couldn't remove it from plugins.json", p.id, o.Key)
 					}
 				}
 			}
@@ -468,7 +471,7 @@ func (t *Taut) stopLocked(ctx context.Context, p *plugin) {
 
 // ---- edits from settings ----
 
-// SetEnabled turns a plugin on or off (saved in config.json).
+// SetEnabled turns a plugin on or off (saved in plugins.json).
 func (t *Taut) SetEnabled(ctx context.Context, id string, on bool) error {
 	return t.SetOption(ctx, id, "enabled", on)
 }
@@ -512,7 +515,7 @@ func (t *Taut) SetOption(ctx context.Context, id, key string, value any) error {
 }
 
 // SecretOption reports whether plugin id's option key is a secret (kept
-// in secret storage, not config.json): SetOption with "" clears it.
+// in secret storage, not plugins.json): SetOption with "" clears it.
 func (t *Taut) SecretOption(id, key string) bool {
 	unlock := t.lock(id)
 	defer unlock()
@@ -920,7 +923,7 @@ func (t *Taut) Remove(ctx context.Context, id string) error {
 		t.data.writeSecret(n, "")
 	}
 	if err := t.cfg.remove(id); err != nil {
-		t.logf("taut: deleted plugin %s, but couldn't remove its settings from config.json: %v", id, err)
+		t.logf("taut: deleted plugin %s, but couldn't remove its settings from plugins.json: %v", id, err)
 	}
 	t.unloadJS(ctx, id)
 	t.mu.Lock()

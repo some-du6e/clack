@@ -11,7 +11,7 @@
 //   - js/*.js: the TautAPI itself (the `$taut` exports, redux mirror and
 //     patches, thunks, patchComponent registry, elements, storage, …).
 //   - runtime.go, host.go: jsrt wiring and the host functions JS calls.
-//   - manager.go, config.go, data.go: plugin files, config.json semantics,
+//   - manager.go, config.go, data.go: plugin files, plugins.json semantics,
 //     secrets, plugin storage, lifecycle (enable/disable, restart on config
 //     change, 5 s start/stop timeout, errors), Hack Club gating.
 //   - mirror.go: the Slack-shaped Redux slices, built from core snapshots
@@ -23,7 +23,7 @@
 //   - settings.go: the Preferences > Taut model.
 //
 // Without an enabled plugin nothing here starts a JS engine or does
-// per-frame work: Taut.New only reads config.json and the plugin metadata
+// per-frame work: Taut.New only reads plugins.json and the plugin metadata
 // cache.
 package taut
 
@@ -136,7 +136,8 @@ var HackClubIDs = map[string]bool{"E09V59WQY1E": true, "T0266FRGM": true}
 // Options configures Taut. App is required; everything else is optional.
 type Options struct {
 	App *core.App
-	// Dir holds config.json, user.css, plugins/, storage/ and secrets.json.
+	// Dir holds user.css, plugins/, storage/ and secrets.json; the plugins'
+	// settings are in plugins.json beside it (pluginconfig.FilesFor).
 	// Default: $CLACK_HOME/taut or ~/.config/clack/taut.
 	Dir string
 	// CredsPath is Clack's creds.json (accounts, cookies). Default
@@ -233,7 +234,7 @@ type Taut struct {
 	detached        atomic.Bool // Detach: the UI let go of it
 }
 
-// New loads config.json, user.css and the installed plugins' metadata. If
+// New loads plugins.json, user.css and the installed plugins' metadata. If
 // any plugin is enabled (and runs in this workspace) it starts the runtime
 // and the plugins in the background.
 func New(o Options) (*Taut, error) {
@@ -278,11 +279,10 @@ func New(o Options) (*Taut, error) {
 	t.mirror = newMirror(t)
 	t.thunks = newThunkTable(t)
 	t.ui = newUIState(t)
-	cfg, err := loadConfig(filepath.Join(o.Dir, "config.json"))
-	if err != nil {
-		t.logf("taut: config.json: %v (using defaults until it's fixed)", err)
+	t.cfg = openConfig(o.Dir)
+	if err := t.cfg.err(); err != nil {
+		t.logf("taut: plugin settings: %v (using defaults until it's fixed)", err)
 	}
-	t.cfg = cfg
 	if b, err := os.ReadFile(filepath.Join(o.Dir, "user.css")); err == nil {
 		t.userCSS = string(b)
 	}
@@ -588,8 +588,8 @@ func (t *Taut) restartAfterCrash(dead *runtime) {
 	}()
 }
 
-// startWatch follows hand edits of config.json and user.css, from the first
-// installed plugin on (nothing runs while there are none).
+// startWatch follows plugins.json and hand edits of user.css, from the
+// first installed plugin on (nothing runs while there are none).
 func (t *Taut) startWatch() {
 	t.watchOnce.Do(func() { go t.watchFiles(t.stopWatch) })
 }

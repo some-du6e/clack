@@ -22,6 +22,7 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconfig"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 )
@@ -133,7 +134,7 @@ return Cfg`
 
 func testConfigSemantics(t *testing.T) {
 	h := newHarness(t)
-	// a saved block with an old key (migrated), a bad value (problem) and a secret typed into config.json (moved)
+	// a saved block with an old key (migrated), a bad value (problem) and a secret typed into plugins.json (moved)
 	if err := h.tt.cfg.edit("Cfg", func(b map[string]json.RawMessage) {
 		b["enabled"] = json.RawMessage("true")
 		b["old"] = json.RawMessage(`"migrated"`)
@@ -153,7 +154,7 @@ func testConfigSemantics(t *testing.T) {
 		t.Error("migrateConfig result not saved")
 	}
 	if _, ok := block["token"]; ok {
-		t.Error("secret left in config.json")
+		t.Error("secret left in plugins.json")
 	}
 	if v, _ := h.tt.data.readSecret("plugin:Cfg:token"); v != "sekrit" {
 		t.Errorf("secret store has %q", v)
@@ -193,13 +194,13 @@ func testConfigSemantics(t *testing.T) {
 	if seen["count"] != float64(5) {
 		t.Errorf("restart with new config: %v", seen)
 	}
-	// config.json on disk is Taut's format
-	b, _ := os.ReadFile(filepath.Join(h.dir, "config.json"))
+	// plugins.json on disk has it under Taut's prefix
+	b, _ := os.ReadFile(h.tt.Config().Path())
 	var file struct {
 		Plugins map[string]map[string]any `json:"plugins"`
 	}
-	if err := json.Unmarshal(b, &file); err != nil || file.Plugins["Cfg"]["count"] != float64(5) || !strings.HasSuffix(string(b), "}\n") {
-		t.Errorf("config.json: %s", b)
+	if err := json.Unmarshal(b, &file); err != nil || file.Plugins["taut/Cfg"]["count"] != float64(5) || !strings.HasSuffix(string(b), "}\n") {
+		t.Errorf("plugins.json: %s", b)
 	}
 	// the settings model
 	s := h.tt.Settings()
@@ -1651,37 +1652,39 @@ func testStoppedScopeCannotOverwriteReplacementStyle(t *testing.T) {
 }
 
 func testFailedConfigEditCanBeRetried(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte("null"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	c, err := loadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	path := filepath.Join(dir, pluginconfig.FileName)
+	c := openConfig(dir)
 	set := func(value string) error {
 		return c.edit("p", func(b map[string]json.RawMessage) { b["enabled"] = json.RawMessage(value) })
 	}
 	if err := set("true"); err != nil {
 		t.Fatal(err)
 	}
-	c.path = filepath.Dir(path) // a directory cannot be replaced by a file
+	// a directory can't be read, or replaced by a file
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if set("false") == nil || c.remove("p") == nil {
 		t.Fatal("expected write failures")
 	}
 	if got := string(c.block("p")["enabled"]); got != "true" {
 		t.Fatalf("failed edit changed value to %q", got)
 	}
-	c.path = path
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 	if err := set("false"); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := loadConfig(path)
-	if err != nil {
-		t.Fatal(err)
+	if got := string(c.block("p")["enabled"]); got != "false" {
+		t.Fatalf("retry saved %q", got)
 	}
-	if got := string(saved.block("p")["enabled"]); got != "false" {
-		t.Fatalf("retry persisted %q", got)
+	if b, err := os.ReadFile(path); err != nil || !strings.Contains(string(b), `"enabled": false`) {
+		t.Fatalf("retry wrote %q, %v", b, err)
 	}
 }
 

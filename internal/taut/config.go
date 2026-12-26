@@ -3,132 +3,44 @@ package taut
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"fmt"
-	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sync"
+
+	"github.com/some-du6e/clack/internal/pluginconfig"
 )
 
-// configFile is config.json, with Taut's semantics: {"plugins": {id: block}}
-// where a block holds only the options someone set. Defaults are filled in
-// when the plugin's config is resolved (in JS, with its checks), secrets
-// never go here (secrets.json), and unknown root keys are kept as they are.
-type configFile struct {
-	path string
-	mu   sync.Mutex
-	root map[string]json.RawMessage
-	// plugins is root["plugins"] decoded, kept in sync on every edit.
-	plugins map[string]map[string]json.RawMessage
-	err     error
-}
+// configFile is Taut's plugins in plugins.json (internal/pluginconfig), with
+// Taut's semantics: a plugin's block holds only the options someone set.
+// Defaults are filled in when the plugin's config is resolved (in JS, with
+// its checks), and secrets never go here (secrets.json).
+type configFile struct{ store *pluginconfig.Store }
 
-func loadConfig(path string) (*configFile, error) {
-	c := &configFile{path: path, root: map[string]json.RawMessage{}, plugins: map[string]map[string]json.RawMessage{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err != nil {
-		c.err = err
-		return c, err
-	}
-	if len(bytes.TrimSpace(b)) == 0 {
-		return c, nil
-	}
-	if err := json.Unmarshal(b, &c.root); err != nil {
-		c.err = fmt.Errorf("config.json isn't JSON: %w", err)
-		c.root = map[string]json.RawMessage{}
-		return c, c.err
-	}
-	if c.root == nil {
-		c.root = map[string]json.RawMessage{}
-	}
-	if raw, ok := c.root["plugins"]; ok {
-		if err := json.Unmarshal(raw, &c.plugins); err != nil {
-			c.err = errors.New(`"plugins" must be an object`)
-			c.plugins = map[string]map[string]json.RawMessage{}
-			return c, c.err
-		}
-	}
-	if c.plugins == nil {
-		c.plugins = map[string]map[string]json.RawMessage{}
-	}
-	return c, nil
+func openConfig(dir string) *configFile {
+	return &configFile{pluginconfig.OpenFor(pluginconfig.Taut, dir)}
 }
 
 // block returns a copy of the saved block for id (nil when there is none).
 func (c *configFile) block(id string) map[string]json.RawMessage {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b, ok := c.plugins[id]
-	if !ok {
-		return nil
-	}
-	out := make(map[string]json.RawMessage, len(b))
-	for k, v := range b {
-		out[k] = v
-	}
-	return out
+	return c.store.Block(pluginconfig.Taut, id)
 }
 
 // edit applies fn to id's block (created if missing) and writes the file
 // when something changed. An emptied block is removed.
 func (c *configFile) edit(id string, fn func(b map[string]json.RawMessage)) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.err != nil {
-		return fmt.Errorf("config.json can't be written until it's fixed: %w", c.err)
-	}
-	before, existed := c.plugins[id]
-	b := maps.Clone(before)
-	if b == nil {
-		b = map[string]json.RawMessage{}
-	}
-	fn(b)
-	if (len(b) > 0 || !existed) && maps.EqualFunc(before, b, func(a, b json.RawMessage) bool { return bytes.Equal(a, b) }) {
-		return nil
-	}
-	if len(b) == 0 {
-		delete(c.plugins, id)
-	} else {
-		c.plugins[id] = b
-	}
-	if err := c.save(); err != nil {
-		if existed {
-			c.plugins[id] = before
-		} else {
-			delete(c.plugins, id)
-		}
-		return err
-	}
-	return nil
+	return c.store.Edit(pluginconfig.Taut, id, fn)
 }
 
 func (c *configFile) remove(id string) error {
-	return c.edit(id, func(b map[string]json.RawMessage) { clear(b) })
+	return c.store.Remove(pluginconfig.Taut, id)
 }
 
-// save writes the file the way Taut does: indented JSON plus a newline.
-func (c *configFile) save() error {
-	raw, err := json.Marshal(c.plugins)
-	if err != nil {
+// err is why the settings can't be read, or Taut's old config.json moved in.
+func (c *configFile) err() error {
+	if err := c.store.Err(); err != nil {
 		return err
 	}
-	root := maps.Clone(c.root)
-	root["plugins"] = raw
-	out, err := json.MarshalIndent(root, "", "  ")
-	if err != nil {
-		return err
-	}
-	out = append(out, '\n')
-	if err := writeFileAtomic(c.path, out, 0o600); err != nil {
-		return err
-	}
-	c.root = root
-	return nil
+	return c.store.LegacyErr(pluginconfig.Taut)
 }
 
 // jsonEqual compares two JSON values semantically.

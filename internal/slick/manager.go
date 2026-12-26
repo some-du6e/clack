@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconfig"
 
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
 )
@@ -221,15 +222,31 @@ func (s *Slick) lock(id string) func() {
 
 // settingsFor resolves a plugin's stored block (Slick's resolveSettings).
 func (s *Slick) settingsFor(p *plugin) map[string]any {
-	return p.meta.Settings.resolve(p.meta.DefaultEnabled, s.cfg.Plugins[p.id])
+	return p.meta.Settings.resolve(p.meta.DefaultEnabled, s.stored(p.id))
 }
 
-// active is ConfigStore.isActive: globally on, the plugin on, this
-// workspace allowed.
-func (s *Slick) activeLocked(p *plugin) bool {
-	if !s.cfg.globallyEnabled() {
-		return false
+// stored is a plugin's block in plugins.json, decoded once per change to the
+// file: Preferences asks for every plugin's each frame. Callers hold s.mu
+// and don't change it.
+func (s *Slick) stored(id string) map[string]any {
+	if g := s.conf.Gen(); s.blocks == nil || g != s.blocksGen {
+		s.blocks, s.blocksGen = map[string]map[string]any{}, g
+		for id, b := range s.conf.Blocks(pluginconfig.Slick) {
+			o := make(map[string]any, len(b))
+			for k, raw := range b {
+				var v any
+				if json.Unmarshal(raw, &v) == nil {
+					o[k] = v
+				}
+			}
+			s.blocks[id] = o
+		}
 	}
+	return s.blocks[id]
+}
+
+// active is ConfigStore.isActive: the plugin on, this workspace allowed.
+func (s *Slick) activeLocked(p *plugin) bool {
 	if on, _ := s.settingsFor(p)["enabled"].(bool); !on {
 		return false
 	}
@@ -499,17 +516,12 @@ func (s *Slick) saveConfigLocked() error {
 	if s.cfgErr != nil {
 		return fmt.Errorf("settings.json isn't valid JSON (%v); fix or delete it first", s.cfgErr)
 	}
-	return s.cfg.save(s.path("settings.json"))
+	return s.cfg.save(s.path("settings.json"), s.conf.Moved(pluginconfig.Slick))
 }
 
 // editConfigLocked publishes an edit only after its atomic write succeeds.
-// Settings are replaced as whole JSON values, so each block needs one copy.
 func (s *Slick) editConfigLocked(edit func(*storedConfig)) error {
 	next := *s.cfg
-	next.Plugins = maps.Clone(next.Plugins)
-	for id, block := range next.Plugins {
-		next.Plugins[id] = maps.Clone(block)
-	}
 	next.ImportedThemes = maps.Clone(next.ImportedThemes)
 	next.PluginWorkspaces = maps.Clone(next.PluginWorkspaces)
 	edit(&next)
@@ -563,14 +575,7 @@ func (s *Slick) saveOption(id, key string, value any) error {
 
 // ResetOption removes a stored setting (back to its default).
 func (s *Slick) ResetOption(ctx context.Context, id, key string) error {
-	s.mu.Lock()
-	err := s.editConfigLocked(func(c *storedConfig) {
-		if b := c.Plugins[id]; b != nil {
-			delete(b, key)
-		}
-	})
-	s.mu.Unlock()
-	if err != nil {
+	if err := s.conf.Edit(pluginconfig.Slick, id, func(b pluginconfig.Block) { delete(b, key) }); err != nil {
 		return err
 	}
 	s.reconcile(ctx, id)
@@ -589,20 +594,16 @@ func (s *Slick) setPluginValue(ctx context.Context, id, key string, value any) e
 
 func (s *Slick) store(id, key string, value any) error {
 	s.mu.Lock()
-	if s.plugins[id] == nil {
-		s.mu.Unlock()
+	p := s.plugins[id]
+	s.mu.Unlock()
+	if p == nil {
 		return fmt.Errorf("slick: %s isn't installed", id)
 	}
-	err := s.editConfigLocked(func(c *storedConfig) {
-		b := c.Plugins[id]
-		if b == nil {
-			b = map[string]any{}
-			c.Plugins[id] = b
-		}
-		b[key] = value
-	})
-	s.mu.Unlock()
-	return err
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	return s.conf.Edit(pluginconfig.Slick, id, func(b pluginconfig.Block) { b[key] = raw })
 }
 
 // normalize turns Go values into what JSON decoding gives (float64, maps).
@@ -616,24 +617,36 @@ func normalize(v any) any {
 	return out
 }
 
-// SetGlobalEnabled is Slick's global kill switch.
-func (s *Slick) SetGlobalEnabled(ctx context.Context, on bool) error {
+// Config is plugins.json, which Slick shares with Taut.
+func (s *Slick) Config() *pluginconfig.Store { return s.conf }
+
+// ReloadConfig applies what plugins.json says now: plugins turned on or off
+// start or stop, and ones whose settings changed hear of it.
+func (s *Slick) ReloadConfig(ctx context.Context) error {
+	err := s.conf.Refresh()
+	if err == nil {
+		s.reconcileAll(ctx)
+	}
+	s.changed()
+	return err
+}
+
+// startWatch follows plugins.json, changed from Taut's side, in the JSON
+// editor or on disk, from the first installed plugin on.
+func (s *Slick) startWatch() {
 	s.mu.Lock()
-	err := s.editConfigLocked(func(c *storedConfig) {
-		if on {
-			c.Enabled = nil
-		} else {
-			f := false
-			c.Enabled = &f
+	defer s.mu.Unlock()
+	if s.unwatch != nil || s.closed.Load() || len(s.plugins) == 0 {
+		return
+	}
+	s.unwatch = s.conf.Watch(func() {
+		if s.closed.Load() {
+			return
+		}
+		if err := s.ReloadConfig(context.Background()); err != nil {
+			log.Printf("slick: plugins.json: %v", err)
 		}
 	})
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	s.reconcileAll(ctx)
-	s.changed()
-	return nil
 }
 
 // SetWorkspaces restricts a plugin to workspaces (nil = all, empty = none).
@@ -945,6 +958,9 @@ func (s *Slick) install(ctx context.Context, code, source, expectedID string) (s
 		_ = writeJSON(s.path("plugins", "sources.json"), s.sources)
 	}
 	s.mu.Unlock()
+	if !s.opts.NoAutoStart {
+		s.startWatch()
+	}
 	s.reconcileLocked(ctx, id)
 	s.changed()
 	if meta.Name != "" {
@@ -968,11 +984,16 @@ func (s *Slick) Remove(ctx context.Context, id string) error {
 	rt := s.rt
 	delete(s.plugins, id)
 	delete(s.sources, id)
-	delete(s.cfg.Plugins, id)
-	delete(s.cfg.PluginWorkspaces, id)
 	_ = writeJSON(s.path("plugins", "sources.json"), s.sources)
-	_ = s.saveConfigLocked()
+	if _, ok := s.cfg.PluginWorkspaces[id]; ok {
+		if err := s.editConfigLocked(func(c *storedConfig) { delete(c.PluginWorkspaces, id) }); err != nil {
+			log.Printf("slick: removed %s, but not its workspaces from settings.json: %v", id, err)
+		}
+	}
 	s.mu.Unlock()
+	if err := s.conf.Remove(pluginconfig.Slick, id); err != nil {
+		log.Printf("slick: removed %s, but not its settings from plugins.json: %v", id, err)
+	}
 	if rt != nil {
 		_ = s.call(ctx, rt, "unload", nil, id)
 	}

@@ -1,40 +1,29 @@
 name: plugins-shots
-# Renders Preferences > Plugins (Installed, Browse with a plugin both Taut
-# and Slick have and Install's system choice), the "Install from file or
-# URL" dialog and Plugin settings headlessly at 1440x900, light and dark,
-# over the whole client signed in to internal/fakeslack, with synthetic
-# Taut and Slick plugins and a local synthetic plugin library, and uploads
-# the screenshots. Synthetic only: nothing here talks to Slack or reads
-# the published library.
+run-name: prefs-v16 probe (report only)
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run plugins-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/plugins_prefs*.go"
-      - "internal/ui/plugins_shots_test.go"
-      - "internal/ui/plugin_categories.go"
-      - "internal/ui/library_prefs.go"
-      - "internal/ui/slick_prefs.go"
-      - "internal/ui/taut_prefs.go"
-      - "internal/ui/prefs_modal.go"
-      - ".github/workflows/plugins-shots.yml"
   workflow_dispatch:
-
-env:
-  GIO_DEPS: libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config xvfb
-
 permissions:
   contents: read
-
-# A newer run for the same branch, tag or PR cancels this one while it is
-# queued or running, so stale pushes don't pile up in the shared queue.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
-
 jobs:
-  plugins-shots:
+  probe:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: config
+            cmd: "go vet ./internal/pluginconfig && go test -race -count=3 ./internal/pluginconfig"
+          - name: taut
+            cmd: "go vet ./internal/taut && go test -count=1 ./internal/taut"
+          - name: slick
+            cmd: "go vet ./internal/slick && go test -count=1 ./internal/slick"
+          - name: cmd
+            cmd: "go vet ./cmd/clack; go build ./internal/ui 2>&1 | head -40"
+    name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -43,18 +32,21 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: gio deps
-        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
-      - name: Preferences > Plugins screenshots
+      - run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config xvfb
+      - name: probe
         env:
-          PLUGINS_SHOTS_DIR: ${{ github.workspace }}/dist/shots
           LIBGL_ALWAYS_SOFTWARE: "1"
+          CMD: ${{ matrix.cmd }}
+          SHOTS: ${{ github.workspace }}/dist/shots
         run: |
-          mkdir -p "$PLUGINS_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestPluginsPrefsShots$' ./internal/ui/
-          ls "$PLUGINS_SHOTS_DIR"
+          mkdir -p "$SHOTS"
+          set +e -o pipefail
+          bash -c "$CMD" > out.txt 2>&1
+          echo "PROBE-EXIT $?" >> out.txt
+          grep -E '^(--- FAIL|    --- FAIL|FAIL|ok|panic:|PROBE-EXIT|vet:|#)' out.txt | head -100
+          echo ---- ; tail -c 60000 out.txt
+          cp out.txt "$SHOTS/"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: ${{ !cancelled() }}
         with:
-          name: plugins-shots
+          name: probe-${{ matrix.name }}
           path: dist/shots

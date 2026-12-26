@@ -15,11 +15,12 @@
 //   - slick.go, host.go: the taut.Extension and the host functions.
 //   - manager.go: plugin files, install from file/URL (with updates),
 //     enable/disable, settings changes (live or restart), workspaces.
-//   - config.go, schema.go: Slick's settings.json and settings coercion.
+//   - config.go, schema.go: Slick's settings.json and settings coercion
+//     (the plugins' settings are in plugins.json, internal/pluginconfig).
 //   - themes.go: Slick themes and custom CSS (pure Go, no JS).
 //   - settings.go: the model for Preferences > Slick.
 //
-// Zero cost: New reads settings.json and the plugins' cached metadata.
+// Zero cost: New reads settings.json, plugins.json and the plugins' cached metadata.
 // Without an enabled plugin no JS engine starts; a theme or custom CSS is
 // one stylesheet handed to the UI.
 package slick
@@ -43,6 +44,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconfig"
 	"github.com/some-du6e/clack/internal/taut"
 )
 
@@ -129,20 +131,25 @@ type Slick struct {
 	noteFilters atomic.Int32
 
 	mu      sync.Mutex
+	conf    *pluginconfig.Store // plugins.json (its own lock; s.mu may be held)
+	unwatch func()              // startWatch's
 	cfg     *storedConfig
 	cfgErr  error
-	plugins map[string]*plugin
-	sources map[string]string // id → install URL
-	prefs   map[string]string // user-plugin-prefs (autoUpdate)
-	userCSS string
-	themes  map[string]Theme
-	queues  map[string]*sync.Mutex
-	rt      *jsrt.Runtime   // the runtime the prelude is in (nil until a plugin needs JS)
-	panels  map[string]bool // api.settings.panel: the plugins with a panel (slick_panels)
-	route   [3]string       // team, channel, thread the UI shows
-	tabView [2]string       // a channel and its header tab's view (SetTabView)
-	dark    atomic.Bool
-	styled  string // the theme CSS last handed to the UI
+	// plugins.json's blocks of Slick's plugins (stored) at blocksGen
+	blocks    map[string]map[string]any
+	blocksGen uint64
+	plugins   map[string]*plugin
+	sources   map[string]string // id → install URL
+	prefs     map[string]string // user-plugin-prefs (autoUpdate)
+	userCSS   string
+	themes    map[string]Theme
+	queues    map[string]*sync.Mutex
+	rt        *jsrt.Runtime   // the runtime the prelude is in (nil until a plugin needs JS)
+	panels    map[string]bool // api.settings.panel: the plugins with a panel (slick_panels)
+	route     [3]string       // team, channel, thread the UI shows
+	tabView   [2]string       // a channel and its header tab's view (SetTabView)
+	dark      atomic.Bool
+	styled    string // the theme CSS last handed to the UI
 
 	mem       memStore    // storage of plugins that keep messages (messages.go)
 	openLimit rateLimit   // shell.openExternal
@@ -198,6 +205,8 @@ func New(o Options) (*Slick, error) {
 		changeCh:  map[chan struct{}]struct{}{},
 		stopTimer: make(chan struct{}),
 	}
+	// first: it takes the plugins' settings out of a settings.json that has them
+	s.conf = pluginconfig.OpenFor(pluginconfig.Slick, o.Dir)
 	cfg, err := loadConfig(s.path("settings.json"))
 	if err != nil {
 		log.Printf("slick: settings.json: %v (changes won't be saved until it's fixed)", err)
@@ -250,6 +259,7 @@ func (s *Slick) Start() {
 			applog.Mark("slick-started", "in "+time.Since(t0).Round(time.Millisecond).String())
 			s.markStartDone()
 		}()
+		s.startWatch()
 		if !s.opts.NoUpdates {
 			go s.autoUpdate()
 		}
@@ -276,6 +286,9 @@ func (s *Slick) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*s.opts.LifecycleTimeout+time.Second)
 	defer cancel()
 	s.mu.Lock()
+	if s.unwatch != nil {
+		s.unwatch()
+	}
 	ids := make([]string, 0, len(s.plugins))
 	for id, p := range s.plugins {
 		if p.running || p.mainRunning {
