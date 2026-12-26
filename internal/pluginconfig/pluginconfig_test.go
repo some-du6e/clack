@@ -174,17 +174,17 @@ func TestReplaceRefuses(t *testing.T) {
 	installed := map[string]bool{"taut/Zed": true, "slick/Beta": true, "other/Odd": true}
 	before := s.Text()
 	for text, want := range map[string]string{
-		`{"plugins": `:                             "unexpected end",
-		`[]`:                                       "expected a JSON object",
-		`null`:                                     "expected a JSON object",
-		`{}`:                                       `expected a "plugins" object`,
-		``:                                         `expected a "plugins" object`,
-		`{"plugins":[]}`:                           `expected a "plugins" object`,
-		`{"plugins":{"Zed":{}}}`:                   `plugin key "Zed" must include a platform prefix (e.g. taut/Zed)`,
-		`{"plugins":{"taut/Zed":true}}`:            `plugin "taut/Zed" must be an object`,
-		`{"plugins":{"taut/Typo":{}}}`:             `unknown plugin "taut/Typo"`,
-		`{"plugins":{"other/Odd":{}}}`:             `unknown plugin "other/Odd"`,
-		`{"plugins":{"taut/Zed":{"enabled":"y"}}}`: `"enabled" must be true or false`,
+		`{"plugins": `:                  "unexpected end",
+		`[]`:                            "expected a JSON object",
+		`null`:                          "expected a JSON object",
+		`{}`:                            `expected a "plugins" object`,
+		``:                              `expected a "plugins" object`,
+		`{"plugins":[]}`:                `expected a "plugins" object`,
+		`{"plugins":{"Zed":{}}}`:        `plugin key "Zed" must include a platform prefix (e.g. taut/Zed)`,
+		`{"plugins":{"taut/Zed":true}}`: `plugin "taut/Zed" must be an object`,
+		`{"plugins":{"taut/Typo":{}}}`:  `unknown plugin "taut/Typo"`,
+		`{"plugins":{"other/Odd":{}}}`:  `unknown plugin "other/Odd"`,
+		`{"plugins":{"taut/Zed":{"enabled":"y"}}}`:  `"enabled" must be true or false`,
 		`{"plugins":{"taut/Zed":{},"taut/Zed":{}}}`: "listed twice",
 	} {
 		if err := s.Replace(text, installed); err == nil || !strings.Contains(err.Error(), want) {

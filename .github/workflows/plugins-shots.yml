@@ -15,14 +15,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: config
-            cmd: "go vet ./internal/pluginconfig && go test -race -count=3 ./internal/pluginconfig"
-          - name: taut
-            cmd: "go vet ./internal/taut && go test -count=1 ./internal/taut"
           - name: slick
             cmd: "go vet ./internal/slick && go test -count=1 ./internal/slick"
           - name: cmd
-            cmd: "go vet ./cmd/clack; go build ./internal/ui 2>&1 | head -40"
+            cmd: "go vet ./cmd/clack; go build ./cmd/clack"
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconfig"
 )
 
 // dataNS is where a Slick blob namespace lives in Taut's data store
