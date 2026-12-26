@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
 )
@@ -221,15 +222,11 @@ func (s *Slick) lock(id string) func() {
 
 // settingsFor resolves a plugin's stored block (Slick's resolveSettings).
 func (s *Slick) settingsFor(p *plugin) map[string]any {
-	return p.meta.Settings.resolve(p.meta.DefaultEnabled, s.cfg.Plugins[p.id])
+	return p.meta.Settings.resolve(p.meta.DefaultEnabled, s.storedLocked(p.id))
 }
 
-// active is ConfigStore.isActive: globally on, the plugin on, this
-// workspace allowed.
+// active is ConfigStore.isActive: the plugin on, this workspace allowed.
 func (s *Slick) activeLocked(p *plugin) bool {
-	if !s.cfg.globallyEnabled() {
-		return false
-	}
 	if on, _ := s.settingsFor(p)["enabled"].(bool); !on {
 		return false
 	}
@@ -506,10 +503,6 @@ func (s *Slick) saveConfigLocked() error {
 // Settings are replaced as whole JSON values, so each block needs one copy.
 func (s *Slick) editConfigLocked(edit func(*storedConfig)) error {
 	next := *s.cfg
-	next.Plugins = maps.Clone(next.Plugins)
-	for id, block := range next.Plugins {
-		next.Plugins[id] = maps.Clone(block)
-	}
 	next.ImportedThemes = maps.Clone(next.ImportedThemes)
 	next.PluginWorkspaces = maps.Clone(next.PluginWorkspaces)
 	edit(&next)
@@ -563,14 +556,7 @@ func (s *Slick) saveOption(id, key string, value any) error {
 
 // ResetOption removes a stored setting (back to its default).
 func (s *Slick) ResetOption(ctx context.Context, id, key string) error {
-	s.mu.Lock()
-	err := s.editConfigLocked(func(c *storedConfig) {
-		if b := c.Plugins[id]; b != nil {
-			delete(b, key)
-		}
-	})
-	s.mu.Unlock()
-	if err != nil {
+	if err := s.conf.Edit(pluginconf.Slick, id, func(b pluginconf.Block) { delete(b, key) }); err != nil {
 		return err
 	}
 	s.reconcile(ctx, id)
@@ -588,21 +574,17 @@ func (s *Slick) setPluginValue(ctx context.Context, id, key string, value any) e
 }
 
 func (s *Slick) store(id, key string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	// installed and saved in one step: Remove's own drops come after it
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.plugins[id] == nil {
-		s.mu.Unlock()
 		return fmt.Errorf("slick: %s isn't installed", id)
 	}
-	err := s.editConfigLocked(func(c *storedConfig) {
-		b := c.Plugins[id]
-		if b == nil {
-			b = map[string]any{}
-			c.Plugins[id] = b
-		}
-		b[key] = value
-	})
-	s.mu.Unlock()
-	return err
+	return s.conf.Edit(pluginconf.Slick, id, func(b pluginconf.Block) { b[key] = raw })
 }
 
 // normalize turns Go values into what JSON decoding gives (float64, maps).
@@ -614,26 +596,6 @@ func normalize(v any) any {
 	var out any
 	_ = json.Unmarshal(b, &out)
 	return out
-}
-
-// SetGlobalEnabled is Slick's global kill switch.
-func (s *Slick) SetGlobalEnabled(ctx context.Context, on bool) error {
-	s.mu.Lock()
-	err := s.editConfigLocked(func(c *storedConfig) {
-		if on {
-			c.Enabled = nil
-		} else {
-			f := false
-			c.Enabled = &f
-		}
-	})
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	s.reconcileAll(ctx)
-	s.changed()
-	return nil
 }
 
 // SetWorkspaces restricts a plugin to workspaces (nil = all, empty = none).
@@ -947,6 +909,9 @@ func (s *Slick) install(ctx context.Context, code, source, expectedID string) (s
 	s.mu.Unlock()
 	s.reconcileLocked(ctx, id)
 	s.changed()
+	if !s.opts.NoAutoStart {
+		s.startWatch()
+	}
 	if meta.Name != "" {
 		return meta.Name, nil
 	}
@@ -968,10 +933,15 @@ func (s *Slick) Remove(ctx context.Context, id string) error {
 	rt := s.rt
 	delete(s.plugins, id)
 	delete(s.sources, id)
-	delete(s.cfg.Plugins, id)
-	delete(s.cfg.PluginWorkspaces, id)
 	_ = writeJSON(s.path("plugins", "sources.json"), s.sources)
-	_ = s.saveConfigLocked()
+	if err := s.conf.Remove(pluginconf.Slick, id); err != nil {
+		log.Printf("slick: removed %s, but not its settings: %v", id, err)
+	}
+	if _, ok := s.cfg.PluginWorkspaces[id]; ok {
+		if err := s.editConfigLocked(func(c *storedConfig) { delete(c.PluginWorkspaces, id) }); err != nil {
+			log.Printf("slick: removed %s, but not its workspaces: %v", id, err)
+		}
+	}
 	s.mu.Unlock()
 	if rt != nil {
 		_ = s.call(ctx, rt, "unload", nil, id)

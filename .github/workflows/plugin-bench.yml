@@ -30,6 +30,7 @@ on:
       - "internal/ui/taut_wire.go"
       - "internal/fakeslack/plugin_bench.go"
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - "internal/slick/**"
       - "internal/jsrt/**"
       - "internal/ui/messages/**"

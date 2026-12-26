@@ -10,6 +10,7 @@ import (
 	"sort"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 )
 
 // Chromium switches from main halves (MainCtx.switches.append, boot only).
@@ -25,7 +26,7 @@ import (
 // declares the switches capability) starts or its settings change, Clack
 // runs its boot again against a context where only settings, log and
 // switches do anything (S.previewSwitches) and keeps the result in
-// <Dir>/switches.json. Turning the plugin or Slick off clears its entry.
+// <Dir>/switches.json. Turning the plugin off clears its entry.
 
 // The Chromium switches cmd/clack looks at.
 const (
@@ -105,8 +106,8 @@ func (s *Slick) setSwitches(id string, sw []string) {
 
 // StartupSwitches are the switches enabled main halves appended for this
 // start (see above), for cmd/clack before it opens the window. dir is
-// Options.Dir ("" = the default). Nothing when Slick is off in
-// settings.json, or a plugin with an entry is off there.
+// Options.Dir ("" = the default). Nothing for a plugin that is off in
+// plugins.json, which pluginconf.Migrate has to have filled first.
 func StartupSwitches(dir string) []string {
 	if dir == "" {
 		dir = filepath.Join(clackHome(), "slick")
@@ -116,15 +117,16 @@ func StartupSwitches(dir string) []string {
 	if len(all) == 0 {
 		return nil
 	}
-	cfg, err := loadConfig(filepath.Join(dir, "settings.json"))
-	if err != nil || !cfg.globallyEnabled() {
+	conf := pluginconf.Open(pluginconf.PathFor(dir))
+	defer conf.Close()
+	if conf.Err() != nil {
 		return nil
 	}
 	var out []string
 	for id, sw := range all {
-		// an entry exists only while the plugin was on; settings.json
-		// edited by hand since can still turn it off
-		if on, ok := cfg.Plugins[id]["enabled"].(bool); ok && !on {
+		// an entry exists only while the plugin was on; plugins.json edited
+		// by hand since can still turn it off
+		if on, ok := conf.Block(pluginconf.Slick, id)["enabled"]; ok && string(on) == "false" {
 			continue
 		}
 		out = append(out, sw...)

@@ -420,28 +420,42 @@ func TestBloodEngineCard(t *testing.T) {
 			}
 			return prefsDrawn{}, false
 		}
-		if r, ok := find("toggle", "blood_engine"); !ok || r.On || r.Label != bloodTitle {
+		seek := func() bool { return p.vessel != vesselUnknown && p.vessel != vesselSeeking }
+		// no build for this platform and none here: the switch is off for
+		// good, and the card says why before any click
+		if r, ok := find("toggle", "blood_engine"); !ok || r.On || r.Enabled || r.Label != "Blood" {
 			t.Fatalf("dark %v: switch %+v (drawn %v)", dark, r, ok)
 		}
-		if _, ok := find("text", "blood_engine_status"); ok {
-			t.Errorf("dark %v: a status before any click", dark)
+		waitFor(t, a, "the look for a vessel", seek)
+		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != "No vessel exists for plan9/386 yet." {
+			t.Errorf("dark %v: status %q, want no vessel for the platform", dark, r.Label)
 		}
+		p.clicks["blood_engine"].Click()
+		if r, _ := find("toggle", "blood_engine"); r.On || r.Enabled || a.bloodWaking || f.exits != 0 {
+			t.Errorf("dark %v: on %v, enabled %v, waking %v, %d quits without a vessel", dark, r.On, r.Enabled, a.bloodWaking, f.exits)
+		}
+		// a published build turns the switch on without one on this machine
+		goos, goarch := bloodGOOS, bloodGOARCH
+		bloodGOOS, bloodGOARCH, p.vessel = "linux", "amd64", vesselUnknown
+		if r, _ := find("toggle", "blood_engine"); !r.Enabled {
+			t.Errorf("dark %v: the switch is off on a platform with a build", dark)
+		}
+		bloodGOOS, bloodGOARCH = goos, goarch
+
 		click := func() {
 			t.Helper()
 			p.clicks["blood_engine"].Click()
 			pageRows(t, a, p, clackTabID)
 			waitFor(t, a, "the launch", func() bool { return !a.bloodWaking })
 		}
-
-		click()
-		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != "No vessel exists for plan9/386 yet." {
-			t.Errorf("dark %v: status %q, want no vessel for the platform", dark, r.Label)
-		}
-		if r, _ := find("toggle", "blood_engine"); r.On || f.exits != 0 {
-			t.Errorf("dark %v: on %v, %d quits without a binary", dark, r.On, f.exits)
-		}
-
+		// and so does one built here
 		bloodBinary(t, f.dir, 0o755)
+		p.vessel = vesselUnknown
+		find("toggle", "blood_engine")
+		waitFor(t, a, "the look for a vessel", seek)
+		if _, ok := find("text", "blood_engine_status"); ok {
+			t.Errorf("dark %v: a status before any click", dark)
+		}
 		f.fail = errors.New("synthetic start failure")
 		click()
 		if r, ok := find("text", "blood_engine_status"); !ok || r.Label != bloodFailed {

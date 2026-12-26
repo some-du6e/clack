@@ -25,6 +25,7 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/op"
+	"gioui.org/widget"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/jsrt"
 	"github.com/some-du6e/clack/internal/slack"
@@ -2191,10 +2192,10 @@ func TestSlickViewBetterMessageMenuPanel(t *testing.T) {
 		t.Skip("this Slick has no BetterMessageMenu (it came in #473)")
 	}
 	e.install("BetterMessageMenu", nil)
-	p := newSlickPage(e.a)
-	defer p.close()
-	p.layoutTab("slick_plugins")
-	p.open = "BetterMessageMenu"
+	pm := &prefsModal{a: e.a, clicks: map[string]*widget.Clickable{}}
+	defer pm.close()
+	pm.selectTab("slick_plugins:BetterMessageMenu")
+	p := pm.pluginsPage()
 	// the labels the page draws, in order (theme.DrawHook)
 	var mu sync.Mutex
 	var drawn []string
@@ -2206,13 +2207,13 @@ func TestSlickViewBetterMessageMenuPanel(t *testing.T) {
 		mu.Unlock()
 		gtx := ttContext(new(op.Ops), image.Pt(800, 1200))
 		e.a.slackcFrame(gtx)
-		p.layout(gtx, "slick_plugins")
+		p.layout(gtx)
 		mu.Lock()
 		defer mu.Unlock()
 		return append([]string(nil), drawn...)
 	}
 	ready := func() bool {
-		sub := p.k.subs["slickpanel.BetterMessageMenu"]
+		sub := p.s.k.subs["slickpanel.BetterMessageMenu"]
 		return sub != nil && sub.Ready()
 	}
 	var labels []string
@@ -2279,10 +2280,10 @@ return P;
 	if err := e.s.SetEnabled(ctx, "MainFailSlick", true); err != nil {
 		t.Fatal(err)
 	}
-	p := newSlickPage(e.a)
-	defer p.close()
-	p.layoutTab("slick_plugins")
-	p.open = "MainFailSlick"
+	pm := &prefsModal{a: e.a, clicks: map[string]*widget.Clickable{}}
+	defer pm.close()
+	pm.selectTab("slick_plugins:MainFailSlick")
+	p := pm.pluginsPage()
 	var mu sync.Mutex
 	var drawn []string
 	theme.DrawHook = func(s string) { mu.Lock(); drawn = append(drawn, s); mu.Unlock() }
@@ -2294,7 +2295,7 @@ return P;
 		mu.Unlock()
 		gtx := ttContext(new(op.Ops), image.Pt(800, 1200))
 		e.a.slackcFrame(gtx)
-		p.layout(gtx, "slick_plugins")
+		p.layout(gtx)
 		mu.Lock()
 		defer mu.Unlock()
 		return slices.ContainsFunc(drawn, func(s string) bool { return strings.Contains(s, want) })

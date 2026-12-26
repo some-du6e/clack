@@ -25,7 +25,6 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 	"gioui.org/unit"
-	"gioui.org/widget"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/imgcache/webptest"
@@ -727,17 +726,6 @@ func testCSSEditorDialog(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(e.a.Taut().Dir(), "user.css")); err != nil || string(b) != ".old { }" {
 		t.Fatalf("Taut's user.css changed: %q %v", b, err)
-	}
-
-	// Plugins > Appearance's link lands on Themes with the same editor open
-	e.a.dismissTop()
-	frames()
-	d = nil
-	pm := &prefsModal{a: e.a, clicks: map[string]*widget.Clickable{}}
-	pm.pluginsPage().openScreen("appearance")
-	pm.taut.openCustomCSS()
-	if pm.section != themesTabID || d == nil || d.files[0].css != want {
-		t.Fatalf("Appearance's link: section %q, dialog %+v", pm.section, d)
 	}
 }
 

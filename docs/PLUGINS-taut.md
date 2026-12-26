@@ -18,7 +18,7 @@ t, _ := taut.New(taut.Options{App: app, UI: taut.UIHooks{
 }, PickFiles: nativeFilePicker /* <input type=file>; nil = inert */})
 defer t.Close()
 ```
-`taut.New` reads `~/.config/clack/taut/` (config.json, user.css, plugins/*.js and their cached metadata). After `core.Boot` it starts the enabled plugins that run in this workspace. Hack Club–only plugins run only on the Hack Club grid (E09V59WQY1E / T0266FRGM).
+`taut.New` reads `~/.config/clack/plugins.json` and `~/.config/clack/taut/` (user.css, plugins/*.js and their cached metadata). After `core.Boot` it starts the enabled plugins that run in this workspace. Hack Club–only plugins run only on the Hack Club grid (E09V59WQY1E / T0266FRGM).
 
 If the JS engine traps, taut starts a fresh runtime on next use and restarts the plugins that were running.
 
@@ -94,9 +94,9 @@ When no plugin patches the name, this is just `native(ctx, args)`. When a plugin
 
 ## Settings (Preferences > Taut)
 
-`t.Settings()` returns the categories (Messages, Message Box, People, Privacy, App, Fun, Other) with each plugin's name, mrkdwn description, authors, enabled/running state, error, option problems, options and data flags. It also carries the custom CSS box, a config.json error and plugin tabs. Option kinds map to controls: boolean → toggle, number → number field (Min/Max), string → text field, select → dropdown, list → rows, color → picker, json → code box, secret → password field (`t.Secret` / `t.SetSecret`). `HasEditor` means a React editor, rendered with `Bridge.RenderEditor`. `HasDataPanel` means the plugin's panel, rendered with `Bridge.RenderDataPanel` while it runs, and remounted when `RunID` changes. Actions: `SetEnabled`, `SetOption`, `ResetOption`, `SetSecret`, `Import(code, replacingID)`, `InstallURL`, `Remove`, `ClearData(id, "storage"|"cache")`, `SetUserCSS`, `ReloadConfig`. `t.Subscribe()` signals changes.
+`t.Settings()` returns the categories (Messages, Message Box, People, Privacy, App, Fun, Other) with each plugin's name, mrkdwn description, authors, enabled/running state, error, option problems, options and data flags. It also carries the custom CSS box, a plugins.json error and plugin tabs. Option kinds map to controls: boolean → toggle, number → number field (Min/Max), string → text field, select → dropdown, list → rows, color → picker, json → code box, secret → password field (`t.Secret` / `t.SetSecret`). `HasEditor` means a React editor, rendered with `Bridge.RenderEditor`. `HasDataPanel` means the plugin's panel, rendered with `Bridge.RenderDataPanel` while it runs, and remounted when `RunID` changes. Actions: `SetEnabled`, `SetOption`, `ResetOption`, `SetSecret`, `Import(code, replacingID)`, `InstallURL`, `Remove`, `ClearData(id, "storage"|"cache")`, `SetUserCSS`, `ReloadConfig`. `t.Subscribe()` signals changes.
 
-Files: `config.json` (Taut's format: only set options), `user.css`, `plugins/<id>.js` plus `.meta.json`, `storage/` (api.storage, api.Cache, localStorage), and the separate 0600 secret store (`secrets.json` for opt.secret values and accounts, `secrets/` for api.secrets).
+Files: `plugins.json`, shared with Slick (only set options; [PLUGINS.md](PLUGINS.md)), and in `taut/` `user.css`, `plugins/<id>.js` plus `.meta.json`, `storage/` (api.storage, api.Cache, localStorage), and the separate 0600 secret store (`secrets.json` for opt.secret values and accounts, `secrets/` for api.secrets).
 
 ## Extensions (other plugin systems on this runtime)
 

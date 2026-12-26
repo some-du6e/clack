@@ -6,15 +6,17 @@ import (
 
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 const (
-	bloodSection = "Experimental · Blood Engine"
-	bloodTitle   = "Blood Engine"
-	bloodWarning = "Sever the Go runtime and wake the native Blood client. Your existing workspace credentials carry over; an escape hatch inside Blood brings you back."
+	bloodSection  = "Experimental"
+	bloodTitle    = "Blood"
+	bloodUnstable = "Highly unstable"
+	bloodWarning  = "Closes Clack and opens Blood. Expect bugs and missing pieces. Your sign-in carries over, and you can switch back from inside Blood."
 
 	// the status line under the warning
 	bloodChecking  = "Checking the vessel…"
@@ -38,59 +40,107 @@ var (
 	bloodTrack   = hex8(0x3a1a1fff)
 )
 
-// bloodEngineSection is the last thing on Preferences > Clack.
-func (p *prefsModal) bloodEngineSection(f *prefsForm) {
-	f.gap()
-	f.heading(bloodSection)
+// bloodVessel is whether this machine has a clack-blood to open.
+type bloodVessel int
+
+const (
+	vesselUnknown bloodVessel = iota // not looked for yet
+	vesselSeeking
+	vesselNone
+	vesselFound
+)
+
+// seekVessel finds out, once per dialog and off the UI goroutine: a build
+// is published for this platform, or one is on this machine.
+func (p *prefsModal) seekVessel() {
+	if p.vessel != vesselUnknown {
+		return
+	}
+	if bloodAssets[bloodGOOS+"/"+bloodGOARCH] != "" {
+		p.vessel = vesselFound
+		return
+	}
+	p.vessel = vesselSeeking
+	a, dir := p.a, p.a.opts.ConfigDir
+	go func() {
+		_, ok := findBlood(dir)
+		a.Post(func() {
+			p.vessel = vesselNone
+			if ok {
+				p.vessel = vesselFound
+			}
+			a.Invalidate()
+		})
+	}()
+}
+
+// bloodSection is the last thing on Preferences > Clack.
+func (p *prefsModal) bloodSection(f *prefsForm) {
+	title := pt(bloodSection)
+	f.record("legend", "", title, false, true)
+	fl := &flow{gtx: f.gtx, w: f.w, y: f.y}
+	fl.put(0, func(gtx layout.Context) layout.Dimensions { return p.cardParts().cardTitle(gtx, fl.w, title, "", nil) })
+	fl.gap(8)
+	f.y = fl.y
 	p.bloodCard(f)
 }
 
 // bloodCard is the crimson card: the title and its switch, the warning,
-// and, while it checks or downloads or after a failed launch, what is happening.
+// and, while it checks or downloads or after a failed launch, what is
+// happening. Where there is no Blood to open the switch is off for good and
+// the card says so.
 func (p *prefsModal) bloodCard(f *prefsForm) {
 	gtx, a := f.gtx, p.a
 	b := p.btn("blood_engine")
+	p.seekVessel()
 
 	pad := gtx.Dp(16)
 	border := max(gtx.Dp(1), 1)
 	swW, swH := gtx.Dp(40), gtx.Dp(22)
 	textW := max(1, f.w-2*pad)
-	text := func(s string, w int, st theme.TextStyle) (op.CallOp, int) {
-		call, d := measured(gtx, func(gtx layout.Context) layout.Dimensions {
+	text := func(s string, w int, st theme.TextStyle) (op.CallOp, layout.Dimensions) {
+		return measured(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}
 			return a.th.Layout(gtx, st, s)
 		})
-		return call, d.Size.Y
 	}
-	title, titleH := text(pt(bloodTitle), max(1, textW-swW-pad), theme.TextStyle{Size: 18, LineHeight: 24, Weight: theme.Black, Color: bloodBone})
-	warn, warnH := text(pt(bloodWarning), textW, theme.TextStyle{Size: 14, LineHeight: 20, Color: bloodAsh})
+	title, td := text(pt(bloodTitle), max(1, textW-swW-pad), theme.TextStyle{Size: 18, LineHeight: 24, Weight: theme.Black, Color: bloodBone})
+	warn, wd := text(pt(bloodWarning), textW, theme.TextStyle{Size: 14, LineHeight: 20, Color: bloodAsh})
 
 	// the click before the drawing, so this frame shows its outcome
-	if clickedNow := b.Clicked(gtx); clickedNow {
+	enabled := p.vessel == vesselFound
+	if b.Clicked(gtx) && enabled {
 		a.wakeBlood(func(error) {}) // the outcome lands in a.bloodOmen
 		a.Invalidate()
 	}
-	on := a.bloodWaking || a.bloodAwake // flipped while it launches
-	f.record("toggle", "blood_engine", pt(bloodTitle), on, true)
+	on := enabled && (a.bloodWaking || a.bloodAwake) // flipped while it launches
+	hover := enabled && b.Hovered()
+	says := a.bloodOmen
+	if p.vessel == vesselNone {
+		says = bloodOutcome(errNoVessel)
+	}
+	f.record("toggle", "blood_engine", pt(bloodTitle), on, enabled)
+	f.record("text", "blood_engine", pt(bloodUnstable), false, true)
 	f.record("text", "blood_engine", pt(bloodWarning), false, true)
-
 	var omen op.CallOp
 	omenH := 0
-	if a.bloodOmen != "" {
-		f.record("text", "blood_engine_status", pt(a.bloodOmen), false, true)
-		omen, omenH = text(pt(a.bloodOmen), textW, theme.TextStyle{Size: 14, LineHeight: 20, Weight: theme.Bold, Color: bloodOmen})
+	if says != "" {
+		f.record("text", "blood_engine_status", pt(says), false, true)
+		var od layout.Dimensions
+		omen, od = text(pt(says), textW, theme.TextStyle{Size: 14, LineHeight: 20, Weight: theme.Bold, Color: bloodOmen})
+		omenH = od.Size.Y
 	}
 
-	headH := max(titleH, swH)
-	h := pad + headH + gtx.Dp(8) + warnH + pad
+	headH := max(td.Size.Y, swH)
+	h := pad + headH + gtx.Dp(8) + wd.Size.Y + pad
 	if omenH > 0 {
 		h += gtx.Dp(10) + omenH
 	}
 
 	card := image.Rect(0, f.y, f.w, f.y+h)
-	rad := gtx.Dp(8)
+	rad := gtx.Dp(12)
 	edge := bloodEdge
-	if on || b.Hovered() {
+	if on || hover {
 		edge = bloodBright
 	}
 	bg := bloodBgLight
@@ -102,18 +152,44 @@ func (p *prefsModal) bloodCard(f *prefsForm) {
 	bloodDrips(gtx, card, edge)
 
 	y := f.y + pad
-	place(gtx, title, image.Pt(pad, y+(headH-titleH)/2))
+	place(gtx, title, image.Pt(pad, y+(headH-td.Size.Y)/2))
+	bloodBadge(gtx, a.th, image.Pt(pad+td.Size.X+gtx.Dp(8), y+(headH-gtx.Dp(18))/2), pt(bloodUnstable), bg)
 	at(gtx, image.Pt(f.w-pad-swW, y+(headH-swH)/2), image.Pt(swW, swH), func(gtx layout.Context) layout.Dimensions {
-		return clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
-			return bloodSwitch(gtx, image.Pt(swW, swH), on, b.Hovered())
-		})
+		draw := func(gtx layout.Context) layout.Dimensions {
+			if !enabled {
+				defer paint.PushOpacity(gtx.Ops, .5).Pop()
+			}
+			return bloodSwitch(gtx, image.Pt(swW, swH), on, hover)
+		}
+		if !enabled { // no pointer cursor, no click
+			return draw(gtx)
+		}
+		return clickArea(gtx, b, nil, draw)
 	})
 	y += headH + gtx.Dp(8)
 	place(gtx, warn, image.Pt(pad, y))
 	if omenH > 0 {
-		place(gtx, omen, image.Pt(pad, y+warnH+gtx.Dp(10)))
+		place(gtx, omen, image.Pt(pad, y+wd.Size.Y+gtx.Dp(10)))
 	}
 	f.y += h + gtx.Dp(4)
+}
+
+// bloodBadge is the title's pill, 18 tall.
+func bloodBadge(gtx layout.Context, th *theme.Theme, p image.Point, label string, card color.NRGBA) {
+	h := gtx.Dp(18)
+	tw := th.Measure(gtx, 11, theme.Bold, label)
+	at(gtx, p, image.Pt(tw+gtx.Dp(20), h), func(gtx layout.Context) layout.Dimensions {
+		r := image.Rect(0, 0, tw+gtx.Dp(16), h)
+		border := max(gtx.Dp(1), 1)
+		theme.RRect(gtx, r, h/2, theme.Over(theme.WithAlpha(bloodBright, 0x66), card))
+		theme.RRect(gtx, r.Inset(border), h/2-border, theme.Over(theme.WithAlpha(bloodBright, 0x33), card))
+		at(gtx, image.Pt(gtx.Dp(8), 0), image.Pt(tw+2, h), func(gtx layout.Context) layout.Dimensions {
+			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
+				return th.Label(gtx, 11, theme.Bold, hex8(0xff8a98ff), label)
+			})
+		})
+		return layout.Dimensions{Size: r.Max}
+	})
 }
 
 // bloodDrips runs a few drops down from the card's top edge, inside its

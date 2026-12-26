@@ -101,7 +101,7 @@ func gapStartWith(t *testing.T, sys, name string, opts map[string]any, setup fun
 	if err != nil {
 		t.Fatalf("download %s: %v", entry.File.File, err)
 	}
-	h, ok := newLibraryPage(e.a, nil).host(sys)
+	h, ok := newLibraryPage(e.a).host(sys)
 	if !ok {
 		t.Fatalf("no %s host", sys)
 	}

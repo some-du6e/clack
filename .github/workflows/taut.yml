@@ -8,6 +8,7 @@ on:
     branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run taut.yml --ref <branch>)
     paths:
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - "internal/jsrt/**"
       - ".github/workflows/taut.yml"
   workflow_dispatch:

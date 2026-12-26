@@ -43,6 +43,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/taut"
 )
 
@@ -121,6 +122,7 @@ type Slick struct {
 	startDone     chan struct{} // closed when the start-up StartEnabled returned (StartDone)
 	startDoneOnce sync.Once
 	startOnce     sync.Once // Start's
+	watchOnce     sync.Once // startWatch's
 	opts          Options
 	t             *taut.Taut
 	dir           string
@@ -130,6 +132,7 @@ type Slick struct {
 
 	mu      sync.Mutex
 	cfg     *storedConfig
+	conf    *pluginStore // plugins.json, shared with Taut (fixed after New)
 	cfgErr  error
 	plugins map[string]*plugin
 	sources map[string]string // id → install URL
@@ -165,13 +168,15 @@ type Slick struct {
 	changeCh map[chan struct{}]struct{}
 	// pluginsGen counts changes to the installed plugins (PluginsGen)
 	pluginsGen atomic.Uint64
+	// settingsGen counts what changed tells of (SettingsGen)
+	settingsGen atomic.Uint64
 
 	updating  sync.Mutex
 	stopTimer chan struct{}
 	closed    atomic.Bool
 }
 
-// New reads settings.json, user.css, themes and the installed plugins'
+// New reads plugins.json, settings.json, user.css, themes and the installed plugins'
 // metadata, registers with Taut, applies the theme, and (unless
 // NoAutoStart) starts the enabled plugins in the background.
 func New(o Options) (*Slick, error) {
@@ -198,6 +203,11 @@ func New(o Options) (*Slick, error) {
 		changeCh:  map[chan struct{}]struct{}{},
 		stopTimer: make(chan struct{}),
 	}
+	s.conf = openPluginStore(s.dir)
+	// cmd/clack migrated already; this is for a settings.json put there since
+	if err := s.conf.MigrateSlick(s.dir); err != nil {
+		log.Printf("slick: moving its plugins to %s: %v", pluginconf.FileName, err)
+	}
 	cfg, err := loadConfig(s.path("settings.json"))
 	if err != nil {
 		log.Printf("slick: settings.json: %v (changes won't be saved until it's fixed)", err)
@@ -223,6 +233,7 @@ func New(o Options) (*Slick, error) {
 		LocalStorage:     s.localStorage,
 		LocalStorageKeys: s.localStorageKeys,
 	}); err != nil {
+		s.conf.Close()
 		return nil, err
 	}
 	switch {
@@ -253,7 +264,41 @@ func (s *Slick) Start() {
 		if !s.opts.NoUpdates {
 			go s.autoUpdate()
 		}
+		s.mu.Lock()
+		has := len(s.plugins) > 0
+		s.mu.Unlock()
+		if has {
+			s.startWatch()
+		}
 	})
+}
+
+// startWatch follows edits of plugins.json made outside Clack, from the
+// first installed plugin on (nothing runs while there are none).
+func (s *Slick) startWatch() {
+	s.watchOnce.Do(func() {
+		s.conf.Watch(s.stopTimer, func() { s.ReloadConfig(context.Background()) })
+	})
+}
+
+// ReloadConfig reads plugins.json again and applies it: each plugin whose
+// switch or settings changed starts, stops, updates or restarts. While the
+// file can't be read the settings stay as they were.
+func (s *Slick) ReloadConfig(ctx context.Context) {
+	if err := s.conf.Refresh(); err == nil {
+		s.reconcileAll(ctx)
+	}
+	s.changed()
+}
+
+// Config is plugins.json, which Slick shares with Taut.
+func (s *Slick) Config() *pluginconf.Store { return s.conf.Store }
+
+// Installed reports whether plugin id is installed.
+func (s *Slick) Installed(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.plugins[id] != nil
 }
 
 func (s *Slick) markStartDone() {
@@ -270,6 +315,7 @@ func (s *Slick) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	defer s.conf.Close()
 	defer s.closeSubscribers()
 	s.markStartDone() // never started (DeferStart): nothing waits for it
 	close(s.stopTimer)
@@ -538,7 +584,13 @@ func (s *Slick) closeSubscribers() {
 	clear(s.changeCh)
 }
 
+// SettingsGen moves whenever what Settings returns may have changed
+// (plugins, switches, options, errors): a reader that keeps what it made of
+// Settings makes it again when this moves.
+func (s *Slick) SettingsGen() uint64 { return s.settingsGen.Load() }
+
 func (s *Slick) changed() {
+	s.settingsGen.Add(1)
 	s.changeMu.Lock()
 	for c := range s.changeCh {
 		select {
@@ -627,9 +679,8 @@ func (s *Slick) localStorage(key string) (string, bool) {
 
 // ---- styles: theme and custom CSS (no JS) ----
 
-// applyStyles hands the selected theme's CSS and user.css to the UI. Both
-// stay while Slick is paused: Slick's installTheme and user CSS never read
-// the global switch, which only stops plugins. The theme always comes
+// applyStyles hands the selected theme's CSS and user.css to the UI.
+// The theme always comes
 // first and user.css after it, so custom CSS wins over the theme as in
 // Slick's bootstrap (installTheme, then setStyle(userCss, 'user')).
 func (s *Slick) applyStyles() {

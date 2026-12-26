@@ -124,7 +124,7 @@ func renderAppMenu(items []MenuItem, depth int, b *strings.Builder) {
 func TestAppChrome(t *testing.T) {
 	t.Run("AppMenuWinLinux", testAppMenuWinLinux)
 	t.Run("AppMenuFileItems", testAppMenuFileItems)
-	t.Run("AboutIsAboutClack", testAboutIsAboutClack)
+	t.Run("AboutPlugins", testAboutPlugins)
 	t.Run("AttentionLostCounts", testAttentionLostCounts)
 }
 
@@ -201,41 +201,40 @@ func testAppMenuFileItems(t *testing.T) {
 	}
 }
 
-// Plugins > About is about Clack (Karim: Taut's own blurb there was
-// "so awkward"): its name and version, the README's line and its
-// repository; then the credits: what makes plugins work (Clack's plugin
-// compatibility layer, linking Taut and Slick, no mention or channel
-// chips) and everyone who made a plugin, Jeremy and Rowan first. Each
-// plugin's own "X by Y" line is on its page, not here (Karim 2026-11-13:
-// "half of this stuff should go to their respecting plugins sections").
-func testAboutIsAboutClack(t *testing.T) {
-	if !strings.HasPrefix(aboutClack, "A fast Slack client for the desktop") || !strings.Contains(aboutClack, "<https://github.com/some-du6e/clack|") {
-		t.Errorf("About's line: %q", aboutClack)
-	}
-	if !strings.Contains(aboutLayer, "compatibility layer") || !strings.Contains(aboutLayer, "<https://github.com/jeremy46231/taut|Taut>") ||
-		!strings.Contains(aboutLayer, "<https://github.com/3kh0/slick|Slick>") {
-		t.Errorf("About's credit for plugins: %q", aboutLayer)
-	}
-	lines := []string{aboutClack, aboutLayer}
-	for _, s := range lines {
-		for _, bad := range []string{"<@", "<#", "made by", "say hi", "client mod", "no Taut code"} {
-			if strings.Contains(s, bad) {
-				t.Errorf("%q has %q", s, bad)
-			}
-		}
-	}
-	// everyone, once, Jeremy and Rowan first, then by name
+// Plugins > About: how Clack runs Taut's and Slick's plugins, and everyone
+// who made one, once each: Hack Club Slack members (Jeremy and Rowan
+// first), then people with a site, then GitHub profiles, by name. Bots and
+// second names aren't people of their own.
+func testAboutPlugins(t *testing.T) {
 	es := []pluginlib.Entry{
 		{Authors: []pluginlib.Author{{Name: "Sahil", SlackID: "U08PUHSMW4V"}, {Name: "Rowan", SlackID: "U080A3QP42C"}}},
-		{Authors: []pluginlib.Author{{Name: "Jeremy", SlackID: "U06UYA5GMB5"}}, Contributors: []string{"zed"}},
-		{Contributors: []string{"Ani", "rowan", "Zed"}},
+		{Authors: []pluginlib.Author{{Name: "Jeremy", SlackID: "U06UYA5GMB5"}}, Contributors: []string{"zed", "qwikster", "vxs", "altvxs"}},
+		{Contributors: []string{"Ani", "rowan", "Echo", "Zed", "Ingo Wolf", "Barnav M.", "adryd", "Joshua Cohen"}},
 	}
-	more := []creditPerson{{Name: "Izie", SlackID: "U09KKMHLS15"}, {Name: "Sahil"}}
-	if got := (creditResolver{}).contributors(es, more); got != "Jeremy, Rowan, Ani, Izie, Sahil, zed" {
-		t.Errorf("contributors elsewhere: %q", got)
-	}
-	if got := (creditResolver{hc: true}).contributors(es, more); got != "<@U06UYA5GMB5|Jeremy>, <@U080A3QP42C|Rowan>, <@U01D9DWGEB0|Ani>, <@U09KKMHLS15|Izie>, <@U08PUHSMW4V|Sahil>, zed" {
-		t.Errorf("contributors in the Hack Club Slack: %q", got)
+	more := []creditPerson{{Name: "Izie", SlackID: "U09KKMHLS15"}, {Name: "Sahil"}, {Name: "JosTheDude"}, {Name: "Site Person", URL: "https://example.com"}}
+	want := "Jeremy, Rowan, Ani, Izie, Sahil | adryd, Ingo Wolf, JosTheDude, Site Person | Joshua Cohen, qwikster | zed"
+	for _, hc := range []bool{false, true} {
+		cr := creditResolver{hc: hc}
+		var b strings.Builder
+		last := 0
+		for _, p := range cr.contributors(es, more) {
+			url, kind := cr.page(p)
+			switch {
+			case last == 0:
+			case kind != last:
+				b.WriteString(" | ")
+			default:
+				b.WriteString(", ")
+			}
+			last = kind
+			b.WriteString(p.Name)
+			if (url == "") != (kind == creditNone) {
+				t.Errorf("%s's page %q is kind %d", p.Name, url, kind)
+			}
+		}
+		if b.String() != want {
+			t.Errorf("contributors (Hack Club Slack %v)\n got %s\nwant %s", hc, b.String(), want)
+		}
 	}
 
 	a, _ := ttApp(t, t.TempDir())
@@ -244,27 +243,18 @@ func testAboutIsAboutClack(t *testing.T) {
 	if a.Taut() == nil {
 		t.Fatal("taut didn't start")
 	}
-	tp := newTautPage(a)
-	tp.go_("about", "")
+	pm := &prefsModal{a: a, clicks: map[string]*widget.Clickable{}}
+	t.Cleanup(pm.close)
+	pm.pluginsPage().openScreen("about")
 	var b strings.Builder
 	theme.DrawHook = func(s string) { b.WriteString(s + "\n") }
 	defer func() { theme.DrawHook = nil }()
-	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(523, 600)), Now: time.Now()}
-	tp.layout(gtx)
-	got := b.String()
-	for _, want := range []string{AppName + " " + appVersion(), "Credits"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("About doesn't draw %q:\n%s", want, got)
+	gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(523, 900)), Now: time.Now()}
+	pm.pluginsPage().layout(gtx)
+	for _, want := range []string{"How plugins work", "Taut / Slick .js", "Clack JS engine", "Native Clack UI", "No Electron, no patching Slack", "Credits", "Built on Taut & Slick", "Plugin contributors", "@Jeremy", "@Rowan"} {
+		if !strings.Contains(b.String(), want+"\n") {
+			t.Errorf("About doesn't draw %q:\n%s", want, b.String())
 		}
-	}
-	if strings.Contains(got, "No plugins installed") {
-		t.Errorf("About still says no plugins are installed:\n%s", got)
-	}
-	// the contributors line About draws (mrkdwn, which DrawHook doesn't
-	// see): Jeremy and Rowan first, whoever the installed plugins credit
-	who := strings.Split(a.credits().contributors(nil, a.installedPeople()), ", ")
-	if len(who) < 2 || !strings.Contains(who[0], "Jeremy") || !strings.Contains(who[1], "Rowan") {
-		t.Errorf("About's contributors: %q", who)
 	}
 }
 

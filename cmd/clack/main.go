@@ -31,6 +31,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache"
 	_ "github.com/some-du6e/clack/internal/media/avf" // video on macOS: AVFoundation
 	_ "github.com/some-du6e/clack/internal/media/mf"  // video on Windows: Media Foundation (cgo builds)
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/slick"
 	"github.com/some-du6e/clack/internal/store"
@@ -210,6 +211,12 @@ func main() {
 	// Slick main halves' Chromium switches for this start work Clack's own
 	// knobs (internal/slick/switches.go): Snappy's "Ignore GPU blocklist"
 	// lets an X11 window use Vulkan.
+	//
+	// Which plugins are on is plugins.json's, so what an older Clack kept in
+	// Taut's and Slick's own files moves there first.
+	if err := pluginconf.Migrate(configDir()); err != nil {
+		log.Printf("clack: moving plugin settings to %s: %v", pluginconf.FileName, err)
+	}
 	sw := slick.StartupSwitches("")
 	crashNote := captureCrashes(logs.CaptureCrashes, sw, fmt.Sprintf("clack %s %s/%s pid %d, started %s", version, runtime.GOOS, runtime.GOARCH, os.Getpid(), time.Now().Format(time.RFC3339)))
 	if slices.Contains(sw, slick.SwitchIgnoreGPUBlocklist) {

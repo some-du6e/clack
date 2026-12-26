@@ -561,7 +561,7 @@ func TestPerfPluginScroll(t *testing.T) {
 	if _, err := lib.Index(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	page := newLibraryPage(e.a, nil)
+	page := newLibraryPage(e.a)
 	for _, entry := range set {
 		name := entry.System + ":" + entry.ID
 		if err := perfInstall(ctx, e, page, entry); err != nil {

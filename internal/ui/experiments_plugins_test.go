@@ -93,7 +93,7 @@ func experimentsPluginDrives(t *testing.T, entry pluginlib.Entry) {
 	if err != nil {
 		t.Fatalf("download %s: %v", entry.File.File, err)
 	}
-	h, ok := newLibraryPage(e.a, nil).host(entry.System)
+	h, ok := newLibraryPage(e.a).host(entry.System)
 	if !ok {
 		t.Fatalf("no %s host", entry.System)
 	}

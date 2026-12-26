@@ -75,7 +75,7 @@ func TestPerfMessageLatency(t *testing.T) {
 	if _, err := lib.Index(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	page := newLibraryPage(e.a, nil)
+	page := newLibraryPage(e.a)
 	var running, failed []string
 	for _, en := range set {
 		name := en.System + ":" + en.ID

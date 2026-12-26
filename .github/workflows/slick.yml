@@ -12,6 +12,7 @@ on:
     paths:
       - "internal/slick/**"
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - "internal/jsrt/**"
       - ".github/workflows/slick.yml"
   workflow_dispatch:

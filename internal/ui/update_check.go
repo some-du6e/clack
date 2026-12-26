@@ -4,18 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"image"
 	"log"
 	"net"
 	"runtime"
 	"strconv"
 	"time"
-
-	"gioui.org/layout"
-	"gioui.org/op"
-
-	"github.com/some-du6e/clack/internal/ui/popups"
-	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // Update checks: when they run (a wall-clock schedule), "Check now"
@@ -419,10 +412,10 @@ type updateStatus struct {
 	frac float32
 }
 
-// Slack's labels for an update's steps (dY, yI, yR) and the row's buttons.
+// Slack's labels for an update's steps (dY, yR) and the row's buttons.
 const (
 	updRowCheck   = "Check for Updates"
-	updRowGood    = "You’re all good"
+	updRowGood    = "Up to date"
 	updRowFailed  = "Couldn’t update " + AppName
 	updRowRestart = "Restart " + AppName // AppUpdateDialog's button
 	updRowTry     = "Try Again"
@@ -471,12 +464,15 @@ func (a *App) updateStatusAt(now time.Time) updateStatus {
 		st.title, st.desc = updRowFailed, c.err
 	case c.upToDate:
 		st.title = updRowGood
-		st.desc = AppName + " " + versionOr() + " is the latest. Checked " + agoText(c.at, now) + "."
+		st.desc = "Checked " + agoText(c.at, now) + "."
+	case a.prefs.UpdateCheckedAt <= 0:
+		st.title = "Not checked yet."
 	default:
-		st.title = AppName + " " + versionOr()
-		st.desc = "Not checked yet."
-		if a.prefs.UpdateCheckedAt > 0 {
-			st.desc = "Last checked " + agoText(time.Unix(a.prefs.UpdateCheckedAt, 0), now) + "."
+		st.title = updRowGood
+		st.desc = "Last checked " + agoText(time.Unix(a.prefs.UpdateCheckedAt, 0), now) + "."
+		if t := a.prefs.UpdateFound; t != "" && t != buildVersion { // the last session's, not looked for again yet
+			st.title = updMenuAvailable
+			st.desc = AppName + " " + t + " is out. " + st.desc
 		}
 	}
 	return st
@@ -514,18 +510,6 @@ func (a *App) updateRowClick(label string) {
 	a.Invalidate()
 }
 
-// updatesSection is Preferences > Clack's update row: Slack's checkbox
-// row, "Download updates automatically" (checks and downloads; off, only
-// the button checks), its subtext the step in Slack desktop's words, and
-// the step's one button on the right.
-func (p *prefsModal) updatesSection(f *prefsForm) {
-	a := p.a
-	if a.opts.CheckUpdate == nil { // dev builds: no checks, nothing to show
-		return
-	}
-	p.updateRow(f, a.updateStatusAt(time.Now()))
-}
-
 // autoUpdatesOn is the row's box: automatic checks and downloads.
 func (a *App) autoUpdatesOn() bool { return a.updateChecksOn() && a.updateDownloadsOn() }
 
@@ -551,106 +535,6 @@ func (st updateStatus) hint() string {
 		return st.title
 	}
 	return st.title + " · " + st.desc
-}
-
-// updateRow lays out st as a Slack checkbox row (the box, the 15px label,
-// the c-label__subtext under it, wrapped, the release notes link inline,
-// the progress bar under that) with a medium button 16px to the right,
-// centred on the text.
-func (p *prefsModal) updateRow(f *prefsForm, st updateStatus) {
-	gtx, a := f.gtx, p.a
-	pc := p.colors()
-	label := pt("Download updates automatically")
-	on := a.autoUpdatesOn()
-	f.record("check", "update_auto", label, on, true)
-	f.record("text", "", st.hint(), false, true)
-	b := p.btn("update_row")
-	hit := b.Clicked(gtx) // popups.Button lays the clickable out: read it first
-	var bcall op.CallOp
-	var bd layout.Dimensions
-	if st.button != "" {
-		f.record("button", "update_row", st.button, false, st.enabled)
-		kind := popups.BtnOutline
-		switch {
-		case !st.enabled:
-			kind = popups.BtnDisabled
-		case st.primary:
-			kind = popups.BtnPrimary
-		}
-		bcall, bd = measured(gtx, func(gtx layout.Context) layout.Dimensions {
-			// as wide as its label: the page may come with exact
-			// constraints, which would stretch it over the text
-			gtx.Constraints = layout.Constraints{Max: image.Pt(f.w/2, gtx.Dp(36))}
-			return popups.Button(gtx, a.th, b, kind, popups.BtnMedium, pt(st.button), "", 0)
-		})
-	}
-	lx := gtx.Dp(theme.NativeCheckSize + 12)
-	tw := f.w
-	if bd.Size.X > 0 {
-		tw = max(lx+gtx.Dp(120), f.w-bd.Size.X-gtx.Dp(16))
-	}
-	textW := tw - lx
-	lh := gtx.Dp(22)
-	// the subtext first, recorded: the box's click area covers the label
-	// and it, and the row is as tall as they are
-	hint := pt(st.hint())
-	notes := &a.update.notesRow
-	hcall, hd := measured(gtx, func(gtx layout.Context) layout.Dimensions {
-		if st.notes {
-			h := linkPara(gtx, a.th, textW, 15, 22, pc.subtext, pc.link, hint, pt(updDialogLink), notes)
-			return layout.Dimensions{Size: image.Pt(textW, h)}
-		}
-		gtx.Constraints = layout.Constraints{Max: image.Pt(textW, 1<<20)}
-		d := a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: pc.subtext}, hint)
-		d.Size.Y = max(d.Size.Y, lh)
-		return d
-	})
-	textH := gtx.Dp(6) + lh + gtx.Dp(2) + hd.Size.Y
-	box := p.btn("update_auto")
-	at(gtx, image.Pt(0, f.y), image.Pt(tw, textH), func(gtx layout.Context) layout.Dimensions {
-		return clickArea(gtx, box, nil, func(gtx layout.Context) layout.Dimensions {
-			cs := theme.NativeCheckState{On: on, Hover: box.Hovered()}
-			at(gtx, image.Pt(0, gtx.Dp(4)), image.Pt(gtx.Dp(theme.NativeCheckSize), gtx.Dp(theme.NativeCheckSize)), func(gtx layout.Context) layout.Dimensions {
-				return theme.NativeCheck(gtx, pc.dark, cs)
-			})
-			at(gtx, image.Pt(lx, 0), image.Pt(textW, lh+gtx.Dp(2)), func(gtx layout.Context) layout.Dimensions {
-				return a.th.Label(gtx, 15, theme.Regular, pc.text, label)
-			})
-			return layout.Dimensions{Size: image.Pt(tw, textH)}
-		})
-	})
-	// the subtext above the box's click area, so its link takes clicks
-	place(gtx, hcall, image.Pt(lx, f.y+lh+gtx.Dp(2)))
-	if clicked(box) {
-		a.toggleAutoUpdates()
-		a.Invalidate()
-	}
-	if clicked(notes) {
-		url := a.update.info.URL
-		if url == "" {
-			url = releasesPage
-		}
-		prefsOpenURL(url)
-	}
-	y := f.y + textH
-	if st.bar {
-		// the composer's upload bar: 4dp, the track the text colour at
-		// 15%, the bar the link colour
-		y += gtx.Dp(6)
-		h := max(gtx.Dp(4), 2)
-		o := op.Offset(image.Pt(lx, y)).Push(gtx.Ops)
-		theme.ProgressBar(gtx, image.Rect(0, 0, textW, h), pc.text, pc.link, st.frac)
-		o.Pop()
-		y += h + gtx.Dp(2)
-	}
-	rowH := max(y-f.y, bd.Size.Y)
-	if bd.Size.X > 0 {
-		place(gtx, bcall, image.Pt(f.w-bd.Size.X, f.y+(rowH-bd.Size.Y)/2))
-		if hit && st.enabled {
-			a.updateRowClick(st.button)
-		}
-	}
-	f.y += rowH + gtx.Dp(4)
 }
 
 // menuCheckForUpdates is the workspace menu's update item on Linux and

@@ -26,7 +26,6 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
-	"github.com/some-du6e/clack/internal/pluginlib"
 	"github.com/some-du6e/clack/internal/slick"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
@@ -39,28 +38,25 @@ import (
 
 // Slick's settings UI, drawn natively from slick.Settings and matched to
 // Slick's own (its src/app/settings.tsx): cards of hairline-separated
-// fields, the search + filter chips, the plugin detail (settings by type,
-// workspaces, source), theme cards with drawn previews. Clack shows Taut
-// and Slick as one plugin system (plugins_prefs.go): Preferences > Plugins
-// lists Slick's plugins with Taut's and opens a Slick plugin's detail
-// here, Themes is Slick's themes page, and Plugin settings uses its cards.
-// No Slick code is used; metrics and strings follow its UI.
+// fields, search and filter chips, a plugin's settings by type and its
+// workspaces, theme cards with drawn previews. Clack shows Taut and Slick
+// as one plugin system: Preferences > Plugins (plugins_prefs.go) and a
+// plugin's own page (plugin_detail.go) are drawn with these cards for both,
+// and Themes is Slick's themes page. No Slick code is used; metrics and
+// strings follow its UI.
 
 type slickPage struct {
 	a   *App
 	k   *tautPage // shared primitives: clickables, editors, labels, inputs
 	tab string
 
-	open     string // plugin detail id
 	filter   string
 	query    widget.Editor
 	list     widget.List
-	listBack layout.Position // the list's scroll when a detail opened
+	listBack layout.Position // the list's scroll when a plugin's page opened
 
 	// async state
 	themeStatus   string
-	installStatus string
-	installing    bool
 	importing     bool
 	wsSaving      bool
 	wsErr         bool
@@ -144,14 +140,13 @@ func (p *slickPage) colors() slickColors {
 // layoutTab enters tab: leaving a tab resets its state, like Slick.
 func (p *slickPage) layoutTab(tab string) {
 	if tab != p.tab {
-		p.tab, p.open, p.filter, p.daysOpen = tab, "", "all", ""
+		p.tab, p.filter, p.daysOpen = tab, "all", ""
 		p.query.SetText("")
 		p.list.Position = layout.Position{}
 	}
 }
 
-// layout draws Slick's themes page ("slick_themes"), or the plugin detail
-// p.open ("slick_plugins", under Preferences > Plugins).
+// layout draws Slick's themes page ("slick_themes").
 func (p *slickPage) layout(gtx layout.Context, tab string) layout.Dimensions {
 	p.layoutTab(tab)
 	s := p.a.Slick()
@@ -166,12 +161,7 @@ func (p *slickPage) layout(gtx layout.Context, tab string) layout.Dimensions {
 	panelList(gtx, &p.list.List, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Min: image.Pt(sz.X, 0), Max: image.Pt(sz.X-gtx.Dp(8), 1<<24)}
 		f := &flow{gtx: gtx, w: gtx.Constraints.Max.X}
-		switch {
-		case tab == "slick_themes":
-			p.themes(f, st)
-		case p.open != "":
-			p.detail(f, s, st)
-		}
+		p.themes(f, st)
 		f.gap(24) // panel padding-bottom
 		return layout.Dimensions{Size: image.Pt(sz.X, f.y)}
 	})
@@ -251,26 +241,38 @@ func dashedBorder(gtx layout.Context, r image.Rectangle, rad, w int, c color.NRG
 	}
 }
 
-// badge is Slick's pill (20 tall, 11/700); warn uses the important color.
+// badge is Slick's pill (20 tall, 11/700) with a 16px Slack icon ("" for
+// none); warn uses the important color.
 func (p *slickPage) badge(gtx layout.Context, label, icon string, warn bool) layout.Dimensions {
 	cl := p.colors()
 	fg := cl.sec
 	if warn {
 		fg = cl.imp
 	}
+	var lead layout.Widget
+	if icon != "" {
+		lead = func(gtx layout.Context) layout.Dimensions { return icons.GetSlack(icon)(gtx, 16, fg) }
+	}
+	return p.badgeWith(gtx, label, lead, fg)
+}
+
+// badgeWith is badge with anything (up to 16px, nil for nothing) before
+// the label.
+func (p *slickPage) badgeWith(gtx layout.Context, label string, lead layout.Widget, fg color.NRGBA) layout.Dimensions {
 	h := gtx.Dp(20)
 	x := gtx.Dp(8)
+	var call op.CallOp
+	var ld layout.Dimensions
 	iw := 0
-	if icon != "" {
-		iw = gtx.Dp(16 + 4)
+	if lead != nil {
+		call, ld = measured(gtx, lead)
+		iw = ld.Size.X + gtx.Dp(4)
 	}
 	tw := p.a.th.Measure(gtx, 11, theme.Bold, label)
 	w := x*2 + iw + tw
-	theme.RRect(gtx, image.Rect(0, 0, w, h), h/2, cl.surf)
-	if icon != "" {
-		at(gtx, image.Pt(x, (h-gtx.Dp(16))/2), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
-			return icons.GetSlack(icon)(gtx, 16, fg)
-		})
+	theme.RRect(gtx, image.Rect(0, 0, w, h), h/2, p.colors().surf)
+	if lead != nil {
+		place(gtx, call, image.Pt(x, (h-ld.Size.Y)/2))
 	}
 	at(gtx, image.Pt(x+iw, 0), image.Pt(tw+2, h), func(gtx layout.Context) layout.Dimensions {
 		return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions { return p.k.label(gtx, 11, theme.Bold, fg, label) })
@@ -611,185 +613,31 @@ func (p *slickPage) field(gtx layout.Context, w int, label, desc, warn string, s
 	return layout.Dimensions{Size: image.Pt(w, h+2*padY)}
 }
 
-// link is an inline text link (Credits); opens url.
-func (p *slickPage) link(gtx layout.Context, k, label, url string, size unit.Sp) layout.Dimensions {
-	cl := p.colors()
-	b := p.k.btn(k)
-	d := clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
-		d := p.k.label(gtx, size, theme.Regular, cl.hgl, label)
-		if b.Hovered() {
-			theme.Fill(gtx, image.Rect(0, d.Size.Y-gtx.Dp(2), d.Size.X, d.Size.Y-gtx.Dp(1)), cl.hgl)
-		}
-		return d
+// ---- Plugins: toolbar, list ----
+
+// search is Slick's search box over p.query: the search icon, 34px inset.
+func (p *slickPage) search(gtx layout.Context, w int, placeholder string) layout.Dimensions {
+	h := gtx.Dp(36)
+	d := p.sinput(gtx, &p.query, w, h, gtx.Dp(34), placeholder, false)
+	at(gtx, image.Pt(gtx.Dp(10), (h-gtx.Dp(16))/2), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
+		return icons.Get("search")(gtx, 16, p.colors().ter)
 	})
-	if clicked(b) {
-		openURL(url)
-	}
 	return d
 }
 
-// ---- Overview ----
-
-var slickContributors = []string{"BittuBarnwal7479", "IzieStratt", "jeremy46231", "Hash-AK", "deployor", "KavyanshKhaitan2", "0xDracula",
-	"Vendicated", "CyrilSLi", "kanokid", "sadeshmukh", "christianwell", "MatthiasLubbertsen", "SmartSparkCoding", "hanaeatsplanes",
-	"leowilkin", "SSoggyTacoMan", "hippogriff101", "s-ajay-2010", "code2344", "part-avocado", "Ghostboo124", "MilesWK",
-	"astra-the-boop", "ItsFelix5", "matmanna", "Lordseriouspig", "mpcallahan", "bomberfish", "csd4ni3l", "cloudglides", "EwoudVV",
-	"thirtyseventh-xyz", "ImShyMike", "TheTridentGuy", "alf1e", "RezThePerson", "Fantamomo", "LowPolyPhosphorus", "shuuji3"}
-
-// aboutCards are Slick's overview cards (Version, Credits, Links), also
-// shown under Preferences > Plugin settings.
-func (p *slickPage) aboutCards(f *flow) {
-	cl := p.colors()
-	p.card(f, "Version", "", nil, []func(gtx layout.Context, w int) layout.Dimensions{
-		func(gtx layout.Context, w int) layout.Dimensions {
-			return p.field(gtx, w, "Slick", "Clack’s own implementation of Slick’s plugin API", "", false, func(gtx layout.Context, _ int) layout.Dimensions {
-				return p.k.label(gtx, 15, theme.Regular, cl.sec, appVersion())
-			})
-		},
-		func(gtx layout.Context, w int) layout.Dimensions {
-			return p.field(gtx, w, AppName, "How Slick is loaded into Slack", "", false, func(gtx layout.Context, _ int) layout.Dimensions {
-				return p.k.label(gtx, 15, theme.Regular, cl.sec, appVersion())
-			})
-		},
-	})
-	p.card(f, "Credits", "", nil, []func(gtx layout.Context, w int) layout.Dimensions{
-		func(gtx layout.Context, w int) layout.Dimensions {
-			return p.field(gtx, w, "Slick contributors", "", "", true, func(gtx layout.Context, iw int) layout.Dimensions {
-				y := p.k.para(gtx, 13, 18, cl.sec, "Slick is not a one man act, but a effort by tons of epic people. Thank you to everyone who has helped Slick with code, ideas, testing or support.").Size.Y
-				y += gtx.Dp(8)
-				x, rowH := 0, gtx.Dp(18)
-				for _, h := range slickContributors {
-					lw := p.a.th.Measure(gtx, 13, theme.Regular, "@"+h)
-					if x > 0 && x+lw > iw {
-						x, y = 0, y+rowH+gtx.Dp(6)
-					}
-					h := h
-					at(gtx, image.Pt(x, y), image.Pt(lw+2, rowH), func(gtx layout.Context) layout.Dimensions {
-						return p.link(gtx, "contrib."+h, "@"+h, "https://github.com/"+h, 13)
-					})
-					x += lw + gtx.Dp(16)
-				}
-				y += rowH + gtx.Dp(8)
-				d := at(gtx, image.Pt(0, y), image.Pt(iw, rowH), func(gtx layout.Context) layout.Dimensions {
-					return p.link(gtx, "contrib.all", "See all contributors on GitHub", "https://github.com/3kh0/slick/graphs/contributors", 13)
-				})
-				return layout.Dimensions{Size: image.Pt(iw, y+d.Size.Y)}
-			})
-		},
-		func(gtx layout.Context, w int) layout.Dimensions {
-			return p.field(gtx, w, "Built on Taut", "", "", true, func(gtx layout.Context, iw int) layout.Dimensions {
-				return p.inlineLinks(gtx, iw, []inlinePart{
-					{t: "Slick owes much of its foundation to "}, {t: "Taut", url: "https://github.com/jeremy46231/taut"}, {t: " by "},
-					{t: "@jeremy46231", url: "https://github.com/jeremy46231"}, {t: " and "},
-					{t: "its contributors", url: "https://github.com/jeremy46231/taut/graphs/contributors?all=1"},
-					{t: ". Its injection and patching model, settings integration and other innovations helped make Slick amazing."},
-				})
-			})
-		},
-	})
-	p.card(f, "Links", "", nil, []func(gtx layout.Context, w int) layout.Dimensions{
-		func(gtx layout.Context, w int) layout.Dimensions {
-			return p.field(gtx, w, "Source code", "Slick is open source. Drop a star if you like it!", "", false, func(gtx layout.Context, _ int) layout.Dimensions {
-				d, c := p.btn(gtx, "gh", "GitHub", popups.BtnOutline, popups.BtnSmall, false)
-				if c {
-					openURL("https://github.com/3kh0/slick")
-				}
-				return d
-			})
-		},
-		func(gtx layout.Context, w int) layout.Dimensions {
-			return p.field(gtx, w, "Report a problem", "Bugs, broken plugins and ideas", "", false, func(gtx layout.Context, _ int) layout.Dimensions {
-				d, c := p.btn(gtx, "issue", "Open an issue", popups.BtnOutline, popups.BtnSmall, false)
-				if c {
-					openURL("https://github.com/3kh0/slick/issues")
-				}
-				return d
-			})
-		},
-	})
-}
-
-type inlinePart struct{ t, url string }
-
-// inlineLinks flows 13/18 text with links, word by word.
-func (p *slickPage) inlineLinks(gtx layout.Context, w int, parts []inlinePart) layout.Dimensions {
-	cl := p.colors()
-	x, y, lh := 0, 0, gtx.Dp(18)
-	space := p.a.th.Measure(gtx, 13, theme.Regular, " ")
-	for i, part := range parts {
-		words := strings.Split(part.t, " ")
-		for j, word := range words {
-			if word == "" {
-				if j > 0 {
-					x += space
-				}
-				continue
-			}
-			ww := p.a.th.Measure(gtx, 13, theme.Regular, word)
-			if x > 0 && x+ww > w {
-				x, y = 0, y+lh
-			}
-			word := word
-			k := "il." + strconv.Itoa(i) + "." + strconv.Itoa(j)
-			at(gtx, image.Pt(x, y), image.Pt(ww+2, lh), func(gtx layout.Context) layout.Dimensions {
-				if part.url != "" {
-					return p.link(gtx, k, word, part.url, 13)
-				}
-				return p.k.label(gtx, 13, theme.Regular, cl.sec, word)
-			})
-			x += ww
-			if j < len(words)-1 {
-				x += space
-			}
-		}
-	}
-	return layout.Dimensions{Size: image.Pt(w, y+lh)}
-}
-
-// ---- Plugins: toolbar, list ----
-
-// searchBar is Slick's toolbar row: the search box (search icon, 34px
-// inset) with the filter chips beside it, or below when they don't fit.
-// The chips select p.filter.
-func (p *slickPage) searchBar(gtx layout.Context, q *widget.Editor, placeholder string, fs []slick.Filter) layout.Dimensions {
-	cl := p.colors()
-	w := gtx.Constraints.Max.X
-	chipW := func(f slick.Filter) int {
-		return gtx.Dp(24) + p.a.th.Measure(gtx, 13, theme.Bold, f.Label) + gtx.Dp(6) + p.a.th.Measure(gtx, 13, theme.Regular, strconv.Itoa(f.Count))
-	}
-	chipsW := 0
-	for i, f := range fs {
-		if i > 0 {
-			chipsW += gtx.Dp(6)
-		}
-		chipsW += chipW(f)
-	}
-	searchW, chipsX, chipsY := w-chipsW-gtx.Dp(12), 0, 0
-	inputH := gtx.Dp(36)
-	if searchW < gtx.Dp(220) { // wraps: search on its own row
-		searchW, chipsX, chipsY = w, 0, inputH+gtx.Dp(8)
-	} else {
-		chipsX, chipsY = searchW+gtx.Dp(12), (inputH-gtx.Dp(28))/2
-	}
-	at(gtx, image.Point{}, image.Pt(searchW, inputH), func(gtx layout.Context) layout.Dimensions {
-		d := p.sinput(gtx, q, searchW, inputH, gtx.Dp(34), placeholder, false)
-		at(gtx, image.Pt(gtx.Dp(10), (inputH-gtx.Dp(16))/2), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
-			return icons.Get("search")(gtx, 16, cl.ter)
-		})
-		return d
-	})
-	x, y := chipsX, chipsY
+// chips are Slick's filter chips, which select p.filter, on as many rows as
+// they need.
+func (p *slickPage) chips(gtx layout.Context, w int, fs []slick.Filter) layout.Dimensions {
+	x, y := 0, 0
 	for _, f := range fs {
-		cw := chipW(f)
-		if x+cw > w && x > chipsX {
-			x, y = chipsX, y+gtx.Dp(28+8)
+		cw := gtx.Dp(24) + p.a.th.Measure(gtx, 13, theme.Bold, f.Label) + gtx.Dp(6) + p.a.th.Measure(gtx, 13, theme.Regular, strconv.Itoa(f.Count))
+		if x > 0 && x+cw > w {
+			x, y = 0, y+gtx.Dp(28+6)
 		}
-		at(gtx, image.Pt(x, y), image.Pt(cw, gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
-			return p.chip(gtx, f, cw)
-		})
+		at(gtx, image.Pt(x, y), image.Pt(cw, gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions { return p.chip(gtx, f, cw) })
 		x += cw + gtx.Dp(6)
 	}
-	return layout.Dimensions{Size: image.Pt(w, max(inputH, y+gtx.Dp(28)))}
+	return layout.Dimensions{Size: image.Pt(w, y+gtx.Dp(28))}
 }
 
 func (p *slickPage) chip(gtx layout.Context, f slick.Filter, w int) layout.Dimensions {
@@ -828,112 +676,25 @@ func (p *slickPage) chip(gtx layout.Context, f slick.Filter, w int) layout.Dimen
 	return d
 }
 
-func (p *slickPage) problem(pl slick.PluginInfo, st slick.Settings) (string, bool) {
-	if !pl.Enabled || pl.Running {
-		return "", false
-	}
+// slickProblem is why an enabled Slick plugin isn't running, and whether
+// that's an error ("" when it runs, or is off).
+func slickProblem(pl slick.PluginInfo) (string, bool) {
 	switch {
+	case !pl.Enabled || pl.Running:
+		return "", false
 	case !pl.WorkspaceAllowed:
 		return "Not enabled in this workspace", false
-	case !st.Enabled:
-		return "Slick is paused", false
 	case pl.StartError != "":
 		return "Could not start: " + pl.StartError, true
 	}
 	return "Starting…", false
 }
 
-var mentionRE = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|([^>]*))?>`)
-
-// mentions renders Slick's `<@U…>` author list as plain names.
-func (p *slickPage) mentions(s string) string {
-	c := p.a.Core()
-	return mentionRE.ReplaceAllStringFunc(s, func(m string) string {
-		sm := mentionRE.FindStringSubmatch(m)
-		if sm[2] != "" {
-			return sm[2]
-		}
-		if c != nil {
-			if n := c.S.UserName(sm[1]); n != "" {
-				return n
-			}
-		}
-		return sm[1]
-	})
-}
-
 // ---- Plugin detail ----
 
-func (p *slickPage) detail(f *flow, s *slick.Slick, st slick.Settings) {
-	cl := p.colors()
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		d, c := p.k.linkButtonW(gtx, "back", "Plugins", "back", theme.Bold, 6) // slick-settings__back: 700, gap 6; back to Preferences > Plugins
-		if c {
-			p.open, p.daysOpen = "", ""
-			p.list.Position = p.listBack
-		}
-		return d
-	})
-	f.gap(16)
-	var pl slick.PluginInfo
-	found := false
-	for _, x := range st.Plugins {
-		if x.ID == p.open {
-			pl, found = x, true
-		}
-	}
-	if !found {
-		p.empty(f, "This plugin isn’t installed any more.")
-		return
-	}
-	// header
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		swW := gtx.Dp(28)
-		tw := f.w - swW - gtx.Dp(20)
-		y := p.a.th.Layout(gtx, theme.TextStyle{Size: 22, LineHeight: 28, Weight: theme.Black, Color: cl.pry, Wrap: text.WrapWords}, pl.Name).Size.Y + gtx.Dp(4)
-		if pl.Description != "" {
-			y += at(gtx, image.Pt(0, y), image.Pt(tw, 1<<20), func(gtx layout.Context) layout.Dimensions {
-				return p.k.para(gtx, 15, 22, cl.sec, plainMrkdwn(pl.Description))
-			}).Size.Y
-		}
-		y += gtx.Dp(10)
-		x := 0
-		item := func(w layout.Widget) {
-			d := at(gtx, image.Pt(x, y), image.Pt(1<<20, gtx.Dp(20)), w)
-			x += d.Size.X + gtx.Dp(10)
-		}
-		cat := sharedCategory(pluginlib.Slick, pl.Category) // Taut's and Slick's one taxonomy
-		item(func(gtx layout.Context) layout.Dimensions { return p.badge(gtx, cat.Label, cat.Icon, false) })
-		if pl.User {
-			item(func(gtx layout.Context) layout.Dimensions { return p.badge(gtx, "User plugin", "", false) })
-		}
-		if a := p.a.credits().mrkdwn(pl.Authors); a != "" { // mentions (plugin_credit.go)
-			item(func(gtx layout.Context) layout.Dimensions {
-				return vcenter(gtx, gtx.Dp(20), func(gtx layout.Context) layout.Dimensions {
-					return p.k.mrkdwn(gtx, "by."+pl.ID, "By "+a, true, cl.ter)
-				})
-			})
-		}
-		y += gtx.Dp(20)
-		at(gtx, image.Pt(f.w-swW, gtx.Dp(6)), image.Pt(swW, gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
-			d, c := p.sw(gtx, "den."+pl.ID, pl.Enabled, false)
-			if c {
-				p.setEnabled(pl, !pl.Enabled)
-			}
-			return d
-		})
-		return layout.Dimensions{Size: image.Pt(f.w, y)}
-	})
-	f.gap(24)
-	if prob, isErr := p.problem(pl, st); prob != "" {
-		if isErr {
-			prob += ". Turn this plugin off and on to retry."
-		}
-		p.notice(f, prob, isErr)
-	}
-	if pl.MainError != "" {
-		p.notice(f, "Its privileged half didn't start, so what it does there doesn't happen: "+pl.MainError, true)
-	}
+// pluginCards are a Slick plugin's own cards on its page: what it keeps on
+// disk, its settings, its own panel and its workspaces.
+func (p *slickPage) pluginCards(f *flow, s *slick.Slick, pl slick.PluginInfo, st slick.Settings) {
 	if pl.StoresMessages {
 		p.notice(f, slick.StoresMessagesNote, true)
 		p.card(f, "Storage", "", nil, []func(gtx layout.Context, w int) layout.Dimensions{
@@ -972,30 +733,6 @@ func (p *slickPage) detail(f *flow, s *slick.Slick, st slick.Settings) {
 		})
 	}
 	p.card(f, "Workspaces", "", nil, p.workspaceRows(pl, st))
-	if pl.User {
-		label, desc := "Installed from a file", "ID "+pl.ID
-		if pl.Source != "" {
-			label, desc = "Installed from a URL", pl.Source
-		}
-		rows := []func(gtx layout.Context, w int) layout.Dimensions{
-			func(gtx layout.Context, w int) layout.Dimensions {
-				return p.field(gtx, w, label, desc, "", false, func(gtx layout.Context, _ int) layout.Dimensions {
-					d, c := p.btn(gtx, "remove."+pl.ID, "Remove plugin", popups.BtnDanger, popups.BtnSmall, false)
-					if c {
-						id := pl.ID
-						p.write(func(ctx context.Context, s *slick.Slick) error { return s.Remove(ctx, id) })
-					}
-					return d
-				})
-			},
-		}
-		if pl.HasMain {
-			rows = append(rows, func(gtx layout.Context, w int) layout.Dimensions {
-				return p.field(gtx, w, "Main half", "Its privileged half "+slickCapabilities(pl.Capabilities)+".", "Privileged", false, nil)
-			})
-		}
-		p.card(f, "Source", "", nil, rows)
-	}
 }
 
 // panel draws a plugin's api.settings.panel, its own React on its page,
@@ -2131,17 +1868,6 @@ func installErr(err error) string {
 	return "Could not install the plugin."
 }
 
-func (p *slickPage) pluginName(id string) string {
-	if s := p.a.Slick(); s != nil {
-		for _, pl := range s.Settings().Plugins {
-			if pl.ID == id {
-				return pl.Name
-			}
-		}
-	}
-	return id
-}
-
 // slickInstallText is the confirmation before installing a plugin file:
 // what the file says it is (read without running it) and Slick's warning.
 func slickInstallText(pk slick.Peek, source string) (title, body, action string) {
@@ -2213,33 +1939,4 @@ func (p *slickPage) setKeepOnDisk(pl slick.PluginInfo, on bool) {
 		return
 	}
 	p.write(func(ctx context.Context, s *slick.Slick) error { return s.SetKeepOnDisk(ctx, id, false) })
-}
-
-func (p *slickPage) checkUpdates() {
-	a := p.a
-	p.installing, p.installStatus = true, ""
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		s := a.Slick()
-		if s == nil {
-			return
-		}
-		res := s.UpdateUserPlugins(ctx)
-		a.Post(func() {
-			p.installing = false
-			msg := "Everything is up to date."
-			if len(res.Updated) > 0 {
-				names := make([]string, len(res.Updated))
-				for i, id := range res.Updated {
-					names[i] = p.pluginName(id)
-				}
-				msg = "Updated " + strings.Join(names, ", ") + "."
-			}
-			if res.Failed > 0 {
-				msg += fmt.Sprintf(" %d could not be checked.", res.Failed)
-			}
-			p.installStatus = msg
-		})
-	}()
 }

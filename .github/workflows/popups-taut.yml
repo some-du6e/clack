@@ -11,6 +11,7 @@ on:
       - "internal/ui/popups/**"
       - "internal/ui/slackc/**"
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - ".github/workflows/popups-taut.yml"
   workflow_dispatch:
     inputs:

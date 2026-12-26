@@ -1,7 +1,7 @@
 // The plugin runtime half of the manager: evaluating plugin code, scoping
 // each running plugin's TautAPI (everything it registers is undone when it
 // stops), and start/stop with Taut's 5 second timeout. Go (manager.go) owns
-// the files, config.json, secrets and the order of operations.
+// the files, plugins.json, secrets and the order of operations.
 
 const LIFECYCLE_MS = 5000
 

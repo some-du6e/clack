@@ -672,6 +672,9 @@ const (
 	BtnMedium
 )
 
+// IconEnd before a Button's icon name puts the icon after its label.
+const IconEnd = "end:"
+
 // Button draws a Slack button. icon may be "" ; minW in dp (0 = content).
 // It carries .c-button (--primary/--outline/--danger/--disabled, --small/
 // --medium, --icon for icon-only buttons) for plugin CSS.
@@ -749,6 +752,7 @@ func FocusRingColors(gtx layout.Context, solid, halo color.NRGBA, r image.Rectan
 
 func buttonNative(gtx layout.Context, th *theme.Theme, st slackc.Styled, c *widget.Clickable, kind BtnKind, size BtnSize, label, iconName string, minW float32, ring bool, grp grpSide) layout.Dimensions {
 	cl := colorsOf(th)
+	iconName, iconEnd := strings.CutPrefix(iconName, IconEnd)
 	h, fs, rad, pad, isz := float32(28), float32(13), float32(4), float32(12), float32(16)
 	if size == BtnMedium {
 		h, fs, rad, isz = 36, 15, 8, 18
@@ -829,10 +833,15 @@ func buttonNative(gtx layout.Context, th *theme.Theme, st slackc.Styled, c *widg
 		}
 		x := (w - tw - iw) / 2
 		if iconName != "" {
-			at(gtx, image.Pt(x, (hh-dp(gtx, isz))/2), func(gtx layout.Context) layout.Dimensions {
+			ix := x
+			if iconEnd {
+				ix += tw + dp(gtx, 4)
+			} else {
+				x += iw
+			}
+			at(gtx, image.Pt(ix, (hh-dp(gtx, isz))/2), func(gtx layout.Context) layout.Dimensions {
 				return icon(gtx, iconName, isz, fg)
 			})
-			x += iw
 		}
 		if label != "" {
 			at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {

@@ -8,7 +8,7 @@ Every Taut plugin (https://github.com/jeremy46231/taut at `6fe5123`, which is up
 - **CI.** `taut` (every plugin built with Taut's `build:user-plugin`, imported unmodified, started, its hooks checked, `behaviour` checks for most), `composer-taut`, `popups-taut`, `messages-taut` and `ui-taut` (the real call sites), and the plugin bench (`docs/PLUGIN-BENCH.md`: each plugin both systems ship, run in the whole client over `internal/fakeslack`).
 - **No live Slack runs** (policy for this pass). Nothing below was seen on real Slack.
 
-Legend: ✅ does what it does in Slack · ⚠️ partly (what's missing is listed) · ❌ no visible effect in Clack (why) · n/a: not applicable. The ❌ and ⚠️ rows are also `internal/pluginlib/compat.go`'s table (`TestCompatMatchesDocs` keeps the two in step): Preferences › Plugins, the plugin library and the search suggestions show its one line under the plugin's name, and installing a ❌ plugin leaves it off.
+Legend: ✅ does what it does in Slack · ⚠️ partly (what's missing is listed) · ❌ no visible effect in Clack (why) · n/a: not applicable. The ❌ and ⚠️ rows are also `internal/pluginlib/compat.go`'s table (`TestCompatMatchesDocs` keeps the two in step): Preferences › Plugins shows its one line under the plugin's name, and installing a ❌ plugin leaves it off.
 
 ## Plugins
 
@@ -72,13 +72,7 @@ New acceptance checks in `internal/taut` (workflow `taut`): HaikuWarning, OwlMod
 
 ## Preferences > Plugins
 
-Karim: the plugin settings page read like a thank-you page written for Slick. It's now Taut's own Preferences tab (`app/settings`: `index.tsx`, `pluginList.tsx`, `screens.tsx`), over both systems:
-
-- **Main screen.** Taut's rows to Appearance ("Custom CSS"), Advanced ("Installing plugins, config.json": Taut's, without safe mode, which Clack doesn't have) and About ("Credits"), and one Clack row to the plugin library. Then Taut's "Search plugins", its pills (All, Enabled, Disabled, Hack Club only, User plugins) and every installed plugin of both systems under Taut's groups (`pluginGroup`: its categories, else User plugins), each Taut's PluginRow (checkbox, name and description, a warning when it needs attention, a caret). Slick plugins are ordinary rows; a Slick category Taut doesn't have lists under User plugins, as Taut lists any user plugin.
-- **No hits.** A search nothing installed matches suggests the library's plugins that do ("You don't have anything like that installed. Maybe you're looking for:"), each with the library's Install action, and links to all results in the library with the search kept. The plain empty state shows only when the library has nothing either.
-- **Advanced.** Taut's sets: Installation (Clack's version, Taut's config directory), the loader's settings (Clack's single row: Run Slick plugins), Install a plugin (Taut's ImportControls; a Slick file goes to Slick) and config.json (follows the file until edited, like Taut's editor). Taut's Safe mode, What's new and Usage statistics aren't there: Clack has none of them.
-- **Appearance** (Custom CSS) and **About** (Taut's text, then every plugin's credits) in Taut's words.
-- Gone: the Plugin settings tab (its id and Slick's old tab open Advanced), the Installed/Browse strip, the install dialog, the cards and toggles, config-folder and URL-update rows, and Slick's thank-you cards.
+One list over both systems, a page per plugin, Advanced (with `plugins.json`) and About: see [PLUGINS.md](PLUGINS.md), "Plugin Library". It isn't Taut's own Preferences tab any more, which it was from 2026-11-10 to 2026-12-26.
 
 ## Fixed in plugins-leftovers (2026-11-11)
 

@@ -185,7 +185,6 @@ func TestPrefsLibraryScrollCost(t *testing.T) {
 	e.a.showPrefs(pluginsTabID)
 	e.until("Preferences > Plugins", 10*time.Second, func() bool { return pm != nil && pm.plugins != nil })
 	pp := pm.plugins
-	pp.setMode("browse")
 	e.until("the plugin library", 30*time.Second, func() bool { return pp.lib.ix != nil && !pp.lib.loading })
 	e.settle(1500 * time.Millisecond)
 

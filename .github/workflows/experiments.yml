@@ -18,6 +18,7 @@ on:
       - "internal/core/workobjects.go"
       - "internal/core/sidebar_rules*"
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - "internal/slick/**"
       - "internal/ui/experiments_plugins_test.go"
       - "internal/ui/section_menu.go"

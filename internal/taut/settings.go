@@ -30,7 +30,7 @@ var Categories = []struct{ Key, Label string }{
 type Settings struct {
 	Categories []SettingsCategory
 	UserCSS    string // the custom CSS box (Taut's user.css → setStyle key "user")
-	// ConfigError is why config.json can't be read (edits are refused until fixed).
+	// ConfigError is why plugins.json can't be read (edits are refused until fixed).
 	ConfigError string
 	// RuntimeError is why the JS runtime couldn't start.
 	RuntimeError string
@@ -64,7 +64,7 @@ type PluginInfo struct {
 type OptionState struct {
 	Option
 	Current json.RawMessage // what the plugin gets (default when not set)
-	Set     bool            // saved in config.json (offer "reset")
+	Set     bool            // saved in plugins.json (offer "reset")
 	Problem string          // why the saved value isn't used
 	// SecretSet says a secret option has a value (the value itself is
 	// read with Taut.Secret only when the field is revealed).
@@ -151,8 +151,8 @@ func (t *Taut) Settings() Settings {
 		byCat[info.Category] = append(byCat[info.Category], info)
 	}
 	s := Settings{UserCSS: css, Tabs: t.PreferencesTabs()}
-	if t.cfg.err != nil {
-		s.ConfigError = t.cfg.err.Error()
+	if err := t.cfg.Err(); err != nil {
+		s.ConfigError = err.Error()
 	}
 	if rtErr != nil {
 		s.RuntimeError = rtErr.Error()
@@ -220,7 +220,7 @@ func (t *Taut) info(p *plugin) PluginInfo {
 	return info
 }
 
-// Dir is the plugin directory (config.json, user.css, plugins/).
+// Dir is the plugin directory (user.css, plugins/; its settings are in Config).
 func (t *Taut) Dir() string { return t.dir }
 
 // Code returns a plugin's installed code (for "Update code" / export).
@@ -250,30 +250,22 @@ func (t *Taut) SetUserCSS(css string) error {
 	return nil
 }
 
-// WriteConfig replaces config.json with text (Preferences > Advanced's
-// editor; the caller checked it's a JSON object) and applies it.
-func (t *Taut) WriteConfig(ctx context.Context, text []byte) error {
-	if err := writeFileAtomic(filepath.Join(t.dir, "config.json"), text, 0o600); err != nil {
+// ReloadConfig re-reads plugins.json (edited by hand, or saved from
+// Preferences' editor) and applies it: like Taut's file watcher, plugins
+// whose resolved config changed restart. While the file can't be read the
+// settings stay as they were.
+func (t *Taut) ReloadConfig(ctx context.Context) error {
+	if err := t.cfg.Refresh(); err != nil {
+		t.changed()
 		return err
 	}
-	return t.ReloadConfig(ctx)
-}
-
-// ReloadConfig re-reads config.json (edited by hand) and applies it: like
-// Taut's file watcher, plugins whose resolved config changed restart.
-func (t *Taut) ReloadConfig(ctx context.Context) error {
-	cfg, err := loadConfig(filepath.Join(t.dir, "config.json"))
 	t.mu.Lock()
-	t.cfg = cfg
 	ids := make([]string, 0, len(t.plugins))
 	for id := range t.plugins {
 		ids = append(ids, id)
 	}
 	t.mu.Unlock()
-	if err != nil {
-		t.changed()
-		return err
-	}
+	sort.Strings(ids)
 	for _, id := range ids {
 		p := t.get(id)
 		if p == nil || t.metaOf(p) == nil {
@@ -294,25 +286,23 @@ func (t *Taut) ReloadConfig(ctx context.Context) error {
 		}
 		unlock()
 	}
-	if b, err := os.ReadFile(filepath.Join(t.dir, "user.css")); err == nil && string(b) != t.userCSS {
-		_ = t.SetUserCSS(string(b))
-	}
 	t.changed()
 	return nil
 }
 
-// watchFiles applies hand edits to config.json and user.css (Taut watches
-// them too). It polls their modification times every 2 s, and only while
-// at least one plugin is installed.
-func (t *Taut) watchFiles(stop <-chan struct{}) {
-	stat := func(name string) time.Time {
-		fi, err := os.Stat(filepath.Join(t.dir, name))
+// watchUserCSS applies hand edits to user.css (Taut watches it too). It
+// polls its modification time every 2 s, and only while at least one
+// plugin is installed.
+func (t *Taut) watchUserCSS(stop <-chan struct{}) {
+	path := filepath.Join(t.dir, "user.css")
+	stat := func() time.Time {
+		fi, err := os.Stat(path)
 		if err != nil {
 			return time.Time{}
 		}
 		return fi.ModTime()
 	}
-	cfgAt, cssAt := stat("config.json"), stat("user.css")
+	at := stat()
 	tick := time.NewTicker(2 * time.Second)
 	defer tick.Stop()
 	for {
@@ -322,21 +312,19 @@ func (t *Taut) watchFiles(stop <-chan struct{}) {
 		case <-tick.C:
 		}
 		t.mu.Lock()
-		n := len(t.plugins)
+		n, css := len(t.plugins), t.userCSS
 		t.mu.Unlock()
 		if n == 0 {
 			continue
 		}
-		c, s := stat("config.json"), stat("user.css")
-		if c.Equal(cfgAt) && s.Equal(cssAt) {
+		now := stat()
+		if now.Equal(at) {
 			continue
 		}
-		cfgAt, cssAt = c, s
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		if err := t.ReloadConfig(ctx); err != nil {
-			t.logf("taut: config.json: %v", err)
+		at = now
+		if b, err := os.ReadFile(path); err == nil && string(b) != css {
+			_ = t.SetUserCSS(string(b))
 		}
-		cancel()
 	}
 }
 

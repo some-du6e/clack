@@ -377,11 +377,7 @@ func (s *Slick) installHost(rt *jsrt.Runtime) {
 
 	// the bridge's initialSettings / readSettings: settings.json as Slick wrote it
 	sync("settingsText", func(a []json.RawMessage) (any, error) {
-		b, err := os.ReadFile(s.path("settings.json"))
-		if err != nil {
-			return "{}", nil
-		}
-		return string(b), nil
+		return s.settingsText(), nil
 	})
 
 	// MainCtx.sessions.navigate: Clack has one session; deep links go to the UI
@@ -410,8 +406,8 @@ func readCapped(path string) ([]byte, error) {
 }
 
 // fileSetting is the path the user picked for plugin id's `file` setting
-// key, or "". Only a value stored in settings.json counts (Preferences, or a
-// settings.json the user dropped in): never the schema's default, which the
+// key, or "". Only a value stored in plugins.json counts (Preferences, or an
+// edit the user made to the file): never the schema's default, which the
 // plugin wrote, and never a path the plugin set itself (setSetting refuses).
 func (s *Slick) fileSetting(id, key string) string {
 	s.mu.Lock()
@@ -424,7 +420,7 @@ func (s *Slick) fileSetting(id, key string) string {
 	if !ok || set.Type != "file" {
 		return ""
 	}
-	v, _ := s.cfg.Plugins[id][key].(string)
+	v, _ := s.storedLocked(id)[key].(string)
 	if v == "" || strings.HasPrefix(v, "stored:") {
 		return ""
 	}
@@ -518,7 +514,7 @@ func (s *Slick) allowedFile(path string) string {
 			if p.meta.Settings.Settings[k].Type != "file" {
 				continue
 			}
-			if v, _ := s.cfg.Plugins[id][k].(string); v != "" && !strings.HasPrefix(v, "stored:") {
+			if v, _ := s.storedLocked(id)[k].(string); v != "" && !strings.HasPrefix(v, "stored:") {
 				picked = append(picked, expandHome(v))
 			}
 		}

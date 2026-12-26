@@ -1,11 +1,10 @@
 name: plugins-shots
-# Renders Preferences > Plugins (Installed, Browse with a plugin both Taut
-# and Slick have and Install's system choice), the "Install from file or
-# URL" dialog and Plugin settings headlessly at 1440x900, light and dark,
-# over the whole client signed in to internal/fakeslack, with synthetic
-# Taut and Slick plugins and a local synthetic plugin library, and uploads
-# the screenshots. Synthetic only: nothing here talks to Slack or reads
-# the published library.
+# Renders Preferences > Clack, Plugins (the list, plugin pages, Advanced,
+# About) and Themes headlessly at 1440x900, light and dark, over the whole
+# client signed in to internal/fakeslack, with synthetic Taut and Slick
+# plugins and a local synthetic plugin library, and uploads the
+# screenshots. Synthetic only: nothing here talks to Slack or reads the
+# published library.
 on:
   push:
     branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run plugins-shots.yml --ref <branch>)
@@ -14,6 +13,10 @@ on:
       - "internal/ui/plugins_shots_test.go"
       - "internal/ui/plugin_categories.go"
       - "internal/ui/library_prefs.go"
+      - "internal/ui/plugin_detail.go"
+      - "internal/ui/plugin_credit.go"
+      - "internal/ui/clack_prefs.go"
+      - "internal/ui/blood_engine_card.go"
       - "internal/ui/slick_prefs.go"
       - "internal/ui/taut_prefs.go"
       - "internal/ui/prefs_modal.go"

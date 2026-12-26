@@ -1099,29 +1099,19 @@ func TestSlickViewMentionProfilesFromLibrary(t *testing.T) {
 	app.S.PutUsers([]slack.User{{ID: mpUser, Name: "verity", RealName: "Verity Example", Profile: slack.Profile{DisplayName: "verity",
 		Image24: mpAvatar + "24.png", Image32: mpAvatar + "32.png", Image48: mpAvatar + "48.png"}}})
 
-	// Preferences > Plugins > Plugin library > Install
+	// Preferences > Plugins, its row's switch
 	var pm *prefsModal
 	prefsTap = func(p *prefsModal) { pm = p }
 	t.Cleanup(func() { prefsTap = nil })
 	e.a.showPrefs(pluginsTabID)
 	e.until("Preferences", 5*time.Second, func() bool { return pm != nil && pm.plugins != nil })
 	pp := pm.plugins
-	pp.setMode("browse")
 	e.until("the library", 30*time.Second, func() bool { return pp.lib.ix != nil && !pp.lib.loading })
-	var g libGroup
-	for _, x := range libraryGroups(libraryEntries(pp.lib.ix)) {
-		if x.first().ID == "MentionProfiles" {
-			g = x
-		}
+	it := pp.item(pluginlib.Slick, "MentionProfiles")
+	if it == nil || len(it.inst) > 0 || it.blocked() {
+		t.Fatalf("MentionProfiles' row: %+v", it)
 	}
-	if len(g.Entries) == 0 {
-		t.Fatal("MentionProfiles isn't in the library")
-	}
-	act := pp.lib.action(g)
-	if act.label != "Install" || act.do == nil {
-		t.Fatalf("its action is %q", act.label)
-	}
-	act.do()
+	pp.toggle(it)
 	info := func() (on, running bool) {
 		for _, pl := range e.a.Slick().Settings().Plugins {
 			if pl.ID == "MentionProfiles" {
@@ -1134,7 +1124,7 @@ func TestSlickViewMentionProfilesFromLibrary(t *testing.T) {
 		on, running := info()
 		return on && running && slackc.Patched("MemberSlug")
 	})
-	if st := pp.lib.status[libKey(entry)]; st != "Installed and turned on." {
+	if st := pp.lib.status[libKey(entry)]; st != "Enabled." {
 		t.Errorf("the row says %q after Install", st)
 	}
 	for e.a.dismissTop() {

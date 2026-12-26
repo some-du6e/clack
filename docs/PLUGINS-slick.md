@@ -27,7 +27,7 @@ Slick's API grew out of Taut's (its messages.ts says "Ported from Taut"), so bot
  └─────────────────────────────────────────────────────────────────┘
 ```
 
-**Zero cost.** `slick.New` reads `settings.json`, `user.css`, `themes/*.json` and each plugin's cached `.meta.json`. With no plugin enabled, no JS engine starts (`TestZeroCostWithoutEnabledPlugins`). Themes and custom CSS are converted in Go and handed to the UI as stylesheets, so they never start JS either.
+**Zero cost.** `slick.New` reads `plugins.json`, `settings.json`, `user.css`, `themes/*.json` and each plugin's cached `.meta.json`. With no plugin enabled, no JS engine starts (`TestZeroCostWithoutEnabledPlugins`). Themes and custom CSS are converted in Go and handed to the UI as stylesheets, so they never start JS either.
 
 ## Wiring (ui-shell)
 
@@ -63,7 +63,7 @@ What ui-shell has to draw: **Preferences > Slick** from `s.Settings()` (below), 
 
 Shaped like Slick's settings UI (src/app/settings.tsx), four tabs:
 
-- **Slick** (overview): `Enabled`, the global switch (`SetGlobalEnabled`). `ConfigError` when settings.json is invalid (nothing is saved until it's fixed, like Slick).
+- **Slick** (overview): not in Clack. There is no global switch: each plugin has its own. `ConfigError` is set when settings.json is invalid (no theme or workspace choice is saved until it's fixed, like Slick).
 - **Plugins**: `Filters` (All, On, Off, User plugins, Problems; the last two only when non-empty), a search box over id, name, description, authors and category, and `Sections`, the plugins grouped by category in Slick's order (`Categories`, then "User plugins", then "Other"), each with an icon name and an "N on" count. A row is a `PluginInfo`: name, mrkdwn description, `Authors` (Slack mentions), switch (`SetEnabled`), running/error state, and a detail view with:
   - **Settings**: `Options` in schema order. Controls by `Type`: `boolean` toggle, `number` field (`Min`/`Max`), `text` field (`MaxLength`), `color` picker (hex), `select` dropdown (`Options`), `file` picker (`Accept`, value is the path; `OpenFile`), `names` (Slack user id → name rows, see Nicknames), `schedule` (rules of `days`, `start`, `end`, `status` from `Statuses`, see OfficeHours). `SetOption` coerces like Slick, `ResetOption` removes a stored value (`Stored`). `Live` settings apply without a restart, `Relaunch` ones say "restart Clack".
   - **Workspaces**: `SetWorkspaces(id, nil | ids)`, hidden when `AppWideReason` is set.
@@ -79,7 +79,8 @@ Plugins' own `settings.addTab` tabs come through Taut's `UIHooks.PreferencesTabs
 
 | file | what |
 |---|---|
-| `settings.json` | Slick's own format: `{enabled?, theme?, importedThemes?, plugins: {id: {enabled, …}}, pluginWorkspaces?}`. A Slick desktop settings.json can be dropped in. Unknown keys are kept. |
+| `../plugins.json` | the plugins' switches and settings, shared with Taut ([PLUGINS.md](PLUGINS.md)) |
+| `settings.json` | what else is in Slick's own file: `{theme?, importedThemes?, pluginWorkspaces?}`. A Slick desktop settings.json can be dropped in: its plugins move to `plugins.json` at the next start. Unknown keys are kept. |
 | `user.css` | custom CSS |
 | `themes/*.json` | bundled themes (copy Slick's `themes/`; Clack doesn't ship them) |
 | `plugins/<id>.js` | a renderer as `build:plugin` wrote it |

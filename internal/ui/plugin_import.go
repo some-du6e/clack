@@ -90,7 +90,7 @@ func importItems(ix *pluginlib.Index, installs []pluginimport.Install, installed
 			case c.Status == pluginlib.CompatBroken:
 				it.reason = c.Line
 			case !f.User() && ix != nil && !ok:
-				it.reason = "Not in the plugin Library"
+				it.reason = "Not in the catalog"
 			case c.Status == pluginlib.CompatPartial:
 				it.line = c.Line
 			}
@@ -146,7 +146,7 @@ type importer struct {
 }
 
 func (a *App) importer() *importer {
-	lp := newLibraryPage(a, nil)
+	lp := newLibraryPage(a)
 	return &importer{a: a, systems: a.importSystem, hosts: lp.host}
 }
 
@@ -225,7 +225,7 @@ func (im *importer) pairedSkips(items []importItem) map[string]bool {
 	if len(entries) < 2 || im.a == nil {
 		return skip
 	}
-	lp := newLibraryPage(im.a, nil)
+	lp := newLibraryPage(im.a)
 	for _, g := range libraryGroups(entries) {
 		if len(g.Entries) < 2 {
 			continue
@@ -542,7 +542,7 @@ func (p *tautPage) importScreenLayout(f *flow) {
 		p.muted(f, AppName+" didn't find Slick's or Taut's plugins on this computer.")
 		return
 	}
-	p.muted(f, "Plugins from Slick and Taut on this computer, with their settings. Each one comes over as the plugin Library has it, and the other app is left as it is.")
+	p.muted(f, "Plugins from Slick and Taut on this computer, with their settings. Each one comes over as "+AppName+" has it, and the other app is left as it is.")
 	f.gap(16)
 	app := ""
 	for i := range items {

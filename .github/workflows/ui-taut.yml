@@ -15,6 +15,7 @@ on:
       - "internal/ui/*.go"
       - "internal/ui/slackc/**"
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - "internal/slick/**"
       - "internal/ui/huddleui/**"
       - "internal/huddle/**"

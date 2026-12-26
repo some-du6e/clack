@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
-	"os"
-	"path/filepath"
+	"log"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,34 +18,31 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/pluginlib"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slick"
 	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/openurl"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
-// Taut's settings screens, drawn natively from taut.Settings with the
-// metrics of Taut's own settings tab (its app/settings source). Clack shows
-// Taut and Slick as one plugin system (plugins_prefs.go), laid out like
-// Taut's tab: a Taut plugin's row in Preferences > Plugins opens its page
-// here (description, meta line, "Turn on", errors, Settings with one
-// control per option kind, a reset button, React editors through
-// Bridge.RenderEditor, and Data: the plugin's data panel through
-// Bridge.RenderDataPanel, clear data/cache, update code, delete), and the
-// rows above the list open Appearance (custom CSS), Advanced (installing,
-// the config folders, Slick's switch and URL updates, config.json) and
-// About (credits), for both systems.
+// Taut's settings, drawn natively from taut.Settings: a plugin's own cards
+// on its page (plugin_detail.go) with one control per option kind, a reset
+// button, React editors through Bridge.RenderEditor and its data panel
+// through Bridge.RenderDataPanel; and the screens over the list in
+// Preferences > Plugins, for both systems: Advanced (installing from a
+// file or a URL, plugins.json), About (how plugins work, credits) and
+// Bring over your plugins (plugin_import.go).
 
 type tautPage struct {
 	a       *App
 	pcc     prefsColorsCache // colors()
-	screen  string           // main (none: the list is Preferences > Plugins) | plugin | appearance | advanced | about | import
-	plugin  string
+	screen  string           // main (none: the list, or a plugin's page) | advanced | about | import
 	list    widget.List
 	clicks  map[string]*widget.Clickable
 	eds     map[string]*widget.Editor
@@ -53,36 +50,65 @@ type tautPage struct {
 	handles map[string]*taut.GoHandle
 	subGen  int // App.tautGen the subs were mounted for
 
-	aboutAsked bool // About read the plugin library's index for its credits
-
 	imp importScreen // Bring over your plugins (plugin_import.go)
 
 	// async state
 	busy    string
 	errText string
 	errFor  string // the run errText came from
-	note    string
 
 	urlEd    widget.Editor
-	cfgEd    widget.Editor
-	cfgInit  bool
-	cfgSaved string
-	cfgStat  time.Time // when config.json's modification time was last looked at
-	cfgMod   time.Time // its modification time as last read
-	cfgErr   string    // config.json parse error (Not saved: …)
+	cfg      configEditor // Advanced's plugins.json
 	jsonEdit bool
-	jsonEd   widget.Editor
 	replace  bool
 	reveal   map[string]bool
-	text     prefsText // mrkdwn lines (meta, credits) through richview
+	text     prefsText // mrkdwn lines (credits, links) through richview
 
 	gtxNow   layout.Context // this frame's context (editor events)
 	focusWas map[*widget.Editor]bool
 
-	slick   *slickPage              // Slick's state for Advanced (the Plugins tab's)
+	cards   *slickPage              // the cards About is drawn with (the Plugins tab's)
 	install *pluginInstaller        // Advanced > Install a plugin, for both systems
-	open    func(system, id string) // a plugin's own page, in its system (pluginsPage.openPlugin)
-	openCSS func()                  // Themes > Custom CSS (prefsModal.openCustomCSS)
+	open    func(system, id string) // a plugin's own page (pluginsPage.openPlugin)
+}
+
+// configEditor is the plugins.json box.
+type configEditor struct {
+	ed    widget.Editor
+	base  string    // the file as the edit began
+	ready bool      // base is read
+	read  time.Time // when the file was last looked at
+	stale bool      // the file changed under unsaved edits
+}
+
+// dirty reports unsaved edits.
+func (c *configEditor) dirty() bool { return c.ready && c.ed.Text() != c.base }
+
+// follow keeps the box on the file as it is until it's edited; an edit
+// stays, with stale saying the file has moved on under it.
+func (c *configEditor) follow(conf *pluginconf.Store) {
+	now := time.Now()
+	if c.ready && now.Sub(c.read) >= 500*time.Millisecond { // an edit outside Clack, before the store's own poll
+		c.read = now
+		_ = conf.Refresh()
+	}
+	file := conf.Text()
+	switch {
+	case !c.dirty() || c.ed.Text() == file:
+		if !c.ready || file != c.base {
+			c.set(file)
+		}
+		c.stale = false
+	default:
+		c.stale = file != c.base
+	}
+}
+
+func (c *configEditor) set(file string) {
+	if c.ed.Text() != file {
+		c.ed.SetText(file)
+	}
+	c.base, c.ready, c.stale = file, true, false
 }
 
 func newTautPage(a *App) *tautPage {
@@ -125,14 +151,26 @@ func (p *tautPage) ed(k string, single bool) *widget.Editor {
 	return e
 }
 
-func (p *tautPage) go_(screen, plugin string) {
-	if screen != p.screen || plugin != p.plugin {
-		p.close() // editors/panels belong to the screen they were on
-		p.errText, p.note, p.replace, p.jsonEdit = "", "", false, false
-	}
-	p.screen, p.plugin = screen, plugin
+// go_ shows a screen ("main" for none).
+func (p *tautPage) go_(screen string) {
+	p.reset()
+	p.screen = screen
 	p.list.Position = layout.Position{}
 	p.a.Invalidate()
+}
+
+// reset forgets what belongs to the page that was open.
+func (p *tautPage) reset() {
+	p.close()
+	p.errText, p.errFor, p.replace, p.jsonEdit = "", "", false, false
+}
+
+// remount drops the JS roots once their runtime is gone.
+func (p *tautPage) remount() {
+	if p.subGen != p.a.tautGen {
+		p.close()
+		p.subGen = p.a.tautGen
+	}
 }
 
 // run does a Taut action off the UI goroutine and shows its error.
@@ -161,7 +199,7 @@ func (p *tautPage) run(busy string, f func(ctx context.Context, t *taut.Taut) er
 // ---- colors and drawing primitives (the Preferences dialog's tokens) ----
 
 type tpColors struct {
-	fg, fg2, fg3, link, err, warn, border, borderHover, check, checkBorder, bg, hover, pillBg, pillFg, focus, codeBg, offFill color.NRGBA
+	fg, fg2, fg3, link, err, imp, border, bg, hover, pillBg, pillFg, focus, offFill color.NRGBA
 }
 
 // colors are Clack's plugin pages' colours, the Slack tokens the rest of
@@ -173,15 +211,16 @@ func (p *tautPage) colors() tpColors {
 	c := &th.C
 	pc := p.pcc.get(th)
 	o := func(v color.NRGBA) color.NRGBA { return pc.on(th, v) }
-	cl := tpColors{fg: c.Fg, fg2: pc.disText, fg3: pc.subtext, link: pc.link, err: rgbT(0xe01e5a), warn: rgbT(0xe8912d),
-		border: o(pc.fieldBorder), check: theme.NativeAccent(th.Dark), bg: pc.field, focus: pc.focus}
+	cl := tpColors{fg: c.Fg, fg2: pc.disText, fg3: pc.subtext, link: pc.link, err: rgbT(0xc01343), imp: rgbT(0xc01343),
+		border: o(pc.fieldBorder), bg: pc.field, focus: pc.focus}
 	if th.Dark {
-		cl.borderHover, cl.checkBorder, cl.hover = o(rgbaT(0xd1d2d3, .5)), o(rgbaT(0xd1d2d3, .5)), o(rgbaT(0xd1d2d3, .04))
-		cl.pillBg, cl.pillFg, cl.codeBg = o(rgbaT(0x1d9bd1, .15)), rgbT(0x1d9bd1), o(rgbaT(0xd1d2d3, .04))
+		cl.err, cl.imp = rgbT(0xde678a), rgbT(0xde678a)
+		cl.hover = o(rgbaT(0xd1d2d3, .04))
+		cl.pillBg, cl.pillFg = o(rgbaT(0x1d9bd1, .15)), rgbT(0x1d9bd1)
 		cl.offFill = o(rgbaT(0xd1d2d3, .06))
 	} else {
-		cl.borderHover, cl.checkBorder, cl.hover = o(rgbaT(0x1d1c1d, .5)), o(rgbaT(0x1d1c1d, .5)), o(rgbaT(0x1d1c1d, .04))
-		cl.pillBg, cl.pillFg, cl.codeBg = o(rgbaT(0x1d9bd1, .1)), rgbT(0x1264a3), o(rgbaT(0x1d1c1d, .04))
+		cl.hover = o(rgbaT(0x1d1c1d, .04))
+		cl.pillBg, cl.pillFg = o(rgbaT(0x1d9bd1, .1)), rgbT(0x1264a3)
 		cl.offFill = o(rgbaT(0x1d1c1d, .06))
 	}
 	return cl
@@ -281,7 +320,7 @@ func (p *tautPage) button(gtx layout.Context, k, label string, kind popups.BtnKi
 }
 
 // input draws Slack's c-input_text around an editor (36px, or the given
-// height for multi-line boxes); mono uses a code font size.
+// height for multi-line boxes); mono is a code box, 12/17 in codeMono.
 func (p *tautPage) input(gtx layout.Context, e *widget.Editor, w, h int, placeholder string, mono bool) layout.Dimensions {
 	cl := p.colors()
 	r := image.Rect(0, 0, w, h)
@@ -307,6 +346,10 @@ func (p *tautPage) input(gtx layout.Context, e *widget.Editor, w, h int, placeho
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		if e.Len() == 0 && placeholder != "" {
 			p.label(gtx, size, theme.Regular, p.a.th.C.FgSubtle, placeholder)
+		}
+		if mono {
+			e.LineHeight, e.LineHeightScale = 17, 1
+			return e.Layout(gtx, p.a.th.Shaper, theme.EditorFont(codeMono), size, theme.TextMaterial(gtx, cl.fg), theme.Material(gtx, p.a.th.C.Selection))
 		}
 		return p.a.th.Editor(gtx, e, size, cl.fg, p.a.th.C.Selection)
 	})
@@ -334,12 +377,6 @@ func (p *tautPage) legend(f *flow, s string) {
 	f.gap(8)
 }
 
-func (p *tautPage) hr(f *flow) {
-	f.gap(20)
-	theme.Fill(f.gtx, image.Rect(0, f.y, f.w, f.y+f.gtx.Dp(1)), p.a.th.C.Border)
-	f.gap(21)
-}
-
 func (p *tautPage) muted(f *flow, s string) {
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
 		return p.para(gtx, 15, 22, p.colors().fg2, s)
@@ -348,14 +385,9 @@ func (p *tautPage) muted(f *flow, s string) {
 
 // ---- page entry ----
 
-// layout draws the current screen inside the Preferences panel: a
-// plugin's page (under Plugins) or custom CSS, config.json or About
-// (under Plugin settings).
+// layout draws the current screen inside the Preferences panel.
 func (p *tautPage) layout(gtx layout.Context) layout.Dimensions {
-	if p.subGen != p.a.tautGen { // a fresh plugin runtime: remount
-		p.close()
-		p.subGen = p.a.tautGen
-	}
+	p.remount()
 	sz := gtx.Constraints.Max
 	return panelList(gtx, &p.list.List, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Min: image.Pt(sz.X, 0), Max: image.Pt(sz.X-gtx.Dp(8), 1<<24)}
@@ -366,19 +398,14 @@ func (p *tautPage) layout(gtx layout.Context) layout.Dimensions {
 			p.muted(f, "Plugins start once Clack has signed in to Slack.")
 			return layout.Dimensions{Size: image.Pt(f.w, f.y)}
 		}
-		s := t.Settings()
 		switch p.screen {
-		case "plugin":
-			p.pluginScreen(f, t, s)
-		case "appearance":
-			p.appearanceScreen(f)
 		case "advanced":
-			p.advancedScreen(f, t, s)
+			p.advancedScreen(f, t)
 		case "about":
-			p.aboutScreen(f, t, s)
+			p.aboutScreen(f)
 		case "import":
 			p.importScreenLayout(f)
-		} // "main": the list is Preferences > Plugins (plugins_prefs.go)
+		}
 		f.gap(24)
 		return layout.Dimensions{Size: image.Pt(f.w, f.y)}
 	})
@@ -391,7 +418,7 @@ func (p *tautPage) subScreen(f *flow, title, back string) {
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
 		d, c := p.linkButton(gtx, "back", back, "back")
 		if c {
-			p.go_("main", "")
+			p.go_("main")
 		}
 		return d
 	})
@@ -402,118 +429,74 @@ func (p *tautPage) subScreen(f *flow, title, back string) {
 	f.gap(16)
 }
 
-// ---- plugin page ----
+// ---- a plugin's cards ----
 
-func (p *tautPage) findPlugin(s taut.Settings, id string) (taut.PluginInfo, string, bool) {
+func findTautPlugin(s taut.Settings, id string) (taut.PluginInfo, bool) {
 	for _, c := range s.Categories {
 		for _, pl := range c.Plugins {
 			if pl.ID == id {
-				return pl, c.Label, true
+				return pl, true
 			}
 		}
 	}
-	return taut.PluginInfo{}, "", false
+	return taut.PluginInfo{}, false
 }
 
-func (p *tautPage) pluginScreen(f *flow, t *taut.Taut, s taut.Settings) {
-	cl := p.colors()
-	pl, _, ok := p.findPlugin(s, p.plugin) // its group: the shared taxonomy below
-	if !ok {
-		p.subScreen(f, "Plugin not found", "Plugins")
-		p.muted(f, p.plugin+" isn't installed any more.")
-		return
-	}
-	p.subScreen(f, pl.Name, "Plugins")
-	if d := plainMrkdwn(pl.Description); d != "" {
-		p.muted(f, d)
-		f.gap(4)
-	}
-	// Taut's PluginHeader: one small mrkdwn line, "Messages · by <authors> ·
-	// user plugin `Id`" (authors are mentions, plugin_credit.go)
-	meta := []string{mrkdwnEscape(tautGroup(pluginlib.Taut, pl.Category, pl.IsUser).Label)}
-	if a := p.a.credits().tautAuthors(pl); a != "" {
-		meta = append(meta, "by "+a)
-	}
-	if pl.IsUser {
-		meta = append(meta, "user plugin `"+pl.ID+"`")
-	}
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.mrkdwn(gtx, "meta."+pl.ID, strings.Join(meta, " · "), true, cl.fg3)
-	})
-	f.gap(12)
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		d, c := p.checkbox(gtx, "turnon."+pl.ID, pl.Enabled)
-		if c {
-			on := !pl.Enabled
-			p.run("enable", func(ctx context.Context, t *taut.Taut) error { return t.SetEnabled(ctx, pl.ID, on) }, nil)
-		}
-		at(gtx, image.Pt(d.Size.X+gtx.Dp(8), -gtx.Dp(3)), image.Pt(f.w, gtx.Dp(22)), func(gtx layout.Context) layout.Dimensions {
-			return p.label(gtx, 15, theme.Regular, cl.fg, "Turn on "+pl.Name)
-		})
-		return layout.Dimensions{Size: image.Pt(f.w, gtx.Dp(18))}
-	})
-	if pl.Enabled && !pl.Running && pl.Error == "" && p.busy == "" {
-		f.gap(4)
-		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			return p.para(gtx, 13, 18, cl.fg3, "Starting…")
-		})
-	}
-	if pl.Error != "" {
-		f.gap(8)
-		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, pl.Error) })
-	}
+// pluginCards are a Taut plugin's own cards on its page, drawn with sp's:
+// its settings, as rows or as one JSON object, and what it has stored.
+func (p *tautPage) pluginCards(f *flow, sp *slickPage, pl taut.PluginInfo) {
+	t := p.a.Taut()
 	if len(pl.Options) > 0 {
-		p.hr(f)
-		p.legend(f, "Settings")
+		var rows []cardRowFn
+		var action func(gtx layout.Context) layout.Dimensions
 		if p.jsonEdit {
-			p.jsonEditor(f, t, pl)
+			rows = []cardRowFn{func(gtx layout.Context, w int) layout.Dimensions {
+				return cardPad(gtx, w, func(gtx layout.Context, w int) layout.Dimensions { return p.jsonEditor(gtx, w, pl) })
+			}}
 		} else {
 			for _, o := range pl.Options {
-				p.optionField(f, t, pl, o)
+				rows = append(rows, func(gtx layout.Context, w int) layout.Dimensions { return p.optionRow(gtx, w, sp, t, pl, o) })
+			}
+			action = func(gtx layout.Context) layout.Dimensions {
+				d, c := p.button(gtx, "jsonedit", "Edit as JSON", popups.BtnOutline)
+				if c {
+					p.jsonEdit, p.errText = true, ""
+					delete(p.eds, "json."+pl.ID)
+				}
+				return d
 			}
 		}
-		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			label := "Edit as JSON"
-			if p.jsonEdit {
-				label = "Back to the form"
-			}
-			d, c := p.linkButton(gtx, "jsonedit", label, "")
-			if c {
-				p.jsonEdit = !p.jsonEdit
-				p.eds["json."+pl.ID] = nil
-			}
-			return d
-		})
+		sp.card(f, "Settings", "", action, rows)
 	}
-	p.dataSection(f, t, pl)
+	p.dataCard(f, sp, t, pl)
+	if p.errText != "" && p.errFor != "import" {
+		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, p.errText) })
+		f.gap(24)
+	}
 }
 
-// optionField draws one option: label + comment, the control, a reset
-// button, and its problem.
-func (p *tautPage) optionField(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut.OptionState) {
+// optionRow is one option: its label and comment, its control with a reset
+// button, and what is wrong with its saved value.
+func (p *tautPage) optionRow(gtx layout.Context, w int, sp *slickPage, t *taut.Taut, pl taut.PluginInfo, o taut.OptionState) layout.Dimensions {
 	cl := p.colors()
 	key := pl.ID + "/" + o.Key
-	label := o.Label
-	if label == "" {
-		label = o.Key
-	}
+	label := orStr(o.Label, o.Key)
 	comment := ""
 	if o.Comment != nil {
 		comment = *o.Comment
 	}
+	if o.Problem != "" { // plugins.json has something its check refuses
+		comment = strings.TrimSpace(comment + "\n" + "The saved value isn't valid (" + o.Problem + "), so the default is used.")
+	}
 	set := func(v any) {
 		p.run("opt", func(ctx context.Context, t *taut.Taut) error { return t.SetOption(ctx, pl.ID, o.Key, v) }, nil)
-	}
-	reset := func() {
-		p.run("opt", func(ctx context.Context, t *taut.Taut) error { return t.ResetOption(ctx, pl.ID, o.Key) }, func() {
-			p.eds["opt."+key] = nil
-		})
 	}
 	resetBtn := func(gtx layout.Context) layout.Dimensions {
 		b := p.btn("reset." + key)
 		s := gtx.Dp(36)
 		d := clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
 			r := image.Rect(0, 0, s, s)
+			col := cl.fg
 			if o.Set {
 				bg := cl.bg
 				if b.Hovered() {
@@ -523,9 +506,6 @@ func (p *tautPage) optionField(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut
 				theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), cl.border)
 			} else {
 				theme.RRect(gtx, r, gtx.Dp(8), cl.offFill)
-			}
-			col := cl.fg
-			if !o.Set {
 				col = cl.fg3
 			}
 			at(gtx, image.Pt((s-gtx.Dp(16))/2, (s-gtx.Dp(16))/2), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
@@ -534,100 +514,54 @@ func (p *tautPage) optionField(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut
 			return layout.Dimensions{Size: image.Pt(s, s)}
 		})
 		if clicked(b) && o.Set {
-			reset()
+			p.run("opt", func(ctx context.Context, t *taut.Taut) error { return t.ResetOption(ctx, pl.ID, o.Key) }, func() {
+				delete(p.eds, "opt."+key)
+				delete(p.eds, "code."+key)
+			})
 		}
 		return d
 	}
-	withReset := func(control func(gtx layout.Context, w int) layout.Dimensions) {
-		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			bw := gtx.Dp(36 + 8)
-			d := control(gtx, f.w-bw)
-			at(gtx, image.Pt(f.w-gtx.Dp(36), 0), image.Pt(gtx.Dp(36), gtx.Dp(36)), resetBtn)
-			return layout.Dimensions{Size: image.Pt(f.w, max(d.Size.Y, gtx.Dp(36)))}
+	below := func(control func(gtx layout.Context, w int) layout.Dimensions) layout.Dimensions {
+		return sp.field(gtx, w, label, comment, "", true, control)
+	}
+	withReset := func(control func(gtx layout.Context, w int) layout.Dimensions) layout.Dimensions {
+		return below(func(gtx layout.Context, w int) layout.Dimensions {
+			s := gtx.Dp(36)
+			d := control(gtx, w-s-gtx.Dp(8))
+			at(gtx, image.Pt(w-s, 0), image.Pt(s, s), resetBtn)
+			return layout.Dimensions{Size: image.Pt(w, max(d.Size.Y, s))}
 		})
 	}
-	labelBlock := func() {
-		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			return p.label(gtx, 15, theme.Bold, cl.fg, label)
-		})
-		if comment != "" {
-			f.put(0, func(gtx layout.Context) layout.Dimensions { return p.para(gtx, 13, 18, cl.fg2, comment) })
-		}
-		f.gap(4)
-	}
-
 	switch {
 	case o.HasEditor:
-		labelBlock()
-		p.editorSub(f, t, pl, o)
+		return below(func(gtx layout.Context, w int) layout.Dimensions { return p.editorSub(gtx, w, t, pl, o) })
 	case o.Kind.Type == "boolean":
 		var on bool
 		_ = json.Unmarshal(o.Current, &on)
-		withReset(func(gtx layout.Context, w int) layout.Dimensions {
-			d, c := p.checkbox(gtx, "opt."+key, on)
-			if c {
-				set(!on)
-			}
-			ld := at(gtx, image.Pt(d.Size.X+gtx.Dp(8), -gtx.Dp(3)), image.Pt(w-d.Size.X-gtx.Dp(8), 1<<20), func(gtx layout.Context) layout.Dimensions {
-				gtx.Constraints.Min = image.Point{}
-				dd := p.label(gtx, 15, theme.Regular, cl.fg, label)
-				if comment != "" {
-					at(gtx, image.Pt(0, dd.Size.Y), image.Pt(gtx.Constraints.Max.X, 1<<20), func(gtx layout.Context) layout.Dimensions {
-						dd.Size.Y += p.para(gtx, 13, 18, cl.fg2, comment).Size.Y
-						return dd
-					})
+		return sp.field(gtx, w, label, comment, "", false, func(gtx layout.Context, _ int) layout.Dimensions {
+			return inRow(gtx, 8, resetBtn, func(gtx layout.Context) layout.Dimensions {
+				d, c := sp.sw(gtx, "opt."+key, on, false)
+				if c {
+					set(!on)
 				}
-				return dd
+				return d
 			})
-			return layout.Dimensions{Size: image.Pt(w, max(ld.Size.Y, gtx.Dp(36)))}
 		})
 	case o.Kind.Type == "select":
-		labelBlock()
 		var cur string
 		_ = json.Unmarshal(o.Current, &cur)
-		curLabel := cur
+		var opts []slick.SelectOption
 		for _, ch := range o.Kind.Options {
-			if ch.Value == cur {
-				curLabel = ch.Label
-			}
+			opts = append(opts, slick.SelectOption{Value: ch.Value, Label: ch.Label})
 		}
-		withReset(func(gtx layout.Context, w int) layout.Dimensions {
-			b := p.btn("sel." + key)
-			d := clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
-				h := gtx.Dp(36)
-				r := image.Rect(0, 0, w, h)
-				theme.RRect(gtx, r, gtx.Dp(8), cl.bg)
-				bc := cl.border
-				if b.Hovered() {
-					bc = cl.borderHover
-				}
-				theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), bc)
-				at(gtx, image.Pt(gtx.Dp(12), 0), image.Pt(w-gtx.Dp(40), h), func(gtx layout.Context) layout.Dimensions {
-					return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions { return p.label(gtx, 15, theme.Regular, cl.fg, curLabel) })
-				})
-				at(gtx, image.Pt(w-gtx.Dp(28), (h-gtx.Dp(16))/2), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
-					return icons.Get("chevron-down")(gtx, 16, cl.fg2)
-				})
-				return layout.Dimensions{Size: r.Max}
-			})
-			if clicked(b) {
-				var items []MenuItem
-				for _, ch := range o.Kind.Options {
-					ch := ch
-					items = append(items, MenuItem{Label: ch.Label, Checked: ch.Value == cur, Do: func() { set(ch.Value) }})
-				}
-				p.a.menu(p.a.PointerPos(), items)
-			}
-			return d
+		return withReset(func(gtx layout.Context, w int) layout.Dimensions {
+			return sp.sselect(gtx, "sel."+key, w, gtx.Dp(36), cur, opts, false, func(v string) { set(v) })
 		})
 	case o.Kind.Type == "list":
-		labelBlock()
-		p.listControl(f, pl, o, set)
+		return below(func(gtx layout.Context, w int) layout.Dimensions { return p.listControl(gtx, w, pl, o, set) })
 	case o.Kind.Type == "json":
-		labelBlock()
-		p.codeControl(f, key, o, set)
+		return below(func(gtx layout.Context, w int) layout.Dimensions { return p.codeControl(gtx, w, key, o, set) })
 	case o.Kind.Type == "secret":
-		labelBlock()
 		e := p.ed("opt."+key, true)
 		reveal := p.reveal[key]
 		e.Mask = '•'
@@ -643,7 +577,7 @@ func (p *tautPage) optionField(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut
 			}
 			p.run("opt", func(ctx context.Context, t *taut.Taut) error { return t.SetSecret(ctx, pl.ID, o.Key, v) }, nil)
 		})
-		withReset(func(gtx layout.Context, w int) layout.Dimensions {
+		return withReset(func(gtx layout.Context, w int) layout.Dimensions {
 			ph := "Not set"
 			if o.SecretSet {
 				ph = "•••••••• (saved)"
@@ -664,63 +598,52 @@ func (p *tautPage) optionField(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut
 			})
 			return d
 		})
-	default: // number | string | color
-		labelBlock()
-		e := p.ed("opt."+key, true)
-		cur := jsonScalar(o.Current)
-		if !f.gtx.Focused(e) && e.Text() != cur {
-			e.SetText(cur)
+	}
+	// number | string | color
+	e := p.ed("opt."+key, true)
+	cur := jsonScalar(o.Current)
+	if !gtx.Focused(e) && e.Text() != cur {
+		e.SetText(cur)
+	}
+	p.submitOn(e, func(v string) {
+		if v == cur {
+			return
 		}
-		commit := func(v string) {
-			if v == cur {
-				return
-			}
-			switch o.Kind.Type {
-			case "number":
-				n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-				if err != nil {
-					p.errText = label + ": not a number"
-					return
-				}
-				if o.Kind.Min != nil && n < *o.Kind.Min || o.Kind.Max != nil && n > *o.Kind.Max {
-					p.errText = label + ": " + rangeText(o.Kind.Min, o.Kind.Max)
-					return
-				}
-				set(n)
-			default:
-				set(v)
-			}
+		if o.Kind.Type != "number" {
+			set(v)
+			return
 		}
-		p.submitOn(e, commit)
-		withReset(func(gtx layout.Context, w int) layout.Dimensions {
-			x := 0
-			if o.Kind.Type == "color" {
-				// swatch box beside the field, like Taut
-				s := gtx.Dp(36)
-				r := image.Rect(0, 0, s, s)
-				theme.RRect(gtx, r, gtx.Dp(8), cl.bg)
-				theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), cl.border)
-				theme.RRect(gtx, r.Inset(gtx.Dp(5)), gtx.Dp(4), parseHexColor(e.Text()))
-				x = s + gtx.Dp(8)
-			}
-			at(gtx, image.Pt(x, 0), image.Pt(w-x, gtx.Dp(36)), func(gtx layout.Context) layout.Dimensions {
-				return p.input(gtx, e, w-x, gtx.Dp(36), "", false)
-			})
-			return layout.Dimensions{Size: image.Pt(w, gtx.Dp(36))}
+		n, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			p.errText, p.errFor = label+": not a number", "opt"
+			return
+		}
+		if o.Kind.Min != nil && n < *o.Kind.Min || o.Kind.Max != nil && n > *o.Kind.Max {
+			p.errText, p.errFor = label+": "+rangeText(o.Kind.Min, o.Kind.Max), "opt"
+			return
+		}
+		set(n)
+	})
+	return withReset(func(gtx layout.Context, w int) layout.Dimensions {
+		x, h := 0, gtx.Dp(36)
+		if o.Kind.Type == "color" { // its swatch beside the field, like Taut
+			r := image.Rect(0, 0, h, h)
+			theme.RRect(gtx, r, gtx.Dp(8), cl.bg)
+			theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), cl.border)
+			theme.RRect(gtx, r.Inset(gtx.Dp(5)), gtx.Dp(4), parseHexColor(e.Text()))
+			x = h + gtx.Dp(8)
+		}
+		at(gtx, image.Pt(x, 0), image.Pt(w-x, h), func(gtx layout.Context) layout.Dimensions {
+			return p.input(gtx, e, w-x, h, "", false)
 		})
 		if o.Kind.Type == "number" && (o.Kind.Min != nil || o.Kind.Max != nil) {
-			f.put(0, func(gtx layout.Context) layout.Dimensions {
+			h += gtx.Dp(4)
+			h += at(gtx, image.Pt(0, h), image.Pt(w, 1<<20), func(gtx layout.Context) layout.Dimensions {
 				return p.para(gtx, 13, 18, cl.fg3, rangeText(o.Kind.Min, o.Kind.Max))
-			})
+			}).Size.Y
 		}
-	}
-	if o.Problem != "" {
-		f.gap(4)
-		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			return p.alert(gtx, "config.json: "+o.Problem+". Using the default.")
-		})
-	}
-	f.gap(20)
+		return layout.Dimensions{Size: image.Pt(w, h)}
+	})
 }
 
 // submitOn commits an editor's text on Enter or when it loses focus.
@@ -744,20 +667,14 @@ func (p *tautPage) submitOn(e *widget.Editor, commit func(string)) {
 }
 
 // listControl: one text row per item with a remove button, plus Add.
-func (p *tautPage) listControl(f *flow, pl taut.PluginInfo, o taut.OptionState, set func(any)) {
+func (p *tautPage) listControl(gtx layout.Context, w int, pl taut.PluginInfo, o taut.OptionState, set func(any)) layout.Dimensions {
 	var items []string
 	_ = json.Unmarshal(o.Current, &items)
 	key := pl.ID + "/" + o.Key
-	save := func(next []string) {
-		if next == nil {
-			next = []string{}
-		}
-		set(next)
-	}
+	f := &flow{gtx: gtx, w: w}
 	for i := range items {
-		i := i
 		e := p.ed("list."+key+"."+strconv.Itoa(i), true)
-		if !p.gtxNow.Focused(e) && e.Text() != items[i] {
+		if !gtx.Focused(e) && e.Text() != items[i] {
 			e.SetText(items[i])
 		}
 		p.submitOn(e, func(v string) {
@@ -766,33 +683,35 @@ func (p *tautPage) listControl(f *flow, pl taut.PluginInfo, o taut.OptionState, 
 			}
 			next := append([]string(nil), items...)
 			next[i] = v
-			save(next)
+			set(next)
 		})
 		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			bw := gtx.Dp(36 + 8)
-			p.input(gtx, e, f.w-bw, gtx.Dp(36), "", false)
-			at(gtx, image.Pt(f.w-gtx.Dp(36), 0), image.Pt(gtx.Dp(36), gtx.Dp(36)), func(gtx layout.Context) layout.Dimensions {
-				return iconButton(gtx, p.btn("rm."+key+"."+strconv.Itoa(i)), "close", 36, 16, p.colors().fg2, p.a.th.C.BgHover, 8)
+			s := gtx.Dp(36)
+			p.input(gtx, e, w-s-gtx.Dp(8), s, "", false)
+			rm := p.btn("rm." + key + "." + strconv.Itoa(i))
+			at(gtx, image.Pt(w-s, 0), image.Pt(s, s), func(gtx layout.Context) layout.Dimensions {
+				return iconButton(gtx, rm, "close", 36, 16, p.colors().fg2, p.a.th.C.BgHover, 8)
 			})
-			if clicked(p.btn("rm." + key + "." + strconv.Itoa(i))) {
-				next := append(append([]string(nil), items[:i]...), items[i+1:]...)
+			if clicked(rm) {
 				for j := i; j <= len(items); j++ {
-					p.eds["list."+key+"."+strconv.Itoa(j)] = nil
+					delete(p.eds, "list."+key+"."+strconv.Itoa(j))
 				}
-				save(next)
+				set(append(append([]string{}, items[:i]...), items[i+1:]...))
 			}
-			return layout.Dimensions{Size: image.Pt(f.w, gtx.Dp(36))}
+			return layout.Dimensions{Size: image.Pt(w, s)}
 		})
 		f.gap(8)
 	}
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		d, c := p.button(gtx, "add."+key, "Add", popups.BtnOutline)
-		if c {
-			save(append(append([]string(nil), items...), ""))
-		}
-		x := d.Size.X + gtx.Dp(8)
+		btns := []layout.Widget{func(gtx layout.Context) layout.Dimensions {
+			d, c := p.button(gtx, "add."+key, "Add", popups.BtnOutline)
+			if c {
+				set(append(append([]string{}, items...), ""))
+			}
+			return d
+		}}
 		if o.Set {
-			at(gtx, image.Pt(x, 0), image.Pt(1<<20, gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
+			btns = append(btns, func(gtx layout.Context) layout.Dimensions {
 				d, c := p.button(gtx, "listreset."+key, "Reset to default", popups.BtnOutline)
 				if c {
 					p.run("opt", func(ctx context.Context, t *taut.Taut) error { return t.ResetOption(ctx, pl.ID, o.Key) }, nil)
@@ -800,36 +719,37 @@ func (p *tautPage) listControl(f *flow, pl taut.PluginInfo, o taut.OptionState, 
 				return d
 			})
 		}
-		return d
+		return inRow(gtx, 8, btns...)
 	})
+	return layout.Dimensions{Size: image.Pt(w, f.y)}
 }
 
 // codeControl is a JSON option's code box with Save.
-func (p *tautPage) codeControl(f *flow, key string, o taut.OptionState, set func(any)) {
+func (p *tautPage) codeControl(gtx layout.Context, w int, key string, o taut.OptionState, set func(any)) layout.Dimensions {
 	e := p.ed("code."+key, false)
-	if e.Len() == 0 && !p.gtxNow.Focused(e) {
+	if e.Len() == 0 && !gtx.Focused(e) {
 		e.SetText(prettyJSON(o.Current))
 	}
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.input(gtx, e, f.w, gtx.Dp(140), "", true)
-	})
+	f := &flow{gtx: gtx, w: w}
+	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.input(gtx, e, w, gtx.Dp(140), "", true) })
 	f.gap(8)
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
 		d, c := p.button(gtx, "codesave."+key, "Save", popups.BtnOutline)
 		if c {
 			var v any
 			if err := json.Unmarshal([]byte(e.Text()), &v); err != nil {
-				p.errText = "Not saved: " + err.Error()
+				p.errText, p.errFor = "Not saved: "+err.Error(), "opt"
 			} else {
 				set(v)
 			}
 		}
 		return d
 	})
+	return layout.Dimensions{Size: image.Pt(w, f.y)}
 }
 
 // jsonEditor edits every option of a plugin as one JSON object.
-func (p *tautPage) jsonEditor(f *flow, t *taut.Taut, pl taut.PluginInfo) {
+func (p *tautPage) jsonEditor(gtx layout.Context, w int, pl taut.PluginInfo) layout.Dimensions {
 	e := p.eds["json."+pl.ID]
 	if e == nil {
 		e = &widget.Editor{}
@@ -843,46 +763,66 @@ func (p *tautPage) jsonEditor(f *flow, t *taut.Taut, pl taut.PluginInfo) {
 		e.SetText(string(b))
 		p.eds["json."+pl.ID] = e
 	}
-	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.input(gtx, e, f.w, gtx.Dp(240), "", true) })
+	save := func() {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(e.Text()), &obj); err != nil {
+			p.errText, p.errFor = "Not saved: "+err.Error(), "opt"
+			return
+		}
+		cur := map[string]json.RawMessage{}
+		for _, o := range pl.Options {
+			if o.Kind.Type != "secret" {
+				cur[o.Key] = o.Current
+			}
+		}
+		keys := make([]string, 0, len(obj))
+		for k := range obj {
+			if _, ok := cur[k]; !ok {
+				p.errText, p.errFor = "Not saved: "+pl.Name+" has no setting “"+k+"”", "opt"
+				return
+			}
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		p.run("opt", func(ctx context.Context, t *taut.Taut) error {
+			for _, k := range keys {
+				var v, was any
+				if err := json.Unmarshal(obj[k], &v); err != nil {
+					return err
+				}
+				if _ = json.Unmarshal(cur[k], &was); reflect.DeepEqual(v, was) {
+					continue
+				}
+				if err := t.SetOption(ctx, pl.ID, k, v); err != nil {
+					return err
+				}
+			}
+			return nil
+		}, func() { p.jsonEdit = false })
+	}
+	f := &flow{gtx: gtx, w: w}
+	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.input(gtx, e, w, gtx.Dp(220), "", true) })
 	f.gap(8)
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		d, c := p.button(gtx, "jsonsave."+pl.ID, "Save", popups.BtnOutline)
-		if c {
-			var obj map[string]json.RawMessage
-			if err := json.Unmarshal([]byte(e.Text()), &obj); err != nil {
-				p.errText = "Not saved: " + err.Error()
-				return d
+		return inRow(gtx, 8, func(gtx layout.Context) layout.Dimensions {
+			d, c := p.button(gtx, "jsonsave."+pl.ID, "Save", popups.BtnOutline)
+			if c {
+				save()
 			}
-			cur := map[string]string{}
-			for _, o := range pl.Options {
-				cur[o.Key] = string(o.Current)
+			return d
+		}, func(gtx layout.Context) layout.Dimensions {
+			d, c := p.button(gtx, "jsonback", "Back to form", popups.BtnOutline)
+			if c {
+				p.jsonEdit, p.errText = false, ""
 			}
-			keys := make([]string, 0, len(obj))
-			for k := range obj {
-				keys = append(keys, k)
-			}
-			sort.Strings(keys)
-			p.run("opt", func(ctx context.Context, t *taut.Taut) error {
-				for _, k := range keys {
-					if cur[k] == string(obj[k]) {
-						continue
-					}
-					var v any
-					_ = json.Unmarshal(obj[k], &v)
-					if err := t.SetOption(ctx, pl.ID, k, v); err != nil {
-						return err
-					}
-				}
-				return nil
-			}, func() { p.jsonEdit = false })
-		}
-		return d
+			return d
+		})
 	})
-	f.gap(8)
+	return layout.Dimensions{Size: image.Pt(w, f.y)}
 }
 
 // editorSub mounts an option's React editor (Bridge.RenderEditor).
-func (p *tautPage) editorSub(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut.OptionState) {
+func (p *tautPage) editorSub(gtx layout.Context, w int, t *taut.Taut, pl taut.PluginInfo, o taut.OptionState) layout.Dimensions {
 	k := "editor." + pl.ID + "/" + o.Key
 	s := p.subs[k]
 	if s == nil {
@@ -896,105 +836,88 @@ func (p *tautPage) editorSub(f *flow, t *taut.Taut, pl taut.PluginInfo, o taut.O
 					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 					defer cancel()
 					if err := t.SetOption(ctx, id, key, x); err != nil {
-						p.a.Post(func() { p.errText = err.Error() })
+						p.a.Post(func() { p.errText, p.errFor = err.Error(), "opt" })
 					}
 				}()
 			}
 		})
 	}
-	p.subLayout(f, s, "Loading editor…")
+	return p.subLayout(gtx, w, s, "Loading editor…")
 }
 
 // subLayout lays out a JS-rendered subtree, or a placeholder until it arrives.
-func (p *tautPage) subLayout(f *flow, s *slackc.Sub, waiting string) {
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		if !s.Ready() {
-			return p.para(gtx, 13, 18, p.colors().fg3, waiting)
-		}
-		gtx.Constraints.Max.X = f.w
-		return s.Layout(gtx)
-	})
+func (p *tautPage) subLayout(gtx layout.Context, w int, s *slackc.Sub, waiting string) layout.Dimensions {
+	if !s.Ready() {
+		return p.para(gtx, 13, 18, p.colors().fg3, waiting)
+	}
+	gtx.Constraints.Max.X = w
+	return s.Layout(gtx)
 }
 
-func (p *tautPage) dataSection(f *flow, t *taut.Taut, pl taut.PluginInfo) {
-	p.hr(f)
-	p.legend(f, "Data")
+// dataCard is what a plugin has stored: its own data panel, and buttons to
+// clear it. A plugin with neither has no card.
+func (p *tautPage) dataCard(f *flow, sp *slickPage, t *taut.Taut, pl taut.PluginInfo) {
+	var rows []cardRowFn
 	if pl.HasDataPanel {
-		if pl.Running {
-			k := "panel." + pl.ID + "." + strconv.Itoa(pl.RunID) // remount on restart
-			s := p.subs[k]
-			if s == nil {
-				for kk, old := range p.subs {
-					if strings.HasPrefix(kk, "panel."+pl.ID+".") {
-						old.Close()
-						delete(p.subs, kk)
+		rows = append(rows, func(gtx layout.Context, w int) layout.Dimensions {
+			return cardPad(gtx, w, func(gtx layout.Context, w int) layout.Dimensions {
+				if !pl.Running {
+					return p.para(gtx, 13, 18, p.colors().fg2, "Turn it on to see its data.")
+				}
+				k := "panel." + pl.ID + "." + strconv.Itoa(pl.RunID) // remount on restart
+				s := p.subs[k]
+				if s == nil {
+					for kk, old := range p.subs {
+						if strings.HasPrefix(kk, "panel."+pl.ID+".") {
+							old.Close()
+							delete(p.subs, kk)
+						}
 					}
+					s = slackc.NewSub()
+					p.subs[k] = s
+					t.Bridge().RenderDataPanel(s.Root(), pl.ID)
 				}
-				s = slackc.NewSub()
-				p.subs[k] = s
-				t.Bridge().RenderDataPanel(s.Root(), pl.ID)
-			}
-			p.subLayout(f, s, "Loading…")
-			f.gap(12)
-		} else {
-			p.muted(f, "Turn it on to see its data.")
-			f.gap(8)
-		}
-	}
-	switch {
-	case pl.HasStorage:
-		p.muted(f, pl.Name+" has saved data on this device.")
-	case pl.HasCache:
-		p.muted(f, pl.Name+" only has a cache, which it can rebuild.")
-	default:
-		p.muted(f, pl.Name+" hasn't stored anything.")
-	}
-	f.gap(8)
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		x := 0
-		add := func(k, label string, kind popups.BtnKind, do func()) {
-			d := at(gtx, image.Pt(x, 0), image.Pt(1<<20, gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
-				d, c := p.button(gtx, k, label, kind)
-				if c {
-					do()
-				}
-				return d
+				return p.subLayout(gtx, w, s, "Loading…")
 			})
-			x += d.Size.X + gtx.Dp(8)
-		}
-		if pl.HasCache {
-			add("clearcache", p.busyLabel("cache", "Clear cache", "Clearing..."), popups.BtnOutline, func() {
-				p.confirm("Clear "+pl.Name+" cache?", pl.Name+" will rebuild it as needed.", "Clear cache", false, func() {
-					p.run("cache", func(ctx context.Context, t *taut.Taut) error { return t.ClearData(ctx, pl.ID, "cache") }, nil)
-				})
-			})
-		}
+		})
+	}
+	if pl.HasStorage || pl.HasCache {
+		desc := pl.Name + " only has a cache, which it can rebuild."
 		if pl.HasStorage {
-			add("cleardata", p.busyLabel("storage", "Clear data", "Clearing..."), popups.BtnOutline, func() {
-				p.confirm("Clear "+pl.Name+" data?", "Everything "+pl.Name+" saved on this device will be deleted.", "Clear data", true, func() {
-					p.run("storage", func(ctx context.Context, t *taut.Taut) error { return t.ClearData(ctx, pl.ID, "storage") }, nil)
-				})
-			})
+			desc = pl.Name + " has saved data on this device."
 		}
-		if pl.IsUser {
-			add("update", "Update code", popups.BtnOutline, func() { p.replace = !p.replace })
-			add("delete", p.busyLabel("delete", "Delete plugin", "Deleting..."), popups.BtnDanger, func() {
-				p.confirm("Delete "+pl.Name+"?", "Its code, settings and data are removed from this device.", "Delete", true, func() {
-					p.run("delete", func(ctx context.Context, t *taut.Taut) error { return t.Remove(ctx, pl.ID) }, func() { p.go_("main", "") })
-				})
+		rows = append(rows, func(gtx layout.Context, w int) layout.Dimensions {
+			return sp.field(gtx, w, "Saved data", desc, "", false, func(gtx layout.Context, _ int) layout.Dimensions {
+				var btns []layout.Widget
+				add := func(k, label string, do func()) {
+					btns = append(btns, func(gtx layout.Context) layout.Dimensions {
+						d, c := p.button(gtx, k, label, popups.BtnOutline)
+						if c {
+							do()
+						}
+						return d
+					})
+				}
+				if pl.HasCache {
+					add("clearcache", p.busyLabel("cache", "Clear cache", "Clearing…"), func() {
+						p.confirm("Clear "+pl.Name+" cache?", pl.Name+" will rebuild it as needed.", "Clear cache", false, func() {
+							p.run("cache", func(ctx context.Context, t *taut.Taut) error { return t.ClearData(ctx, pl.ID, "cache") }, nil)
+						})
+					})
+				}
+				if pl.HasStorage {
+					add("cleardata", p.busyLabel("storage", "Clear data", "Clearing…"), func() {
+						p.confirm("Clear "+pl.Name+" data?", "Everything "+pl.Name+" saved on this device will be deleted.", "Clear data", true, func() {
+							p.run("storage", func(ctx context.Context, t *taut.Taut) error { return t.ClearData(ctx, pl.ID, "storage") }, nil)
+						})
+					})
+				}
+				return inRow(gtx, 8, btns...)
 			})
-		}
-		return layout.Dimensions{Size: image.Pt(x, gtx.Dp(28))}
-	})
-	if p.replace && pl.IsUser {
-		f.gap(12)
-		p.muted(f, "Only install code you trust! Plugins can do anything you can do in Slack.")
-		f.gap(8)
-		p.importControls(f, pl.ID)
+		})
 	}
-	if p.errText != "" {
-		f.gap(8)
-		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, p.errText) })
+	if len(rows) > 0 {
+		sp.card(f, "Data", "", nil, rows)
 	}
 }
 
@@ -1009,15 +932,12 @@ func (p *tautPage) confirm(title, body, action string, danger bool, ok func()) {
 	popups.Confirm(p.a, title, body, action, danger, nil, ok)
 }
 
-// importControls: Choose file... | URL field | Import URL.
+// importControls: Choose file… | URL field | Import URL, the button flush
+// with the right edge.
 func (p *tautPage) importControls(f *flow, replacing string) {
-	done := func(id string) {
+	done := func(string) {
 		p.urlEd.SetText("")
 		p.replace = false
-		p.note = ""
-		if id != "" {
-			p.go_("plugin", id)
-		}
 	}
 	for {
 		ev, ok := p.urlEd.Update(p.gtxNow)
@@ -1029,46 +949,53 @@ func (p *tautPage) importControls(f *flow, replacing string) {
 		}
 	}
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		d, c := p.button(gtx, "choose", "Choose file...", popups.BtnOutline)
+		h := gtx.Dp(28)
+		d, c := p.button(gtx, "choose", "Choose file…", popups.BtnOutline)
 		if c {
 			p.importFile(replacing, done)
 		}
-		bw := gtx.Dp(110)
-		x := d.Size.X + gtx.Dp(8)
-		at(gtx, image.Pt(x, 0), image.Pt(f.w-x-bw-gtx.Dp(8), gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
-			return p.input(gtx, &p.urlEd, f.w-x-bw-gtx.Dp(8), gtx.Dp(28), "or paste a URL to a .js file", false)
-		})
-		at(gtx, image.Pt(f.w-bw, 0), image.Pt(bw, gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
-			label := p.busyLabel("import", "Import URL", "Importing...")
-			if replacing == "" && p.install != nil && p.install.busy {
-				label = "Importing..."
-			}
+		label := p.busyLabel("import", "Import URL", "Importing…")
+		if replacing == "" && p.install != nil && p.install.busy {
+			label = "Importing…"
+		}
+		call, bd := measured(gtx, func(gtx layout.Context) layout.Dimensions {
 			d, c := p.button(gtx, "importurl", label, popups.BtnOutline)
 			if c && strings.TrimSpace(p.urlEd.Text()) != "" {
 				p.importURL(replacing, done)
 			}
 			return d
 		})
-		return layout.Dimensions{Size: image.Pt(f.w, gtx.Dp(28))}
+		place(gtx, call, image.Pt(f.w-bd.Size.X, 0))
+		x := d.Size.X + gtx.Dp(8)
+		w := f.w - x - bd.Size.X - gtx.Dp(8)
+		at(gtx, image.Pt(x, 0), image.Pt(w, h), func(gtx layout.Context) layout.Dimensions {
+			return p.input(gtx, &p.urlEd, w, h, "or paste a URL to a .js file", false)
+		})
+		return layout.Dimensions{Size: image.Pt(f.w, h)}
 	})
+}
+
+// importError is why the last import failed, under its controls.
+func (p *tautPage) importError(f *flow) {
+	if p.errFor == "import" && p.errText != "" {
+		f.gap(8)
+		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, p.errText) })
+	}
 }
 
 // installed is a new install's end (Advanced > Install a plugin, either
 // system): its page, or why it failed under the controls.
 func (p *tautPage) installed(system, id string, err error) {
+	p.a.Invalidate()
 	if err != nil {
 		p.errText, p.errFor = installErr(err), "import"
-		p.a.Invalidate()
 		return
 	}
 	p.urlEd.SetText("")
 	p.errText, p.errFor = "", ""
 	if id != "" && p.open != nil {
 		p.open(system, id)
-	} else if id != "" && system == pluginlib.Taut {
-		p.go_("plugin", id)
 	}
-	p.a.Invalidate()
 }
 
 func (p *tautPage) importURL(replacing string, done func(string)) {
@@ -1105,7 +1032,7 @@ func (p *tautPage) importFile(replacing string, done func(string)) {
 		files, err := a.pickFiles(".js,.mjs", false)
 		if err != nil || len(files) == 0 {
 			if err != nil {
-				a.Post(func() { p.errText = err.Error() })
+				a.Post(func() { p.errText, p.errFor = err.Error(), "import" })
 			}
 			return
 		}
@@ -1121,19 +1048,12 @@ func (p *tautPage) importFile(replacing string, done func(string)) {
 	}()
 }
 
-// ---- Appearance, Advanced, About ----
-
-// fieldGap separates two of Slack's FieldSets on one screen (Taut's
-// Advanced and About stack them without rules).
-func (p *tautPage) fieldGap(f *flow) { f.gap(28) }
+// ---- Advanced, About ----
 
 // editorBar is Taut's DocumentEditor bar: an outline small save button
-// (off until there are changes), Discard while there are, extra buttons,
+// (off until there are changes), Discard while there are,
 // and "Unsaved changes" / "Saved" at the right.
-func (p *tautPage) editorBar(f *flow, k, saveLabel string, dirty bool, save, discard func(), extra ...struct {
-	k, label string
-	do       func()
-}) {
+func (p *tautPage) editorBar(f *flow, k, saveLabel string, dirty bool, save, discard func()) {
 	cl := p.colors()
 	f.put(0, func(gtx layout.Context) layout.Dimensions {
 		x := 0
@@ -1160,9 +1080,6 @@ func (p *tautPage) editorBar(f *flow, k, saveLabel string, dirty bool, save, dis
 		add("save."+k, label, dirty, save)
 		if dirty {
 			add("discard."+k, "Discard", true, discard)
-		}
-		for _, e := range extra {
-			add(e.k, e.label, true, e.do)
 		}
 		st := "Saved"
 		if dirty {
@@ -1218,120 +1135,28 @@ func (p *tautPage) navRow(gtx layout.Context, k, icon, label, desc string) (layo
 	return d, clicked(b)
 }
 
-// filterPill is Slack's FilterPill (api.elements.FilterPill): 28px, fully
-// round, 12px sides, 13px bold; outlined, or filled and blue while
-// active.
-func (p *tautPage) filterPill(gtx layout.Context, k, label string, active bool) (layout.Dimensions, bool) {
-	cl := p.colors()
-	b := p.btn(k)
-	h := gtx.Dp(28)
-	lw := p.a.th.Measure(gtx, 13, theme.Bold, label)
-	w := lw + 2*gtx.Dp(12)
-	d := clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
-		r := image.Rect(0, 0, w, h)
-		bg, fg, bd := cl.bg, cl.fg, cl.border
-		switch {
-		case active:
-			bg, fg, bd = cl.pillBg, cl.pillFg, cl.focus
-		case b.Hovered():
-			bg = p.a.th.C.BgHover
-		}
-		theme.RRect(gtx, r, h/2, bg)
-		richview.StrokeRRect(gtx.Ops, r, h/2, gtx.Dp(1), bd) // a CSS border: inside the pill
-		at(gtx, image.Pt(gtx.Dp(12), 0), image.Pt(lw+2, h), func(gtx layout.Context) layout.Dimensions {
-			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions { return p.label(gtx, 13, theme.Bold, fg, label) })
-		})
-		return layout.Dimensions{Size: r.Max}
-	})
-	return d, clicked(b)
-}
+// revealFile shows a file in the system's file manager (tests swap it).
+var revealFile = openurl.Reveal
 
-// checkRow is a Slack prefs checkbox row (Taut's ConfigCheckbox:
-// Label type=inline around a Checkbox): the browser's 13px box, 12px, the
-// 15/22 label and its subtext under it (15/22, c-label__subtext).
-func (p *tautPage) checkRow(f *flow, k, label, subtext string, on, enabled bool, do func()) {
-	cl := p.colors()
-	b := p.btn(k)
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		w := f.w
-		lx := gtx.Dp(theme.NativeCheckSize + 12)
-		d := clickArea(gtx, b, nil, func(gtx layout.Context) layout.Dimensions {
-			fg, sub := cl.fg, cl.fg2
-			st := theme.NativeCheckState{On: on, Hover: enabled && b.Hovered()}
-			if !enabled {
-				st.Opacity, fg = .38, cl.fg3
-			}
-			at(gtx, image.Pt(0, gtx.Dp(4)), image.Pt(gtx.Dp(theme.NativeCheckSize), gtx.Dp(theme.NativeCheckSize)), func(gtx layout.Context) layout.Dimensions {
-				return theme.NativeCheck(gtx, p.a.th.Dark, st)
-			})
-			ld := at(gtx, image.Pt(lx, 0), image.Pt(w-lx, 1<<20), func(gtx layout.Context) layout.Dimensions {
-				return p.para(gtx, 15, 22, fg, label)
-			})
-			y := ld.Size.Y
-			if subtext != "" {
-				y += at(gtx, image.Pt(lx, y), image.Pt(w-lx, 1<<20), func(gtx layout.Context) layout.Dimensions {
-					return p.para(gtx, 15, 22, sub, subtext)
-				}).Size.Y
-			}
-			return layout.Dimensions{Size: image.Pt(w, max(y, gtx.Dp(22)))}
-		})
-		if clicked(b) && enabled {
-			do()
-			p.a.Invalidate()
-		}
-		return d
-	})
-	f.gap(4)
-}
-
-// appearanceScreen is Taut's Appearance screen. Its custom CSS box is
-// Preferences > Themes > Custom CSS (css_editor.go), so this links there.
-func (p *tautPage) appearanceScreen(f *flow) {
-	cl := p.colors()
-	p.subScreen(f, "Appearance", "Plugins")
-	p.legend(f, "Custom CSS")
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.para(gtx, 15, 22, cl.fg2, "Custom CSS is edited in one place, under Themes. CSS you already have in Taut’s user.css is there too, and still applies.")
-	})
-	f.gap(12)
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		d, c := p.linkButton(gtx, "css.open", "Open Custom CSS in Themes", "")
-		if c {
-			p.openCustomCSS()
-		}
-		return d
-	})
-}
-
-func (p *tautPage) openCustomCSS() {
-	if p.openCSS != nil {
-		p.openCSS()
-		return
-	}
-	p.a.openCSSEditor()
-}
-
-// advancedScreen is Taut's Advanced screen (screens.tsx AdvancedScreen):
-// Installation, the loader's own settings (Clack's: one row, Slick's
-// switch, while Slick is there), Install a plugin and config.json, in
-// Taut's words. Taut's Safe mode, What's new and Usage statistics sets
-// aren't here: Clack has none of them.
-func (p *tautPage) advancedScreen(f *flow, t *taut.Taut, s taut.Settings) {
+// advancedScreen installs a plugin from a file or a URL, and edits
+// plugins.json, the settings of both systems' plugins.
+func (p *tautPage) advancedScreen(f *flow, t *taut.Taut) {
 	cl := p.colors()
 	a := p.a
-	sl := a.Slick()
-	var ss slick.Settings
-	if sl != nil {
-		ss = sl.Settings()
-	}
+	conf := t.Config()
 	p.subScreen(f, "Advanced", "Plugins")
-	// why nothing runs, when that's the case (InlineAlerts)
+	// why nothing runs or saves, when that's the case
 	var alerts []string
-	if s.RuntimeError != "" {
-		alerts = append(alerts, "Plugins can't run: "+s.RuntimeError)
+	if e := t.Settings().RuntimeError; e != "" {
+		alerts = append(alerts, "Plugins can't run: "+e)
 	}
-	if ss.ConfigError != "" {
-		alerts = append(alerts, "Can't read Slick's settings.json: "+ss.ConfigError)
+	if err := conf.Err(); err != nil {
+		alerts = append(alerts, "Can't read "+pluginconf.FileName+": "+err.Error()+". Fix it below; until then plugins keep the settings they had.")
+	}
+	if s := a.Slick(); s != nil {
+		if e := s.Settings().ConfigError; e != "" {
+			alerts = append(alerts, "Can't read Slick's settings.json (its themes and workspaces): "+e)
+		}
 	}
 	for _, m := range alerts {
 		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, m) })
@@ -1341,152 +1166,250 @@ func (p *tautPage) advancedScreen(f *flow, t *taut.Taut, s taut.Settings) {
 		f.gap(12)
 	}
 
-	p.legend(f, "Installation")
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.para(gtx, 15, 22, cl.fg2, AppName+" "+appVersion()) // the release tag (v0.1.0-…) or dev
-	})
-	f.gap(8)
-	dir := "Config directory: `" + t.Dir() + "`"
-	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.mrkdwn(gtx, "adv.dir", dir, false, cl.fg) })
-	p.fieldGap(f)
-
-	if sl != nil && p.slick != nil { // Taut's LoaderSettings: the loader's checkboxes under its name
-		sp := p.slick
-		p.legend(f, AppName)
-		p.checkRow(f, "adv.slick.on", "Run Slick plugins", "", ss.Enabled, true, func() {
-			on := !ss.Enabled
-			sp.write(func(ctx context.Context, s *slick.Slick) error { return s.SetGlobalEnabled(ctx, on) })
-		})
-		p.fieldGap(f)
-	}
-
-	p.legend(f, "Install a plugin")
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.para(gtx, 15, 22, cl.fg2, "Add a pre-built plugin from a .js file or a link. Only install code you trust! Plugins can do anything you can do in Slack.")
-	})
-	f.gap(14) // the <p>'s margin-bottom
-	p.importControls(f, "")
-	if p.errFor == "import" && p.errText != "" {
-		f.gap(8)
-		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, p.errText) })
-	}
-	p.fieldGap(f)
-
-	p.legend(f, "config.json")
-	path := filepath.Join(t.Dir(), "config.json")
-	note := "Saved to `" + path + "`."
-	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.mrkdwn(gtx, "cfg.note", note, false, cl.fg2) })
-	f.gap(20)
-	if s.ConfigError != "" {
+	heading := func(title string, action layout.Widget) {
 		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			return p.alert(gtx, "Can't read config.json: "+s.ConfigError)
+			h := gtx.Dp(28)
+			at(gtx, image.Point{}, image.Pt(f.w, h), func(gtx layout.Context) layout.Dimensions {
+				return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions { return p.label(gtx, 15, theme.Bold, cl.fg, title) })
+			})
+			if action != nil {
+				call, d := measured(gtx, action)
+				place(gtx, call, image.Pt(f.w-d.Size.X, (h-d.Size.Y)/2))
+			}
+			return layout.Dimensions{Size: image.Pt(f.w, h)}
+		})
+		f.gap(4)
+	}
+	heading("Install a plugin", nil)
+	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.para(gtx, 13, 18, cl.fg2, pluginTrust) })
+	f.gap(10)
+	p.importControls(f, "")
+	p.importError(f)
+	f.gap(22)
+
+	heading("Plugin configuration", func(gtx layout.Context) layout.Dimensions {
+		d, c := p.button(gtx, "cfg.show", "Show file", popups.BtnOutline)
+		if c {
+			go func() {
+				err := conf.Ensure()
+				if err == nil {
+					err = revealFile(conf.Path())
+				}
+				if err != nil {
+					a.Post(func() { popups.FailedToast(a, "plugins: show "+pluginconf.FileName, err) })
+				}
+			}()
+		}
+		return d
+	})
+	f.put(0, func(gtx layout.Context) layout.Dimensions {
+		return p.mrkdwn(gtx, "cfg.note", "Saved to `"+conf.Path()+"`", true, cl.fg2)
+	})
+	f.gap(10)
+	c := &p.cfg
+	if p.busy != "cfg" { // a save under way isn't a change made elsewhere
+		c.follow(conf)
+	}
+	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.input(gtx, &c.ed, f.w, gtx.Dp(300), "", true) })
+	f.gap(8)
+	if c.stale {
+		f.put(0, func(gtx layout.Context) layout.Dimensions {
+			return p.para(gtx, 13, 18, cl.imp, "Changed elsewhere — Discard to reload or Save to overwrite.")
 		})
 		f.gap(8)
 	}
-	p.followConfig(path)
-	f.put(0, func(gtx layout.Context) layout.Dimensions { return p.input(gtx, &p.cfgEd, f.w, gtx.Dp(420), "", true) })
-	f.gap(8)
-	if e := p.cfgErr; e != "" || p.errFor == "cfg" && p.errText != "" {
-		if e == "" {
-			e = p.errText
-		}
-		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, e) })
+	if p.errFor == "cfg" && p.errText != "" {
+		f.put(0, func(gtx layout.Context) layout.Dimensions { return p.alert(gtx, "Not saved: "+p.errText) })
 		f.gap(8)
 	}
-	p.editorBar(f, "cfg", "Save config.json", p.cfgEd.Text() != p.cfgSaved, func() {
-		text := p.cfgEd.Text()
-		var probe any
-		if err := json.Unmarshal([]byte(text), &probe); err != nil {
-			p.cfgErr = "Not saved: " + err.Error()
-			return
-		}
-		if _, ok := probe.(map[string]any); !ok {
-			p.cfgErr = "Not saved: expected a JSON object"
-			return
-		}
-		p.cfgErr = ""
-		p.run("cfg", func(ctx context.Context, t *taut.Taut) error {
-			return t.WriteConfig(ctx, []byte(text))
-		}, func() { p.cfgSaved = text })
-	}, func() { p.cfgEd.SetText(p.cfgSaved); p.cfgErr = "" })
+	p.editorBar(f, "cfg", "Save "+pluginconf.FileName, c.dirty(), p.saveConfig, func() {
+		c.set(conf.Text())
+		p.errText, p.errFor = "", ""
+	})
 }
 
-// followConfig keeps the editor on config.json as it is on disk until it's
-// edited, like Taut's DocumentEditor (it follows the outside text while it
-// isn't dirty).
-func (p *tautPage) followConfig(path string) {
-	now := time.Now()
-	if p.cfgInit && (p.cfgEd.Text() != p.cfgSaved || now.Sub(p.cfgStat) < 500*time.Millisecond) {
-		return
-	}
-	p.cfgStat = now
-	fi, err := os.Stat(path)
-	if p.cfgInit && err == nil && fi.ModTime().Equal(p.cfgMod) {
-		return
-	}
-	b, err := os.ReadFile(path)
-	if err != nil {
-		b = []byte("{}\n")
-	}
-	if fi != nil {
-		p.cfgMod = fi.ModTime()
-	}
-	if !p.cfgInit || string(b) != p.cfgSaved {
-		p.cfgEd.SetText(string(b))
-		p.cfgSaved = string(b)
-	}
-	p.cfgInit = true
+// saveConfig saves the plugins.json box and applies it to both systems.
+func (p *tautPage) saveConfig() {
+	c, a := &p.cfg, p.a
+	typed := c.ed.Text()
+	p.run("cfg", func(ctx context.Context, t *taut.Taut) error {
+		sl := a.Slick()
+		err := t.Config().Replace([]byte(typed), func(system, id string) bool {
+			if system == pluginconf.Taut {
+				return t.Installed(id)
+			}
+			return sl != nil && sl.Installed(id)
+		})
+		if err != nil {
+			return err
+		}
+		if err := t.ReloadConfig(ctx); err != nil {
+			log.Printf("taut: %s: %v", pluginconf.FileName, err)
+		}
+		if sl != nil {
+			sl.ReloadConfig(ctx)
+		}
+		return nil
+	}, func() {
+		if t := a.Taut(); t != nil && c.ed.Text() == typed { // else the edit goes on
+			c.set(t.Config().Text())
+		}
+	})
 }
 
-// aboutScreen is Plugins > About: Clack itself (its name and version,
-// what it is, its repository), then the credits: what makes plugins work
-// (Clack's native plugin compatibility layer running Taut's and Slick's
-// plugins, docs/PLUGINS.md) and everyone who made or contributed to one,
-// as mention pills with the profile hover card, Jeremy (Taut) and Rowan
-// (Slick) first (Karim 2026-11-13). Each plugin's own credit is on its
-// page ("by …").
-func (p *tautPage) aboutScreen(f *flow, t *taut.Taut, s taut.Settings) {
-	cl := p.colors()
-	cr := p.a.credits()
+// aboutScreen is Plugins > About: how Clack runs Taut's and Slick's
+// plugins, and who made them.
+func (p *tautPage) aboutScreen(f *flow) {
+	sp := p.cards
+	cl := sp.colors()
 	p.subScreen(f, "About", "Plugins")
-	p.legend(f, AppName+" "+appVersion())
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.mrkdwn(gtx, "about", aboutClack, false, cl.fg)
+	linkField := func(key, label, desc string, more func(gtx layout.Context, w int) layout.Dimensions) cardRowFn {
+		return func(gtx layout.Context, w int) layout.Dimensions {
+			return cardPad(gtx, w, func(gtx layout.Context, w int) layout.Dimensions {
+				f := &flow{gtx: gtx, w: w}
+				f.put(0, func(gtx layout.Context) layout.Dimensions {
+					return p.a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Bold, Color: cl.pry, Wrap: text.WrapWords}, label)
+				})
+				f.put(0, func(gtx layout.Context) layout.Dimensions { return p.mrkdwn(gtx, key, desc, true, cl.sec) })
+				if more != nil {
+					f.put(0, func(gtx layout.Context) layout.Dimensions { return more(gtx, w) })
+				}
+				return layout.Dimensions{Size: image.Pt(w, f.y)}
+			})
+		}
+	}
+	sp.card(f, "How plugins work", "", nil, []cardRowFn{
+		func(gtx layout.Context, w int) layout.Dimensions { return cardPad(gtx, w, p.pipeline) },
+		linkField("about.how", "No Electron, no patching Slack", aboutHow, nil),
 	})
-	p.fieldGap(f)
-	p.legend(f, "Credits")
-	f.put(0, func(gtx layout.Context) layout.Dimensions {
-		return p.mrkdwn(gtx, "credit.layer", aboutLayer, false, cl.fg)
+	cr := p.a.credits()
+	who := func(name string) string { return cr.mention(creditPerson{Name: name}) }
+	sp.card(f, "Credits", "", nil, []cardRowFn{
+		linkField("about.built", "Built on Taut & Slick", "Made possible by "+tautLink+" by "+who("Jeremy")+" and "+slickLink+" by "+who("Rowan")+".", nil),
+		linkField("about.people", "Plugin contributors", "Thank you to everyone who built Taut, Slick, and their plugins.", func(gtx layout.Context, w int) layout.Dimensions {
+			f := &flow{gtx: gtx, w: w}
+			f.gap(10)
+			f.put(0, func(gtx layout.Context) layout.Dimensions { return p.creditChips(gtx, w, cr, p.contributors(cr)) })
+			f.gap(12)
+			f.put(0, func(gtx layout.Context) layout.Dimensions { return p.mrkdwn(gtx, "about.all", aboutAll, true, cl.sec) })
+			return layout.Dimensions{Size: image.Pt(w, f.y)}
+		}),
 	})
+}
+
+const (
+	tautLink  = "<https://github.com/jeremy46231/taut|Taut>"
+	slickLink = "<https://github.com/3kh0/slick|Slick>"
+	aboutHow  = "Clack runs " + tautLink + " and " + slickLink + " plugins directly in its built-in JavaScript engine and renders patched Slack components and Custom CSS natively."
+	aboutAll  = "<https://github.com/jeremy46231/taut/graphs/contributors?all=1|Taut contributors> · <https://github.com/3kh0/slick/graphs/contributors|Slick contributors>"
+)
+
+// contributors is everyone About credits: the library's plugins' authors
+// and the installed ones'.
+func (p *tautPage) contributors(cr creditResolver) []creditPerson {
 	var entries []pluginlib.Entry
 	if lib := p.a.pluginLib(); lib != nil {
 		if ix := lib.Cached(); ix != nil {
 			entries = ix.Plugins
-		} else if !p.aboutAsked {
-			p.aboutAsked = true // the index once, for its author data (the one request the Library has out)
-			a := p.a
-			lib.Refresh(libraryTTL, false, func(_ *pluginlib.Index, err error) {
-				if err == nil {
-					a.Post(a.Invalidate)
-				}
-			})
 		}
 	}
-	if who := cr.contributors(entries, p.a.installedPeople()); who != "" {
-		f.gap(6) // .taut-settings__credits gap
-		f.put(0, func(gtx layout.Context) layout.Dimensions {
-			return p.mrkdwn(gtx, "credit.people", who, false, cl.fg)
-		})
-	}
+	return cr.contributors(entries, p.a.installedPeople())
 }
 
-// aboutClack is About's line on Clack (the README's), with its repository.
-const aboutClack = "A fast Slack client for the desktop, written in Go with a native, GPU-rendered window. <https://github.com/some-du6e/clack|github.com/some-du6e/clack>"
+// pipeline is how a plugin gets on screen, in three steps.
+func (p *tautPage) pipeline(gtx layout.Context, w int) layout.Dimensions {
+	cl := p.cards.colors()
+	arrow, gap := gtx.Dp(14), gtx.Dp(8)
+	bw := (w - 2*(arrow+2*gap)) / 3
+	h := gtx.Dp(11 + 18 + 2 + 16 + 11)
+	x := 0
+	for i, st := range []struct{ icon, title, note string }{
+		{"code", "Taut / Slick .js", "Unmodified plugin"}, {"plug", "Clack JS engine", "Compatibility layer"}, {"clack-logo", "Native Clack UI", "No Electron"},
+	} {
+		if i > 0 {
+			at(gtx, image.Pt(x+gap, (h-arrow)/2), image.Pt(arrow, arrow), func(gtx layout.Context) layout.Dimensions {
+				return icons.Get("forward")(gtx, 14, cl.ter)
+			})
+			x += arrow + 2*gap
+		}
+		at(gtx, image.Pt(x, 0), image.Pt(bw, h), func(gtx layout.Context) layout.Dimensions {
+			r := image.Rect(0, 0, bw, h)
+			theme.RRect(gtx, r, gtx.Dp(8), cl.surf)
+			theme.Border(gtx, r, gtx.Dp(8), gtx.Dp(1), cl.otlTer)
+			pad, s := gtx.Dp(11), gtx.Dp(14)
+			at(gtx, image.Pt(pad, pad+(gtx.Dp(18)-s)/2), image.Pt(s, s), func(gtx layout.Context) layout.Dimensions {
+				return icons.Get(st.icon)(gtx, 14, cl.hgl)
+			})
+			tx := pad + s + gtx.Dp(6)
+			at(gtx, image.Pt(tx, pad), image.Pt(bw-tx-gtx.Dp(4), gtx.Dp(18)), func(gtx layout.Context) layout.Dimensions {
+				return vcenter(gtx, gtx.Dp(18), func(gtx layout.Context) layout.Dimensions { return p.label(gtx, 13, theme.Bold, cl.pry, st.title) })
+			})
+			at(gtx, image.Pt(pad, pad+gtx.Dp(20)), image.Pt(bw-2*pad, gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
+				return vcenter(gtx, gtx.Dp(16), func(gtx layout.Context) layout.Dimensions { return p.label(gtx, 12, theme.Regular, cl.sec, st.note) })
+			})
+			return layout.Dimensions{Size: r.Max}
+		})
+		x += bw
+	}
+	return layout.Dimensions{Size: image.Pt(w, h)}
+}
 
-// aboutLayer is About's credit for plugins: what Clack's plugin
-// compatibility layer is (docs/PLUGINS.md, PLUGINS-slick.md) and whose
-// work it stands on.
-const aboutLayer = "Clack runs <https://github.com/jeremy46231/taut|Taut> and <https://github.com/3kh0/slick|Slick> plugins unmodified through its native plugin compatibility layer: their code runs in Clack's own JavaScript engine with Taut's plugin API over Clack's client, and the Slack components they patch are drawn by Clack. That's possible thanks to the work of everyone who made Taut, Slick and their plugins:"
+// creditChips are the contributors as pills: a Slack member in a mention's
+// blue, which opens their profile, anyone else on the plain surface, which
+// opens their page.
+func (p *tautPage) creditChips(gtx layout.Context, w int, cr creditResolver, people []creditPerson) layout.Dimensions {
+	th, cl := p.a.th, p.cards.colors()
+	mentionBg := theme.Over(hex8(0x36c5f021), cl.base)
+	if th.Dark {
+		mentionBg = theme.Over(hex8(0x03669640), cl.base)
+	}
+	h, gap, padX := gtx.Dp(22), gtx.Dp(6), gtx.Dp(7)
+	x, y := 0, 0
+	for _, person := range people {
+		url, kind := cr.page(person)
+		id := cr.id(person)
+		label := person.Name
+		bg, fg := cl.surf, cl.pry
+		hoverBg, hoverFg := cl.popLine, cl.hgl
+		if member := kind == creditSlack || id != ""; member {
+			label = "@" + label
+			bg, fg = mentionBg, cl.hgl
+			hoverBg = theme.Over(theme.WithAlpha(cl.hgl, 0x38), cl.base)
+		}
+		b := p.btn("credit." + label)
+		opens := id != "" || url != ""
+		if b.Hovered() && opens {
+			bg, fg = hoverBg, hoverFg
+		}
+		tw := min(th.Measure(gtx, 13, theme.Regular, label), w-2*padX)
+		cw := tw + 2*padX
+		if x > 0 && x+cw > w {
+			x, y = 0, y+h+gap
+		}
+		chip := func(gtx layout.Context) layout.Dimensions {
+			theme.RRect(gtx, image.Rect(0, 0, cw, h), gtx.Dp(5), bg)
+			at(gtx, image.Pt(padX, 0), image.Pt(tw+2, h), func(gtx layout.Context) layout.Dimensions {
+				return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions { return p.label(gtx, 13, theme.Regular, fg, label) })
+			})
+			return layout.Dimensions{Size: image.Pt(cw, h)}
+		}
+		at(gtx, image.Pt(x, y), image.Pt(cw, h), func(gtx layout.Context) layout.Dimensions {
+			if !opens {
+				return chip(gtx)
+			}
+			return clickArea(gtx, b, nil, chip)
+		})
+		if clicked(b) {
+			if id != "" {
+				p.a.OpenProfile(p.a.PointerPos(), id)
+			} else {
+				openURL(url)
+			}
+		}
+		x += cw + gap
+	}
+	return layout.Dimensions{Size: image.Pt(w, y+h)}
+}
 
 // ---- helpers ----
 
@@ -1500,7 +1423,7 @@ func appVersion() string {
 // buildVersion is set by cmd/clack (SetVersion).
 var buildVersion string
 
-// SetVersion records the build version (shown in Preferences > Taut).
+// SetVersion records the build version (shown in Preferences > Clack).
 func SetVersion(v string) { buildVersion = v }
 
 // plainMrkdwn flattens a mrkdwn description to one plain line.

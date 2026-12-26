@@ -1,9 +1,10 @@
 package ui
 
-// Plugin credits ("by Izie, Jeremy") draw as Slack user mentions: the
-// @mention pill, which opens the profile, as Taut's authorsMrkdwn gives
-// them inside the Hack Club Slack (app/settings/common.tsx:158, `<@id>`
-// for an author with a slackId). Karim 2026-11-12: never links.
+// Plugin credits ("By @Jeremy, Ingo Wolf"): a Slack member is an @mention,
+// which opens the profile, as Taut's authorsMrkdwn gives them inside the
+// Hack Club Slack (app/settings/common.tsx:158, `<@id>` for an author with
+// a slackId); in another workspace it links to their Hack Club profile.
+// Anyone else with a public page links to that (creditPages).
 //
 // Each credited person resolves to a member of the workspace Clack is
 // signed in to:
@@ -19,11 +20,12 @@ package ui
 //     name. Someone the data ties to a Hack Club id isn't name-matched
 //     outside the Hack Club Slack: a namesake there is somebody else.
 //
-// Anyone unresolved is their name as plain text (no link, no pill).
+// Anyone else is their name as plain text.
 
 import (
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -73,9 +75,6 @@ var teamURLRE = regexp.MustCompile(`^https://([a-z0-9-]+)\.slack\.com/team/([UW]
 // or page.
 func knownCreditAuthor(p creditPerson) (taut.Author, bool) {
 	name := strings.TrimSpace(p.Name)
-	if strings.EqualFold(name, "Echo") {
-		name = "Rowan"
-	}
 	for _, a := range taut.KnownAuthors() {
 		if a.SlackID == "" {
 			continue
@@ -131,7 +130,81 @@ func (r creditResolver) id(p creditPerson) string {
 	return r.byName(p.Name)
 }
 
-// mention is p as a mention, else their name as plain text.
+// creditPages are the public pages of contributors the plugins' data names
+// without one, by their folded name: their own site, else their GitHub.
+var creditPages = map[string]string{
+	"adryd":              "https://adryd.com",
+	"devansh awatramani": "https://devansh-awat.github.io/",
+	"evan gan":           "https://evangan.com",
+	"ingo wolf":          "https://inw.sh",
+	"josthedude":         "https://jos.gg/",
+	"ruben sutton":       "https://scstudios.tech",
+	"skavvy":             "https://www.skavvy.net",
+	"takahashi shuuji":   "https://shuuji3.xyz",
+	"colten brant":       "https://github.com/kanokid",
+	"joshua cohen":       "https://github.com/jcEntity",
+	"karim":              "https://github.com/some-du6e",
+	"kyto-agent":         "https://github.com/kyto-agent",
+	"leo":                "https://github.com/leowilkin",
+	"maaren":             "https://github.com/SSoggyTacoMan",
+	"qwikster":           "https://github.com/qwikster",
+	"stelle":             "https://github.com/purestellenium",
+}
+
+// creditAliases are other names the data has for one person.
+var creditAliases = map[string]string{"echo": "Rowan", "barnav m.": "JosTheDude"}
+
+// creditBots aren't people.
+var creditBots = map[string]bool{"vxs": true, "altvxs": true}
+
+// normalCredit is p under the one name they are credited by; false for a
+// bot and for nobody.
+func normalCredit(p creditPerson) (creditPerson, bool) {
+	p.Name = strings.TrimSpace(p.Name)
+	k := strings.ToLower(p.Name)
+	if creditBots[k] || p.Name == "" && p.SlackID == "" {
+		return p, false
+	}
+	if n := creditAliases[k]; n != "" && p.SlackID == "" {
+		p.Name = n
+	}
+	return p, true
+}
+
+// The kinds of page a credit opens, in About's order.
+const (
+	creditSlack = iota + 1 // a Hack Club Slack profile
+	creditSite
+	creditGitHub
+	creditNone
+)
+
+// page is where p's credit goes and what kind of page that is.
+func (r creditResolver) page(p creditPerson) (url string, kind int) {
+	id := p.SlackID
+	if a, ok := knownCreditAuthor(p); ok && id == "" {
+		id = a.SlackID
+	}
+	if id != "" {
+		return "https://hackclub.slack.com/team/" + id, creditSlack
+	}
+	if m := teamURLRE.FindStringSubmatch(p.URL); m != nil && m[1] == "hackclub" {
+		return p.URL, creditSlack
+	}
+	u := p.URL
+	if v := creditPages[strings.ToLower(p.Name)]; v != "" {
+		u = v
+	}
+	switch {
+	case !strings.HasPrefix(u, "https://"):
+		return "", creditNone
+	case strings.HasPrefix(u, "https://github.com/"):
+		return u, creditGitHub
+	}
+	return u, creditSite
+}
+
+// mention is p as a mention or a link to their page, else their name.
 func (r creditResolver) mention(p creditPerson) string {
 	name := strings.TrimSpace(p.Name)
 	if id := r.id(p); id != "" {
@@ -149,6 +222,12 @@ func (r creditResolver) mention(p creditPerson) string {
 		// labelled, in case the member isn't loaded yet (the store's name wins)
 		return "<@" + id + "|" + mrkdwnEscape(strings.NewReplacer("|", " ").Replace(name)) + ">"
 	}
+	if u, kind := r.page(p); u != "" && name != "" {
+		if kind == creditSlack {
+			name = "@" + name
+		}
+		return "<" + u + "|" + mrkdwnEscape(strings.NewReplacer("|", " ").Replace(name)) + ">"
+	}
 	return mrkdwnEscape(name)
 }
 
@@ -158,6 +237,9 @@ func (r creditResolver) list(people []creditPerson) string {
 	people = r.dedupe(people)
 	out := make([]string, 0, len(people))
 	for _, p := range people {
+		if r.id(p) == "" {
+			p = r.named(p)
+		}
 		out = append(out, r.mention(p))
 	}
 	return strings.Join(out, ", ")
@@ -175,14 +257,15 @@ func (r creditResolver) creditKey(p creditPerson) string {
 	return "id:" + p.SlackID
 }
 
-// dedupe drops empty people and repeats of someone listed before (the
+// dedupe drops empty people, bots and repeats of someone listed before (the
 // same resolved member, or the same name when unresolved), keeping the
 // first's place.
 func (r creditResolver) dedupe(people []creditPerson) []creditPerson {
 	seen := map[string]bool{}
 	out := make([]creditPerson, 0, len(people))
 	for _, p := range people {
-		if strings.TrimSpace(p.Name) == "" && p.SlackID == "" {
+		p, ok := normalCredit(p)
+		if !ok {
 			continue
 		}
 		k := r.creditKey(p)
@@ -216,30 +299,6 @@ func mrkdwnUnescape(s string) string {
 	return strings.NewReplacer("&lt;", "<", "&gt;", ">", "&amp;", "&").Replace(s)
 }
 
-// mrkdwn is a mrkdwn author list with every person resolved. An id
-// nobody here has and no name labels is "a Hack Club Slack member".
-func (r creditResolver) mrkdwn(s string) string {
-	people := mrkdwnPeople(s)
-	for i, p := range people {
-		if p.SlackID != "" && p.Name == "" && r.id(p) == "" {
-			if a, ok := tautAuthorBySlackID(p.SlackID); ok {
-				people[i].Name = a.Name
-			} else if n := r.storeName(p.SlackID); n != "" {
-				people[i].Name = n
-			} else {
-				people[i].Name = "a Hack Club Slack member"
-			}
-		}
-	}
-	return r.list(people)
-}
-
-// libraryCredit is a library entry's authors as mentions or names, else
-// its upstream contributors.
-func (r creditResolver) libraryCredit(e pluginlib.Entry) string {
-	return r.list(libraryPeople(e))
-}
-
 // libraryPeople is a library entry's authors, else its upstream
 // contributors.
 func libraryPeople(e pluginlib.Entry) []creditPerson {
@@ -257,16 +316,44 @@ func libraryPeople(e pluginlib.Entry) []creditPerson {
 	return people
 }
 
-// tautAuthors is an installed Taut plugin's authors.
-func (r creditResolver) tautAuthors(pl taut.PluginInfo) string {
+// tautPeople is an installed Taut plugin's authors.
+func tautPeople(pl taut.PluginInfo) []creditPerson {
 	if len(pl.Authors) == 0 {
-		return r.mrkdwn(pl.AuthorsMrkdwn)
+		return mrkdwnPeople(pl.AuthorsMrkdwn)
 	}
 	people := make([]creditPerson, 0, len(pl.Authors))
 	for _, a := range pl.Authors {
 		people = append(people, creditPerson{Name: a.Name, URL: a.URL, SlackID: a.SlackID})
 	}
-	return r.list(people)
+	return people
+}
+
+// named gives a person the data has only a Slack id for the name Clack
+// knows them by ("a Hack Club Slack member" when it knows none).
+func (r creditResolver) named(p creditPerson) creditPerson {
+	if p.Name != "" || p.SlackID == "" {
+		return p
+	}
+	p.Name = "a Hack Club Slack member"
+	if a, ok := tautAuthorBySlackID(p.SlackID); ok {
+		p.Name = a.Name
+	} else if n := r.storeName(p.SlackID); n != "" {
+		p.Name = n
+	}
+	return p
+}
+
+// short is a list row's credit: "by Jeremy", "by Rowan +1".
+func (r creditResolver) short(people []creditPerson) string {
+	people = r.dedupe(people)
+	if len(people) == 0 {
+		return ""
+	}
+	s := "by " + r.named(people[0]).Name
+	if n := len(people) - 1; n > 0 {
+		s += " +" + strconv.Itoa(n)
+	}
+	return s
 }
 
 // ---- name lookups ----
@@ -333,44 +420,61 @@ func (r creditResolver) byName(name string) string {
 // Slick, the two plugin systems Clack runs.
 var aboutLeads = []string{"jeremy", "rowan"}
 
-// contributors is everyone who made or contributed to a plugin, as
-// mentions or names, each once: the library's authors and upstream
-// contributors (entries) and the installed plugins' authors (more),
-// Jeremy and Rowan first, then the rest by name.
-func (r creditResolver) contributors(entries []pluginlib.Entry, more []creditPerson) string {
-	var lead []creditPerson
-	for _, k := range aboutLeads {
+// contributors is everyone who made or contributed to a plugin, each once:
+// the library's authors and upstream contributors (entries) and the
+// installed plugins' authors (more). Hack Club Slack members come first
+// (Jeremy and Rowan before the rest), then people with a site of their
+// own, then GitHub profiles, by name.
+func (r creditResolver) contributors(entries []pluginlib.Entry, more []creditPerson) []creditPerson {
+	lead := map[string]int{}
+	var all []creditPerson
+	for i, k := range aboutLeads {
 		for _, a := range taut.KnownAuthors() {
 			if strings.EqualFold(a.Name, k) {
-				lead = append(lead, creditPerson{Name: a.Name, URL: a.URL, SlackID: a.SlackID})
+				p := creditPerson{Name: a.Name, URL: a.URL, SlackID: a.SlackID}
+				all = append(all, p)
+				lead[r.creditKey(p)] = i + 1
 			}
 		}
 	}
-	var rest []creditPerson
 	for _, e := range entries {
 		for _, a := range e.Authors {
-			rest = append(rest, creditPerson{Name: a.Name, URL: a.URL, SlackID: a.SlackID})
+			all = append(all, creditPerson{Name: a.Name, URL: a.URL, SlackID: a.SlackID})
 		}
 		for _, c := range e.Contributors {
-			rest = append(rest, creditPerson{Name: c})
+			all = append(all, creditPerson{Name: c})
 		}
 	}
-	rest = append(rest, more...)
-	leadKeys := map[string]bool{}
-	for _, p := range lead {
-		leadKeys[r.creditKey(p)] = true
+	all = r.dedupe(append(all, more...))
+	type ranked struct {
+		p          creditPerson
+		kind, lead int
+		name       string
 	}
-	rest = r.dedupe(rest)
-	others := rest[:0]
-	for _, p := range rest {
-		if !leadKeys[r.creditKey(p)] {
-			others = append(others, p)
+	rows := make([]ranked, len(all))
+	for i, p := range all {
+		p = r.named(p)
+		_, kind := r.page(p)
+		l, ok := lead[r.creditKey(p)]
+		if !ok {
+			l = len(lead) + 1
 		}
+		rows[i] = ranked{p, kind, l, store.FoldName(p.Name)}
 	}
-	sort.SliceStable(others, func(i, j int) bool {
-		return store.FoldName(others[i].Name) < store.FoldName(others[j].Name)
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i], rows[j]
+		if a.kind != b.kind {
+			return a.kind < b.kind
+		}
+		if a.lead != b.lead {
+			return a.lead < b.lead
+		}
+		return a.name < b.name
 	})
-	return r.list(append(lead, others...))
+	for i := range rows {
+		all[i] = rows[i].p
+	}
+	return all
 }
 
 // installedPeople is the installed Taut and Slick plugins' authors.
@@ -379,12 +483,7 @@ func (a *App) installedPeople() []creditPerson {
 	if t := a.Taut(); t != nil {
 		for _, c := range t.Settings().Categories {
 			for _, pl := range c.Plugins {
-				if len(pl.Authors) == 0 {
-					out = append(out, mrkdwnPeople(pl.AuthorsMrkdwn)...)
-				}
-				for _, au := range pl.Authors {
-					out = append(out, creditPerson{Name: au.Name, URL: au.URL, SlackID: au.SlackID})
-				}
+				out = append(out, tautPeople(pl)...)
 			}
 		}
 	}

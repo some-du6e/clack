@@ -7,30 +7,36 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/some-du6e/clack/internal/pluginconf"
 )
 
-// settings.json is Slick's own settings file format (src/app/configStore.ts):
+// settings.json is what stays Slick's own of its settings file
+// (src/app/configStore.ts): everything but the plugins.
 //
-//	{"enabled": true,                 global kill switch (false: load, run nothing)
-//	 "theme": "nord",                 "" (Slack's), "custom" (custom CSS only), a bundled id, or "imported:<uuid>"
+//	{"theme": "nord",                 "" (Slack's), "custom" (custom CSS only), a bundled id, or "imported:<uuid>"
 //	 "importedThemes": {"imported:…": {…theme json…}},
-//	 "plugins": {"<id>": {"enabled": true, "<setting>": …}},
 //	 "pluginWorkspaces": {"<id>": null | ["T…", "E…"]}}
 //
-// so a settings.json from Slick's desktop app can be dropped in as is.
-// Unknown top-level keys are kept when Clack writes the file back.
+// The plugins' switches and settings are in plugins.json, which Slick
+// shares with Taut (internal/pluginconf); a settings.json from Slick's
+// desktop app can still be dropped in, and its plugins move there at the
+// next start (MigrateSlick). Unknown top-level keys are kept when Clack
+// writes the file back.
 
 type storedConfig struct {
 	raw              map[string]json.RawMessage
-	Enabled          *bool
 	Theme            string
 	ImportedThemes   map[string]json.RawMessage
-	Plugins          map[string]map[string]any
 	PluginWorkspaces map[string]json.RawMessage
 }
 
+func newStoredConfig() *storedConfig {
+	return &storedConfig{raw: map[string]json.RawMessage{}, ImportedThemes: map[string]json.RawMessage{}, PluginWorkspaces: map[string]json.RawMessage{}}
+}
+
 func loadConfig(path string) (*storedConfig, error) {
-	c := &storedConfig{raw: map[string]json.RawMessage{}, Plugins: map[string]map[string]any{}, ImportedThemes: map[string]json.RawMessage{}, PluginWorkspaces: map[string]json.RawMessage{}}
+	c := newStoredConfig()
 	b, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return c, nil
@@ -42,13 +48,7 @@ func loadConfig(path string) (*storedConfig, error) {
 		return c, nil
 	}
 	if err := json.Unmarshal(b, &c.raw); err != nil {
-		return &storedConfig{raw: map[string]json.RawMessage{}, Plugins: map[string]map[string]any{}, ImportedThemes: map[string]json.RawMessage{}, PluginWorkspaces: map[string]json.RawMessage{}}, err
-	}
-	if v, ok := c.raw["enabled"]; ok {
-		var e bool
-		if json.Unmarshal(v, &e) == nil {
-			c.Enabled = &e
-		}
+		return newStoredConfig(), err
 	}
 	if v, ok := c.raw["theme"]; ok {
 		_ = json.Unmarshal(v, &c.Theme)
@@ -63,17 +63,6 @@ func loadConfig(path string) (*storedConfig, error) {
 			}
 		}
 	}
-	if v, ok := c.raw["plugins"]; ok {
-		var m map[string]json.RawMessage
-		if json.Unmarshal(v, &m) == nil {
-			for id, block := range m {
-				var o map[string]any
-				if json.Unmarshal(block, &o) == nil && o != nil {
-					c.Plugins[id] = o
-				}
-			}
-		}
-	}
 	if v, ok := c.raw["pluginWorkspaces"]; ok {
 		_ = json.Unmarshal(v, &c.PluginWorkspaces)
 		if c.PluginWorkspaces == nil {
@@ -82,8 +71,6 @@ func loadConfig(path string) (*storedConfig, error) {
 	}
 	return c, nil
 }
-
-func (c *storedConfig) globallyEnabled() bool { return c.Enabled == nil || *c.Enabled }
 
 // theme applies Slick's renamed themes.
 func (c *storedConfig) theme() string {
@@ -98,11 +85,6 @@ func (c *storedConfig) save(path string) error {
 	for k, v := range c.raw {
 		out[k] = v
 	}
-	if c.Enabled != nil {
-		out["enabled"] = *c.Enabled
-	} else {
-		delete(out, "enabled")
-	}
 	if c.Theme != "" {
 		out["theme"] = c.Theme
 	} else {
@@ -113,7 +95,6 @@ func (c *storedConfig) save(path string) error {
 	} else {
 		delete(out, "importedThemes")
 	}
-	out["plugins"] = c.Plugins
 	if len(c.PluginWorkspaces) > 0 {
 		out["pluginWorkspaces"] = c.PluginWorkspaces
 	} else {
@@ -124,6 +105,54 @@ func (c *storedConfig) save(path string) error {
 		return err
 	}
 	return writeFileAtomic(path, append(b, '\n'), 0o600)
+}
+
+// pluginStore is Slick's half of plugins.json: each plugin's switch
+// ("enabled") and stored settings.
+type pluginStore struct {
+	*pluginconf.Store
+	// blocks are the settings decoded, as of gen (Slick.mu)
+	blocks map[string]map[string]any
+	gen    uint64
+}
+
+func openPluginStore(dir string) *pluginStore {
+	return &pluginStore{Store: pluginconf.Open(pluginconf.PathFor(dir))}
+}
+
+// stored is plugin id's settings, nil when it has none. Read only.
+func (s *Slick) storedLocked(id string) map[string]any {
+	c := s.conf
+	if g := c.Gen(); c.blocks == nil || g != c.gen {
+		c.blocks, c.gen = map[string]map[string]any{}, g
+		for id, b := range c.Blocks(pluginconf.Slick) {
+			m := make(map[string]any, len(b))
+			for k, raw := range b {
+				var v any
+				if json.Unmarshal(raw, &v) == nil {
+					m[k] = v
+				}
+			}
+			c.blocks[id] = m
+		}
+	}
+	return c.blocks[id]
+}
+
+// settingsText is settings.json as Slick itself writes it, the plugins
+// back in it: what a plugin reading Slick's settings expects.
+func (s *Slick) settingsText() string {
+	root := map[string]any{}
+	readJSONFile(s.path("settings.json"), &root)
+	if root == nil {
+		root = map[string]any{}
+	}
+	root["plugins"] = s.conf.Blocks(pluginconf.Slick)
+	b, err := json.MarshalIndent(root, "", "  ")
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
 }
 
 // workspaces is pluginWorkspaces[id]: nil = every workspace, [] = none.

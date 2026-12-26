@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -217,13 +219,32 @@ func testLifecycleSettingsAndAPIs(t *testing.T) {
 	if v, ok := h.tt.DataRead("slick:plugin:HelloSlick", "started"); !ok || v != `{"at":1}` {
 		t.Fatalf("storage %q %v", v, ok)
 	}
-	// settings.json is Slick's format
-	b, _ := os.ReadFile(filepath.Join(h.s.Dir(), "settings.json"))
+	// its settings are in plugins.json, under Slick's prefix
+	b, _ := os.ReadFile(filepath.Join(h.s.Dir(), "..", pluginconf.FileName))
 	var file struct {
 		Plugins map[string]map[string]any `json:"plugins"`
 	}
-	if json.Unmarshal(b, &file) != nil || file.Plugins["HelloSlick"]["enabled"] != true || file.Plugins["HelloSlick"]["selectionColor"] != "#00aa88" {
-		t.Fatalf("settings.json %s", b)
+	if json.Unmarshal(b, &file) != nil || file.Plugins["slick/HelloSlick"]["enabled"] != true || file.Plugins["slick/HelloSlick"]["selectionColor"] != "#00aa88" {
+		t.Fatalf("plugins.json %s", b)
+	}
+	// and a plugin asking for Slick's own settings text gets them in Slick's format
+	var bare struct {
+		Plugins map[string]map[string]any `json:"plugins"`
+	}
+	if txt := h.s.settingsText(); json.Unmarshal([]byte(txt), &bare) != nil || bare.Plugins["HelloSlick"]["selectionColor"] != "#00aa88" {
+		t.Fatalf("settings text %s", txt)
+	}
+	// an edit made outside Clack applies: off, and on again
+	conf := h.tt.Config()
+	for _, on := range []bool{false, true} {
+		text := strings.Replace(conf.Text(), fmt.Sprintf(`"enabled": %v`, !on), fmt.Sprintf(`"enabled": %v`, on), 1)
+		if err := os.WriteFile(conf.Path(), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		h.s.ReloadConfig(h.ctx())
+		if pl := h.s.Settings().Plugins[0]; pl.Enabled != on || pl.Running != on {
+			t.Fatalf("after setting enabled %v by hand: on %v, running %v (%s)", on, pl.Enabled, pl.Running, conf.Text())
+		}
 	}
 	// disable: everything it registered is gone, stop() ran
 	if err := h.s.SetEnabled(h.ctx(), "HelloSlick", false); err != nil {
@@ -429,17 +450,6 @@ func testThemesAndUserCSS(t *testing.T) {
 	_ = s.SetUserCSS("body{zoom:2}")
 	if h.ui.style("slick:user") != "body{zoom:2}" {
 		t.Fatal("user css")
-	}
-	// pausing Slick stops plugins only; the theme and custom CSS stay (Slick's
-	// theme.ts and bootstrap.ts never read the global switch)
-	if err := s.SetGlobalEnabled(h.ctx(), false); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(h.ui.style("slick:theme"), "--a:b !important") || h.ui.style("slick:user") != "body{zoom:2}" {
-		t.Fatalf("paused Slick dropped styles: theme %q user %q", h.ui.style("slick:theme"), h.ui.style("slick:user"))
-	}
-	if err := s.SetGlobalEnabled(h.ctx(), true); err != nil {
-		t.Fatal(err)
 	}
 	cards := s.Settings().Themes
 	if cards[0].ID != "" || cards[len(cards)-1].ID != "custom" || len(cards) != 4 {
@@ -745,39 +755,51 @@ func testLateStopKeepsSlickReplacement(t *testing.T) {
 
 func testFailedSettingsEditDoesNotLeakIntoNextSave(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "settings.json")
+	path, confPath := filepath.Join(dir, "settings.json"), filepath.Join(dir, pluginconf.FileName)
 	c, err := loadConfig(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Slick{dir: dir, cfg: c, plugins: map[string]*plugin{"p": {}}}
+	s := &Slick{dir: dir, cfg: c, conf: openPluginStore(dir), plugins: map[string]*plugin{"p": {}}}
+	defer s.conf.Close()
 	if err := s.store("p", "enabled", true); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(path); err != nil {
+	kept, err := os.ReadFile(confPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(path, 0700); err != nil {
+	if err := os.Remove(confPath); err != nil {
 		t.Fatal(err)
 	}
-	if s.store("p", "enabled", false) == nil || s.SetTheme("nord") == nil || s.SetGlobalEnabled(t.Context(), false) == nil || s.SetWorkspaces(t.Context(), "p", []string{}) == nil {
+	for _, p := range []string{path, confPath} { // a folder can't be replaced by a file
+		if err := os.Mkdir(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s.store("p", "enabled", false) == nil || s.SetTheme("nord") == nil || s.SetWorkspaces(t.Context(), "p", []string{}) == nil {
 		t.Fatal("expected write failures")
 	}
-	if !s.cfg.globallyEnabled() || s.cfg.Theme != "" || s.cfg.Plugins["p"]["enabled"] != true || s.cfg.workspaces("p") != nil {
+	s.mu.Lock()
+	on := s.storedLocked("p")["enabled"]
+	s.mu.Unlock()
+	if s.cfg.Theme != "" || on != true || s.cfg.workspaces("p") != nil {
 		t.Fatal("failed edits changed active settings")
 	}
-	if err := os.Remove(path); err != nil {
+	for _, p := range []string{path, confPath} {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(confPath, kept, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.store("p", "another", true); err != nil {
 		t.Fatal(err)
 	}
-	saved, err := loadConfig(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if saved.Plugins["p"]["enabled"] != true || saved.Plugins["p"]["another"] != true {
-		t.Fatalf("saved %v", saved.Plugins)
+	b, err := os.ReadFile(confPath)
+	if err != nil || !strings.Contains(string(b), `"another": true`) || !strings.Contains(string(b), `"enabled": true`) {
+		t.Fatalf("saved %s (%v)", b, err)
 	}
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 1 {
 		t.Fatalf("temporary settings files left behind: %v (%v)", files, err)
@@ -1522,10 +1544,12 @@ func TestSnappyInClack(t *testing.T) {
 	}
 }
 
-// A plugin setting a switch with Slick off in settings.json gets nothing
-// at start.
+// A plugin with a switch gets nothing at start once it is off, whether in
+// plugins.json or, before that file existed, by itself or with all of
+// Slick in settings.json: the migration runs before the switches are read.
 func testStartupSwitchesFollowSettings(t *testing.T) {
-	dir := t.TempDir()
+	home := t.TempDir()
+	dir := filepath.Join(home, "slick")
 	write := func(name, body string) {
 		t.Helper()
 		if err := writeFileAtomic(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
@@ -1534,13 +1558,21 @@ func testStartupSwitchesFollowSettings(t *testing.T) {
 	}
 	write(switchesFile, `{"Snappy": ["disable-crashpad", "ignore-gpu-blocklist"], "Other": ["ignore-gpu-blocklist"]}`)
 	if got := StartupSwitches(dir); !slices.Equal(got, []string{"disable-crashpad", "ignore-gpu-blocklist"}) {
-		t.Errorf("no settings.json: %v", got)
+		t.Errorf("no plugins.json: %v", got)
+	}
+	migrate := func() {
+		t.Helper()
+		if err := pluginconf.Migrate(home); err != nil {
+			t.Fatal(err)
+		}
 	}
 	write("settings.json", `{"plugins": {"Snappy": {"enabled": false}}}`)
+	migrate()
 	if got := StartupSwitches(dir); !slices.Equal(got, []string{"ignore-gpu-blocklist"}) {
 		t.Errorf("Snappy off: %v", got)
 	}
-	write("settings.json", `{"enabled": false, "plugins": {}}`)
+	write("settings.json", `{"enabled": false, "plugins": {"Other": {"enabled": true}}}`)
+	migrate()
 	if got := StartupSwitches(dir); len(got) != 0 {
 		t.Errorf("Slick off: %v", got)
 	}

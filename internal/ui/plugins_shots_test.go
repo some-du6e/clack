@@ -1,30 +1,29 @@
 package ui
 
-// Preferences > Plugins (Taut's main screen over both systems, the plugin
-// library with a plugin both systems have and Install's system choice, and
-// Taut's Advanced, Appearance and About screens), drawn over the whole
-// client signed in to
-// internal/fakeslack, with synthetic Taut and Slick plugins and a local
-// synthetic plugin library (plugins-shots workflow). PLUGINS_SHOTS_DIR
-// gets the PNGs, light and dark. Synthetic data only: nothing reaches
-// Slack or the published library.
+// Preferences > Clack, Plugins (the list, with an update waiting, a search,
+// a plugin's page in each system and the dialog that asks before one is
+// removed, Advanced, About) and Themes, drawn over the whole client signed
+// in to internal/fakeslack, with synthetic Taut and Slick plugins and a
+// local synthetic plugin library (plugins-shots workflow).
+// PLUGINS_SHOTS_DIR gets the PNGs, light and dark. Synthetic data only:
+// nothing reaches Slack or the published library.
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/pointer"
+	"gioui.org/layout"
 
 	"github.com/some-du6e/clack/internal/fakeslack"
-	"github.com/some-du6e/clack/internal/pluginbench"
 	"github.com/some-du6e/clack/internal/pluginlib"
 	"github.com/some-du6e/clack/internal/ui/theme/pixeltest"
 )
@@ -35,15 +34,20 @@ func synthTaut(id, name, desc, cat string, broken bool) []byte {
 	if broken {
 		start = "start() { throw new Error('synthetic failure for the screenshot') }"
 	}
+	options := ""
+	if id == "Oneko" { // one with a row of each common kind
+		options = ", chase: opt(true, 'Follow the cursor, not just the clicks'), speed: opt.number(10, 'How far it runs each step', {min: 1, max: 100})," +
+			" coat: opt.select(['black', 'white'], 'black', 'What it looks like'), names: opt.list(['one', 'two'], 'What to call it')"
+	}
 	return []byte(`(() => {
-const TautPlugin = globalThis.TautPlugin
+const TautPlugin = globalThis.TautPlugin, opt = globalThis.TautOpt
 class ` + id + ` extends TautPlugin {
   static id = ` + jsStr(id) + `
   static pluginName = ` + jsStr(name) + `
   static description = ` + jsStr(desc) + `
   static category = ` + jsStr(cat) + `
   static authors = ['jeremy']
-  static defaultConfig = { enabled: false }
+  static defaultConfig = { enabled: false` + options + ` }
   ` + start + `
   stop() {}
 }
@@ -91,9 +95,9 @@ var shotInstalled = []shotPlugin{
 // carries, one by name, and a name nobody in the workspace has.
 var shotAuthors = []pluginlib.Author{{Name: "Robin", SlackID: fakeslack.ProfileID}, {Name: "Avery Admin", URL: "https://example.com/avery"}, {Name: "Synthetic Author", URL: "https://example.com"}}
 
-// shotCredit is shotAuthors as the rows draw them: two mentions and a
-// plain name (plugin_credit.go), never a link.
-var shotCredit = "<@" + fakeslack.ProfileID + "|Robin>, <@" + fakeslack.AdminID + "|Avery Admin>, Synthetic Author"
+// shotCredit is shotAuthors as a plugin's page draws them: two mentions
+// and a link (plugin_credit.go).
+var shotCredit = "<@" + fakeslack.ProfileID + "|Robin>, <@" + fakeslack.AdminID + "|Avery Admin>, <https://example.com|Synthetic Author>"
 
 // publishShotLibrary writes a synthetic index: Clear URLs and Silent
 // Typing exist in both systems (Silent Typing is installed in Taut).
@@ -109,15 +113,17 @@ func publishShotLibrary(l *libServer) {
 	}
 	ix := pluginlib.Index{Schema: 1, Sources: src, Plugins: []pluginlib.Entry{
 		entry(pluginlib.Taut, "ClearURLs", "Clear URLs", "Removes tracking parameters from links you send", "messageBox", []byte("a")),
-		// Slick's composer is Taut's Message box: both versions file the row
-		// there, so it stays put whichever version it shows. Both versions
-		// work fully, and the bench doesn't know these synthetic files, so
-		// Install adds Slick's (installPick's recommended system)
 		entry(pluginlib.Slick, "ClearURLs", "ClearURLs", "Strips tracking junk from links", "composer", []byte("b")),
 		entry(pluginlib.Taut, "SilentTyping", "Silent Typing", "Don't tell others when you're typing", "messageBox", silent),
 		entry(pluginlib.Slick, "silentTyping", "Silent Typing", "Hide your typing indicator", "privacy", []byte("c")),
 		entry(pluginlib.Slick, "messageLinks", "Message Links", "Previews links to Slack messages", "messages", []byte("d")),
 		entry(pluginlib.Taut, "Censorship", "Censorship", "Blurs words you choose", "fun", []byte("e")),
+		entry(pluginlib.Slick, "CustomSounds", "Custom Sounds", "Plays your own notification sounds", "sounds", []byte("g")),
+		entry(pluginlib.Slick, "BetterHuddles", "Better Huddles", "Adds more controls to huddles", "sounds", []byte("h")),
+		// a newer build than the one installed
+		entry(pluginlib.Taut, "UserPronouns", "User Pronouns", "Shows pronouns next to names", "people", []byte("i")),
+		{System: pluginlib.Taut, ID: "OffExample", Name: "Off Example", Description: "Turned off by its own project", Category: "people",
+			HackClubOnly: true, UpstreamDisabled: true, File: pluginlib.File{File: "taut-OffExample.js", SHA256: pluginlib.Hash([]byte("j"))}},
 		{System: pluginlib.Slick, ID: "clubExample", Name: "Club Example", Description: "A Hack Club-only example", Category: "hackclub",
 			HackClubOnly: true, File: pluginlib.File{File: "slick-clubExample.js", SHA256: pluginlib.Hash([]byte("f"))}},
 	}}
@@ -197,16 +203,21 @@ func TestPluginsPrefsShots(t *testing.T) {
 		e.until("Preferences", 5*time.Second, func() bool { return pm != nil && pm.plugins != nil })
 		pp := pm.plugins
 
-		// Installed: both systems in one list, tagged
-		ps := pp.installed()
-		seen := map[string]bool{}
-		for _, u := range ps {
-			seen[u.System] = true
+		e.until("the library", 30*time.Second, func() bool { return pp.lib.ix != nil && !pp.lib.loading })
+		installed := 0
+		for _, it := range pp.rows() {
+			installed += len(it.inst)
 		}
-		if len(ps) != len(shotInstalled) || !seen[pluginlib.Taut] || !seen[pluginlib.Slick] {
-			t.Fatalf("installed list: %d rows, systems %v", len(ps), seen)
+		if installed != len(shotInstalled) {
+			t.Fatalf("%d installed plugins in the list, want %d", installed, len(shotInstalled))
 		}
-		shot("plugins-installed-" + mode)
+		shot("plugins-list-" + mode)
+		// the rest of it
+		for i := 1; i <= 2; i++ {
+			pp.s.list.Position = layout.Position{BeforeEnd: true, Offset: i * 560}
+			shot(fmt.Sprintf("plugins-list-%d-%s", i, mode))
+		}
+		pp.s.list.Position = layout.Position{}
 
 		// the search field focused (Karim, α.37 on Windows: its focus ring
 		// and the All pill's left edge were cut at the controls' left
@@ -221,7 +232,7 @@ func TestPluginsPrefsShots(t *testing.T) {
 				t.Fatal(err)
 			}
 			// the ring is otl-hgl-1 and its 30% halo, blue over the dialog:
-			// its top band is the first long run of blue rows
+			// its top and bottom are bands of long blue rows
 			blue := func(x, y int) bool { c := img.RGBAAt(x, y); return int(c.B)-int(c.R) >= 20 }
 			row := func(y int) (n, l, r int) {
 				l = -1
@@ -236,14 +247,23 @@ func TestPluginsPrefsShots(t *testing.T) {
 				}
 				return
 			}
+			// 37 to 45 rows apart with nothing much between them, unlike the
+			// update banner above, which is as wide
 			top, bottom, left, right := -1, -1, 0, 0
-			for y := 0; y < e.size.Y; y++ {
-				if n, l, r := row(y); n >= 400 {
-					if top < 0 {
-						top, left, right = y, l, r
-					}
-					if y-top < 70 {
-						bottom = y
+			for y := 0; y+48 < e.size.Y && top < 0; y++ {
+				n, l, r := row(y)
+				hollow := n >= 400
+				for in := y + 10; in < y+26 && hollow; in++ {
+					n, _, _ := row(in)
+					hollow = n < 200
+				}
+				if !hollow {
+					continue
+				}
+				for b := y + 47; b >= y+30; b-- {
+					if n, _, _ := row(b); n >= 400 {
+						top, bottom, left, right = y, b, l, r
+						break
 					}
 				}
 			}
@@ -274,134 +294,63 @@ func TestPluginsPrefsShots(t *testing.T) {
 			}
 		}
 
-		// a search nothing installed matches suggests the library's plugins
-		// that do (Clear URLs and Message Links mention links), each with
-		// its Install action
 		pp.s.query.SetText("links")
-		e.until("library suggestions", 30*time.Second, func() bool {
-			return pp.lib.ix != nil && len(pp.lib.suggest([]string{"links"})) == 2
-		})
-		// their credits are @mentions (Karim 2026-11-12: never links)
+		if n := len(pluginCards(pp.rows(), "all", []string{"links"})); n != 2 { // Clear URLs, Message Links
+			t.Errorf("%s: \"links\" finds %d cards", mode, n)
+		}
+		shot("plugins-search-" + mode)
+		pp.s.query.SetText("")
+
+		// a plugin's page: Taut's with settings, Slick's, one both systems
+		// have, one that doesn't work, and one its project turned off
 		e.a.Core().EnsureUsers(ctx, []string{fakeslack.ProfileID, fakeslack.AdminID})
 		e.until("members loaded for the credits", 30*time.Second, func() bool {
 			_, ok := e.a.Core().S.User(fakeslack.AdminID)
 			return ok
 		})
-		for _, g := range pp.lib.suggest([]string{"links"}) {
-			if c := groupCredit(e.a.credits(), g); c != shotCredit {
-				t.Errorf("%s: %s's credit %q, want %q", mode, g.first().Name, c, shotCredit)
-			}
+		if it := pp.item(pluginlib.Slick, "messageLinks"); it == nil || e.a.credits().list(it.people()) != shotCredit {
+			t.Errorf("%s: Message Links' credit %q, want %q", mode, e.a.credits().list(it.people()), shotCredit)
 		}
-		shot("plugins-search-suggestions-" + mode)
-		pp.s.query.SetText("")
+		for name, k := range map[string][2]string{"taut": {pluginlib.Taut, "Oneko"}, "slick": {pluginlib.Slick, "quickJoin"}, "both": {pluginlib.Taut, "ClearURLs"},
+			"broken": {pluginlib.Slick, "BetterHuddles"}, "error": {pluginlib.Taut, "BrokenExample"}} {
+			pp.openPlugin(k[0], k[1])
+			shot("plugins-page-" + name + "-" + mode)
+		}
+		pp.openPlugin(pluginlib.Taut, "Oneko")
+		pp.taut.jsonEdit = true
+		shot("plugins-page-json-" + mode)
 
-		// Browse: one row per plugin name
-		pp.setMode("browse")
-		e.until("the library", 30*time.Second, func() bool { return pp.lib.ix != nil && !pp.lib.loading })
-		var clear, silent libGroup
-		for _, g := range libraryGroups(libraryEntries(pp.lib.ix)) {
-			switch g.first().ID {
-			case "ClearURLs":
-				clear = g
-			case "SilentTyping":
-				silent = g
-			}
-		}
-		if len(clear.Entries) != 2 || len(silent.Entries) != 2 {
-			t.Fatalf("dual rows: Clear URLs %d entries, Silent Typing %d", len(clear.Entries), len(silent.Entries))
-		}
-		// Install never asks (installPick): both Clear URLs work fully and
-		// there's no bench data, so Install adds Slick's, the recommended
-		// system, and the chevron beside it offers both, Taut's first,
-		// Slick's "(recommended)", with why
-		pp.lib.bench = &pluginbench.Data{} // no bench data: how they work, then Slick's
-		if act := pp.lib.action(clear); act.label != "Install" || act.menu == nil {
-			t.Errorf("Clear URLs (both systems, neither installed): %q (menu %v)", act.label, act.menu != nil)
-		}
-		if w, why := pp.lib.installPick(pp.lib.installChoices(clear)); w.System != pluginlib.Slick {
-			t.Errorf("Install adds %s's Clear URLs (%q), want Slick's (both work fully, no bench data)", w.System, why)
-		}
-		if act := pp.lib.action(silent); act.label != "Settings" {
-			t.Errorf("Silent Typing (installed in Taut): %q", act.label)
-		}
-		shot("plugins-browse-" + mode)
-
-		// the chevron: find Install with the pointer (as a user would),
-		// then the chevron right of it, and click that
-		b := pp.lib.s.k.btn("lib.act." + libKey(clear.first()))
-		more := pp.lib.s.k.btn("lib.more." + libKey(clear.first()))
-		gpu := e.gpu
-		e.gpu = nil // layout only while sweeping
-		var at image.Point
-		found := false
-		for _, x := range []int{1024, 1000, 1050, 980} {
-			for y := 120; y < e.size.Y-20 && !found; y += 5 {
-				at = image.Pt(x, y)
-				e.r.Queue(pointerMove(at))
-				e.frame()
-				e.frame()
-				found = b.Hovered()
-			}
-			if found {
-				break
-			}
-		}
-		if !found {
-			e.gpu = gpu
-			t.Fatal("didn't find Clear URLs' Install button")
-		}
-		found = false
-		for x := at.X; x < e.size.X-4 && !found; x += 4 {
-			for _, y := range []int{at.Y, at.Y - 4, at.Y + 4} {
-				e.r.Queue(pointerMove(image.Pt(x, y)))
-				e.frame()
-				e.frame()
-				if more.Hovered() {
-					at, found = image.Pt(x, y), true
-					break
-				}
-			}
-		}
-		e.gpu = gpu
-		if !found {
-			t.Fatal("didn't find Clear URLs' Install chevron")
-		}
-		before := len(e.a.overlays)
-		e.click(at)
-		e.until("the Install for menu", 5*time.Second, func() bool { return len(e.a.overlays) > before })
-		shot("plugins-browse-install-choice-" + mode)
-		e.a.dismissTop()
-		pp.lib.bench = &pluginbench.Data{}
+		// Slick's plugins ask before they are removed, as Taut's do
+		pp.openPlugin(pluginlib.Slick, "quickJoin")
 		e.settle(50 * time.Millisecond)
-		pp.setMode("installed")
-
-		// a plugin's own page from Installed, one per system
-		if !dark {
-			pp.openPlugin(pluginlib.Taut, "UserPronouns")
-			shot("plugins-installed-taut-plugin-" + mode)
-			pp.taut.go_("main", "")
-			pp.openPlugin(pluginlib.Slick, "quickJoin")
-			shot("plugins-installed-slick-plugin-" + mode)
-			pp.s.open = ""
+		before := len(e.a.overlays)
+		pp.s.k.btn("remove").Click()
+		e.until("the dialog that asks", 5*time.Second, func() bool { return len(e.a.overlays) > before })
+		shot("plugins-remove-" + mode)
+		e.a.dismissTop()
+		if e.settle(50 * time.Millisecond); !sl.Installed("quickJoin") {
+			t.Fatal("quickJoin was removed without an answer")
 		}
 
-		// Taut's other screens: Advanced (installing, the config folders,
-		// Slick's switch and URL updates, config.json), Appearance, About;
 		// the old Plugin settings tab opens Advanced
 		pm.selectTab(pluginSettingsTabID)
 		e.settle(50 * time.Millisecond)
 		if pm.section != pluginsTabID || pp.taut.screen != "advanced" {
 			t.Errorf("Plugin settings opened %q / %q, want Plugins > Advanced", pm.section, pp.taut.screen)
 		}
-		if !strings.Contains(tt.Dir(), home) {
-			t.Errorf("Taut dir %q isn't under the test home", tt.Dir())
+		if conf := tt.Config().Path(); filepath.Dir(conf) != home {
+			t.Errorf("plugins.json is %q, not in the test home", conf)
 		}
 		shot("plugins-advanced-" + mode)
-		pp.openScreen("appearance")
-		shot("plugins-appearance-" + mode)
 		pp.openScreen("about")
 		shot("plugins-about-" + mode)
-		pp.taut.go_("main", "")
+		pp.showList()
+		pm.selectTab(themesTabID)
+		shot("themes-" + mode)
+		e.a.opts.CheckUpdate = func(context.Context) (UpdateInfo, bool, error) { return UpdateInfo{}, false, nil }
+		pm.selectTab(clackTabID)
+		shot("clack-" + mode)
+		e.a.opts.CheckUpdate = nil
 		for e.a.dismissTop() {
 		}
 		pm = nil

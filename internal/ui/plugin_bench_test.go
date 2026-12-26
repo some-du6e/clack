@@ -1300,7 +1300,7 @@ func benchVariant(t *testing.T, ix *pluginlib.Index, entry pluginlib.Entry, sc b
 	if err != nil {
 		t.Fatalf("download %s: %v", entry.File.File, err)
 	}
-	page := newLibraryPage(e.a, nil)
+	page := newLibraryPage(e.a)
 	h, ok := page.host(entry.System)
 	if !ok {
 		t.Fatalf("no %s host", entry.System)

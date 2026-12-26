@@ -9,6 +9,7 @@ on:
     paths:
       - "internal/ui/composer/**"
       - "internal/taut/**"
+      - "internal/pluginconf/**"
       - "internal/jsrt/**"
       - ".github/workflows/composer-taut.yml"
   workflow_dispatch:

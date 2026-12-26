@@ -11,7 +11,7 @@
 //   - js/*.js: the TautAPI itself (the `$taut` exports, redux mirror and
 //     patches, thunks, patchComponent registry, elements, storage, …).
 //   - runtime.go, host.go: jsrt wiring and the host functions JS calls.
-//   - manager.go, config.go, data.go: plugin files, config.json semantics,
+//   - manager.go, config.go, data.go: plugin files, plugins.json,
 //     secrets, plugin storage, lifecycle (enable/disable, restart on config
 //     change, 5 s start/stop timeout, errors), Hack Club gating.
 //   - mirror.go: the Slack-shaped Redux slices, built from core snapshots
@@ -23,7 +23,7 @@
 //   - settings.go: the Preferences > Taut model.
 //
 // Without an enabled plugin nothing here starts a JS engine or does
-// per-frame work: Taut.New only reads config.json and the plugin metadata
+// per-frame work: Taut.New only reads plugins.json and the plugin metadata
 // cache.
 package taut
 
@@ -43,6 +43,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/slack"
 
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
@@ -136,7 +137,8 @@ var HackClubIDs = map[string]bool{"E09V59WQY1E": true, "T0266FRGM": true}
 // Options configures Taut. App is required; everything else is optional.
 type Options struct {
 	App *core.App
-	// Dir holds config.json, user.css, plugins/, storage/ and secrets.json.
+	// Dir holds user.css, plugins/, storage/ and secrets.json; plugins.json is
+	// beside it (pluginconf.PathFor).
 	// Default: $CLACK_HOME/taut or ~/.config/clack/taut.
 	Dir string
 	// CredsPath is Clack's creds.json (accounts, cookies). Default
@@ -204,7 +206,7 @@ type Taut struct {
 	rt      *runtime
 	rtErr   error
 	plugins map[string]*plugin
-	cfg     *configFile
+	cfg     tautConfig // plugins.json, shared with Slick (fixed after New)
 	userCSS string
 	queues  map[string]*sync.Mutex // per-plugin lifecycle lock
 
@@ -220,6 +222,8 @@ type Taut struct {
 	changeCh map[chan struct{}]struct{}
 	// pluginsGen counts changes to the installed plugins (PluginsGen)
 	pluginsGen atomic.Uint64
+	// settingsGen counts what changed tells of (SettingsGen)
+	settingsGen atomic.Uint64
 
 	running   atomic.Int32 // plugins with a live instance
 	crashes   []time.Time  // recent runtime crashes (restartAfterCrash; under mu)
@@ -233,7 +237,7 @@ type Taut struct {
 	detached        atomic.Bool // Detach: the UI let go of it
 }
 
-// New loads config.json, user.css and the installed plugins' metadata. If
+// New loads plugins.json, user.css and the installed plugins' metadata. If
 // any plugin is enabled (and runs in this workspace) it starts the runtime
 // and the plugins in the background.
 func New(o Options) (*Taut, error) {
@@ -278,11 +282,14 @@ func New(o Options) (*Taut, error) {
 	t.mirror = newMirror(t)
 	t.thunks = newThunkTable(t)
 	t.ui = newUIState(t)
-	cfg, err := loadConfig(filepath.Join(o.Dir, "config.json"))
-	if err != nil {
-		t.logf("taut: config.json: %v (using defaults until it's fixed)", err)
+	t.cfg = tautConfig{pluginconf.Open(pluginconf.PathFor(o.Dir))}
+	// cmd/clack migrated already; this is for a config.json put there since
+	if err := t.cfg.MigrateTaut(o.Dir); err != nil {
+		t.logf("taut: moving its settings to %s: %v", pluginconf.FileName, err)
 	}
-	t.cfg = cfg
+	if err := t.cfg.Err(); err != nil {
+		t.logf("taut: %s: %v (using defaults until it's fixed)", pluginconf.FileName, err)
+	}
 	if b, err := os.ReadFile(filepath.Join(o.Dir, "user.css")); err == nil {
 		t.userCSS = string(b)
 	}
@@ -338,6 +345,7 @@ func (t *Taut) Close() error {
 	if !t.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	defer t.cfg.Close()
 	defer huddles.Delete(t) // its huddle state beside it (huddle.go)
 	defer t.closeSubscribers()
 	// a start already under way finishes first: it holds startMu, and t.rt
@@ -588,11 +596,26 @@ func (t *Taut) restartAfterCrash(dead *runtime) {
 	}()
 }
 
-// startWatch follows hand edits of config.json and user.css, from the first
+// startWatch follows hand edits of plugins.json and user.css, from the first
 // installed plugin on (nothing runs while there are none).
 func (t *Taut) startWatch() {
-	t.watchOnce.Do(func() { go t.watchFiles(t.stopWatch) })
+	t.watchOnce.Do(func() {
+		t.cfg.Watch(t.stopWatch, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := t.ReloadConfig(ctx); err != nil {
+				t.logf("taut: %s: %v", pluginconf.FileName, err)
+			}
+		})
+		go t.watchUserCSS(t.stopWatch)
+	})
 }
+
+// Config is plugins.json, which Taut shares with Slick.
+func (t *Taut) Config() *pluginconf.Store { return t.cfg.Store }
+
+// Installed reports whether plugin id is installed.
+func (t *Taut) Installed(id string) bool { return t.get(id) != nil }
 
 func (t *Taut) logf(format string, args ...any) { log.Printf(format, args...) }
 
@@ -644,7 +667,13 @@ func (t *Taut) closeSubscribers() {
 	clear(t.changeCh)
 }
 
+// SettingsGen moves whenever what Settings returns may have changed
+// (plugins, switches, options, errors): a reader that keeps what it made of
+// Settings makes it again when this moves.
+func (t *Taut) SettingsGen() uint64 { return t.settingsGen.Load() }
+
 func (t *Taut) changed() {
+	t.settingsGen.Add(1)
 	t.changeMu.Lock()
 	for c := range t.changeCh {
 		select {

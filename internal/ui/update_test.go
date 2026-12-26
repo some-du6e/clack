@@ -357,9 +357,10 @@ func checkApp(t *testing.T, f *fakeCheck, dl *fakeUpdater) *App {
 // and returns what the row says.
 func prefsRow(a *App, p *prefsModal) updateStatus {
 	a.drain()
-	gtx := ttContext(new(op.Ops), image.Pt(523, 600))
+	p.section = clackTabID
+	gtx := ttContext(new(op.Ops), image.Pt(800, 624))
 	a.slackcFrame(gtx)
-	p.updatesSection(p.form(gtx))
+	p.layout(gtx)
 	a.drain()
 	return a.updateStatusAt(time.Now())
 }
@@ -380,7 +381,7 @@ func rowClick(t *testing.T, a *App, p *prefsModal, label string) updateStatus {
 	return prefsRow(a, p)
 }
 
-// Check for Updates' states: Checking for Update, You’re all good (with
+// Check for Updates' states: Checking for Update, Up to date (with
 // when), a newer release with Download → Downloading Update → Restart to
 // Apply Update, and errors in plain words, all driven by clicks on the
 // Preferences row's one button.
@@ -402,7 +403,7 @@ func testUpdateCheckNowStates(t *testing.T) {
 		waitUpd(t, a, "the answer", func() bool { return !a.update.check.checking })
 	}
 
-	if st := prefsRow(a, p); st.title != "Clack v0.1.0-alpha.12" || st.desc != "Not checked yet." || st.button != "Check for Updates" || !st.enabled {
+	if st := prefsRow(a, p); st.title != "Not checked yet." || st.desc != "" || st.button != "Check for Updates" || !st.enabled {
 		t.Fatalf("before any check: %+v", st)
 	}
 	// Checking for Update: the button is disabled, a second click doesn't ask twice
@@ -411,7 +412,7 @@ func testUpdateCheckNowStates(t *testing.T) {
 	}
 	a.checkForUpdates(false)
 	answer(UpdateInfo{}, false, nil)
-	if st := prefsRow(a, p); st.title != "You’re all good" || !strings.HasSuffix(st.desc, "Checked just now.") || !st.enabled {
+	if st := prefsRow(a, p); st.title != "Up to date" || st.desc != "Checked just now." || !st.enabled {
 		t.Fatalf("up to date: %+v", st)
 	}
 	if n := f.calls.Load(); n != 1 {
@@ -596,7 +597,7 @@ func hasItem(menus []menubar.Menu, id string) bool {
 
 // Preferences > Clack > Updates in each state, light and dark
 // (UPDATE_SHOTS_DIR, the updater workflow's prefs-shots job): one row, the
-// label and description on the left and its one button on the right.
+// box, label and step on the left and its one button on the right.
 func TestUpdatePrefsShots(t *testing.T) {
 	SetVersion("v0.1.0-alpha.12")
 	t.Cleanup(func() { SetVersion("") })
@@ -618,7 +619,8 @@ func TestUpdatePrefsShots(t *testing.T) {
 	draw := func(gtx layout.Context) {
 		op.Offset(image.Pt(24, 20)).Push(gtx.Ops)
 		gtx.Constraints = layout.Exact(image.Pt(523, 300))
-		p.updatesSection(p.form(gtx))
+		f := p.form(gtx)
+		p.clackCard(f, "Updates & setup", func(f *prefsForm) cardRowFn { return p.updateRow(f, a.updateStatusAt(time.Now())) })
 	}
 	now := time.Now().Round(0)
 	info := UpdateInfo{Tag: "v0.1.0-alpha.14", URL: "https://github.com/x"}
@@ -626,17 +628,19 @@ func TestUpdatePrefsShots(t *testing.T) {
 	reset := func() {
 		u.info, u.phase, u.err, u.dlErr, u.prog = UpdateInfo{}, updNone, "", "", UpdateProgress{}
 		u.check = updateCheckState{}
-		a.prefs.UpdateCheckedAt = 0
+		a.prefs.UpdateCheckedAt, a.prefs.UpdateFound = 0, ""
 	}
 	states := []struct {
 		name          string
 		set           func()
 		title, button string
 	}{
-		{"idle", func() {}, "Clack v0.1.0-alpha.12", "Check for Updates"},
-		{"last-checked", func() { a.prefs.UpdateCheckedAt = now.Add(-2 * time.Hour).Unix() }, "Clack v0.1.0-alpha.12", "Check for Updates"},
+		{"idle", func() {}, "Not checked yet.", "Check for Updates"},
+		{"last-checked", func() { a.prefs.UpdateCheckedAt = now.Add(-2 * time.Hour).Unix() }, "Up to date", "Check for Updates"},
+		// the last session found one, and nothing has asked again yet
+		{"found-before", func() { a.prefs.UpdateCheckedAt, a.prefs.UpdateFound = now.Add(-2*time.Hour).Unix(), info.Tag }, "An Update Is Available", "Check for Updates"},
 		{"checking", func() { u.check.checking = true }, "Checking for Update", "Check for Updates"},
-		{"up-to-date", func() { u.check.upToDate, u.check.at = true, now.Add(-3*time.Minute) }, "You’re all good", "Check for Updates"},
+		{"up-to-date", func() { u.check.upToDate, u.check.at = true, now.Add(-3*time.Minute) }, "Up to date", "Check for Updates"},
 		{"error-offline", func() { u.check.err = updateErrText(offline, now) }, "Couldn’t update Clack", "Check for Updates"},
 		{"error-rate-limited", func() { u.check.err = updateErrText(rateLimited{now.Add(25 * time.Minute)}, now) }, "Couldn’t update Clack", "Check for Updates"},
 		{"available", func() { u.info, u.phase = info, updAvailable }, "An Update Is Available", "Download"},
@@ -738,7 +742,7 @@ func testUpdateLoopPending(t *testing.T) {
 	if c.err != "" || c.pending || a.updateBoxShown() != "" || a.prefs.UpdateFound != "" {
 		t.Errorf("an automatic pending check said something: err %q, pending %v, box %q, found %q", c.err, c.pending, a.updateBoxShown(), a.prefs.UpdateFound)
 	}
-	if st := a.updateStatusAt(t0); st.title != "Clack v0.1.0-alpha.12" || st.desc != "Not checked yet." {
+	if st := a.updateStatusAt(t0); st.title != "Not checked yet." || st.desc != "" {
 		t.Errorf("the row after an automatic pending check: %+v", st)
 	}
 	// again in five minutes, not an hour
@@ -795,12 +799,12 @@ func testUpdateProgressText(t *testing.T) {
 		frac       float32
 	}{
 		{UpdateProgress{}, "Clack v0.1.0-alpha.26 · Starting…", "Downloading Update", -1},
-		{UpdateProgress{Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 0.0 of 35.6 MB (0%)", "Downloading Update… 0%", 0},
-		{UpdateProgress{Done: 12_700_000, Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 12.1 of 35.6 MB (34%)", "Downloading Update… 34%", 0.3402},
-		{UpdateProgress{Done: 37_329_999, Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 35.6 of 35.6 MB (99%)", "Downloading Update… 99%", 1},
-		{UpdateProgress{Done: 37_330_000, Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 35.6 of 35.6 MB (100%)", "Downloading Update… 100%", 1},
-		{UpdateProgress{Done: 300 << 10, Total: 900 << 10}, "Clack v0.1.0-alpha.26 · 300 of 900 KB (33%)", "Downloading Update… 33%", 0.3333},
-		{UpdateProgress{Done: 40 * mib, Total: 30 * mib}, "Clack v0.1.0-alpha.26 · 30.0 of 30.0 MB (100%)", "Downloading Update… 100%", 1},
+		{UpdateProgress{Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 0.0\u00a0of\u00a035.6\u00a0MB (0%)", "Downloading Update… 0%", 0},
+		{UpdateProgress{Done: 12_700_000, Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 12.1\u00a0of\u00a035.6\u00a0MB (34%)", "Downloading Update… 34%", 0.3402},
+		{UpdateProgress{Done: 37_329_999, Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 35.6\u00a0of\u00a035.6\u00a0MB (99%)", "Downloading Update… 99%", 1},
+		{UpdateProgress{Done: 37_330_000, Total: 37_330_000}, "Clack v0.1.0-alpha.26 · 35.6\u00a0of\u00a035.6\u00a0MB (100%)", "Downloading Update… 100%", 1},
+		{UpdateProgress{Done: 300 << 10, Total: 900 << 10}, "Clack v0.1.0-alpha.26 · 300\u00a0of\u00a0900\u00a0KB (33%)", "Downloading Update… 33%", 0.3333},
+		{UpdateProgress{Done: 40 * mib, Total: 30 * mib}, "Clack v0.1.0-alpha.26 · 30.0\u00a0of\u00a030.0\u00a0MB (100%)", "Downloading Update… 100%", 1},
 		// size unknown: what's in so far, an indeterminate bar
 		{UpdateProgress{Done: 512 << 10}, "Clack v0.1.0-alpha.26 · 512 KB", "Downloading Update", -1},
 		{UpdateProgress{Done: 12*mib + mib/10}, "Clack v0.1.0-alpha.26 · 12.1 MB", "Downloading Update", -1},
@@ -930,7 +934,7 @@ func testUpdateProgressRowCancelRetry(t *testing.T) {
 	report(UpdateProgress{Done: 12_700_000, Total: 37_330_000})
 	waitUpd(t, a, "34%", func() bool { return a.update.prog.Done == 12_700_000 })
 	st := prefsRow(a, p)
-	if st.title != "Downloading Update" || st.desc != "Clack v0.1.0-alpha.26 · 12.1 of 35.6 MB (34%)" || !st.bar || st.frac < 0.33 || st.frac > 0.35 {
+	if st.title != "Downloading Update" || st.desc != "Clack v0.1.0-alpha.26 · 12.1\u00a0of\u00a035.6\u00a0MB (34%)" || !st.bar || st.frac < 0.33 || st.frac > 0.35 {
 		t.Fatalf("mid-download row: %+v", st)
 	}
 	if st.button != "Cancel" || st.primary || !st.enabled {

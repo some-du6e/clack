@@ -30,9 +30,11 @@ type prefsModal struct {
 	section  string
 	avail    pagePositioned // popups.AvailabilityPage when linked
 	org      originTracker
-	taut     *tautPage              // Taut's plugin pages and its custom CSS / config.json / About screens
+	taut     *tautPage              // Plugins' Advanced, About and Bring over screens, and Taut's settings rows
 	slick    *slickPage             // Themes (Slick's page)
-	plugins  *pluginsPage           // Preferences > Plugins: installed (both systems) and Browse (the library)
+	parts    *slickPage             // the Clack tab's cards (cardParts)
+	vessel   bloodVessel            // whether there is a Blood to open (blood_engine_card.go)
+	plugins  *pluginsPage           // Preferences > Plugins
 	tabSubs  map[string]*slackc.Sub // plugin Preferences tabs (RenderPreferencesTab)
 	tabGen   int                    // App.tautGen the tab subs belong to
 
@@ -483,37 +485,32 @@ func (p *prefsModal) slickPage() *slickPage {
 
 func (p *prefsModal) pluginsPage() *pluginsPage {
 	if p.plugins == nil {
-		p.plugins = newPluginsPage(p.a, p.tautPage(), p.selectTab)
-		p.tautPage().openCSS = p.openCustomCSS
+		p.plugins = newPluginsPage(p.a, p.tautPage())
 	}
 	return p.plugins
 }
 
-// openCustomCSS shows Themes (when there is one) with the CSS editor open.
-func (p *prefsModal) openCustomCSS() {
-	if p.a.Slick() != nil {
-		p.selectTab(themesTabID)
-	}
-	p.a.openCSSEditor()
-}
-
 // selectTab switches the dialog to a tab, as a click on it would. Old
-// plugin tab ids land on their new home: "library" and "slick_install" on
-// the plugin library; "taut:ID" and "slick_plugins:ID" open a plugin's own
-// page under Plugins (the Library's Settings button); Plugin settings and
-// Slick's settings tab open Plugins > Advanced.
+// plugin tab ids land on their new home: "library", "slick_install",
+// "taut" and "slick_plugins" on the list; "taut:ID" and "slick_plugins:ID"
+// on a plugin's own page; Plugin settings and Slick's settings tab on
+// Plugins > Advanced.
 func (p *prefsModal) selectTab(target string) {
 	id, plugin, _ := strings.Cut(target, ":")
-	switch {
-	case id == "taut" && plugin != "":
-		p.pluginsPage().openPlugin(pluginlib.Taut, plugin)
-	case id == "slick_plugins" && plugin != "":
-		p.pluginsPage().openPlugin(pluginlib.Slick, plugin)
-	case id == libraryTabID || id == "slick_install":
-		p.pluginsPage().setMode("browse")
-	case id == "taut" || id == "slick_plugins":
-		p.pluginsPage().setMode("installed")
-	case id == pluginSettingsTabID || id == "slick":
+	switch id {
+	case "taut", "slick_plugins":
+		system := pluginlib.Taut
+		if id != "taut" {
+			system = pluginlib.Slick
+		}
+		if plugin != "" {
+			p.pluginsPage().openPlugin(system, plugin)
+		} else {
+			p.pluginsPage().showList()
+		}
+	case libraryTabID, "slick_install":
+		p.pluginsPage().showList()
+	case pluginSettingsTabID, "slick":
 		p.pluginsPage().openScreen("advanced")
 	}
 	p.section = prefsSection(id)

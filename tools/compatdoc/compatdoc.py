@@ -115,7 +115,7 @@ L.append(f'| ✅ Works fully | {len(ok)} |')
 L.append(f'| ⚠️ Partly works | {len(partial)} |')
 L.append(f"| ❌ Doesn't work yet | {len(broken)} |")
 L.append('')
-L.append('A plugin both systems ship (under the same name or not) is one row in Preferences › Plugins › Browse; here each version has its own line.')
+L.append('A plugin both systems ship (under the same name or not) is one row in Preferences › Plugins; here each version has its own line.')
 L.append('Compatibility follows the newest Clack release. Each row comes from `internal/pluginlib/compat.go`, which `TestCompatMatchesDocs` keeps in step with the per-system pages, '
          '[PLUGINS-live-taut.md](PLUGINS-live-taut.md) and [PLUGINS-live-slick.md](PLUGINS-live-slick.md). '
          f'`{GO_TEST}` writes this page from it and the Library\'s index (`tools/compatdoc/index.json`), and the test fails while the page is out of step.')

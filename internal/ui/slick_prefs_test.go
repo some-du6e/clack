@@ -158,20 +158,14 @@ func testSlickPrefsRender(t *testing.T) {
 			p.section1(gtx, tab, image.Point{})
 		}
 	}
-	// the plugin tabs: Plugins > Installed and > Browse, Themes, Plugin settings
+	// the plugin tabs: the list, Themes, Advanced
 	shotTabs := func(suffix string) {
-		for _, tab := range []struct{ id, name, mode string }{
-			{pluginsTabID, "plugins-installed", "installed"}, {pluginsTabID, "plugins-browse", "browse"},
-			{themesTabID, "themes", ""}, {pluginSettingsTabID, "plugin-settings", ""},
-		} {
-			p.section = tab.id
-			if tab.mode != "" {
-				p.pluginsPage().setMode(tab.mode)
-			}
+		for _, tab := range []struct{ target, name string }{{pluginsTabID, "plugins"}, {themesTabID, "themes"}, {pluginSettingsTabID, "plugin-settings"}} {
+			p.selectTab(tab.target)
 			r.save("slick-"+tab.name+"-"+suffix, r.settle(draw, 0, nil))
-			r.save("slick-"+tab.name+"-"+suffix+"-full", r.settle(tall(tab.id), 0, nil), r.sz.Y)
+			r.save("slick-"+tab.name+"-"+suffix+"-full", r.settle(tall(p.section), 0, nil), r.sz.Y)
 		}
-		p.pluginsPage().setMode("installed")
+		p.pluginsPage().showList()
 	}
 	shotTabs("empty-light")
 
@@ -282,7 +276,7 @@ func testSlickPrefsRender(t *testing.T) {
 			}
 		}
 	}
-	pp.s.open = ""
+	pp.showList()
 	for _, dark := range []bool{false, true} {
 		a.th.SetDark(dark)
 		s.SetDark(dark)
@@ -609,7 +603,7 @@ func testTautPrefsRender(t *testing.T) {
 	// plugin pages (editors, data panels) fit in one shot.
 	tall := func(gtx layout.Context) {
 		gtx.Constraints = layout.Exact(image.Pt(600, r.sz.Y))
-		p.taut.layout(gtx)
+		p.plugins.layout(gtx)
 	}
 
 	for _, dark := range []bool{false, true} {
@@ -619,17 +613,11 @@ func testTautPrefsRender(t *testing.T) {
 			mode = "dark"
 		}
 		r.save("taut-plugins-installed-off-"+mode, r.settle(draw, 0, nil))
-		// custom CSS, config.json and About open from Plugin settings
-		p.section = pluginSettingsTabID
-		r.save("taut-plugin-settings-"+mode, r.settle(draw, 0, nil))
-		page().go_("advanced", "")
-		r.save("taut-config-json-"+mode, r.settle(draw, 0, nil))
-		page().go_("appearance", "")
-		r.save("taut-custom-css-"+mode, r.settle(draw, 0, nil))
-		page().go_("about", "")
-		r.save("taut-about-"+mode, r.settle(draw, 0, nil))
-		page().go_("main", "")
-		p.section = pluginsTabID
+		for _, screen := range []string{"advanced", "about"} {
+			p.pluginsPage().openScreen(screen)
+			r.save("taut-"+screen+"-"+mode, r.settle(draw, 0, nil))
+		}
+		p.pluginsPage().showList()
 	}
 	a.th.SetDark(false)
 
@@ -666,7 +654,7 @@ func testTautPrefsRender(t *testing.T) {
 			if pl.Error != "" {
 				t.Logf("%s: %s", pl.ID, pl.Error)
 			}
-			page().go_("plugin", pl.ID)
+			p.plugins.openPlugin(pluginlib.Taut, pl.ID)
 			wantSubs := 0
 			for _, o := range pl.Options {
 				kinds[o.Kind.Type]++
@@ -697,12 +685,12 @@ func testTautPrefsRender(t *testing.T) {
 		}
 	}
 	t.Logf("option kinds %v; %d editors, %d data panels", kinds, editors, panels)
-	page().go_("main", "")
+	p.plugins.showList()
 
 	// Dark plugin page for the record.
 	a.th.SetDark(true)
 	if len(ids) > 0 {
-		page().go_("plugin", ids[0])
+		p.plugins.openPlugin(pluginlib.Taut, ids[0])
 		r.save("taut-plugin-first-dark", r.settle(tall, 5*time.Second, nil), r.sz.Y)
 	}
 	a.th.SetDark(false)

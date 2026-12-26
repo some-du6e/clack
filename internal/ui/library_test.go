@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"image"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -74,16 +77,12 @@ func publishedLibrary(t *testing.T, l *libServer, bundles map[string][2][]byte) 
 	l.files["index.json"] = out
 }
 
-// TestLibraryOneRowPerPlugin: Karim (2026-11-22, #clack, Windows α.140)
-// found "No Track" (Slick) and "No Tracking" (Taut) as two rows of the
-// plugin library, "two of the same thing". Over the published Library,
-// through Preferences > Plugins > Browse's real Layout: each plugin both
-// systems ship is one row, whatever its names (docs/PLUGINS.md's pair
-// table), and says which version Install installs: the plugin bench's
-// pick, with the other one in Install's "Install for" menu. Whichever
-// version is installed, the row shows that one, and nothing swaps it.
-// Search and the chips find the row under either version's name, it sits
-// in one category, and a plugin in one system keeps its row as it was.
+// The published library's 96 entries (testdata) through Preferences >
+// Plugins' real Layout: a plugin both systems ship is one row, whatever its
+// names (docs/PLUGINS.md's pair table). Its switch installs the better
+// version (installPick), its page has both and says which Clack
+// recommends, and switching keeps the other one's settings. Search finds
+// the row under either version's name.
 func TestLibraryOneRowPerPlugin(t *testing.T) {
 	tautCode := synthTaut("NoTrack", "No Tracking", "Blocks Slack's built-in tracking and analytics requests", "privacy", false)
 	slickCode := synthSlick("NoTrack", "No Track", "Disable Slack's built-in tracking and telemetry", "privacy")
@@ -105,7 +104,7 @@ return { id: "NoTrack", capabilities: [] };
 		t.Fatal("taut or slick didn't start")
 	}
 	pm := &prefsModal{a: a, clicks: map[string]*widget.Clickable{}}
-	pm.selectTab(libraryTabID) // Plugins > Browse
+	pm.selectTab(pluginsTabID)
 	defer pm.close()
 	r := &ttRenderer{t: t, a: a, sz: image.Pt(800, 1400)}
 	dialog := func(gtx layout.Context) { pm.layout(gtx) }
@@ -115,7 +114,8 @@ return { id: "NoTrack", capabilities: [] };
 		pm.plugins.layout(gtx)
 	}
 	r.frame(dialog)
-	lp := pm.plugins.lib
+	pp := pm.plugins
+	lp := pp.lib
 	wait := func(what string, cond func() bool) {
 		t.Helper()
 		for deadline := time.Now().Add(30 * time.Second); !cond(); time.Sleep(10 * time.Millisecond) {
@@ -126,8 +126,7 @@ return { id: "NoTrack", capabilities: [] };
 		}
 	}
 	wait("the index", func() bool { return lp.ix != nil && !lp.loading })
-	// drawn is what a frame of the whole list draws: each string Text drew
-	drawn := func() map[string]bool {
+	drawn := func() map[string]bool { // each string a frame of the whole page draws
 		var mu sync.Mutex
 		got := map[string]bool{}
 		prev := theme.DrawHook
@@ -136,26 +135,20 @@ return { id: "NoTrack", capabilities: [] };
 		theme.DrawHook = prev
 		return got
 	}
-	has := func(g libGroup, sys, id string) bool {
-		for _, e := range g.Entries {
-			if e.System == sys && e.ID == id {
-				return true
-			}
-		}
-		return false
-	}
 	desc := func(g libGroup) string {
 		var s []string
 		for _, e := range g.Entries {
-			s = append(s, e.System+"/"+e.ID+" "+e.Name)
+			s = append(s, libKey(e)+" "+e.Name)
 		}
 		return "[" + strings.Join(s, ", ") + "]"
 	}
 	rowOf := func(sys, id string) libGroup {
 		t.Helper()
 		for _, g := range lp.allGroups() {
-			if has(g, sys, id) {
-				return g
+			for _, e := range g.Entries {
+				if e.System == sys && e.ID == id {
+					return g
+				}
 			}
 		}
 		t.Fatalf("no library row has %s/%s", sys, id)
@@ -170,8 +163,8 @@ return { id: "NoTrack", capabilities: [] };
 		{"RealMarkdown", "NotShitMarkdown"}, {"IdvStatus", "HcaStatus"}, {"BringBackSlackbot", "CustomSlackbot"},
 		{"ClearURLs", "ClearURLs"}, {"ClickToLoad", "Click2Load"},
 	} {
-		if g := rowOf(pluginlib.Taut, p.taut); len(g.Entries) != 2 || !has(g, pluginlib.Slick, p.slick) {
-			t.Errorf("Taut's %s and Slick's %s: row %s and row %s, want one row with both", p.taut, p.slick, desc(g), desc(rowOf(pluginlib.Slick, p.slick)))
+		if g, h := rowOf(pluginlib.Taut, p.taut), rowOf(pluginlib.Slick, p.slick); len(g.Entries) != 2 || libKey(g.first()) != libKey(h.first()) {
+			t.Errorf("Taut's %s and Slick's %s: row %s and row %s, want one row with both", p.taut, p.slick, desc(g), desc(h))
 		}
 	}
 	for _, k := range []string{"taut/NativeAtChannel", "slick/bChannel", "taut/FasterSlack", "slick/Snappy", "taut/HuddleActivity", "slick/HuddleMuteDetector"} {
@@ -183,307 +176,138 @@ return { id: "NoTrack", capabilities: [] };
 	if n := len(lp.allGroups()); n != 65 {
 		t.Errorf("%d library rows, want 65: the published 96 entries, 31 plugins of them in both systems", n)
 	}
-	nt := rowOf(pluginlib.Taut, "NoTrack")
-	if len(nt.Entries) != 2 {
-		t.Fatalf("No Tracking (Taut) and No Track (Slick) aren't one row: %s and %s", desc(nt), desc(rowOf(pluginlib.Slick, "NoTrack")))
-	}
 
-	// No Tracking / No Track: both work fully in Clack, so Install adds the
-	// plugin bench's pick on its costs, never asking, and the row says
-	// which and why (what the bench measured: built from bench.json, which
-	// a bench run rewrites) and names the other version
-	entry := func(g libGroup, sys string) pluginlib.Entry {
-		for _, e := range g.Entries {
-			if e.System == sys {
-				return e
-			}
+	// No Tracking / No Track: both work fully in Clack, so the bench's pick,
+	// Taut's; the list has it once
+	row := func() *pluginItem {
+		t.Helper()
+		it := pp.item(pluginlib.Slick, "NoTrack")
+		// by key: a plugin starting in between makes the rows again
+		if tw := pp.item(pluginlib.Taut, "NoTrack"); it == nil || tw == nil || it.key != tw.key {
+			t.Fatalf("No Tracking and No Track aren't one row: %+v", it)
 		}
-		t.Fatalf("row %s has no %s entry", desc(g), sys)
-		return pluginlib.Entry{}
+		return it
 	}
-	tautNT, slickNT := entry(nt, pluginlib.Taut), entry(nt, pluginlib.Slick)
-	if act := lp.action(nt); act.label != "Install" || act.menu == nil {
-		t.Errorf("No Tracking / No Track: %q (menu %v), want Install with its chevron", act.label, act.menu != nil)
-	}
-	ntIDs := []pluginbench.Entry{{System: pluginlib.Taut, ID: "NoTrack"}, {System: pluginlib.Slick, ID: "NoTrack"}}
-	ntPick, ok := pluginbench.Load().For(ntIDs)
-	if !ok || benchChecked(ntPick) || ntPick.Winner != pluginlib.Taut {
-		t.Fatalf("bench.json's No Tracking / No Track: %+v (data %v), want Taut's on costs only", ntPick, ok)
-	}
-	// this test's bundles aren't the ones the bench measured
-	ntWhy := benchCost(ntPick) + " on the plugin bench (measured on an earlier build)"
-	ask := "Install adds Taut's version: " + ntWhy + ". In Slick it's “No Track”."
-	if face, line := libFace(lp, nt); face.System != pluginlib.Taut || line != ask {
-		t.Errorf("the row shows %s's %q with %q, want Taut's %q with %q", face.System, face.Name, line, tautNT.Name, ask)
+	it := row()
+	if it.home.System != pluginlib.Taut || it.title != "No Tracking" || len(it.inst) != 0 || it.blocked() {
+		t.Errorf("the row before anything is installed: %+v", it)
 	}
 	seen := drawn()
-	if !seen[tautNT.Name] || !seen[ask] {
-		t.Errorf("the list didn't draw the row's name %q and %q", tautNT.Name, ask)
+	if !seen["No Tracking"] || seen["No Track"] {
+		t.Errorf("drawn No Tracking %v, No Track %v: want the one row", seen["No Tracking"], seen["No Track"])
 	}
-	if seen[slickNT.Name] || seen[plainMrkdwn(slickNT.Description)] {
-		t.Errorf("the list drew %q or %q on its own: a second row for the other version", slickNT.Name, slickNT.Description)
+	if d := it.desc; !seen[d] {
+		t.Errorf("the row doesn't draw its description %q", d)
 	}
-	menu := lp.installMenu(lp.installChoices(nt))
-	if len(menu) != 3 || menu[1].Label != "Taut (recommended)" || menu[1].Subtitle != strings.ToUpper(ntWhy[:1])+ntWhy[1:] ||
-		menu[2].Label != "Slick" || menu[2].Subtitle != "Slick's version, “No Track”" {
-		t.Fatalf("Install for: %+v, want Taut's version recommended with why, then Slick's named", menu)
+	// Bring Back Slackbot's Taut version does nothing in Clack: the row is
+	// Slick's Custom Slackbot, among what works
+	if bb := pp.item(pluginlib.Taut, "BringBackSlackbot"); bb == nil || bb.title != "Custom Slackbot" || bb.limited() || bb.cat.Key != "fun" {
+		t.Errorf("Bring Back Slackbot / Custom Slackbot: %+v", bb)
 	}
 
-	installedIn := func(sys string) bool {
-		if sys == pluginlib.Taut {
-			return tt.InstalledSHA256("NoTrack") != ""
-		}
-		c, _ := sl.InstalledSHA256("NoTrack")
-		return c != ""
-	}
-	remove := func(sys string) {
-		t.Helper()
-		var err error
-		if sys == pluginlib.Taut {
-			err = tt.Remove(context.Background(), "NoTrack")
-		} else {
-			err = sl.Remove(context.Background(), "NoTrack")
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	install := func(what string, do func(), e pluginlib.Entry) {
-		t.Helper()
-		delete(lp.status, libKey(e))
-		do()
-		wait(what, func() bool { return lp.status[libKey(e)] != "" })
-		if lp.failed[libKey(e)] {
-			t.Fatalf("%s: %q", what, lp.status[libKey(e)])
-		}
-	}
-	// installed, whichever version: the row shows that one and its Settings
-	installedRow := func(e, o pluginlib.Entry) {
-		t.Helper()
-		if !installedIn(e.System) || installedIn(o.System) {
-			t.Fatalf("installed in Taut %v, in Slick %v, want %s's only", installedIn(pluginlib.Taut), installedIn(pluginlib.Slick), e.System)
-		}
-		if act := lp.action(nt); act.label != "Settings" {
-			t.Errorf("with %s's version installed the row says %q, want Settings", e.System, act.label)
-		}
-		want := systemName(e.System) + "'s version is installed. In " + systemName(o.System) + " it's “" + o.Name + "”."
-		if face, line := libFace(lp, nt); face.System != e.System || line != want {
-			t.Errorf("installed: the row shows %s's %q with %q, want %s's %q with %q", face.System, face.Name, line, e.System, e.Name, want)
-		}
-		for _, f := range lp.chips() {
-			if f.ID == "installed" && f.Count != 1 {
-				t.Errorf("the Installed chip counts %d rows, want this one", f.Count)
-			}
-		}
-		seen := drawn()
-		if !seen[e.Name] || !seen[want] || seen[o.Name] {
-			t.Errorf("installed %s's: drawn %q %v, %q %v, %q %v; want the first two only", e.System, e.Name, seen[e.Name], want, seen[want], o.Name, seen[o.Name])
-		}
-	}
-	install("Install for > Taut", menu[1].Do, tautNT)
-	installedRow(tautNT, slickNT)
-
-	// the other version, picked from Install's menu once Taut's is gone, is
-	// the row's: nothing swaps it back
-	remove(pluginlib.Taut)
-	wait("the removal", func() bool { return lp.action(nt).label == "Install" })
-	menu = lp.installMenu(lp.installChoices(nt))
-	if len(menu) != 3 || menu[2].Label != "Slick" || menu[2].Do == nil {
-		t.Fatalf("Install for after the removal: %+v", menu)
-	}
-	install("Install for > Slick", menu[2].Do, slickNT)
-	for end := time.Now().Add(300 * time.Millisecond); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
-		r.frame(dialog)
-	}
-	installedRow(slickNT, tautNT)
-
-	// both versions installed (someone who had both before the rows
-	// merged): Settings opens the first, and the chevron reaches either
-	// one's settings
-	install("Taut's version as well", func() { lp.installEntry(tautNT, false) }, tautNT)
-	if act := lp.action(nt); act.label != "Settings" || act.menu == nil {
-		t.Errorf("both versions installed: %q (menu %v), want Settings and a chevron", act.label, act.menu != nil)
-	}
-	both := "Both versions are installed. In Slick it's “No Track”."
-	if _, line := libFace(lp, nt); line != both {
-		t.Errorf("both installed: %q, want %q", line, both)
-	}
-	installed, _ := lp.groupStates(nt)
-	sets := libSettingsMenu(lp, installed)
-	if len(sets) != 3 || sets[0].Label != "Settings for" || sets[1].Label != "Taut" || sets[2].Label != "Slick" {
-		t.Fatalf("both installed, the chevron: %+v, want Settings for Taut's and Slick's", sets)
-	}
-	sets[1].Do()
-	if pm.section != pluginsTabID || pm.taut.screen != "plugin" || pm.taut.plugin != "NoTrack" {
-		t.Errorf("Settings for > Taut: section %q screen %q plugin %q", pm.section, pm.taut.screen, pm.taut.plugin)
-	}
-	r.frame(dialog)
-	sets[2].Do()
-	r.frame(dialog)
-	if pm.section != pluginsTabID || pm.plugins.s.open != "NoTrack" {
-		t.Errorf("Settings for > Slick: section %q open %q", pm.section, pm.plugins.s.open)
-	}
-	pm.plugins.s.open = ""
-	pm.selectTab(libraryTabID)
-	r.frame(dialog)
-
-	// Bring Back Slackbot / Custom Slackbot: Taut's does nothing in Clack
-	// (compat.go), so Install installs Slick's, which works fully, and says
-	// so; Taut's stays in the menu with how it works in Clack, and the row is
-	// filed and sorted as the version it shows, Custom Slackbot
-	bb := rowOf(pluginlib.Taut, "BringBackSlackbot")
-	bpick, ok := pluginbench.Load().For([]pluginbench.Entry{{System: pluginlib.Taut, ID: "BringBackSlackbot"}, {System: pluginlib.Slick, ID: "CustomSlackbot"}})
-	if !ok || !benchChecked(bpick) || bpick.Winner != pluginlib.Slick {
-		t.Errorf("bench.json's Bring Back Slackbot / Custom Slackbot: %+v (data %v), want Slick's version, picked on a behaviour check", bpick, ok)
-	}
-	if act := lp.action(bb); act.label != "Install" || act.menu == nil {
-		t.Errorf("Bring Back Slackbot / Custom Slackbot: %q (menu %v), want Install and its chevron", act.label, act.menu != nil)
-	}
-	recommend := "Install adds Slick's version: it works fully in Clack, Taut's doesn't work. In Taut it's “Bring Back Slackbot”."
-	if face, line := libFace(lp, bb); face.ID != "CustomSlackbot" || line != recommend {
-		t.Errorf("the row shows %s/%s with %q, want Slick's Custom Slackbot with %q", face.System, face.ID, line, recommend)
-	}
-	dead := pluginlib.CompatOf(pluginlib.Taut, "BringBackSlackbot")
-	if bm := lp.installMenu(lp.installChoices(bb)); len(bm) != 3 || bm[1].Label != "Slick (recommended)" || bm[2].Label != "Taut" ||
-		dead.Status != pluginlib.CompatBroken || bm[2].Subtitle != dead.Line {
-		t.Errorf("Install for: %+v, want Slick's recommended, then Taut's saying %q", bm, dead.Line)
-	}
-	cards, _ := lp.cards(nil)
-	filed := false
-	for _, c := range cards {
-		for i, g := range c.rows {
-			if !has(g, pluginlib.Taut, "BringBackSlackbot") {
-				continue
-			}
-			filed = true
-			face, _ := libFace(lp, g)
-			if c.label != libCategory(face).Label {
-				t.Errorf("Custom Slackbot's row is under %q, want its own category %q", c.label, libCategory(face).Label)
-			}
-			for _, j := range []int{i - 1, i + 1} {
-				if j < 0 || j >= len(c.rows) {
-					continue
-				}
-				nb, _ := libFace(lp, c.rows[j])
-				if a, b := strings.ToLower(face.Name), strings.ToLower(nb.Name); (j < i) != (b < a) {
-					t.Errorf("%q is filed next to %q out of name order", face.Name, nb.Name)
+	// the switch installs that version and turns it on
+	enabled := func() string {
+		var on []string
+		for _, c := range tt.Settings().Categories {
+			for _, pl := range c.Plugins {
+				if pl.Enabled {
+					on = append(on, "taut/"+pl.ID)
 				}
 			}
 		}
+		for _, pl := range sl.Settings().Plugins {
+			if pl.Enabled {
+				on = append(on, "slick/"+pl.ID)
+			}
+		}
+		return strings.Join(on, " ")
 	}
-	if !filed {
-		t.Error("the cards have no Bring Back Slackbot / Custom Slackbot row")
+	pp.toggle(it)
+	wait("Taut's version on", func() bool { return enabled() == "taut/NoTrack" && row().on && !row().busy })
+	if st := lp.status["taut/NoTrack"]; st != "Enabled." {
+		t.Errorf("the row says %q", st)
 	}
+
+	// its page: both versions, which one Clack recommends and why. Slick's
+	// is downloaded, turned on and Taut's off; Taut's stays, and so do its
+	// settings, for switching back
+	pp.openPlugin(pluginlib.Taut, "NoTrack")
 	seen = drawn()
-	if !seen["Custom Slackbot"] || !seen[recommend] || seen["Bring Back Slackbot"] {
-		t.Errorf("drawn Custom Slackbot %v, %q %v, Bring Back Slackbot %v: want the row as Slick's version", seen["Custom Slackbot"], recommend, seen[recommend], seen["Bring Back Slackbot"])
+	pick, why := lp.installPick(row().group.Entries)
+	if note := "Clack recommends Taut's version (" + why + ")."; pick.System != pluginlib.Taut || !seen[note] || !seen["Version"] || !seen["Remove plugin"] {
+		t.Errorf("its page doesn't draw %q, or its cards:\n%v", note, slices.Sorted(maps.Keys(seen)))
 	}
+	pp.s.k.btn("version.slick/NoTrack").Click()
+	wait("Slick's version on, Taut's off", func() bool { return enabled() == "slick/NoTrack" })
+	if pp.open.system != pluginlib.Slick || !tt.Installed("NoTrack") {
+		t.Errorf("after switching: the page of %s, Taut's still here %v", pp.open.system, tt.Installed("NoTrack"))
+	}
+	if it := row(); it.act.System != pluginlib.Slick || it.title != "No Track" || it.key != "taut/NoTrack" || len(it.inst) != 2 {
+		t.Errorf("the row after switching: %+v", it)
+	}
+	pp.s.k.btn("version.taut/NoTrack").Click()
+	wait("Taut's version on again", func() bool { return enabled() == "taut/NoTrack" })
 
-	// the plugins page's search suggests that row too, and the suggestion's
-	// Install installs the pick, as the row's does (it has no chevron)
-	pm.plugins.setMode("installed")
-	pm.plugins.s.query.SetText("slackbot")
-	wait("the suggestions", func() bool {
-		for _, g := range lp.suggest([]string{"slackbot"}) {
-			if has(g, pluginlib.Slick, "CustomSlackbot") {
-				return true
-			}
-		}
-		return false
-	})
-	if act := libSuggestAction(lp, bb); act.label != "Install" || act.do == nil || act.menu != nil {
-		t.Errorf("the suggestion's button: %q (menu %v), want Install", act.label, act.menu != nil)
-	}
-	{
-		var mu sync.Mutex
-		got := map[string]bool{}
-		prev := theme.DrawHook
-		theme.DrawHook = func(s string) { mu.Lock(); got[s] = true; mu.Unlock() }
+	// Remove asks first, in either system
+	for _, sys := range []string{pluginlib.Slick, pluginlib.Taut} {
+		pp.openPlugin(sys, "NoTrack")
 		r.frame(dialog)
-		theme.DrawHook = prev
-		if !got["Custom Slackbot"] || !got["Install"] {
-			t.Errorf("the suggestions drew Custom Slackbot %v, Install %v", got["Custom Slackbot"], got["Install"])
-		}
-	}
-	pm.plugins.s.query.SetText("")
-	pm.plugins.setMode("browse")
-	r.frame(dialog)
-
-	// search finds the one row by either version's name or description,
-	// and the Taut, Slick and Installed chips list it, under one category
-	for _, q := range []string{"No Track", "No Tracking", "notrack", "telemetry", "analytics"} {
-		cards, _ := lp.cards(strings.Fields(strings.ToLower(q)))
-		n := 0
-		for _, c := range cards {
-			for _, g := range c.rows {
-				if has(g, pluginlib.Taut, "NoTrack") || has(g, pluginlib.Slick, "NoTrack") {
-					n++
-					if len(g.Entries) != 2 {
-						t.Errorf("search %q found %s", q, desc(g))
-					}
-				}
+		title := ""
+		old := mkConfirm
+		var ok func()
+		mkConfirm = func(_ *App, t, _, _ string, danger bool, do func()) {
+			if danger {
+				title, ok = t, do
 			}
 		}
-		if n != 1 {
-			t.Errorf("search %q: %d rows of No Tracking / No Track, want 1", q, n)
+		pp.s.k.btn("remove").Click()
+		r.frame(dialog)
+		mkConfirm = old
+		if want := map[string]string{pluginlib.Taut: "Remove No Tracking?", pluginlib.Slick: "Remove No Track?"}[sys]; title != want {
+			t.Fatalf("%s's Remove plugin asked %q, want %q", sys, title, want)
 		}
+		here := func() bool {
+			if sys == pluginlib.Taut {
+				return tt.Installed("NoTrack")
+			}
+			return sl.Installed("NoTrack")
+		}
+		if !here() {
+			t.Fatalf("%s's Remove plugin didn't wait for an answer", sys)
+		}
+		ok()
+		wait("the removal, back on the list", func() bool { return !here() && pp.open.id == "" })
+	}
+
+	// search finds the one row by either version's name or description
+	find := func(q string) []*pluginItem {
+		var out []*pluginItem
+		for _, c := range pluginCards(pp.rows(), "all", strings.Fields(strings.ToLower(q))) {
+			out = append(out, c.rows...)
+		}
+		return out
 	}
 	for _, c := range []struct{ q, sys, id string }{
+		{"No Track", pluginlib.Taut, "NoTrack"}, {"No Tracking", pluginlib.Slick, "NoTrack"}, {"notrack", pluginlib.Taut, "NoTrack"},
+		{"telemetry", pluginlib.Taut, "NoTrack"}, {"analytics", pluginlib.Slick, "NoTrack"},
 		{"Anonymise", pluginlib.Taut, "AnonymizeFilenames"}, {"Anonymize", pluginlib.Slick, "AnonymiseFileNames"},
 		{"Not Shit Markdown", pluginlib.Taut, "RealMarkdown"}, {"Real Markdown", pluginlib.Slick, "NotShitMarkdown"},
-		{"HCA", pluginlib.Taut, "IdvStatus"}, {"Private Channel Mapper", pluginlib.Taut, "PrivateChannel"},
-		{"Bring Back", pluginlib.Slick, "CustomSlackbot"},
+		{"HCA", pluginlib.Slick, "HcaStatus"}, {"Private Channel Mapper", pluginlib.Slick, "PrivateChannelMapper"},
+		{"Custom Slackbot", pluginlib.Slick, "CustomSlackbot"},
 	} {
-		cards, _ := lp.cards(strings.Fields(strings.ToLower(c.q)))
-		found := false
-		for _, cd := range cards {
-			for _, g := range cd.rows {
-				found = found || has(g, c.sys, c.id)
-			}
-		}
-		if !found {
-			t.Errorf("search %q doesn't find the row with %s/%s", c.q, c.sys, c.id)
-		}
-	}
-	pm.plugins.s.query.SetText("No Track") // the page's own search, drawn
-	seen = drawn()
-	if !seen[tautNT.Name] || seen[slickNT.Name] {
-		t.Errorf("searching \"No Track\": drawn %q %v, %q %v, want the row's name only", tautNT.Name, seen[tautNT.Name], slickNT.Name, seen[slickNT.Name])
-	}
-	pm.plugins.s.query.SetText("")
-	for _, f := range []string{pluginlib.Taut, pluginlib.Slick, "installed", "all"} {
-		lp.s.filter = f
-		cards, _ := lp.cards(nil)
 		n := 0
-		for _, c := range cards {
-			for _, g := range c.rows {
-				if has(g, pluginlib.Taut, "NoTrack") || has(g, pluginlib.Slick, "NoTrack") {
-					n++
-				}
+		for _, it := range find(c.q) {
+			if it.has(c.sys, c.id) {
+				n++
 			}
 		}
 		if n != 1 {
-			t.Errorf("the %s chip lists No Tracking / No Track %d times, want once", f, n)
+			t.Errorf("search %q: %d rows with %s/%s, want 1", c.q, n, c.sys, c.id)
 		}
 	}
-	lp.s.filter = "all"
-
-	// a plugin in one system keeps its row: one tag, its own name and
-	// description, no line about versions, Install without a menu
-	seen = drawn()
-	for _, k := range []string{"taut/ThreadJump", "slick/MessageLogger", "slick/bChannel", "taut/NativeAtChannel"} {
-		sys, id, _ := strings.Cut(k, "/")
-		g := rowOf(sys, id)
-		face, line := libFace(lp, g)
-		if len(g.Entries) != 1 || face.System != sys || face.ID != id || line != "" {
-			t.Errorf("%s: row %s shows %s/%s with %q, want its own row as it was", k, desc(g), face.System, face.ID, line)
-		}
-		if act := lp.action(g); act.label != "Install" || act.menu != nil {
-			t.Errorf("%s: %q (menu %v), want Install alone", k, act.label, act.menu != nil)
-		}
-		if !seen[face.Name] || face.Description != "" && !seen[plainMrkdwn(face.Description)] {
-			t.Errorf("%s: its name %q or description isn't drawn", k, face.Name)
-		}
+	pp.s.query.SetText("No Track") // the page's own search, drawn
+	if seen = drawn(); !seen["No Tracking"] || seen["Custom Slackbot"] {
+		t.Errorf("searching \"No Track\" draws No Tracking %v, Custom Slackbot %v", seen["No Tracking"], seen["Custom Slackbot"])
 	}
 }
 
@@ -525,28 +349,6 @@ func TestBenchPairsAreLibraryRows(t *testing.T) {
 		}
 	}
 }
-
-// The library-dupes tests (library_pairs_test.go) reach what the rows,
-// suggestions and menus are made of only through this file.
-
-// libFace is the version a library row shows and its line about the
-// versions both systems have, as the row draws it.
-func libFace(v *libraryPage, g libGroup) (pluginlib.Entry, string) {
-	e, pick := v.face(g)
-	which, alias := v.versions(g, e, pick)
-	return e, strings.TrimSpace(which + " " + alias)
-}
-
-// libSuggestAction is a search suggestion's button for g.
-func libSuggestAction(v *libraryPage, g libGroup) libAction { return v.suggestAction(g) }
-
-// libSettingsMenu is the menu of each installed version's settings.
-func libSettingsMenu(v *libraryPage, installed []pluginlib.Entry) []MenuItem {
-	return v.settingsMenu(installed)
-}
-
-// benchChecked reports a bench pick that checked what the plugin does.
-func benchChecked(p pluginbench.Pick) bool { return p.Checked }
 
 // Tests never reach the published Library unless they point it somewhere.
 func init() {
@@ -670,11 +472,10 @@ func (l *libServer) set(name string, b []byte) {
 	l.mu.Unlock()
 }
 
-// Preferences > Plugin library is one tab for both systems: it merges the
-// release's Taut and Slick entries (each tagged with its system, grouped by
-// category), installs each into its own system after checking its sha256
-// (Taut: one bundle; Slick: renderer, then the privileged half), offers an
-// update when the release's bundle changes, and refuses a tampered one.
+// Preferences > Plugins merges the release's Taut and Slick entries, each
+// installed into its own system after checking its sha256 (Taut: one
+// bundle; Slick: renderer, then the privileged half), offers an update when
+// the release's bundle changes, and refuses a tampered one.
 func TestLibraryMergesTautAndSlick(t *testing.T) {
 	ls := newLibServer(t)
 	v1, v2 := libTestPlugin("one"), libTestPlugin("two")
@@ -688,7 +489,7 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 		t.Fatal("taut or slick didn't start")
 	}
 	pm := &prefsModal{a: a, clicks: map[string]*widget.Clickable{}}
-	pm.selectTab(libraryTabID) // the old Library tab: Plugins > Browse
+	pm.selectTab(libraryTabID) // the old Library tab: the list
 	defer pm.close()
 	shots := os.Getenv("TAUT_SHOTS_DIR")
 	r := &ttRenderer{t: t, a: a, sz: image.Pt(800, 1400), dir: shots}
@@ -706,7 +507,7 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 		pm.plugins.layout(gtx)
 	}
 	r.frame(dialog)
-	if pm.section != pluginsTabID || pm.plugins == nil || pm.plugins.mode != "browse" {
+	if pm.section != pluginsTabID || pm.plugins == nil || pm.plugins.open.id != "" {
 		t.Fatalf("the library opened section %q", pm.section)
 	}
 	lp := pm.plugins.lib
@@ -723,49 +524,37 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 	}
 	wait("the index", func() bool { return lp.ix != nil && !lp.loading })
 
-	// one list, both systems, Taut's and Slick's category order, by name within one
+	// one list, both systems, in the cards' order, by name within one
 	es := libraryEntries(lp.ix)
 	var got []string
 	for _, e := range es {
 		got = append(got, e.System+":"+e.ID+"@"+libCategory(e).Label)
 	}
-	want := []string{"slick:LibSlick@Messages", "taut:LibTest@Messages", "slick:LibOff@Privacy", "taut:LibOther@Fun", "slick:LibClub@Hack Club"}
+	want := []string{"slick:LibSlick@Messages", "taut:LibTest@Messages", "slick:LibClub@App & privacy", "slick:LibOff@App & privacy", "taut:LibOther@Fun"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("entries\n got %v\nwant %v", got, want)
 	}
 	counts := func() map[string]int {
 		m := map[string]int{}
-		for _, f := range lp.chips() { // the current index
+		for _, f := range pluginFilters(pm.plugins.rows()) {
 			m[f.ID] = f.Count
 		}
 		return m
 	}
-	if c := counts(); c["all"] != 5 || c["taut"] != 2 || c["slick"] != 3 || c["installed"] != 0 || c["updates"] != 0 {
+	if c := counts(); c["all"] != 5 || c["enabled"] != 0 || c["installed"] != 0 || c["limited"] != 1 || c["updates"] != 0 {
 		t.Errorf("filters %v", c)
 	}
-	if lp.sourceLine() != "<https://github.com/jeremy46231/taut/tree/6fe5123e3b4cffaa|Taut 6fe5123> and <https://github.com/3kh0/slick/tree/f52d55dbd458feb0|Slick f52d55d>" {
+	if lp.sourceLine() != "<https://github.com/jeremy46231/taut/commit/6fe5123e3b4cffaa|Taut 6fe5123> and <https://github.com/3kh0/slick/commit/f52d55dbd458feb0|Slick f52d55d>" {
 		t.Errorf("source line %q", lp.sourceLine())
 	}
-	if c := (creditResolver{}).libraryCredit(es[1]); c != "Jeremy, Rowan" { // outside the Hack Club Slack: names, never links
+	if c := (creditResolver{}).list(libraryPeople(es[1])); c != "<https://hackclub.slack.com/team/U06UYA5GMB5|@Jeremy>, <https://hackclub.slack.com/team/U080A3QP42C|@Rowan>" { // outside the Hack Club Slack: their profiles there
 		t.Errorf("taut credit %q", c)
 	}
-	if c := (creditResolver{hc: true}).libraryCredit(es[1]); c != "<@U06UYA5GMB5|Jeremy>, <@U080A3QP42C|Rowan>" {
+	if c := (creditResolver{hc: true}).list(libraryPeople(es[1])); c != "<@U06UYA5GMB5|Jeremy>, <@U080A3QP42C|Rowan>" {
 		t.Errorf("taut credit in the Hack Club Slack %q", c)
 	}
-	if c := (creditResolver{}).libraryCredit(es[0]); c != "synthetic-dev" {
+	if c := (creditResolver{}).list(libraryPeople(es[0])); c != "synthetic-dev" {
 		t.Errorf("slick credit (contributors) %q", c)
-	}
-	lp.s.filter = pluginlib.Slick
-	for _, g := range libraryGroups(es) {
-		if lp.matches(g, nil) != (g.first().System == pluginlib.Slick) {
-			t.Errorf("Slick filter: %s/%s", g.first().System, g.first().ID)
-		}
-	}
-	lp.s.filter = "all"
-	// the search matches names and descriptions, never a category or a
-	// system name alone ("Lib Slick" is under Messages)
-	if !libraryMatches(es[0], []string{"slick"}) || libraryMatches(es[0], []string{"slick", "messages"}) || libraryMatches(es[1], []string{"slick"}) {
-		t.Error("the search matched on a category or system name, or missed a name")
 	}
 	r.save("plugins-browse-light", r.frame(dialog))
 	r.save("plugins-browse-light-full", r.frame(tall), r.sz.Y)
@@ -792,7 +581,7 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 	// Install turns each on in its own system, no restart (Karim: no
 	// "turn it on" step; LibTest's own default is off)
 	for _, k := range []string{"taut/LibTest", "slick/LibSlick"} {
-		if lp.status[k] != "Installed and turned on." {
+		if lp.status[k] != "Enabled." {
 			t.Errorf("%s after Install: %q", k, lp.status[k])
 		}
 	}
@@ -830,7 +619,7 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 	if !found {
 		t.Error("the Library's Slick plugin isn't listed as a Slick user plugin with its main half")
 	}
-	if c := counts(); c["installed"] != 2 || c["updates"] != 0 {
+	if c := counts(); c["installed"] != 2 || c["enabled"] != 2 || c["updates"] != 0 {
 		t.Errorf("filters after install %v", c)
 	}
 
@@ -850,7 +639,7 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 		mode := map[bool]string{true: "dark", false: "light"}[dark]
 		r.save("plugins-browse-installed-"+mode+"-full", r.settle(tall, 0, nil), r.sz.Y)
 	}
-	pm.plugins.s.query.SetText("slick") // the search Installed and Browse share
+	pm.plugins.s.query.SetText("slick") // the page's search
 	r.save("plugins-browse-search-light", r.frame(dialog))
 	pm.plugins.s.query.SetText("")
 
@@ -870,31 +659,22 @@ func TestLibraryMergesTautAndSlick(t *testing.T) {
 		t.Errorf("tampered: %q", lp.status["taut/LibTest"])
 	}
 
-	// Settings on an installed entry opens its system's own page under Plugins
-	pm.selectTab("taut:LibTest")
-	if pm.section != pluginsTabID || pm.taut.screen != "plugin" || pm.taut.plugin != "LibTest" {
-		t.Errorf("taut settings: section %q screen %q plugin %q", pm.section, pm.taut.screen, pm.taut.plugin)
+	// "taut:ID" and "slick_plugins:ID" open a plugin's own page, which
+	// says where its code is from
+	for target, want := range map[string]string{"taut:LibTest": "Taut · ID LibTest", "slick_plugins:LibSlick": "Slick · ID LibSlick"} {
+		pm.selectTab(target)
+		var b strings.Builder
+		theme.DrawHook = func(s string) { b.WriteString(s + "\n") }
+		r.frame(tall)
+		theme.DrawHook = nil
+		if pm.section != pluginsTabID || !strings.Contains(b.String(), want) || !strings.Contains(b.String(), "Remove plugin") {
+			t.Errorf("%s: section %q, its page draws\n%s", target, pm.section, b.String())
+		}
 	}
-	r.frame(dialog)
-	pm.selectTab("slick_plugins:LibSlick")
-	r.frame(dialog)
-	if pm.section != pluginsTabID || pm.plugins.s.open != "LibSlick" || pm.taut.screen == "plugin" {
-		t.Errorf("slick settings: section %q open %q (taut screen %q)", pm.section, pm.plugins.s.open, pm.taut.screen)
-	}
-	// both installed plugins are in the merged Installed list, tagged
-	var merged []string
-	for _, u := range pm.plugins.installed() {
-		merged = append(merged, u.System+":"+u.ID)
-	}
-	if got := strings.Join(merged, " "); !strings.Contains(got, "taut:LibTest") || !strings.Contains(got, "slick:LibSlick") {
-		t.Errorf("installed list %q", got)
-	}
-	// and the old Library tab id comes back to Plugins > Browse
-	pm.plugins.s.open = ""
-	pm.plugins.setMode("installed")
+	// and the old Library tab id comes back to the list
 	pm.selectTab(libraryTabID)
-	if pm.section != pluginsTabID || pm.plugins.mode != "browse" {
-		t.Errorf("Taut's library row: section %q mode %q", pm.section, pm.plugins.mode)
+	if pm.section != pluginsTabID || pm.plugins.open.id != "" {
+		t.Errorf("the library tab: section %q plugin %q", pm.section, pm.plugins.open.id)
 	}
 }
 
@@ -903,10 +683,10 @@ func TestPluginCreditMentionsCases(t *testing.T) {
 	t.Run("GroupCreditDedupes", testGroupCreditDedupes)
 }
 
-// Plugin credits draw as Slack user mentions (plugin_credit.go): a Slack
-// id from the data in the Hack Club Slack (or wherever that member is
-// loaded), a unique member name match for people the data names without
-// one, and plain text, never a link, for anyone else.
+// Plugin credits (plugin_credit.go): a mention for a Slack id from the
+// data in the Hack Club Slack (or wherever that member is loaded), or a
+// unique member name match for people the data names without one; else a
+// link to their Hack Club profile or own page; else their name.
 func testPluginCreditMentions(t *testing.T) {
 	st := store.New("")
 	st.PutUsers([]slack.User{
@@ -920,40 +700,45 @@ func testPluginCreditMentions(t *testing.T) {
 	})
 	hc, here := creditResolver{s: st, hc: true}, creditResolver{s: st}
 	pl := taut.PluginInfo{Authors: []taut.Author{{Name: "Jeremy", SlackID: "U06UYA5GMB5", URL: "https://jeremywoolley.com"}, {Name: "adryd", URL: "https://adryd.com"}, {Name: "A <b>"}}}
-	if got := hc.tautAuthors(pl); got != "<@U06UYA5GMB5|Jeremy>, adryd, A &lt;b&gt;" {
+	authors := func(r creditResolver, pl taut.PluginInfo) string { return r.list(tautPeople(pl)) }
+	library := func(r creditResolver, e pluginlib.Entry) string { return r.list(libraryPeople(e)) }
+	const team = "https://hackclub.slack.com/team/"
+	if got := authors(hc, pl); got != "<@U06UYA5GMB5|Jeremy>, <https://adryd.com|adryd>, A &lt;b&gt;" {
 		t.Errorf("hack club: %q", got)
 	}
-	if got := here.tautAuthors(pl); got != "Jeremy, adryd, A &lt;b&gt;" { // Taut's Jeremy isn't U0WORK0001
+	if got := authors(here, pl); got != "<"+team+"U06UYA5GMB5|@Jeremy>, <https://adryd.com|adryd>, A &lt;b&gt;" { // Taut's Jeremy isn't U0WORK0001
 		t.Errorf("elsewhere: %q", got)
 	}
 	old := taut.PluginInfo{AuthorsMrkdwn: "<@U06UYA5GMB5>, <@U0NOBODY01|Someone>, <@U0NOBODY02>"}
-	if got := here.tautAuthors(old); got != "Jeremy, Someone, a Hack Club Slack member" {
+	if got := authors(here, old); got != "<"+team+"U06UYA5GMB5|@Jeremy>, <"+team+"U0NOBODY01|@Someone>, <"+team+"U0NOBODY02|@a Hack Club Slack member>" {
 		t.Errorf("mrkdwn elsewhere: %q", got)
 	}
-	if got := hc.tautAuthors(old); got != "<@U06UYA5GMB5|Jeremy>, <@U0NOBODY01|Someone>, <@U0NOBODY02>" {
+	if got := authors(hc, old); got != "<@U06UYA5GMB5|Jeremy>, <@U0NOBODY01|Someone>, <@U0NOBODY02>" {
 		t.Errorf("mrkdwn in the Hack Club Slack: %q", got)
 	}
 	// contributors and Slick's names: one live human member with the name
 	e := pluginlib.Entry{Contributors: []string{"echo example", "Twin", "Gone", "Botty", "Nobody Here"}}
-	if got := here.libraryCredit(e); got != "<@U0ECHO0001|echo example>, Twin, Gone, Botty, Nobody Here" {
+	if got := library(here, e); got != "<@U0ECHO0001|echo example>, Twin, Gone, Botty, Nobody Here" {
 		t.Errorf("contributors: %q", got)
 	}
 	// an id the data carries that this workspace has; a /team/ URL
 	e = pluginlib.Entry{Authors: []pluginlib.Author{{Name: "Echo", SlackID: "U0ECHO0001"}, {Name: "Paige", URL: "https://acme.slack.com/team/U0PAGE0001"},
 		{Name: "Ghost", URL: "https://acme.slack.com/team/U0NOPE0001"}, {Name: "Club", URL: "https://hackclub.slack.com/team/U0CLUB0001"}, {Name: "Site", URL: "https://example.com"}}}
-	if got := here.libraryCredit(e); got != "<@U0ECHO0001|Echo>, <@U0PAGE0001|Paige>, Ghost, Club, Site" {
+	if got := library(here, e); got != "<@U0ECHO0001|Echo>, <@U0PAGE0001|Paige>, <https://acme.slack.com/team/U0NOPE0001|Ghost>, <"+team+"U0CLUB0001|@Club>, <https://example.com|Site>" {
 		t.Errorf("ids here: %q", got)
 	}
-	if got := hc.libraryCredit(e); got != "<@U0ECHO0001|Echo>, <@U0PAGE0001|Paige>, Ghost, <@U0CLUB0001|Club>, Site" {
+	if got := library(hc, e); got != "<@U0ECHO0001|Echo>, <@U0PAGE0001|Paige>, <https://acme.slack.com/team/U0NOPE0001|Ghost>, <@U0CLUB0001|Club>, <https://example.com|Site>" {
 		t.Errorf("ids in the Hack Club Slack: %q", got)
 	}
-	if got := here.mrkdwn("<@U0ECHO0001>, Paige and <@U0NOBODY03|Nemo>"); got != "<@U0ECHO0001|Echo>, <@U0PAGE0001|Paige>, Nemo" {
+	if got := here.list(mrkdwnPeople("<@U0ECHO0001>, Paige and <@U0NOBODY03|Nemo>")); got != "<@U0ECHO0001|Echo>, <@U0PAGE0001|Paige>, <"+team+"U0NOBODY03|@Nemo>" {
 		t.Errorf("slick authors: %q", got)
 	}
-	for _, got := range []string{here.tautAuthors(pl), hc.tautAuthors(pl), here.libraryCredit(e), hc.libraryCredit(e)} {
-		if strings.Contains(got, "http") {
-			t.Errorf("a credit links somewhere: %q", got)
-		}
+	// a list row's: the first name, and how many more
+	if got := hc.short(libraryPeople(e)); got != "by Echo +4" {
+		t.Errorf("short: %q", got)
+	}
+	if got := hc.short(tautPeople(old)); got != "by Jeremy +2" {
+		t.Errorf("short, by id: %q", got)
 	}
 	if got := tautMrkdwnHere("say hi in <#C0A057686SF>", true); got != "say hi in <#C0A057686SF|taut>" {
 		t.Errorf("channel in the Hack Club Slack: %q", got)
@@ -985,12 +770,11 @@ func TestNotificationText(t *testing.T) {
 	}
 }
 
-// The search suggestions (Preferences > Plugins with nothing installed
-// that matches) rank the library's plugins by how they match: the name's
-// start, a word of the name, the name, then a word of the description.
-// A category's or an author's name alone is no match (Karim, α.37:
-// "message" suggested everything filed under Messages). Names and
-// descriptions are the published library's.
+// The list's search ranks plugins by how they match: the name's start, a
+// word of the name, the name, then a word of the description, then the
+// words anywhere in either. A category's or an author's name alone is no
+// match (Karim, α.37: "message" listed everything filed under Messages).
+// Names and descriptions are the published library's.
 func TestPluginSuggestionsRank(t *testing.T) {
 	lib := []pluginlib.Entry{
 		{System: pluginlib.Slick, ID: "MessageLogger", Name: "Message Logger", Description: "Keep deleted and edited messages visible", CategoryLabel: "Messages"},
@@ -1009,8 +793,22 @@ func TestPluginSuggestionsRank(t *testing.T) {
 	groups := libraryGroups(lib)
 	names := func(q string) []string {
 		var out []string
-		for _, g := range rankGroups(groups, strings.Fields(q), nil) {
-			out = append(out, g.first().Name)
+		words := strings.Fields(q)
+		var hits []*pluginItem
+		for _, g := range groups {
+			e := g.first()
+			if it := (&pluginItem{group: g, act: e, title: e.Name, desc: e.Description}); it.rank(words) >= 0 {
+				hits = append(hits, it)
+			}
+		}
+		sort.SliceStable(hits, func(i, j int) bool {
+			if a, b := hits[i].rank(words), hits[j].rank(words); a != b {
+				return a < b
+			}
+			return strings.ToLower(hits[i].title) < strings.ToLower(hits[j].title)
+		})
+		for _, it := range hits {
+			out = append(out, it.title)
 		}
 		return out
 	}
@@ -1029,22 +827,11 @@ func TestPluginSuggestionsRank(t *testing.T) {
 		{"mesage", nil}, // a typo: no suggestion rather than a guess
 		{"copyreacted", []string{"Copy Reacted"}},
 		{"messages", []string{"Local Time", "Message Logger"}}, // descriptions only: "Messages" is a category, not a match
-		{"is", nil}, // under 3 letters a description word doesn't count
+		{"mestamp", []string{"Ignore Time"}},                   // the middle of a word, after every better match
 	} {
 		if got := names(c.q); strings.Join(got, ", ") != strings.Join(c.want, ", ") {
 			t.Errorf("%q: %q, want %q", c.q, got, c.want)
 		}
-	}
-	// "See all N results" counts the same rows the library's search shows
-	lp := &libraryPage{s: &slickPage{filter: "all"}}
-	n := 0
-	for _, g := range groups {
-		if lp.matches(g, []string{"message"}) {
-			n++
-		}
-	}
-	if want := len(names("message")); n != want {
-		t.Errorf("the library's search shows %d rows for \"message\", the suggestions count %d", n, want)
 	}
 }
 
@@ -1053,10 +840,9 @@ func TestLibraryCases(t *testing.T) {
 	t.Run("DifferingVersionsAsk", testLibraryDifferingVersionsAsk)
 }
 
-// Install turns a plugin on at once, from the library and from its search
-// suggestions alike, but one that doesn't work in Clack (its ❌ row in
-// docs/PLUGINS-live-*.md: pluginlib.CompatOf) installs and stays off.
-// Its line is on the library row and the suggestion before Install.
+// Installing turns a plugin on at once, but one that doesn't work in Clack
+// (its ❌ row in docs/PLUGINS-live-*.md: pluginlib.CompatOf) installs and
+// stays off; its row says so before, with Details in the switch's place.
 func testLibraryInstallTurnsOn(t *testing.T) {
 	ls := newLibServer(t)
 	a, _ := ttApp(t, t.TempDir())
@@ -1073,8 +859,7 @@ func testLibraryInstallTurnsOn(t *testing.T) {
 	ls.files["index.json"] = ix
 	ls.mu.Unlock()
 
-	lp := newLibraryPage(a, nil)
-	defer lp.close()
+	lp := newLibraryPage(a)
 	var mu sync.Mutex
 	var installed, enabled []string
 	lp.hosts = func(string) (libraryHost, bool) {
@@ -1104,20 +889,14 @@ func testLibraryInstallTurnsOn(t *testing.T) {
 		draw()
 		return b.String()
 	}
-	groups := libraryGroups(es)
-	var bh libGroup
-	for _, g := range groups {
-		if g.first().ID == "BetterHuddles" {
-			bh = g
-		}
-	}
+	pp := newPluginsPage(a, newTautPage(a))
+	defer pp.close()
+	pp.lib = lp
+	lp.setIndex(&pluginlib.Index{Schema: 1, Plugins: es})
+	bh := pp.item(pluginlib.Slick, "BetterHuddles")
 	const line = "Doesn't work in Clack: needs browser WebRTC"
-	if got := drawn(func() { lp.row(gtx, 600, bh) }); !strings.Contains(got, line) {
-		t.Errorf("the library row doesn't say %q before Install: %q", line, got)
-	}
-	pp := &pluginsPage{a: a, s: newSlickPage(a), taut: newTautPage(a), lib: lp}
-	if got := drawn(func() { pp.suggestionRow(gtx, 600, bh) }); !strings.Contains(got, line) {
-		t.Errorf("the suggestion doesn't say %q before Install: %q", line, got)
+	if got := drawn(func() { pp.row(gtx, 515, bh) }); !strings.Contains(got, line) || !strings.Contains(got, "Details") {
+		t.Errorf("the row doesn't say %q with Details: %q", line, got)
 	}
 
 	for _, e := range es {
@@ -1139,7 +918,7 @@ func testLibraryInstallTurnsOn(t *testing.T) {
 	if strings.Join(enabled, ",") != "MentionProfiles" {
 		t.Errorf("turned on %v, want MentionProfiles only (BetterHuddles doesn't work in Clack)", enabled)
 	}
-	if st := lp.status["slick/MentionProfiles"]; st != "Installed and turned on." {
+	if st := lp.status["slick/MentionProfiles"]; st != "Enabled." {
 		t.Errorf("MentionProfiles: %q", st)
 	}
 	if st := lp.status["slick/BetterHuddles"]; st != "Installed and left off: it doesn't work in Clack." {
@@ -1153,19 +932,23 @@ func testLibraryInstallTurnsOn(t *testing.T) {
 func testGroupCreditDedupes(t *testing.T) {
 	st := store.New("")
 	st.PutUsers([]slack.User{{ID: "U0ALEX0001", Name: "alex", Profile: slack.Profile{DisplayName: "Alex", RealName: "Alex Example"}}})
-	g := libGroup{Entries: []pluginlib.Entry{
+	group := []pluginlib.Entry{
 		{System: pluginlib.Taut, Authors: []pluginlib.Author{{Name: "Jeremy", SlackID: "U06UYA5GMB5"}, {Name: "Rowan", SlackID: "U080A3QP42C"}}},
 		{System: pluginlib.Slick, Authors: []pluginlib.Author{{Name: "rowan", SlackID: "U080A3QP42C"}, {Name: "Alex"}}},
-		{System: pluginlib.Slick, Contributors: []string{"alex example", "Jeremy", "Nemo", "nemo"}},
-	}}
+		{System: pluginlib.Slick, Contributors: []string{"alex example", "Jeremy", "Nemo", "nemo", "vxs"}},
+	}
+	var g []creditPerson
+	for _, e := range group {
+		g = append(g, libraryPeople(e)...)
+	}
 	hc, here := creditResolver{s: st, hc: true}, creditResolver{s: st}
-	if got := groupCredit(hc, g); got != "<@U06UYA5GMB5|Jeremy>, <@U080A3QP42C|Rowan>, <@U0ALEX0001|Alex>, Nemo" {
+	if got := hc.list(g); got != "<@U06UYA5GMB5|Jeremy>, <@U080A3QP42C|Rowan>, <@U0ALEX0001|Alex>, Nemo" {
 		t.Errorf("hack club: %q", got)
 	}
-	if got := groupCredit(here, g); got != "Jeremy, Rowan, <@U0ALEX0001|Alex>, Nemo" {
+	if got := here.list(g); got != "<https://hackclub.slack.com/team/U06UYA5GMB5|@Jeremy>, <https://hackclub.slack.com/team/U080A3QP42C|@Rowan>, <@U0ALEX0001|Alex>, Nemo" {
 		t.Errorf("elsewhere: %q", got)
 	}
-	if got := here.mrkdwn("<@U0ALEX0001>, Alex and <@U0ALEX0001|Alex Example>"); got != "<@U0ALEX0001|Alex>" {
+	if got := here.list(mrkdwnPeople("<@U0ALEX0001>, Alex and <@U0ALEX0001|Alex Example>")); got != "<@U0ALEX0001|Alex>" {
 		t.Errorf("one member three ways: %q", got)
 	}
 }
@@ -1200,6 +983,8 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		}
 		ix.Plugins = before
 		a, _ := ttApp(t, t.TempDir())
+		a.data.startTaut(a) // the list shows once the plugin systems run
+		t.Cleanup(func() { a.data.stopTaut() })
 		b, _ := json.Marshal(ix)
 		dir := filepath.Join(a.opts.ConfigDir, "cache", "plugin-library")
 		p := filepath.Join(dir, "index.json")
@@ -1215,7 +1000,7 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		}
 		return ls, a
 	}
-	// pane opens Preferences > Plugins (its Installed list); draw draws a
+	// pane opens Preferences > Plugins ; draw draws a
 	// frame of it and returns its text
 	pane := func(t *testing.T, a *App) (*prefsModal, func() string) {
 		t.Helper()
@@ -1258,9 +1043,6 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		pm, draw := pane(t, a)
 		draw()
 		lp := pm.plugins.lib
-		if pm.plugins.mode != "installed" {
-			t.Fatalf("the pane opened on %q, not its Installed list", pm.plugins.mode)
-		}
 		if lp.ix == nil || has(lp.ix, "LibSlick") {
 			t.Fatalf("the pane didn't show the copy on disk at once (%d entries)", len(libraryEntries(lp.ix)))
 		}
@@ -1271,17 +1053,16 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		if n := ls.asked("index.json"); n != 1 {
 			t.Errorf("the index was asked for %d times, want 1", n)
 		}
-		// Browse lists the new plugin with no click and no second request
-		pm.plugins.setMode("browse")
+		// the new plugin is listed with no click and no second request
 		var text string
 		for range 5 {
 			text = draw()
 		}
 		if !strings.Contains(text, "Lib Slick") {
-			t.Errorf("Browse doesn't list the new plugin:\n%s", text)
+			t.Errorf("the pane doesn't list the new plugin:\n%s", text)
 		}
 		if n := ls.asked("index.json"); n != 1 {
-			t.Errorf("after Browse the index was asked for %d times, want 1", n)
+			t.Errorf("the index was asked for %d times, want 1", n)
 		}
 	})
 
@@ -1291,7 +1072,6 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		for range 5 {
 			draw()
 		}
-		pm.plugins.setMode("browse")
 		var text string
 		for range 5 {
 			text = draw()
@@ -1301,7 +1081,7 @@ func TestLibraryRefreshesStale(t *testing.T) {
 			t.Fatalf("a minute-old copy sent %d requests (loading %v)", n, lp.loading)
 		}
 		if lp.ix == nil || has(lp.ix, "LibSlick") || strings.Contains(text, "Lib Slick") || !strings.Contains(text, "Another Example") {
-			t.Fatalf("Browse doesn't show the copy on disk:\n%s", text)
+			t.Fatalf("the pane doesn't show the copy on disk:\n%s", text)
 		}
 		// a refresh the pane didn't start (the hourly check's): the open
 		// pane shows what it brought
@@ -1313,7 +1093,7 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		if lp.loading {
 			t.Error("the pane counts a refresh it didn't start as its own")
 		}
-		until(t, "Browse's new row", draw, func() bool { return strings.Contains(draw(), "Lib Slick") })
+		until(t, "the new row", draw, func() bool { return strings.Contains(draw(), "Lib Slick") })
 		// Refresh still asks, whatever the copy's age
 		lp.load(true)
 		if !lp.loading {
@@ -1365,7 +1145,6 @@ func TestLibraryRefreshesStale(t *testing.T) {
 		draw()
 		lp := pm.plugins.lib
 		until(t, "the failed refresh", draw, func() bool { return !lp.loading })
-		pm.plugins.setMode("browse")
 		var text string
 		for range 20 {
 			text = draw()
@@ -1383,7 +1162,7 @@ func TestLibraryRefreshesStale(t *testing.T) {
 			t.Errorf("Refresh on a failing release: %d requests (want 2), error %q", n, lp.loadErr)
 		}
 		if !strings.Contains(draw(), "404") {
-			t.Error("Browse doesn't show Refresh's error")
+			t.Error("the pane doesn't show Refresh's error")
 		}
 		// the release answers again, and a refresh the pane didn't start
 		// (the hourly check's) lands: the notice goes with the old index
@@ -1429,7 +1208,7 @@ func TestLibraryRefreshesStale(t *testing.T) {
 	t.Run("pointer over the pane", func(t *testing.T) {
 		ls, a := setup(t, time.Minute)
 		pm := &prefsModal{a: a, clicks: map[string]*widget.Clickable{}}
-		pm.selectTab(libraryTabID) // Plugins > Browse
+		pm.selectTab(pluginsTabID)
 		t.Cleanup(pm.close)
 		pp := pm.pluginsPage()
 		lp := pp.lib
@@ -1504,68 +1283,35 @@ func TestLibraryRefreshesStale(t *testing.T) {
 
 // testLibraryDifferingVersionsAsk: a plugin whose Taut and Slick versions
 // don't do the same thing (pluginlib.DiffOf: Better Typing Indicator's
-// Slick version has profile pictures, Taut's doesn't) gets no pick. The
-// row says how they differ, Install opens the choice instead of
-// installing, and the choice has no "(recommended)", each version saying
-// what it has (Karim, 2026-12-18: "if its not the exact same thing it
-// should say, hey taut has no pfps and slick has pfps which one do u
-// want").
+// Slick version has profile pictures, Taut's doesn't): its page says what
+// each has (Karim, 2026-12-18: "if its not the exact same thing it should
+// say, hey taut has no pfps and slick has pfps which one do u want").
 func testLibraryDifferingVersionsAsk(t *testing.T) {
-	a, _ := ttApp(t, t.TempDir())
 	ix := &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{
-		{System: pluginlib.Taut, ID: "BetterTypingIndicator", Name: "Better Typing Indicator", Category: "messageBox", File: pluginlib.File{SHA256: "t"}},
-		{System: pluginlib.Slick, ID: "BetterTypingIndicator", Name: "Better Typing Indicator", Category: "people", File: pluginlib.File{SHA256: "s"}},
+		testEntry(pluginlib.Taut, "BetterTypingIndicator", "Better Typing Indicator", "", "messageBox"),
+		testEntry(pluginlib.Slick, "BetterTypingIndicator", "Better Typing Indicator", "", "people"),
 	}}
-	v := newLibraryPage(a, nil)
-	defer v.close()
-	v.ix = ix
-	v.bench = pluginbench.Load() // its pick (Taut's, the smaller bundle) mustn't decide
-	v.hosts = func(sys string) (libraryHost, bool) {
-		return libraryHost{
-			installed: func(string) (string, string) { return "", "" },
-			install:   func(ctx context.Context, e pluginlib.Entry, code, main []byte, update bool) error { return nil },
-		}, true
+	v := testLibrary(t, ix, nil)
+	pp := newPluginsPage(v.a, newTautPage(v.a))
+	defer pp.close()
+	pp.lib = v
+	it := pp.item(pluginlib.Taut, "BetterTypingIndicator")
+	if it == nil || len(it.group.Entries) != 2 {
+		t.Fatalf("not one row of both versions: %+v", it)
 	}
-	gs := libraryGroups(libraryEntries(ix))
-	if len(gs) != 1 || len(gs[0].Entries) != 2 {
-		t.Fatalf("not one row of both versions: %+v", gs)
-	}
-	g := gs[0]
-	if _, line := libFace(v, g); !strings.Contains(line, "differ") || !strings.Contains(line, "profile pictures") {
-		t.Errorf("the row says %q, want how the versions differ", line)
-	}
-	act := v.action(g)
-	if act.label != "Install" || act.do == nil {
-		t.Fatalf("action %q (do %v)", act.label, act.do != nil)
-	}
-	act.do()
-	for _, e := range g.Entries {
-		if v.busy[libKey(e)] {
-			t.Errorf("Install installed %s's version without asking", e.System)
-		}
-	}
-	items := v.installMenu(v.installChoices(g))
-	if len(items) != 3 {
-		t.Fatalf("menu %+v", items)
-	}
-	for _, it := range items[1:] {
-		if strings.Contains(it.Label, "recommended") {
-			t.Errorf("recommends one of two different plugins: %+v", it)
-		}
-	}
-	got := map[string]string{}
-	for _, it := range items[1:] {
-		got[it.Label] = it.Subtitle
-	}
-	if !strings.Contains(got["Taut"], "no profile pictures") || !strings.Contains(got["Slick"], "profile pictures") || strings.Contains(got["Slick"], "no profile") {
-		t.Errorf("the choice doesn't say what each has: %+v", got)
+	var b strings.Builder
+	theme.DrawHook = func(s string) { b.WriteString(s + "\n") }
+	defer func() { theme.DrawHook = nil }()
+	pp.versionCard(&flow{gtx: ttContext(new(op.Ops), image.Pt(515, 400)), w: 515}, it, it.act)
+	if got := b.String(); !strings.Contains(got, "Taut: names only, no profile pictures. Slick: names with profile pictures.") || strings.Contains(got, "recommends") {
+		t.Errorf("the version card doesn't say how they differ: %q", got)
 	}
 }
 
 // TestLibraryInstallPick: Install never asks which version of a plugin
 // both running systems have (Karim, 2026-11-23: "is this not the same
 // shit? just download the best thing"); it installs installPick's, and
-// the row says which and why in one line:
+// its page says which and why:
 //
 //   - the one that works in Clack, by compat.go: Bring Back Slackbot's
 //     Taut version doesn't work and Slick's Custom Slackbot does, so
@@ -1576,9 +1322,7 @@ func testLibraryDifferingVersionsAsk(t *testing.T) {
 //     Taut's smaller bundle;
 //   - with no bench data, Slick's, the recommended system.
 //
-// The chevron's "Install for" menu still offers each version, the pick
-// first, "(recommended)", with why; a search suggestion's Install is the
-// pick too.
+// The plugin's page still offers each version (versionCard).
 func TestLibraryInstallPick(t *testing.T) {
 	a, _ := ttApp(t, t.TempDir())
 	ix := &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{
@@ -1589,8 +1333,7 @@ func TestLibraryInstallPick(t *testing.T) {
 		{System: pluginlib.Taut, ID: "WhoReacted", Name: "Who Reacted", Category: "messages", File: pluginlib.File{SHA256: "c1"}},
 		{System: pluginlib.Slick, ID: "WhoReacted", Name: "Who Reacted", Category: "messages", File: pluginlib.File{SHA256: "c2"}},
 	}}
-	v := newLibraryPage(a, nil)
-	defer v.close()
+	v := newLibraryPage(a)
 	v.ix = ix
 	v.hosts = func(sys string) (libraryHost, bool) {
 		return libraryHost{
@@ -1639,37 +1382,8 @@ func TestLibraryInstallPick(t *testing.T) {
 		if w.System != c.system || !strings.Contains(why, c.why) {
 			t.Errorf("%s: Install adds %s's, %q; want %s's, %q", c.row, w.System, why, c.system, c.why)
 		}
-		// the row's line: which and why
-		_, line := libFace(v, g)
-		if want := "Install adds " + systemName(c.system) + "'s version: "; !strings.HasPrefix(line, want) || !strings.Contains(line, c.why) {
-			t.Errorf("%s's row says %q, want %q… %q", c.row, line, want, c.why)
-		}
-		// Install installs it, never asking; the chevron offers both; a
-		// search suggestion's Install is the same, with no chevron
-		act := v.action(g)
-		if act.label != "Install" || act.do == nil || act.menu == nil {
-			t.Fatalf("%s: %q (do %v, menu %v), want Install with its chevron", c.row, act.label, act.do != nil, act.menu != nil)
-		}
-		if s := libSuggestAction(v, g); s.label != "Install" || s.menu != nil {
-			t.Errorf("%s's search suggestion: %q (menu %v), want Install", c.row, s.label, s.menu != nil)
-		}
-		// it starts installing the pick, and only it (installEntry marks
-		// what it installs busy before its download)
-		act.do()
-		for _, e := range g.Entries {
-			if busy := v.busy[libKey(e)]; busy != (e.System == w.System) {
-				t.Errorf("%s: Install left %s's version busy %v", c.row, e.System, busy)
-			}
-		}
-		items := v.installMenu(v.installChoices(g))
-		if len(items) != 3 || items[0].Label != "Install for" || !items[0].Disabled {
-			t.Fatalf("%s's menu %+v", c.row, items)
-		}
-		if items[1].Label != systemName(c.system)+" (recommended)" || !strings.Contains(strings.ToLower(items[1].Subtitle), strings.ToLower(c.why)) {
-			t.Errorf("%s's menu, its first row %+v", c.row, items[1])
-		}
-		if strings.Contains(items[2].Label, "recommended") {
-			t.Errorf("%s's menu recommends both: %+v", c.row, items[2])
+		if h := v.home(g); h.System != c.system {
+			t.Errorf("%s's row is filed under %s's version", c.row, h.System)
 		}
 	}
 }
@@ -1873,7 +1587,7 @@ func TestPluginImportBringsPluginsOver(t *testing.T) {
 	want := []row{
 		{"slick/BetterHuddles", "Better Huddles", pluginlib.CompatOf(pluginlib.Slick, "BetterHuddles").Line, true, false},
 		{"slick/LibSlick", "Lib Slick", "", false, false},
-		{"taut/Ghost", "Ghost", "Not in the plugin Library", true, false},
+		{"taut/Ghost", "Ghost", "Not in the catalog", true, false},
 		{"taut/LibTest", "Lib Test", "", true, true},
 		{"taut/MyTaut", "MyTaut", "", false, false},
 	}
@@ -2135,7 +1849,7 @@ func TestPluginImportScreen(t *testing.T) {
 	until("the Plugins row to bring them over", func(s string) bool { return strings.Contains(s, "Bring over your plugins") })
 	pm.pluginsPage().openScreen("import")
 	text := until("the screen's list", func(s string) bool { return strings.Contains(s, "Lib Test") && strings.Contains(s, "Lib Slick") })
-	for _, want := range []string{"From Slick", "From Taut", "Better Huddles", "Not in the plugin Library", "MyTaut (off there) (its own file)"} {
+	for _, want := range []string{"From Slick", "From Taut", "Better Huddles", "Not in the catalog", "MyTaut (off there) (its own file)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("the screen doesn't say %q:\n%s", want, text)
 		}
