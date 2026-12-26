@@ -91,7 +91,7 @@ jobs:
       - name: blood check
         run: blood check
       - name: blood test
-        run: blood test clack_blood_tests.blood
+        run: blood test clack_blood_tests.blood send_tests.blood richtext_tests.blood
       - name: blood build
         run: blood build clack_blood.main -o clack-blood
       - name: the binary links its renderer

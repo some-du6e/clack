@@ -115,10 +115,12 @@ priv fn composer_ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui
     v.style(ui.Style { color: .Some(rgb(color)), font: ui.Font.sized(size, face) })
 }
 
-/// The composer at the bottom of the message pane: an error banner when the last send failed,
-/// then the box itself. The field is a plain `View.field` keyed `draft`, so a click focuses it
-/// and Enter/Send (handled by `app.blood`'s key bindings) posts it.
-pub fn composer_view(s: State, mut v: ui.View<Msg>) {
+/// The composer at the bottom of the message pane, or with `thread` of the thread pane: an error
+/// banner when the last send failed, then the box itself. The field is a plain `View.field`
+/// keyed `draft`, so a click focuses it and Enter/Send posts it.
+pub fn composer_box(c: ComposerState, thread: bool, mut v: ui.View<Msg>) {
+    let send = if thread { Msg.SendReply } else { Msg.Send }
+    let enter = if thread { Msg.SendReply } else { Msg.Send }
     let wrap = v.style(ui.Style { bg: .Some(rgb(BG)) })
     let field_id = v.scope_id().child("draft")
     let box_style = v.style(ui.Style {
@@ -131,8 +133,8 @@ pub fn composer_view(s: State, mut v: ui.View<Msg>) {
     })
     let send_style = v.style(ui.Style {
         pad: ui.Insets.xy(12.0, 6.0), radius: 6.0
-        bg: .Some(rgb(if can_send(s.composer) { SEND_BG } else { COMPOSER_BORDER }))
-        hover_bg: .Some(rgb(if can_send(s.composer) { SEND_HOVER } else { COMPOSER_BORDER }))
+        bg: .Some(rgb(if can_send(c) { SEND_BG } else { COMPOSER_BORDER }))
+        hover_bg: .Some(rgb(if can_send(c) { SEND_HOVER } else { COMPOSER_BORDER }))
         pressed_bg: .Some(rgb(SEND_BG))
         color: .Some(rgb(SEND_INK))
         font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
@@ -147,19 +149,19 @@ pub fn composer_view(s: State, mut v: ui.View<Msg>) {
         w: .Fill, h: .Hug, gap: 6.0, style: wrap
         pad: ui.Insets { left: PANE_PAD, top: 0.0, right: PANE_PAD, bottom: COMPOSER_PAD }
     }) { mut v =>
-        if !s.composer.error.is_empty() {
+        if !c.error.is_empty() {
             v.col("error", ui.Box { w: .Fill, h: .Hug, style: banner_style }) { mut v =>
-                v.text("text", s.composer.error, error_ink)
+                v.text("text", c.error, error_ink)
             }
         }
         v.row("box", ui.Box { w: .Fill, h: .Fixed { pt: COMPOSER_H }, gap: 6.0, align: .Center, style: box_style }) { mut v =>
             // The field draws its own label as a hint while empty (`Message #general`); a
             // read-only-looking hint node beside it would sit under the text once there's a draft.
-            v.field("draft", s.composer.placeholder, s.composer.draft, ui.FieldSpec { style: field_style }, |move text| Msg.Draft { text: move text })
+            v.field("draft", c.placeholder, c.draft, ui.FieldSpec { style: field_style }, |move text| if thread { Msg.DraftReply { text: move text } } else { Msg.Draft { text: move text } })
             // Enter sends only while the composer field has focus, so Enter on another button
             // (Return to Go Clack) still presses that button.
-            v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.Send)
-            v.button_styled("send", if s.composer.sending { "Sending…" } else { "Send" }, send_style, Msg.Send)
+            v.on_key(ui.KeyIn.Enter, ui.Mods {}, enter)
+            v.button_styled("send", if c.sending { "Sending…" } else { "Send" }, send_style, send)
         }
     }
 }

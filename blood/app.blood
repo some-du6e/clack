@@ -14,8 +14,21 @@ pub enum Msg {
     Draft { text: str }
     /// Enter in the composer or the Send button.
     Send
-    /// The incremental poll timer fired: fetch anything newer than `latest_ts`.
+    /// The incremental poll timer fired: fetch anything newer than `latest_ts`, and any new
+    /// replies in the open thread.
     Poll
+    /// Load older messages, at the top of the list.
+    LoadOlder
+    /// Open the thread whose parent is at `ts`.
+    OpenThread { ts: str }
+    CloseThread
+    ScrollThread { dy: f32 }
+    /// The thread composer's field changed.
+    DraftReply { text: str }
+    /// Enter in the thread composer or its Send button.
+    SendReply
+    /// Add or remove your `name` reaction on the message at `ts`.
+    React { ts: str, name: str }
 }
 
 pub struct State {
@@ -38,13 +51,26 @@ pub struct State {
     pub outbox: Vec<Request>
     /// The bottom-of-pane composer: draft, placeholder and any send error.
     pub composer: ComposerState
-    /// The newest message `ts` the open conversation shows; "" before the first load.
+    /// The newest message `ts` Slack has sent for the open conversation; "" before the first load.
     pub latest_ts: str
     /// Whether an incremental `Since` request is already in flight.
     pub polling: bool
     /// Message `ts`es sent from here whose optimistic placeholder is still showing; the first
     /// `Newer` reply that carries the real message replaces it.
     pub pending: Vec<str>
+    /// Your user id, which says which reactions are yours; "" until connected.
+    pub me: str
+    /// Whether the conversation has messages older than the ones here.
+    pub has_more: bool
+    pub loading_older: bool
+    /// Why the last page of older messages didn't load.
+    pub older_why: str
+    pub thread: ThreadState
+    /// Reaction clicks Slack hasn't answered yet.
+    pub toggles: Vec<Toggle>
+    /// The message whose last reaction click failed, and why.
+    pub react_ts: str
+    pub react_why: str
 }
 
 pub fn State.new(creds: str) -> State {
@@ -67,6 +93,14 @@ pub fn State.new(creds: str) -> State {
         latest_ts: ""
         polling: false
         pending: []
+        me: ""
+        has_more: false
+        loading_older: false
+        older_why: ""
+        thread: ThreadState {}
+        toggles: []
+        react_ts: ""
+        react_why: ""
     }
 }
 
@@ -175,6 +209,12 @@ pub fn update(mut s: State, move msg: Msg) {
                 s.latest_ts = ""
                 s.polling = false
                 s.pending.clear()
+                s.has_more = false
+                s.loading_older = false
+                s.older_why = ""
+                s.thread = ThreadState {}
+                s.react_ts = ""
+                s.react_why = ""
                 s.composer.retarget(composer_placeholder_of(s))
                 request_history(mut s)
             }
@@ -183,6 +223,7 @@ pub fn update(mut s: State, move msg: Msg) {
             if s.busy { return }
             if s.connected {
                 request_history(mut s)
+                request_thread(mut s, true)
             } else {
                 s.busy = true
                 s.status = ""
@@ -190,15 +231,9 @@ pub fn update(mut s: State, move msg: Msg) {
             }
         }
         .Scroll { dy } => {
-            s.travel += dy
-            while s.travel <= -40.0 {
-                s.travel += 40.0
-                if s.back + 1 < s.messages.len() { s.back += 1 }
-            }
-            while s.travel >= 40.0 {
-                s.travel -= 40.0
-                if s.back > 0 { s.back -= 1 }
-            }
+            let (back, travel) = scrolled(s.back, s.travel, dy, s.messages.len())
+            s.back = back
+            s.travel = travel
         }
         .ReturnToGo => s.want_go = true
         .ToggleChannels => s.show_channels = !s.show_channels
@@ -212,9 +247,28 @@ pub fn update(mut s: State, move msg: Msg) {
                 s.composer.failed("No conversation is open.")
                 return
             }
-            s.outbox.push(Request.Post { channel: s.channels[s.selected].id.clone(), text })
+            s.outbox.push(Request.Post { channel: open_channel(s), thread: "", text })
         }
-        .Poll => request_since(mut s)
+        .Poll => {
+            request_since(mut s)
+            request_thread(mut s, false)
+        }
+        .LoadOlder => request_older(mut s)
+        .OpenThread { ts } => open_thread(mut s, ts)
+        .CloseThread => s.thread = ThreadState {}
+        .ScrollThread { dy } => {
+            let (back, travel) = scrolled(s.thread.back, s.thread.travel, dy, s.thread.messages.len())
+            s.thread.back = back
+            s.thread.travel = travel
+        }
+        .DraftReply { text } => s.thread.composer.typed(text)
+        .SendReply => {
+            if !s.thread.is_open() { return }
+            let text = s.thread.composer.submit()
+            if text.is_empty() { return }
+            s.outbox.push(Request.Post { channel: open_channel(s), thread: s.thread.ts.clone(), text })
+        }
+        .React { ts, name } => toggle_reaction(mut s, ts, name)
     }
 }
 
@@ -227,10 +281,34 @@ pub fn request_since(mut s: State) {
     s.outbox.push(Request.Since { channel: s.channels[s.selected].id.clone(), since: s.latest_ts.clone() })
 }
 
-/// A synthetic message's rich text, built the way a real one is decoded.
-priv fn demo_text(text: str) -> RichText {
-    let doc = std.json.Value.parse("{\"text\":\"$text\"}") catch { std.json.Bad { .. } => std.json.Value.Null }
+/// Asks for the page of messages before the oldest one here.
+pub fn request_older(mut s: State) {
+    if !s.connected || !s.has_more || s.loading_older || s.messages.is_empty() { return }
+    s.loading_older = true
+    s.older_why = ""
+    s.outbox.push(Request.Older { channel: open_channel(s), before: s.messages[0].ts.clone() })
+}
+
+/// Plain text decoded the way a message's `text` is.
+priv fn text_rich(text: str) -> RichText {
+    let doc = std.json.Value.parse("{\"text\":${json_string(text)}}") catch { std.json.Bad { .. } => std.json.Value.Null }
     rich_message(doc, Names.new())
+}
+
+/// The message just sent, shown until Slack's own copy of it arrives.
+priv fn sent_message(s: State, ts: str, thread: str, text: str) -> Message {
+    let author: str = "You"
+    if !s.me.is_empty() {
+        for m in s.messages {
+            if m.user == s.me && !m.author.is_empty() { author = m.author.clone() }
+        }
+    }
+    Message { ts: ts.clone(), user: s.me.clone(), author, text: text.clone(), rich: text_rich(text), thread_ts: thread.clone() }
+}
+
+/// A synthetic message, for the demo.
+priv fn demo_message(ts: str, user: str, author: str, text: str) -> Message {
+    Message { ts: ts.clone(), user: user.clone(), author: author.clone(), text: text.clone(), rich: text_rich(text) }
 }
 
 /// Synthetic content for screenshots: no sign-in and no network.
@@ -249,22 +327,58 @@ pub fn State.demo() -> State {
         Channel { id: "D002", name: "Grace", private: false, kind: "im", user: "U002" }
     ]
     s.selected = 1
+    s.me = "U003"
+    s.has_more = true
     s.messages = [
-        Message { ts: "1762504800.000100", user: "U001", author: "Ada", text: "Morning! The new build is ready to try.", rich: demo_text("Morning! The new build is ready to try.") }
-        Message { ts: "1762504860.000200", user: "U001", author: "Ada", text: "It has a real top bar and a calmer sidebar now.", rich: demo_text("It has a real top bar and a calmer sidebar now.") }
-        Message { ts: "1762504980.000300", user: "U002", author: "Grace", text: "Nice. Does the sidebar scroll?", rich: demo_text("Nice. Does the sidebar scroll?") }
-        Message { ts: "1762505100.000400", user: "U001", author: "Ada", text: "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.", rich: demo_text("It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.") }
-        Message { ts: "1762505220.000500", user: "U003", author: "Linus", text: "Shipping it.", rich: demo_text("Shipping it.") }
+        demo_message("1762504800.000100", "U001", "Ada", "Morning! The new build is ready to try.")
+        demo_message("1762504860.000200", "U001", "Ada", "It has a real top bar and a calmer sidebar now.")
+        demo_message("1762504980.000300", "U002", "Grace", "Nice. Does the sidebar scroll?")
+        demo_message("1762505100.000400", "U001", "Ada", "It does, and long messages wrap onto the next line instead of running off the side of the window, however wide or narrow you make it.")
+        demo_message("1762505220.000500", "U003", "Linus", "Shipping it.")
+    ]
+    s.messages[0].reactions = [
+        Reaction { name: "tada", count: 3, users: ["U001", "U002", "U003"] }
+        Reaction { name: "eyes", count: 1, users: ["U002"] }
+    ]
+    s.messages[2].thread_ts = "1762504980.000300"
+    s.messages[2].reply_count = 3
+    s.messages[2].reply_users = 2
+    s.messages[2].latest_reply = "1762505400.000800"
+    s.messages[4].reactions = [
+        Reaction { name: "rocket", count: 2, users: ["U001", "U002"] }
+        Reaction { name: "example-emoji", count: 1, users: ["U003"] }
     ]
     s.latest_ts = latest_ts_of(s.messages)
     s.composer = ComposerState.new(composer_placeholder_of(s))
     s
 }
 
+/// The demo with a thread open beside the channel.
+pub fn State.demo_thread() -> State {
+    let s = State.demo()
+    let parent = s.messages[2].clone()
+    s.thread = ThreadState {
+        ts: parent.ts.clone()
+        messages: [
+            parent
+            demo_message("1762505040.000600", "U001", "Ada", "It does. Try it with a long list.")
+            demo_message("1762505340.000700", "U002", "Grace", "Works for me.")
+            demo_message("1762505400.000800", "U002", "Grace", "Collapsing a section works too.")
+        ]
+        loaded: true
+        latest_ts: "1762505400.000800"
+        composer: ComposerState.new("Reply…")
+    }
+    s.thread.messages[1].reactions = [Reaction { name: "+1", count: 2, users: ["U002", "U003"] }]
+    s
+}
+
 pub fn receive(mut s: State, move reply: Reply) {
     match move reply {
-        .Connected { team, channels } => {
+        .Connected { team, channels, me } => {
             s.team = team
+            s.me = me
+            s.thread = ThreadState {}
             s.channels = channels
             s.selected = 0
             s.connected = true
@@ -273,53 +387,97 @@ pub fn receive(mut s: State, move reply: Reply) {
             s.composer.retarget(composer_placeholder_of(s))
             request_history(mut s)
         }
-        .History { channel, messages } => {
-            if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
-                s.latest_ts = latest_ts_of(messages)
-                s.messages = messages
-                s.back = 0
-                s.travel = 0.0
+        .History { channel, messages, has_more } => {
+            if open_channel(s) == channel {
+                let page = messages
+                overlay_toggles(mut page, s.toggles, channel, s.me)
+                // A reload replaces the latest page and leaves the older ones above it, with
+                // the same messages in view.
+                let list = if has_more { older_than_page(s.messages, page) } else { [] }
+                if list.is_empty() { s.has_more = has_more }
+                let _ = merge_newer(mut list, move page)
+                s.back = back_after(s.messages, s.back, list)
+                s.messages = list
+                s.latest_ts = latest_ts_of(s.messages)
+                s.pending.clear()
                 s.busy = false
                 s.polling = false
                 s.status = ""
             }
         }
+        .Older { channel, before, messages, has_more } => {
+            if open_channel(s) != channel { return }
+            s.loading_older = false
+            // A reload since may have dropped the messages this page goes above.
+            if s.messages.is_empty() || s.messages[0].ts != before { return }
+            let page = messages
+            overlay_toggles(mut page, s.toggles, channel, s.me)
+            s.has_more = has_more && !page.is_empty()
+            // `back` counts from the newest message, so the view stays put.
+            let _ = merge_newer(mut s.messages, move page)
+        }
+        .OlderFailed { channel, why } => {
+            if open_channel(s) != channel { return }
+            s.loading_older = false
+            s.older_why = why
+        }
         .Newer { channel, messages } => {
             s.polling = false
-            if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
-                // Replace our optimistic placeholder with Slack's real message where they match.
-                for i in 0..s.pending.len() {
-                    let want = s.pending[i].clone()
-                    for j in 0..messages.len() {
-                        if messages[j].ts != want { continue }
-                        for k in 0..s.messages.len() {
-                            if s.messages[k].ts == want { s.messages[k] = messages[j].clone() }
-                        }
-                    }
-                }
-                s.pending.clear()
-                let added = merge_newer(mut s.messages, move messages)
-                if added > 0u64 {
-                    // Follow the conversation only when already at the bottom.
-                    s.back = keep_scroll(s.back, added)
-                    s.latest_ts = latest_ts_of(s.messages)
-                }
+            if open_channel(s) == channel {
+                let fresh = messages
+                overlay_toggles(mut fresh, s.toggles, channel, s.me)
+                s.pending = still_pending(s.pending, fresh)
+                // Slack's copy of a message sent from here replaces its placeholder.
+                let added = upsert(mut s.messages, fresh)
+                // Follow the conversation only when already at the bottom.
+                s.back = keep_scroll(s.back, added)
+                s.latest_ts = confirmed_ts(s.messages, s.pending)
             }
         }
-        .Sent { channel, ts } => {
-            s.composer.sent()
+        .Thread { channel, ts, since, messages, has_more } => {
+            if open_channel(s) != channel || s.thread.ts != ts { return }
+            let fresh = messages
+            overlay_toggles(mut fresh, s.toggles, channel, s.me)
+            receive_thread(mut s, since, move fresh, has_more)
+        }
+        .ThreadFailed { channel, ts, why } => {
+            if open_channel(s) != channel || s.thread.ts != ts { return }
+            s.thread.polling = false
+            s.thread.why = why
+        }
+        .Sent { channel, ts, text, thread } => {
+            if open_channel(s) != channel { return }
             // Show it right away, then fetch it (and anything else new) to pick up the
             // author's real name and rich text from Slack.
-            if s.selected < s.channels.len() && s.channels[s.selected].id == channel {
-                let mine = Message { ts: ts.clone(), user: "", author: "You", text: "(sending…)" }
-                let _ = merge_newer(mut s.messages, [mine])
+            let mine = sent_message(s, ts, thread, text)
+            if thread.is_empty() {
+                s.composer.sent()
+                let added = merge_newer(mut s.messages, [mine])
+                s.back = keep_scroll(s.back, added)
                 s.pending.push(ts)
-                s.latest_ts = latest_ts_of(s.messages)
                 s.polling = false
                 request_since(mut s)
+                return
+            }
+            count_reply(mut s.messages, thread, ts)
+            if s.thread.ts != thread { return }
+            count_reply(mut s.thread.messages, thread, ts)
+            s.thread.composer.sent()
+            let added = merge_newer(mut s.thread.messages, [mine])
+            s.thread.back = keep_scroll(s.thread.back, added)
+            s.thread.pending.push(ts)
+            s.thread.polling = false
+            request_thread(mut s, false)
+        }
+        .PostFailed { channel, why, thread } => {
+            if open_channel(s) != channel { return }
+            if thread.is_empty() {
+                s.composer.failed(why)
+            } else if s.thread.ts == thread {
+                s.thread.composer.failed(why)
             }
         }
-        .PostFailed { channel: _, why } => s.composer.failed(why)
+        .Reacted { done, why } => settle_reaction(mut s, done, why)
         .Failed { why } => {
             s.busy = false
             s.polling = false
@@ -605,45 +763,84 @@ priv fn avatar_view(mut v: ui.View<Msg>, m: Message) {
     }
 }
 
+/// A message's body, then its reactions, any failed click and its reply bar. The thread pane is
+/// already the thread, so rows there have no reply bar.
+priv fn message_content(mut v: ui.View<Msg>, s: State, m: Message, room: f32, in_thread: bool) {
+    message_body(mut v, m)
+    if !m.reactions.is_empty() { reaction_bar(mut v, m, s.me, room) }
+    if !s.react_why.is_empty() && s.react_ts == m.ts {
+        v.text("react-error", s.react_why, ink(mut v, ERROR_INK, 12.0, ui.FACE_REGULAR))
+    }
+    if !in_thread && m.reply_count > 0u64 { reply_bar(mut v, m) }
+}
+
+/// The Reply button at a row's right edge, which shows while the pointer is over the row.
+priv fn row_actions(mut v: ui.View<Msg>, m: Message) {
+    let show = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
+    let button = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(rgb(BORDER))
+        bg: .Some(rgb(BG)), hover_bg: .Some(rgb(BORDER)), pressed_bg: .Some(rgb(BORDER))
+        color: .Some(rgb(TEXT)), hover_color: .Some(rgb(WHITE))
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
+    })
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, justify: .End, style: show }) { mut v =>
+        v.button_box("reply", "Reply", .Hug, .Fixed { pt: 18.0 }, button, Msg.OpenThread { ts: thread_root(m) })
+    }
+}
+
 /// One message row. The first message of a group shows the avatar, sender and time; later
 /// messages by the same sender within five minutes show only their body, indented under the
-/// sender name. The row highlights on hover.
-priv fn message_row(mut v: ui.View<Msg>, i: u64, m: Message, grouped: bool) needs { std.sys.Clock } {
+/// sender name. The row highlights on hover. `room` is the body's width, where reactions wrap.
+priv fn message_row(mut v: ui.View<Msg>, s: State, i: u64, m: Message, grouped: bool, room: f32, in_thread: bool) needs { std.sys.Clock } {
     let row = v.style(ui.Style {
         pad: ui.Insets { left: PANE_PAD, top: if grouped { 3.0 } else { 8.0 }, right: PANE_PAD, bottom: 3.0 }
         bg: .Some(rgb(BG)), hover_bg: .Some(rgb(RAISED))
     })
-    if grouped {
-        let indent = v.style(ui.Style {
-            pad: ui.Insets { left: BODY_INDENT, top: 0.0, right: 0.0, bottom: 0.0 }
-        })
-        v.col_ix(i, ui.Box { w: .Fill, h: .Hug, style: row }) { mut v =>
-            v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: indent }) { mut v =>
-                message_body(mut v, m)
-            }
-        }
-        v.on_click(Msg.Nop)
-        return
-    }
+    let indent = v.style(ui.Style {
+        pad: ui.Insets { left: BODY_INDENT, top: 0.0, right: 0.0, bottom: 0.0 }
+    })
     let who = one_line_ink(mut v, WHITE, 15.0, ui.FACE_BOLD)
     let when = one_line_ink(mut v, MUTED, 12.0, ui.FACE_REGULAR)
     let name = if m.author.is_empty() { "unknown" } else { m.author.clone() }
     let stamp = fmt_time(m.ts)
-    v.col_ix(i, ui.Box { w: .Fill, h: .Hug, style: row }) { mut v =>
-        v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
-            avatar_view(mut v, m)
-            v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
-                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
-                    v.text("who", name, who)
-                    if !stamp.is_empty() {
-                        v.text("time", stamp, when)
+    // A stack, so the Reply button floats over the row instead of taking room from the text.
+    v.stack_ix(i, ui.Box { w: .Fill, h: .Hug, style: row }) { mut v =>
+        if grouped {
+            v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 2.0, style: indent }) { mut v =>
+                message_content(mut v, s, m, room, in_thread)
+            }
+        } else {
+            v.row("line", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { mut v =>
+                avatar_view(mut v, m)
+                v.col("content", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Start }) { mut v =>
+                        v.text("who", name, who)
+                        if !stamp.is_empty() {
+                            v.text("time", stamp, when)
+                        }
                     }
+                    message_content(mut v, s, m, room, in_thread)
                 }
-                message_body(mut v, m)
             }
         }
+        if !in_thread { row_actions(mut v, m) }
     }
     v.on_click(Msg.Nop)
+}
+
+/// The button at the top of a list with more above it.
+priv fn older_button(s: State, mut v: ui.View<Msg>) {
+    let button = v.style(ui.Style {
+        pad: ui.Insets.xy(12.0, 4.0), radius: 6.0, border_w: 1.0, border: .Some(rgb(BORDER))
+        bg: .Some(rgb(BG)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(BORDER))
+        color: .Some(rgb(TEXT)), hover_color: .Some(rgb(WHITE))
+        font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
+    })
+    let why = one_line_ink(mut v, ERROR_INK, 12.0, ui.FACE_REGULAR)
+    v.col("older", ui.Box { w: .Fill, h: .Hug, gap: 4.0, align: .Center, pad: ui.Insets.xy(PANE_PAD, 8.0) }) { mut v =>
+        v.button_styled("load", if s.loading_older { "Loading…" } else { "Load older messages" }, button, Msg.LoadOlder)
+        if !s.older_why.is_empty() { v.text("why", s.older_why, why) }
+    }
 }
 
 // ---- window ---------------------------------------------------------------------------
@@ -672,6 +869,19 @@ priv fn draw_header(s: State, mut v: ui.View<Msg>) {
     }
 }
 
+/// The widths of the message pane and the thread pane in a window `width` wide; 0 for a thread
+/// pane that's closed.
+pub fn pane_widths(width: f32, thread_open: bool) -> (f32, f32) {
+    let room = width - 16.0 - SIDEBAR_W - 1.0
+    if !thread_open { return (room, 0.0) }
+    let half = (room - 1.0) * 0.5
+    let side = if half < THREAD_W { half } else { THREAD_W }
+    (room - 1.0 - side, side)
+}
+
+/// The room for a message's body in a pane `width` wide.
+priv fn body_room(width: f32) -> f32 { width - PANE_PAD * 2.0 - BODY_INDENT }
+
 pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
     let root = v.style(ui.Style { bg: .Some(rgb(CHROME)) })
     let frame = v.style(ui.Style {
@@ -687,7 +897,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
     let muted = one_line_ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
     let status_row = v.style(ui.Style { pad: ui.Insets.xy(16.0, 8.0), bg: .Some(rgb(BG)) })
 
+    let threaded = s.thread.is_open()
+    let (main_w, thread_w) = pane_widths(v.width(), threaded)
+
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)
+    if threaded { v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseThread) }
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         draw_titlebar(s, mut v)
         v.row("body", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
@@ -704,9 +918,10 @@ pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
                     }
                     v.col("messages", ui.Box { w: .Fill, h: .Fill, justify: .End, style: pane }) { mut v =>
                         let shown = s.messages.len() - (if s.back < s.messages.len() { s.back } else { s.messages.len() })
+                        if s.has_more { older_button(s, mut v) }
                         for i in 0..shown {
                             let grouped = i > 0u64 && should_group(s.messages[i - 1u64], s.messages[i])
-                            message_row(mut v, i, s.messages[i], grouped)
+                            message_row(mut v, s, i, s.messages[i], grouped, body_room(main_w), false)
                         }
                         if shown == 0u64 && !s.busy {
                             v.col("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(16.0, 16.0) }) { mut v =>
@@ -722,7 +937,11 @@ pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
                         }
                     }
                     v.rect("composer-rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
-                    composer_view(s, mut v)
+                    composer_box(s.composer, false, mut v)
+                }
+                if threaded {
+                    v.rect("thread-divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: divider })
+                    draw_thread(s, mut v, thread_w)
                 }
             }
         }

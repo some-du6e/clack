@@ -5,61 +5,100 @@ pub enum Request {
     Connect { creds: str }
     /// A full load of the latest 40 messages (opening a conversation, or ⌘R).
     History { channel: str }
-    /// `conversations.history` for an id the sidebar doesn't list (the Messages view).
-    HistoryNamed { channel: str }
+    /// The 40 messages before the one at `before`.
+    Older { channel: str, before: str }
     /// `conversations.history` with `oldest=<since>&inclusive=false`: only messages after the
     /// one the window already shows.
     Since { channel: str, since: str }
-    /// `chat.postMessage` for `channel`.
-    Post { channel: str, text: str }
+    /// `conversations.replies` for the thread at `ts`: all of it, or only the replies after
+    /// `since`.
+    Thread { channel: str, ts: str, since: str }
+    /// `chat.postMessage` for `channel`, into `thread` unless it's "".
+    Post { channel: str, thread: str, text: str }
+    /// `reactions.add` or `reactions.remove` on the message at `ts`.
+    React { channel: str, ts: str, name: str, add: bool }
 }
 
 pub enum Reply {
-    Connected { team: str, channels: Vec<Channel> }
-    History { channel: str, messages: Vec<Message> }
+    /// `me` is your user id.
+    Connected { team: str, channels: Vec<Channel>, me: str = "" }
+    History { channel: str, messages: Vec<Message>, has_more: bool = false }
+    Older { channel: str, before: str, messages: Vec<Message>, has_more: bool }
+    OlderFailed { channel: str, why: str }
     /// Messages newer than the window's last one; may be empty.
     Newer { channel: str, messages: Vec<Message> }
+    Thread { channel: str, ts: str, since: str, messages: Vec<Message>, has_more: bool }
+    ThreadFailed { channel: str, ts: str, why: str }
     /// `chat.postMessage` succeeded: `ts` is the created message's timestamp.
-    Sent { channel: str, ts: str }
+    Sent { channel: str, ts: str, text: str, thread: str = "" }
     /// A read or connect failed (the composer shows `PostFailed` instead).
     Failed { why: str }
     /// `chat.postMessage` failed; the composer keeps the draft and shows `why`.
-    PostFailed { channel: str, why: str }
+    PostFailed { channel: str, why: str, thread: str = "" }
+    /// Slack answered a click on a reaction; `why` is "" when it took it.
+    Reacted { done: Toggle, why: str }
+}
+
+priv fn need_session(session: Vec<Creds>) fails { SlackError } {
+    if session.is_empty() { fail SlackError { why: "Not connected." } }
 }
 
 priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) -> Reply needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     match req {
         .Connect { creds: path } => {
             let creds = load_creds(path)?
-            let team = workspace_name(mut creds)?
+            let (team, me) = signed_in(mut creds)?
             let list = channels(mut creds)?
             session.clear()
             session.push(move creds)
-            Reply.Connected { team, channels: list }
+            Reply.Connected { team, channels: list, me }
         }
         .History { channel } => {
-            if session.is_empty() { fail SlackError { why: "Not connected." } }
-            let messages = history_named(mut session[0], channel, mut names)?
-            Reply.History { channel: channel.clone(), messages }
+            need_session(session)?
+            let page = history_page(mut session[0], channel, "", mut names)?
+            Reply.History { channel: channel.clone(), messages: page.messages, has_more: page.has_more }
         }
-        .HistoryNamed { channel } => {
-            if session.is_empty() { fail SlackError { why: "Not connected." } }
-            let messages = history_named(mut session[0], channel, mut names)?
-            Reply.History { channel: channel.clone(), messages }
+        .Older { channel, before } => {
+            let page = try {
+                need_session(session)?
+                history_page(mut session[0], channel, before, mut names)?
+            } catch {
+                SlackError { why } => return Reply.OlderFailed { channel: channel.clone(), why: why.clone() }
+            }
+            Reply.Older { channel: channel.clone(), before: before.clone(), messages: page.messages, has_more: page.has_more }
         }
         .Since { channel, since } => {
-            if session.is_empty() { fail SlackError { why: "Not connected." } }
+            need_session(session)?
             let messages = history_since(mut session[0], channel, since, mut names)?
             Reply.Newer { channel: channel.clone(), messages }
         }
-        .Post { channel, text } => {
-            if session.is_empty() { fail SlackError { why: "Not connected." } }
-            let sent = try {
-                post_message(mut session[0], channel, text)?
+        .Thread { channel, ts, since } => {
+            let page = try {
+                need_session(session)?
+                thread_replies(mut session[0], channel, ts, since, mut names)?
             } catch {
-                SlackError { why } => return Reply.PostFailed { channel: channel.clone(), why: why.clone() }
+                SlackError { why } => return Reply.ThreadFailed { channel: channel.clone(), ts: ts.clone(), why: why.clone() }
             }
-            Reply.Sent { channel: channel.clone(), ts: sent }
+            Reply.Thread { channel: channel.clone(), ts: ts.clone(), since: since.clone(), messages: page.messages, has_more: page.has_more }
+        }
+        .Post { channel, thread, text } => {
+            let sent = try {
+                need_session(session)?
+                post_message(mut session[0], channel, thread, text)?
+            } catch {
+                SlackError { why } => return Reply.PostFailed { channel: channel.clone(), why: why.clone(), thread: thread.clone() }
+            }
+            Reply.Sent { channel: channel.clone(), ts: sent, text: text.clone(), thread: thread.clone() }
+        }
+        .React { channel, ts, name, add } => {
+            let why = try {
+                need_session(session)?
+                react(mut session[0], channel, ts, name, add)?
+                ""
+            } catch {
+                SlackError { why } => why.clone()
+            }
+            Reply.Reacted { done: Toggle { channel: channel.clone(), ts: ts.clone(), name: name.clone(), add: add }, why }
         }
     }
 }

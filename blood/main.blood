@@ -65,7 +65,7 @@ priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Chann
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_idle_wait_ms(REPLY_WAIT_MS)
-    let s = if demo { State.demo() } else { State.new(creds_path()) }
+    let s = if demo { State.demo_thread() } else { State.new(creds_path()) }
     let opened = false
     let loaded_at = std.sys.Clock.now()
     let polled_at = std.sys.Clock.now()
@@ -108,11 +108,8 @@ priv fn smoke(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Rep
     let line = match move replies.recv_timeout(20_000_000_000) {
         .Ok(reply) => match reply {
             .Connected { .. } => "connected\n"
-            .History { .. } => "history\n"
-            .Newer { .. } => "newer\n"
-            .Sent { .. } => "sent\n"
-            .PostFailed { why, .. } => "post failed: $why\n"
             .Failed { why } => "failed: $why\n"
+            _ => "unexpected reply\n"
         }
         .Err(_) => "no reply\n"
     }

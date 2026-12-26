@@ -20,48 +20,39 @@ priv fn reply_of(text: str) -> std.json.Value fails { std.NotFound } {
 
 // ---- chat.postMessage request building -------------------------------------------------
 
-test "the postMessage body JSON-encodes channel and text" {
-    assert post_message_body("C000", "hello") == r#"{"channel":"C000","text":"hello"}"#
+test "text is JSON-encoded without breaking the object around it" {
     assert json_string("a\"b\\c") == r#""a\"b\\c""#
     assert json_string("line\nbreak\tend") == r#""line\nbreak\tend""#
-    let bell = json_string("bell\u{0007}")
-    assert bell.starts_with("\"bell\\u0007")
+    assert json_string("bell\u{0007}").starts_with("\"bell\\u0007")
     // Non-ASCII passes through as UTF-8, not escaped.
     assert json_string("café ☕") == "\"café ☕\""
-    let body = post_message_body("C000", "say \"hi\" & <@U000>")
-    let doc = reply_of(body)?
-    assert doc.get_view("channel").is_some()
-    let .Some(ch) = doc.get_view("channel") else { fail std.NotFound {} }
-    let .Some(tx) = doc.get_view("text") else { fail std.NotFound {} }
-    assert ch.as_str() == .Some("C000")
-    assert tx.as_str() == .Some("say \"hi\" & <@U000>")
 }
 
-test "the JSON body carries the token ahead of the encoded fields" {
-    let body = json_post_body("xoxc-synthetic", post_message_body("C000", "hi"))
-    assert body == r#"{"token":"xoxc-synthetic","channel":"C000","text":"hi"}"#
-    assert json_post_body("tok\"en", "{}") == r#"{"token":"tok\"en"}"#
-    assert json_post_body("tok", "not json") == "{}"
+test "posting is form-encoded, with thread_ts only for a reply" {
+    assert post_params("C000", "", "hello") == ["channel=C000", "text=hello"]
+    assert post_params("C000", "1762504800.000100", "a=b & c") == ["channel=C000", "text=a=b & c", "thread_ts=1762504800.000100"]
 }
 
-test "the postMessage curl config posts JSON to the right host with cookies" {
+test "the postMessage curl config goes to the right host with cookies" {
     let c = cfg_creds(SEND_CREDS)?
-    let cfg = api_json_config(c, "chat.postMessage", post_message_body("C000", "hi"), true)
+    let cfg = api_form_config(c, "chat.postMessage", post_params("C000", "1762504800.000100", "say \"hi\"\nthere"), true)
     assert cfg.contains("url = \"https://example.slack.com/api/chat.postMessage\"\n")
     assert cfg.contains("proto = \"=https\"\n")
-    assert cfg.contains("header = \"Content-Type: application/json; charset=utf-8\"\n")
     assert cfg.contains("header = \"Cookie: d=xoxd-synthetic; lc=1\"\n")
-    assert cfg.contains("data = \"{\\\"token\\\":\\\"xoxc-synthetic\\\",\\\"channel\\\":\\\"C000\\\",\\\"text\\\":\\\"hi\\\"}\"\n")
-    // The token and cookie are never in the curl argv: the whole config goes over stdin.
-    assert !cfg.contains("Authorization")
+    // Slack answers `not_authed` to a token inside a JSON body, so nothing is sent as JSON.
+    assert cfg.contains("data-urlencode = \"token=xoxc-synthetic\"\n")
+    assert !cfg.contains("application/json")
+    // A quote or line break in the text stays inside its own config line.
+    assert cfg.contains("data-urlencode = \"text=say \\\"hi\\\"\\nthere\"\n")
+    assert cfg.contains("data-urlencode = \"thread_ts=1762504800.000100\"\n")
 }
 
 test "an enterprise session posts to the Grid host with the org token" {
     let c = cfg_creds(SEND_ORG_CREDS)?
-    let cfg = api_json_config(c, "chat.postMessage", post_message_body("C000", "hi"), true)
+    let cfg = api_form_config(c, "chat.postMessage", post_params("C000", "", "hi"), true)
     assert cfg.contains("url = \"https://example.enterprise.slack.com/api/chat.postMessage\"\n")
     assert cfg.contains("xoxc-org-synthetic")
-    let team = api_json_config(c, "chat.postMessage", post_message_body("C000", "hi"), false)
+    let team = api_form_config(c, "chat.postMessage", post_params("C000", "", "hi"), false)
     assert team.contains("url = \"https://example.slack.com/api/chat.postMessage\"\n")
     assert !team.contains("xoxc-org-synthetic")
 }
@@ -122,8 +113,8 @@ test "known Slack error codes read plainly" {
 test "post_message refuses an empty channel or text before touching the network" {
     provide { std.sys.MemFs, std.sys.SystemProcess } {
         let c = cfg_creds(SEND_CREDS)?
-        assert try { post_message(mut c, "", "hi")? } catch { SlackError { why } => why.clone() } == "No conversation is open."
-        assert try { post_message(mut c, "C000", "   ")? } catch { SlackError { why } => why.clone() } == "Type something first."
+        assert try { post_message(mut c, "", "", "hi")? } catch { SlackError { why } => why.clone() } == "No conversation is open."
+        assert try { post_message(mut c, "C000", "", "   ")? } catch { SlackError { why } => why.clone() } == "Type something first."
     }
 }
 
@@ -230,8 +221,8 @@ test "sending queues chat.postMessage for the open channel" {
     update(mut s, Msg.Send)
     assert s.outbox.len() == 1
     match s.outbox[0] {
-        .Post { channel, text } => {
-            assert channel == "C000" && text == "hello from the test"
+        .Post { channel, thread, text } => {
+            assert channel == "C000" && thread.is_empty() && text == "hello from the test"
         }
         _ => fail std.NotFound {}
     }
@@ -245,15 +236,16 @@ test "a Sent reply clears the composer and fetches the real message" {
     update(mut s, Msg.Draft { text: "mine" })
     update(mut s, Msg.Send)
     s.outbox.clear()
-    receive(mut s, Reply.Sent { channel: "C000", ts: "1762504900.000200" })
+    receive(mut s, Reply.Sent { channel: "C000", ts: "1762504900.000200", text: "mine" })
     assert !s.composer.sending && s.composer.draft.is_empty()
     // The optimistic row shows at once, and a Since poll goes out for the real one.
     assert s.messages.len() == 2 && s.messages[1].ts == "1762504900.000200"
-    assert s.messages[1].author == "You"
-    assert s.latest_ts == "1762504900.000200"
+    assert s.messages[1].author == "You" && s.messages[1].text == "mine"
+    // The poll asks from the last message Slack sent: from the new one, it would be left out.
+    assert s.latest_ts == "1762504800.000100"
     assert s.outbox.len() == 1
     match s.outbox[0] {
-        .Since { channel, since } => assert channel == "C000" && since == "1762504900.000200"
+        .Since { channel, since } => assert channel == "C000" && since == "1762504800.000100"
         _ => fail std.NotFound {}
     }
     // The poll's answer replaces the placeholder rather than duplicating it.
@@ -261,6 +253,7 @@ test "a Sent reply clears the composer and fetches the real message" {
     assert s.messages.len() == 2
     assert s.messages[1].author == "Me" && s.messages[1].text == "mine"
     assert s.messages[1].user == "U000"
+    assert s.latest_ts == "1762504900.000200" && s.pending.is_empty()
 }
 
 test "a failed send keeps the draft and shows the reason" {
@@ -428,7 +421,7 @@ test "the composer sits under the messages, focuses on click and sends with Ente
         assert s.composer.sending
         assert s.outbox.len() == 1
         match s.outbox[0] {
-            .Post { channel, text } => assert channel == "C002" && text == "hello there"
+            .Post { channel, text, .. } => assert channel == "C002" && text == "hello there"
             _ => fail std.NotFound {}
         }
     }

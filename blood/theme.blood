@@ -34,6 +34,10 @@ pub const TEXT: u32 = 0xD1D2D3
 /// Secondary text: timestamps, section headings, offline status.
 pub const MUTED: u32 = 0x9A9B9D
 pub const WHITE: u32 = 0xFFFFFF
+/// Links: the reply bar, and the ink and border of a reaction you've added.
+pub const LINK: u32 = 0x1D9BD1
+/// A reaction pill's fill, laid thinly over the pane, and its hover fill.
+pub const PILL: u32 = 0xE8E8E8
 /// The offline indicator dot.
 pub const DANGER: u32 = 0xE01E5A
 
@@ -64,9 +68,19 @@ pub const PANE_PAD: f32 = 16.0
 /// Consecutive messages by one sender within this many seconds join one group.
 pub const GROUP_WINDOW_S: u64 = 300
 
+/// The thread pane's width. In a window too narrow for it, the two panes share the room.
+pub const THREAD_W: f32 = 360.0
+/// A reaction pill's height, the padding at its ends, and the gap inside and between pills.
+pub const PILL_H: f32 = 24.0
+pub const PILL_PAD: f32 = 8.0
+pub const PILL_GAP: f32 = 4.0
+
 // ---- helpers --------------------------------------------------------------------------
 
 pub fn rgb(c: u32) -> ui.Color { ui.Color.from_rgb(c, 1.0) }
+
+/// `c` at an opacity, to tint whatever is under it.
+pub fn tint(c: u32, alpha: f32) -> ui.Color { ui.Color.from_rgb(c, alpha) }
 
 /// Whether the window has macOS-style traffic lights over its top bar.
 pub fn mac_chrome() -> bool { std.os.target_os() == 1u8 }

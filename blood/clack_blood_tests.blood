@@ -364,3 +364,523 @@ priv fn click_at(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell, x: f3
     w.input_with(mut s, ui.Input.Up { x, y }, draw, apply)
     let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
 }
+
+// ---- threads ---------------------------------------------------------------------------
+
+const PARENT: str = "1762504800.000100"
+
+/// `#general` open and loaded, with a parent message that has two replies, and `U003` signed in.
+priv fn thread_state() -> State {
+    let s = State.new("creds.json")
+    s.outbox.clear()
+    s.connected = true
+    s.busy = false
+    s.me = "U003"
+    s.channels = [
+        Channel { id: "C00000001", name: "general", private: false }
+        Channel { id: "C00000002", name: "random", private: false }
+    ]
+    s.messages = [
+        demo_message(PARENT, "U001", "Ada", "parent")
+        demo_message("1762504860.000200", "U002", "Grace", "no replies here")
+    ]
+    s.messages[0].thread_ts = PARENT.clone()
+    s.messages[0].reply_count = 2
+    s.messages[0].reply_users = 1
+    s.messages[0].latest_reply = "1762504980.000400"
+    s.latest_ts = latest_ts_of(s.messages)
+    s
+}
+
+/// What `conversations.replies` sends back for that thread: the parent, then two replies.
+priv fn thread_page(s: State) -> Vec<Message> {
+    let one = demo_message("1762504920.000300", "U002", "Grace", "first reply")
+    let two = demo_message("1762504980.000400", "U002", "Grace", "second reply")
+    one.thread_ts = PARENT.clone()
+    two.thread_ts = PARENT.clone()
+    [s.messages[0].clone(), one, two]
+}
+
+priv fn loaded_thread() -> State {
+    let s = thread_state()
+    update(mut s, Msg.OpenThread { ts: PARENT })
+    s.outbox.clear()
+    let page = thread_page(s)
+    receive(mut s, Reply.Thread { channel: "C00000001", ts: PARENT, since: "", messages: page, has_more: false })
+    s
+}
+
+test "thread metadata is read off a message" {
+    let doc = std.json.Value.parse(r#"{"messages":[
+        {"ts":"1762504860.000200","user":"U002","text":"plain"},
+        {"ts":"1762504800.000100","user":"U001","text":"parent","thread_ts":"1762504800.000100","reply_count":3,"reply_users_count":2,"latest_reply":"1762504980.000400"}
+    ]}"#)?
+    let got = parse_messages(doc)
+    assert got[0].reply_count == 3 && got[0].reply_users == 2
+    assert got[0].thread_ts == PARENT && got[0].latest_reply == "1762504980.000400"
+    assert got[1].reply_count == 0 && got[1].thread_ts.is_empty()
+    // A reply belongs to its parent's thread; any other message would start its own.
+    assert thread_root(got[1]) == "1762504860.000200"
+    assert thread_root(Message { ts: "2.0", user: "U1", author: "", text: "", thread_ts: "1.0" }) == "1.0"
+    assert replies_label(1) == "1 reply" && replies_label(3) == "3 replies"
+}
+
+test "conversations.replies is asked for whole, after a reply, or by page" {
+    assert replies_params("C00000001", PARENT, "", "") == ["channel=C00000001", "ts=$PARENT", "limit=200"]
+    assert replies_params("C00000001", PARENT, "1762504980.000400", "next==") == [
+        "channel=C00000001", "ts=$PARENT", "limit=200", "oldest=1762504980.000400", "inclusive=false", "cursor=next=="
+    ]
+    let doc = std.json.Value.parse(r#"{"ok":true,"messages":[
+        {"ts":"1762504800.000100","thread_ts":"1762504800.000100","user":"U001","text":"parent","reply_count":2},
+        {"ts":"1762504920.000300","thread_ts":"1762504800.000100","user":"U002","text":"one"},
+        {"ts":"1762504980.000400","thread_ts":"1762504800.000100","user":"U002","text":"two"}
+    ],"has_more":true,"response_metadata":{"next_cursor":"next=="}}"#)?
+    assert next_cursor(doc) == "next=="
+    // Replies come oldest first, unlike history; merging by `ts` puts either in order.
+    let list: Vec<Message> = []
+    assert merge_newer(mut list, parse_messages(doc)) == 3
+    assert list[0].text == "parent" && list[1].text == "one" && list[2].text == "two"
+}
+
+test "opening a thread shows the parent at once and asks for the replies" {
+    let s = thread_state()
+    update(mut s, Msg.OpenThread { ts: PARENT })
+    assert s.thread.is_open() && !s.thread.loaded && s.thread.polling
+    assert s.thread.messages.len() == 1 && s.thread.messages[0].text == "parent"
+    assert s.outbox.len() == 1
+    match s.outbox[0] {
+        .Thread { channel, ts, since } => assert channel == "C00000001" && ts == PARENT && since.is_empty()
+        _ => fail std.NotFound {}
+    }
+    let page = thread_page(s)
+    receive(mut s, Reply.Thread { channel: "C00000001", ts: PARENT, since: "", messages: page, has_more: false })
+    assert s.thread.loaded && !s.thread.polling && s.thread.messages.len() == 3
+    assert s.thread.latest_ts == "1762504980.000400"
+    // The channel keeps showing only its own messages.
+    assert s.messages.len() == 2
+}
+
+test "an open thread polls for new replies and keeps its scroll position" {
+    let s = loaded_thread()
+    update(mut s, Msg.ScrollThread { dy: -40.0 })
+    assert s.thread.back == 1
+    update(mut s, Msg.Poll)
+    assert s.thread.polling && s.outbox.len() == 2
+    match s.outbox[1] {
+        .Thread { since, .. } => assert since == "1762504980.000400"
+        _ => fail std.NotFound {}
+    }
+    // One request at a time.
+    s.outbox.clear()
+    update(mut s, Msg.Poll)
+    assert s.outbox.is_empty()
+    let parent = s.messages[0].clone()
+    parent.reply_count = 3
+    receive(mut s, Reply.Thread {
+        channel: "C00000001", ts: PARENT, since: "1762504980.000400", has_more: false
+        messages: [parent, demo_message("1762505040.000500", "U001", "Ada", "third reply")]
+    })
+    assert s.thread.messages.len() == 4 && s.thread.messages[3].text == "third reply"
+    assert s.thread.back == 2 && s.thread.latest_ts == "1762505040.000500"
+    // Slack's new count reaches the channel's reply bar.
+    assert s.messages[0].reply_count == 3
+    // At the bottom, the pane follows new replies.
+    s.thread.back = 0
+    receive(mut s, Reply.Thread {
+        channel: "C00000001", ts: PARENT, since: "1762505040.000500", has_more: false
+        messages: [demo_message("1762505100.000600", "U001", "Ada", "fourth reply")]
+    })
+    assert s.thread.messages.len() == 5 && s.thread.back == 0
+}
+
+test "a full reload of a thread drops a deleted reply" {
+    let s = loaded_thread()
+    let page = thread_page(s)
+    receive(mut s, Reply.Thread { channel: "C00000001", ts: PARENT, since: "", messages: [page[0].clone(), page[2].clone()], has_more: false })
+    assert s.thread.messages.len() == 2 && s.thread.messages[1].text == "second reply"
+}
+
+test "a reply posts to its thread, shows at once and counts on the parent" {
+    let s = loaded_thread()
+    update(mut s, Msg.DraftReply { text: "from the test" })
+    assert s.composer.draft.is_empty()
+    update(mut s, Msg.SendReply)
+    assert s.thread.composer.sending && !s.composer.sending && s.outbox.len() == 1
+    match s.outbox[0] {
+        .Post { channel, thread, text } => assert channel == "C00000001" && thread == PARENT && text == "from the test"
+        _ => fail std.NotFound {}
+    }
+    s.outbox.clear()
+    receive(mut s, Reply.Sent { channel: "C00000001", ts: "1762505040.000500", text: "from the test", thread: PARENT })
+    assert !s.thread.composer.sending && s.thread.composer.draft.is_empty()
+    assert s.messages.len() == 2 && s.messages[0].reply_count == 3 && s.messages[0].latest_reply == "1762505040.000500"
+    assert s.thread.messages.len() == 4 && s.thread.messages[3].text == "from the test"
+    assert s.thread.messages[0].reply_count == 3
+    // The follow-up asks from before the reply, so Slack's own copy comes back and replaces it.
+    match s.outbox[0] {
+        .Thread { since, .. } => assert since == "1762504980.000400"
+        _ => fail std.NotFound {}
+    }
+    receive(mut s, Reply.Thread {
+        channel: "C00000001", ts: PARENT, since: "1762504980.000400", has_more: false
+        messages: [demo_message("1762505040.000500", "U003", "Linus", "from the test")]
+    })
+    assert s.thread.messages.len() == 4 && s.thread.messages[3].author == "Linus"
+    assert s.thread.pending.is_empty() && s.thread.latest_ts == "1762505040.000500"
+}
+
+test "a failed reply keeps its draft in the thread composer" {
+    let s = loaded_thread()
+    update(mut s, Msg.DraftReply { text: "keep me" })
+    update(mut s, Msg.SendReply)
+    receive(mut s, Reply.PostFailed { channel: "C00000001", why: "Couldn't send: nope", thread: PARENT })
+    assert s.thread.composer.draft == "keep me" && s.thread.composer.error == "Couldn't send: nope"
+    assert s.composer.error.is_empty() && s.messages[0].reply_count == 2
+}
+
+test "closing or switching channels drops the thread, and a late answer is ignored" {
+    let s = loaded_thread()
+    update(mut s, Msg.CloseThread)
+    assert !s.thread.is_open()
+    receive(mut s, Reply.Thread { channel: "C00000001", ts: PARENT, since: "", messages: thread_page(s), has_more: false })
+    assert !s.thread.is_open() && s.thread.messages.is_empty()
+    let t = loaded_thread()
+    update(mut t, Msg.Select(1u64))
+    assert !t.thread.is_open()
+}
+
+test "a thread that won't load says why" {
+    let s = thread_state()
+    update(mut s, Msg.OpenThread { ts: PARENT })
+    receive(mut s, Reply.ThreadFailed { channel: "C00000001", ts: PARENT, why: "Couldn't reach Slack." })
+    assert !s.thread.polling && s.thread.why == "Couldn't reach Slack." && s.status.is_empty()
+    // The next poll asks for the whole thread again.
+    s.outbox.clear()
+    request_thread(mut s, false)
+    match s.outbox[0] {
+        .Thread { since, .. } => assert since.is_empty()
+        _ => fail std.NotFound {}
+    }
+}
+
+test "the thread pane sits beside the channel, and its close button and Escape close it" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo_thread()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let shell = ui.key("root").child("body").child("shell")
+        let pane = shell.child("thread")
+        let .Some(main) = w.rect_of(shell.child("main")) else { fail std.NotFound {} }
+        let .Some(side) = w.rect_of(pane) else { fail std.NotFound {} }
+        assert side.w == THREAD_W && side.x >= main.x + main.w && side.x + side.w <= 1000.0
+        assert main.w > 300.0
+        let .Some(head) = w.rect_of(pane.child("header")) else { fail std.NotFound {} }
+        assert head.h == CHANNEL_HEADER_H
+        assert w.rect_of(pane.child("header").child("title")) is .Some(_)
+        assert w.rect_of(pane.child("header").child("channel")) is .Some(_)
+        // The parent starts right under the header, and the composer is at the bottom.
+        let .Some(first) = w.rect_of(pane.child("replies").index(0)) else { fail std.NotFound {} }
+        let .Some(list) = w.rect_of(pane.child("replies")) else { fail std.NotFound {} }
+        let .Some(box) = w.rect_of(pane.child("composer").child("box")) else { fail std.NotFound {} }
+        assert first.y == list.y
+        assert box.y >= list.y + list.h && box.y + box.h <= 680.0 && box.x >= side.x
+        let .Some(close) = w.rect_of(pane.child("header").child("close")) else { fail std.NotFound {} }
+        click_at(mut w, mut s, mut sh, close.x + close.w * 0.5, close.y + close.h * 0.5)
+        assert !s.thread.is_open() && w.rect_of(pane) is .None
+
+        // Escape works from inside the thread composer too.
+        let e = State.demo_thread()
+        w.invalidate()
+        let _ = w.step_with(e, mut sh, ui.OutlineText {}, draw)
+        let .Some(field) = w.rect_of(pane.child("composer").child("box").child("draft")) else { fail std.NotFound {} }
+        click_at(mut w, mut e, mut sh, field.x + 10.0, field.y + field.h * 0.5)
+        w.input_with(mut e, ui.Input.Commit { text: "typed" }, draw, apply)
+        assert e.thread.composer.draft == "typed" && e.composer.draft.is_empty()
+        w.input_with(mut e, ui.Input.Key { key: ui.KeyIn.Escape }, draw, apply)
+        assert !e.thread.is_open()
+    }
+}
+
+test "a narrow window splits the room between the two panes" {
+    let (wide, side) = pane_widths(1000.0, true)
+    assert side == THREAD_W && wide + side + 1.0 == 1000.0 - 16.0 - SIDEBAR_W - 1.0
+    let (main, thread) = pane_widths(700.0, true)
+    assert main == thread && thread < THREAD_W
+    let (_, closed) = pane_widths(1000.0, false)
+    assert closed == 0.0
+}
+
+test "the reply bar and the hover Reply button open a thread" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let list = ui.key("root").child("body").child("shell").child("main").child("messages")
+        let bar = list.index(2).child("line").child("content").child("replies")
+        let .Some(br) = w.rect_of(bar) else { fail std.NotFound {} }
+        click_at(mut w, mut s, mut sh, br.x + 10.0, br.y + br.h * 0.5)
+        assert s.thread.ts == "1762504980.000300"
+        update(mut s, Msg.CloseThread)
+        // A message with no replies has no bar, and its Reply button starts a thread.
+        let row = list.index(1)
+        assert w.rect_of(row.child("content").child("replies")) is .None
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(rr) = w.rect_of(row.child("actions").child("reply")) else { fail std.NotFound {} }
+        w.input_with(mut s, ui.Input.Move { x: rr.x - 40.0, y: rr.y + rr.h * 0.5 }, draw, apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        click_at(mut w, mut s, mut sh, rr.x + rr.w * 0.5, rr.y + rr.h * 0.5)
+        assert s.thread.ts == "1762504860.000200"
+    }
+}
+
+// ---- reactions -------------------------------------------------------------------------
+
+test "reactions are read off a message, and yours are known by your user id" {
+    let doc = std.json.Value.parse(r#"{"reactions":[
+        {"name":"tada","count":3,"users":["U001","U003"]},
+        {"name":"example-emoji","count":1,"users":["U002"]},
+        {"name":"","count":1,"users":["U002"]},
+        {"name":"eyes","count":0,"users":[]}
+    ]}"#)?
+    let got = parse_reactions(doc)
+    assert got.len() == 2
+    // Slack can list fewer people than it counts.
+    assert got[0].name == "tada" && got[0].count == 3 && got[0].users.len() == 2
+    assert got[0].mine("U003") && !got[1].mine("U003") && !got[0].mine("")
+    assert parse_reactions(std.json.Value.parse(r#"{"text":"hi"}"#)?).is_empty()
+}
+
+test "common shortcodes have a glyph and the rest read as :name:" {
+    for name in ["+1", "heart", "joy", "fire", "tada", "eyes", "rocket", "check", "white_check_mark", "100", "sparkles", "thinking_face", "wave", "clap", "pray"] {
+        assert !emoji_glyph(name).is_empty()
+    }
+    assert emoji_glyph("wave::skin-tone-2") == emoji_glyph("wave")
+    assert emoji_glyph("example-emoji").is_empty()
+    assert reaction_name("example-emoji") == ":example-emoji:"
+}
+
+test "adding and removing a reaction, and undoing either, end where they began" {
+    let list: Vec<Reaction> = [Reaction { name: "tada", count: 2, users: ["U001", "U002"] }]
+    assert apply_reaction(mut list, "tada", "U003", true)
+    assert list[0].count == 3 && list[0].mine("U003")
+    // Adding twice changes nothing, so there is nothing to undo.
+    assert !apply_reaction(mut list, "tada", "U003", true)
+    assert apply_reaction(mut list, "tada", "U003", false)
+    assert list[0].count == 2 && !list[0].mine("U003")
+    assert apply_reaction(mut list, "eyes", "U003", true)
+    assert list.len() == 2 && list[1].name == "eyes" && list[1].count == 1
+    // The last person's reaction takes the pill with it.
+    assert apply_reaction(mut list, "eyes", "U003", false)
+    assert list.len() == 1 && list[0].name == "tada"
+    assert !apply_reaction(mut list, "eyes", "U003", false)
+    assert !apply_reaction(mut list, "tada", "", true)
+}
+
+test "reactions.add and reactions.remove name the message and the emoji" {
+    assert reaction_method(true) == "reactions.add" && reaction_method(false) == "reactions.remove"
+    let c = parse_creds("creds.json", CREDS)?
+    let cfg = api_form_config(c, reaction_method(true), reaction_params("C00000001", PARENT, "+1"), true)
+    assert cfg.contains("url = \"https://example.slack.com/api/reactions.add\"\n")
+    assert cfg.contains("data-urlencode = \"channel=C00000001\"\n")
+    assert cfg.contains("data-urlencode = \"timestamp=1762504800.000100\"\n")
+    assert cfg.contains("data-urlencode = \"name=+1\"\n")
+}
+
+priv fn react_answer(text: str) -> str {
+    let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null }
+    try {
+        check_react_reply(doc)?
+        "ok"
+    } catch {
+        SlackError { why } => why.clone()
+    }
+}
+
+test "a reaction Slack already has counts as done" {
+    assert react_answer(r#"{"ok":true}"#) == "ok"
+    assert react_answer(r#"{"ok":false,"error":"already_reacted"}"#) == "ok"
+    assert react_answer(r#"{"ok":false,"error":"no_reaction"}"#) == "ok"
+    assert react_answer(r#"{"ok":false,"error":"message_not_found"}"#) == "Couldn't react: That message doesn't exist anymore."
+}
+
+test "clicking a pill shows at once in both panes, and a failure puts it back" {
+    let s = loaded_thread()
+    s.messages[0].reactions = [Reaction { name: "tada", count: 1, users: ["U001"] }]
+    s.thread.messages[0].reactions = s.messages[0].reactions.clone()
+    update(mut s, Msg.React { ts: PARENT, name: "tada" })
+    assert s.messages[0].reactions[0].count == 2 && s.thread.messages[0].reactions[0].count == 2
+    assert s.outbox.len() == 1
+    match s.outbox[0] {
+        .React { channel, ts, name, add } => assert channel == "C00000001" && ts == PARENT && name == "tada" && add
+        _ => fail std.NotFound {}
+    }
+    // A second click waits for the first one's answer.
+    update(mut s, Msg.React { ts: PARENT, name: "tada" })
+    assert s.outbox.len() == 1 && s.messages[0].reactions[0].count == 2
+    let done = Toggle { channel: "C00000001", ts: PARENT, name: "tada", add: true }
+    receive(mut s, Reply.Reacted { done: done.clone(), why: "Couldn't react: nope" })
+    assert s.messages[0].reactions[0].count == 1 && s.thread.messages[0].reactions[0].count == 1
+    assert s.toggles.is_empty() && s.react_ts == PARENT && s.react_why == "Couldn't react: nope"
+    // The next click clears the error; one that works stays, and clicking again removes it.
+    update(mut s, Msg.React { ts: PARENT, name: "tada" })
+    assert s.react_why.is_empty()
+    receive(mut s, Reply.Reacted { done, why: "" })
+    assert s.messages[0].reactions[0].mine("U003") && s.toggles.is_empty()
+    s.outbox.clear()
+    update(mut s, Msg.React { ts: PARENT, name: "tada" })
+    assert !s.messages[0].reactions[0].mine("U003")
+    match s.outbox[0] {
+        .React { add, .. } => assert !add
+        _ => fail std.NotFound {}
+    }
+}
+
+test "a reload that crosses a click keeps the click" {
+    let s = thread_state()
+    s.messages[0].reactions = [Reaction { name: "tada", count: 1, users: ["U001"] }]
+    let stale = s.messages.clone()
+    update(mut s, Msg.React { ts: PARENT, name: "tada" })
+    receive(mut s, Reply.History { channel: "C00000001", messages: stale })
+    assert s.messages[0].reactions[0].count == 2
+    // Undoing it afterwards still lands on Slack's count.
+    receive(mut s, Reply.Reacted { done: Toggle { channel: "C00000001", ts: PARENT, name: "tada", add: true }, why: "nope" })
+    assert s.messages[0].reactions[0].count == 1
+}
+
+test "pills wrap to the room they have" {
+    let list: Vec<Reaction> = []
+    assert pill_rows(list, 200.0, false).is_empty()
+    for i in 0..6u64 { list.push(Reaction { name: "example-$i", count: 1, users: ["U001"] }) }
+    let one = pill_rows(list, 5000.0, false)
+    assert one.len() == 1 && one[0] == 0
+    let rows = pill_rows(list, 240.0, false)
+    assert rows.len() == 3 && rows[1] == 2 && rows[2] == 4
+    // Even a pill wider than the room gets a row.
+    assert pill_rows(list, 10.0, false).len() == 6
+}
+
+test "a pill draws 24px high under its message, blue when it's yours, and toggles on click" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let content = ui.key("root").child("body").child("shell").child("main").child("messages").index(0).child("line").child("content")
+        let bar = content.child("reactions").index(0)
+        let mine = bar.child("pill").index(0)
+        let other = bar.child("pill").index(1)
+        let .Some(mr) = w.rect_of(mine) else { fail std.NotFound {} }
+        let .Some(or) = w.rect_of(other) else { fail std.NotFound {} }
+        let .Some(body) = w.rect_of(content.child("line-0")) else { fail std.NotFound {} }
+        assert mr.h == PILL_H && mr.y >= body.y + body.h && mr.x == body.x && or.x > mr.x + mr.w
+        let .Some(mi) = w.slab.shown.find(mine) else { fail std.NotFound {} }
+        let .Some(oi) = w.slab.shown.find(other) else { fail std.NotFound {} }
+        assert w.slab.shown.style[mi].border is .Some { value } && value == rgb(LINK)
+        assert w.slab.shown.style[oi].border is .Some { value } && value == ui.Color.clear()
+        click_at(mut w, mut s, mut sh, or.x + or.w * 0.5, or.y + or.h * 0.5)
+        assert s.messages[0].reactions[1].count == 2 && s.messages[0].reactions[1].mine("U003")
+        assert s.outbox.len() == 1
+    }
+}
+
+// ---- older messages --------------------------------------------------------------------
+
+test "history says whether older messages remain" {
+    assert page_has_more(std.json.Value.parse(r#"{"messages":[],"has_more":true}"#)?)
+    assert page_has_more(std.json.Value.parse(r#"{"messages":[],"response_metadata":{"next_cursor":"next=="}}"#)?)
+    assert !page_has_more(std.json.Value.parse(r#"{"messages":[],"has_more":false,"response_metadata":{"next_cursor":""}}"#)?)
+    assert history_params("C00000001", "") == ["channel=C00000001", "limit=40"]
+    assert history_params("C00000001", PARENT) == ["channel=C00000001", "limit=40", "latest=$PARENT", "inclusive=false"]
+}
+
+test "loading older messages puts them above, once each, without moving the view" {
+    let s = thread_state()
+    update(mut s, Msg.LoadOlder)
+    assert s.outbox.is_empty() && !s.loading_older
+    s.has_more = true
+    s.back = 1
+    update(mut s, Msg.LoadOlder)
+    update(mut s, Msg.LoadOlder)
+    assert s.loading_older && s.outbox.len() == 1
+    match s.outbox[0] {
+        .Older { channel, before } => assert channel == "C00000001" && before == PARENT
+        _ => fail std.NotFound {}
+    }
+    receive(mut s, Reply.Older {
+        channel: "C00000001", before: PARENT, has_more: true
+        messages: [
+            demo_message("1762504600.000001", "U001", "Ada", "oldest")
+            demo_message("1762504700.000002", "U002", "Grace", "older")
+            s.messages[0].clone()
+        ]
+    })
+    assert !s.loading_older && s.has_more && s.back == 1
+    assert s.messages.len() == 4
+    assert s.messages[0].text == "oldest" && s.messages[1].text == "older" && s.messages[2].text == "parent"
+    // The next page goes before the new oldest message, and the last one ends it.
+    update(mut s, Msg.LoadOlder)
+    receive(mut s, Reply.Older { channel: "C00000001", before: "1762504600.000001", messages: [], has_more: false })
+    assert !s.has_more && s.messages.len() == 4
+}
+
+test "a failed older page says why and can be tried again" {
+    let s = thread_state()
+    s.has_more = true
+    update(mut s, Msg.LoadOlder)
+    receive(mut s, Reply.OlderFailed { channel: "C00000001", why: "Couldn't reach Slack." })
+    assert !s.loading_older && s.has_more && s.older_why == "Couldn't reach Slack."
+    update(mut s, Msg.LoadOlder)
+    assert s.loading_older && s.older_why.is_empty()
+}
+
+test "a reload keeps the older pages and the place you scrolled to" {
+    let s = thread_state()
+    s.has_more = false
+    s.messages = [
+        demo_message("100.000001", "U001", "Ada", "older one")
+        demo_message("101.000001", "U001", "Ada", "older two")
+        demo_message("102.000001", "U001", "Ada", "page one")
+        demo_message("103.000001", "U001", "Ada", "page two")
+    ]
+    s.back = 2
+    receive(mut s, Reply.History {
+        channel: "C00000001", has_more: true
+        messages: [
+            demo_message("102.000001", "U001", "Ada", "page one")
+            demo_message("103.000001", "U001", "Ada", "page two")
+            demo_message("104.000001", "U001", "Ada", "page three")
+        ]
+    })
+    // "older two" is still the last row in view, and the start was already reached.
+    assert s.messages.len() == 5 && s.messages[0].text == "older one"
+    assert s.back == 3 && !s.has_more
+    // After a long gap the page doesn't meet the old messages, so they go.
+    receive(mut s, Reply.History { channel: "C00000001", messages: [demo_message("900.000001", "U001", "Ada", "much later")], has_more: true })
+    assert s.messages.len() == 1 && s.has_more
+}
+
+test "the Load older button shows above the first message only when there is more" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let list = ui.key("root").child("body").child("shell").child("main").child("messages")
+        let button = list.child("older").child("load")
+        let .Some(br) = w.rect_of(button) else { fail std.NotFound {} }
+        let .Some(first) = w.rect_of(list.index(0)) else { fail std.NotFound {} }
+        assert br.y + br.h <= first.y
+        click_at(mut w, mut s, mut sh, br.x + br.w * 0.5, br.y + br.h * 0.5)
+        assert s.loading_older
+        s.has_more = false
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        assert w.rect_of(button) is .None
+    }
+}

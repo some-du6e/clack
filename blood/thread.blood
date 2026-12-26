@@ -1,0 +1,276 @@
+/// Threads: the open thread's state, how fetched messages join a list without moving what's on
+/// screen, and the pane on the right. `worker.blood` does the network.
+namespace clack_blood
+
+/// The open thread. `ts` is its parent's timestamp; "" means the pane is closed.
+pub struct ThreadState {
+    pub ts: str = ""
+    /// The parent, then its replies, oldest first.
+    pub messages: Vec<Message> = []
+    /// How many of the newest replies are scrolled out of view below.
+    pub back: u64 = 0
+    pub travel: f32 = 0.0
+    /// Whether Slack has answered for this thread yet.
+    pub loaded: bool = false
+    /// Whether a `conversations.replies` request is already out.
+    pub polling: bool = false
+    /// Why the last fetch failed; "" after one that worked.
+    pub why: str = ""
+    /// The newest reply Slack has confirmed, which the next poll asks after.
+    pub latest_ts: str = ""
+    /// Replies sent from here that are still showing their placeholder.
+    pub pending: Vec<str> = []
+    pub composer: ComposerState = ComposerState {}
+}
+
+pub fn ThreadState.is_open(t: ThreadState) -> bool { !t.ts.is_empty() }
+
+/// The thread a message belongs to: its parent's for a reply, else the one it would start.
+pub fn thread_root(m: Message) -> str {
+    if m.thread_ts.is_empty() { m.ts.clone() } else { m.thread_ts.clone() }
+}
+
+/// `1 reply`, `3 replies`.
+pub fn replies_label(count: u64) -> str {
+    if count == 1u64 { "1 reply" } else { "$count replies" }
+}
+
+/// What the pane's header calls the conversation: `#general`, `@Ada`.
+pub fn thread_subtitle(ch: Channel) -> str {
+    let mark = if ch.is_dm() { "@" } else { "#" }
+    "$mark${single_line(ch.display_name())}"
+}
+
+// ---- joining fetched messages to a list ------------------------------------------------
+
+/// Puts `fresh` into `list`: a message it already holds is replaced by the newer copy, a new one
+/// is added, and the list stays oldest first. Returns how many were added.
+pub fn upsert(mut list: Vec<Message>, fresh: Vec<Message>) -> u64 {
+    let added: u64 = 0
+    for m in fresh {
+        if m.ts.is_empty() { continue }
+        let at = list.len()
+        for i in 0..list.len() {
+            if list[i].ts == m.ts { at = i }
+        }
+        if at < list.len() {
+            list[at] = m.clone()
+        } else {
+            list.push(m.clone())
+            added += 1
+        }
+    }
+    if added > 0u64 { list.sort_by { a, b => ts_order(a.ts, b.ts) } }
+    added
+}
+
+/// The placeholders `fresh` didn't answer.
+pub fn still_pending(pending: Vec<str>, fresh: Vec<Message>) -> Vec<str> {
+    let left: Vec<str> = []
+    for ts in pending {
+        let found = false
+        for m in fresh {
+            if m.ts == ts { found = true }
+        }
+        if !found { left.push(ts.clone()) }
+    }
+    left
+}
+
+/// The newest message Slack has sent back. A placeholder doesn't count: asking for what came
+/// after it would leave out the very message it stands for.
+pub fn confirmed_ts(list: Vec<Message>, pending: Vec<str>) -> str {
+    let best: str = ""
+    for m in list {
+        if !valid_ts(m.ts) || pending.contains(m.ts) { continue }
+        if best.is_empty() || ts_order(best, m.ts) is .Less { best = m.ts.clone() }
+    }
+    best
+}
+
+/// The messages in `old` that a reloaded latest page doesn't reach, which stay above it. None
+/// when so much is new that the page starts after everything in `old`: keeping them would hide
+/// the gap in between.
+pub fn older_than_page(old: Vec<Message>, page: Vec<Message>) -> Vec<Message> {
+    let kept: Vec<Message> = []
+    if old.is_empty() || page.is_empty() { return kept }
+    let first = page[0].ts.clone()
+    if ts_order(latest_ts_of(old), first) is .Less { return kept }
+    for m in old {
+        if ts_order(m.ts, first) is .Less { kept.push(m.clone()) }
+    }
+    kept
+}
+
+/// How far back to scroll `next` so the message at the bottom of the view, `back` from the end
+/// of `old`, stays there. At the bottom it stays at the bottom.
+pub fn back_after(old: Vec<Message>, back: u64, next: Vec<Message>) -> u64 {
+    if back == 0u64 || back >= old.len() || next.is_empty() { return 0 }
+    let anchor = old[old.len() - 1u64 - back].ts.clone()
+    let below: u64 = 0
+    for m in next {
+        if ts_order(m.ts, anchor) is .Greater { below += 1 }
+    }
+    if below < next.len() { below } else { next.len() - 1u64 }
+}
+
+/// Where a wheel turn of `dy` leaves a list of `count` rows: how many are below the fold, and
+/// the travel left over. One row per 40 points.
+pub fn scrolled(back: u64, travel: f32, dy: f32, count: u64) -> (u64, f32) {
+    let at = back
+    let left = travel + dy
+    while left <= -40.0 {
+        left += 40.0
+        if at + 1u64 < count { at += 1 }
+    }
+    while left >= 40.0 {
+        left -= 40.0
+        if at > 0u64 { at -= 1 }
+    }
+    (at, left)
+}
+
+/// Counts a reply just sent on its parent, wherever `list` has it.
+pub fn count_reply(mut list: Vec<Message>, parent: str, ts: str) {
+    for m in mut list {
+        if m.ts != parent { continue }
+        m.thread_ts = parent.clone()
+        m.reply_count += 1
+        if m.reply_users == 0u64 { m.reply_users = 1 }
+        m.latest_reply = ts.clone()
+    }
+}
+
+/// Replaces `list`'s copy of `m`, if it has one.
+pub fn refresh_copy(mut list: Vec<Message>, m: Message) {
+    for i in 0..list.len() {
+        if list[i].ts == m.ts { list[i] = m.clone() }
+    }
+}
+
+// ---- opening, polling and answers ------------------------------------------------------
+
+/// The open conversation's id; "" when there is none.
+pub fn open_channel(s: State) -> str {
+    if s.selected < s.channels.len() { s.channels[s.selected].id.clone() } else { "" }
+}
+
+/// Opens the thread at `ts`, showing the parent at once when the channel has it.
+pub fn open_thread(mut s: State, ts: str) {
+    if ts.is_empty() || s.thread.ts == ts || open_channel(s).is_empty() { return }
+    let t = ThreadState { ts: ts.clone(), composer: ComposerState.new("Reply…") }
+    for m in s.messages {
+        if m.ts == ts { t.messages.push(m.clone()) }
+    }
+    s.thread = t
+    request_thread(mut s, true)
+}
+
+/// Asks for the open thread: all of it, or only what came after the newest reply shown. A
+/// thread that hasn't loaded yet is always asked for whole.
+pub fn request_thread(mut s: State, whole: bool) {
+    if !s.connected || !s.thread.is_open() || s.thread.polling { return }
+    let since = if whole || !s.thread.loaded { "" } else { s.thread.latest_ts.clone() }
+    s.thread.polling = true
+    s.outbox.push(Request.Thread { channel: open_channel(s), ts: s.thread.ts.clone(), since })
+}
+
+/// `conversations.replies` answered: the whole thread (`since` is "") or its newest replies.
+pub fn receive_thread(mut s: State, since: str, move fresh: Vec<Message>, has_more: bool) {
+    s.thread.polling = false
+    s.thread.loaded = true
+    s.thread.why = ""
+    s.thread.pending = still_pending(s.thread.pending, fresh)
+    // Slack's copy of the parent carries the reply count; the channel shows it too.
+    for m in fresh {
+        if m.ts == s.thread.ts { refresh_copy(mut s.messages, m) }
+    }
+    if since.is_empty() && !has_more && !fresh.is_empty() {
+        // The whole thread: a deleted reply goes away with it.
+        s.thread.back = back_after(s.thread.messages, s.thread.back, fresh)
+        s.thread.messages = fresh
+    } else {
+        let added = upsert(mut s.thread.messages, fresh)
+        s.thread.back = keep_scroll(s.thread.back, added)
+    }
+    s.thread.latest_ts = confirmed_ts(s.thread.messages, s.thread.pending)
+}
+
+// ---- drawing ---------------------------------------------------------------------------
+
+/// The reply bar under a message with replies: `3 replies · View thread`.
+pub fn reply_bar(mut v: ui.View<Msg>, m: Message) {
+    let bar = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 3.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG))
+    })
+    let count = one_line_ink(mut v, LINK, 13.0, ui.FACE_SEMIBOLD)
+    let more = one_line_ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
+    v.row("replies", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center, style: bar }) { mut v =>
+        v.on_click(Msg.OpenThread { ts: thread_root(m) })
+        v.text("count", replies_label(m.reply_count), count)
+        v.text("view", "· View thread", more)
+    }
+}
+
+/// The thread pane: a header, the parent and its replies, and a composer of its own.
+pub fn draw_thread(s: State, mut v: ui.View<Msg>, width: f32) needs { std.sys.Clock } {
+    let pane = v.style(ui.Style { bg: .Some(rgb(BG)), clip_children: true })
+    let bar = v.style(ui.Style {
+        pad: ui.Insets { left: PANE_PAD, top: 0.0, right: 8.0, bottom: 0.0 }, bg: .Some(rgb(BG))
+    })
+    let title = one_line_ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
+    let muted = one_line_ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
+    let rule = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    let close = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 2.0), radius: 6.0
+        bg: .Some(rgb(BG)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(BORDER))
+        color: .Some(rgb(MUTED)), hover_color: .Some(rgb(WHITE))
+        font: ui.Font.sized(20.0, ui.FACE_REGULAR)
+    })
+    let note = v.style(ui.Style { pad: ui.Insets.xy(PANE_PAD, 8.0), bg: .Some(rgb(BG)) })
+    let subtitle = if s.selected < s.channels.len() { thread_subtitle(s.channels[s.selected]) } else { "" }
+    v.col("thread", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: pane }) { mut v =>
+        v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: CHANNEL_HEADER_H }, gap: 8.0, align: .Center, style: bar }) { mut v =>
+            v.text("title", "Thread", title)
+            v.text_box("channel", subtitle, .Fill, .Hug, muted)
+            v.button_styled("close", "×", close, Msg.CloseThread)
+        }
+        v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+        if !s.thread.why.is_empty() {
+            v.row("status", ui.Box { w: .Fill, h: .Hug, style: note }) { mut v =>
+                v.text("text", s.thread.why, muted)
+            }
+        }
+        v.col("replies", ui.Box { w: .Fill, h: .Fill, justify: .End, style: pane }) { mut v =>
+            let total = s.thread.messages.len()
+            let shown = total - (if s.thread.back < total { s.thread.back } else { total })
+            for i in 0..shown {
+                let m = s.thread.messages[i]
+                let grouped = i > 1u64 && should_group(s.thread.messages[i - 1u64], m)
+                message_row(mut v, s, i, m, grouped, body_room(width), true)
+                if m.ts == s.thread.ts && m.reply_count > 0u64 {
+                    v.row("count", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 8.0, align: .Center, pad: ui.Insets.xy(PANE_PAD, 0.0) }) { mut v =>
+                        v.text("text", replies_label(m.reply_count), muted)
+                        v.rect("line", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+                    }
+                }
+            }
+            if !s.thread.loaded && s.thread.polling {
+                v.row("loading", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(PANE_PAD, 8.0) }) { mut v =>
+                    v.text("text", "Loading…", muted)
+                }
+            }
+            // Takes the room a short thread leaves, so it starts at the top as Slack's does. A
+            // long one leaves none, and `justify: .End` shows its newest replies.
+            v.space()
+        }
+        v.on_input { move e =>
+            match e.kind {
+                .Wheel { dy, .. } => .Send(Msg.ScrollThread { dy })
+                _ => .Pass
+            }
+        }
+        v.rect("composer-rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+        composer_box(s.thread.composer, true, mut v)
+    }
+}

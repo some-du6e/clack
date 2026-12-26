@@ -1,0 +1,287 @@
+/// Reactions: reading them off a message, what a pill shows, and the optimistic toggle behind a
+/// click. Pure bookkeeping: `worker.blood` does the network and `app.blood` draws the pills.
+namespace clack_blood
+
+/// One emoji on a message, and who put it there.
+pub struct Reaction {
+    /// Slack's shortcode without colons, skin tone included (`wave::skin-tone-2`).
+    pub name: str = ""
+    pub count: u64 = 0
+    /// Slack may list fewer users than `count`.
+    pub users: Vec<str> = []
+}
+
+/// A message's `reactions`. An entry with no name or a zero count is dropped.
+pub fn parse_reactions(m: view std.json.Value) -> Vec<Reaction> {
+    let out: Vec<Reaction> = []
+    let .Some(list) = m.get_view("reactions") else { return out }
+    for i in 0..list.len() {
+        let .Some(r) = list.at_view(i) else { continue }
+        let name = rj_str(r, "name")
+        let users: Vec<str> = []
+        if r.get_view("users") is .Some(ids) {
+            for j in 0..ids.len() {
+                let .Some(id) = ids.at_view(j) else { continue }
+                if id.as_str() is .Some(user) { users.push(user.clone()) }
+            }
+        }
+        let told = rj_u64(r, "count")
+        let count = if told < users.len() { users.len() } else { told }
+        if name.is_empty() || count == 0u64 { continue }
+        out.push(Reaction { name: name, count: count, users: users })
+    }
+    out
+}
+
+/// Whether `me` is among the people who reacted. An unknown `me` never is.
+pub fn Reaction.mine(r: Reaction, me: str) -> bool {
+    !me.is_empty() && r.users.contains(me)
+}
+
+/// Whether `me` has put `name` on a message with these reactions.
+pub fn has_reacted(list: Vec<Reaction>, name: str, me: str) -> bool {
+    for r in list {
+        if r.name == name { return r.mine(me) }
+    }
+    false
+}
+
+/// Adds or removes `me`'s `name` reaction, as Slack does before the server answers. Returns
+/// whether anything changed, so a failed call reverts only what it did. The last person's
+/// reaction takes its pill away; a new one goes at the end.
+pub fn apply_reaction(mut list: Vec<Reaction>, name: str, me: str, add: bool) -> bool {
+    if name.is_empty() || me.is_empty() { return false }
+    let at = list.len()
+    for i in 0..list.len() {
+        if list[i].name == name { at = i }
+    }
+    if at == list.len() {
+        if !add { return false }
+        list.push(Reaction { name: name.clone(), count: 1, users: [me.clone()] })
+        return true
+    }
+    if list[at].mine(me) == add { return false }
+    if add {
+        list[at].users.push(me.clone())
+        list[at].count += 1
+        return true
+    }
+    let left: Vec<str> = []
+    for user in list[at].users {
+        if user != me { left.push(user.clone()) }
+    }
+    list[at].users = left
+    if list[at].count > 1u64 {
+        list[at].count -= 1
+        return true
+    }
+    let kept: Vec<Reaction> = []
+    for i in 0..list.len() {
+        if i != at { kept.push(list[i].clone()) }
+    }
+    list = kept
+    true
+}
+
+/// The Unicode emoji for a common shortcode, or "" for one this client doesn't know (a
+/// workspace's own emoji among them).
+pub fn emoji_glyph(name: str) -> str {
+    let base = name.split("::")[0]
+    if base == "+1" || base == "thumbsup" { return "👍" }
+    if base == "-1" || base == "thumbsdown" { return "👎" }
+    if base == "heart" { return "❤️" }
+    if base == "joy" { return "😂" }
+    if base == "fire" { return "🔥" }
+    if base == "tada" { return "🎉" }
+    if base == "eyes" { return "👀" }
+    if base == "rocket" { return "🚀" }
+    if base == "check" || base == "heavy_check_mark" { return "✔️" }
+    if base == "white_check_mark" { return "✅" }
+    if base == "x" { return "❌" }
+    if base == "100" { return "💯" }
+    if base == "sparkles" { return "✨" }
+    if base == "thinking_face" { return "🤔" }
+    if base == "wave" { return "👋" }
+    if base == "clap" { return "👏" }
+    if base == "pray" { return "🙏" }
+    if base == "smile" { return "😄" }
+    if base == "sob" { return "😭" }
+    if base == "raised_hands" { return "🙌" }
+    ""
+}
+
+/// Whether text and icons here can show emoji. Blood's Linux renderer has one-colour outline
+/// fonts only, where most emoji come out as empty boxes, so pills spell the name there.
+pub fn draws_emoji() -> bool { std.os.target_os() == 1u8 }
+
+/// What a pill shows before its count when there is no glyph for it: `:name:`, kept short
+/// enough to fit the thread pane.
+pub fn reaction_name(name: str) -> str {
+    truncate(":$name:", 24u64)
+}
+
+/// A pill's width in points, near enough to decide where a row of them wraps.
+priv fn pill_width(r: Reaction, emoji: bool) -> f32 {
+    let mark = if emoji && !emoji_glyph(r.name).is_empty() {
+        16.0
+    } else {
+        std.text.grapheme_count(reaction_name(r.name)).to_f32() * 7.5
+    }
+    let digits = "${r.count}".len().to_f32() * 8.0
+    PILL_PAD * 2.0 + mark + PILL_GAP + digits
+}
+
+/// Where each row of pills starts, so they wrap within `width` points: Blood's rows don't.
+/// Every row holds at least one pill.
+pub fn pill_rows(list: Vec<Reaction>, width: f32, emoji: bool) -> Vec<u64> {
+    let starts: Vec<u64> = []
+    let used: f32 = 0.0
+    for i in 0..list.len() {
+        let w = pill_width(list[i], emoji)
+        if i == 0u64 || used + PILL_GAP + w > width {
+            starts.push(i)
+            used = w
+        } else {
+            used += PILL_GAP + w
+        }
+    }
+    starts
+}
+
+/// The form fields of `reactions.add` and `reactions.remove`.
+pub fn reaction_params(channel: str, ts: str, name: str) -> Vec<str> {
+    ["channel=$channel", "timestamp=$ts", "name=$name"]
+}
+
+pub fn reaction_method(add: bool) -> str {
+    if add { "reactions.add" } else { "reactions.remove" }
+}
+
+/// Slack saying the reaction is already how the click wanted it, which counts as success.
+pub fn reaction_settled(code: str) -> bool {
+    code == "already_reacted" || code == "no_reaction"
+}
+
+/// A Slack `reactions.add` or `reactions.remove` error code as a sentence a person can read.
+pub fn react_error_text(code: str) -> str {
+    if code == "message_not_found" { return "That message doesn't exist anymore." }
+    if code == "invalid_name" { return "That emoji doesn't exist anymore." }
+    if code == "too_many_emoji" || code == "too_many_reactions" { return "That message has all the reactions Slack allows." }
+    if code == "missing_scope" || code == "restricted_action" { return "Slack doesn't allow reacting here." }
+    post_error_text(code)
+}
+
+// ---- toggling --------------------------------------------------------------------------
+
+/// A click Slack hasn't answered yet.
+pub struct Toggle {
+    pub channel: str = ""
+    pub ts: str = ""
+    pub name: str = ""
+    pub add: bool = false
+}
+
+/// Applies `me`'s reaction to the message at `ts`, if `list` has it. Returns whether it changed.
+pub fn react_in(mut list: Vec<Message>, ts: str, name: str, me: str, add: bool) -> bool {
+    let changed = false
+    for m in mut list {
+        if m.ts == ts && apply_reaction(mut m.reactions, name, me, add) { changed = true }
+    }
+    changed
+}
+
+/// Lays unanswered clicks over messages Slack sent before it had them.
+pub fn overlay_toggles(mut list: Vec<Message>, toggles: Vec<Toggle>, channel: str, me: str) {
+    for t in toggles {
+        if t.channel == channel { let _ = react_in(mut list, t.ts, t.name, me, t.add) }
+    }
+}
+
+/// A click on the `name` pill of the message at `ts`: shown at once in the channel and the
+/// thread, then sent. A second click waits until Slack has answered the first.
+pub fn toggle_reaction(mut s: State, ts: str, name: str) {
+    let channel = open_channel(s)
+    if channel.is_empty() || s.me.is_empty() { return }
+    for t in s.toggles {
+        if t.channel == channel && t.ts == ts && t.name == name { return }
+    }
+    let me = s.me.clone()
+    let mine = false
+    let found = false
+    for m in s.messages {
+        if m.ts != ts { continue }
+        found = true
+        mine = has_reacted(m.reactions, name, me)
+    }
+    if !found {
+        for m in s.thread.messages {
+            if m.ts != ts { continue }
+            found = true
+            mine = has_reacted(m.reactions, name, me)
+        }
+    }
+    if !found { return }
+    let add = !mine
+    let _ = react_in(mut s.messages, ts, name, me, add)
+    let _ = react_in(mut s.thread.messages, ts, name, me, add)
+    s.react_ts = ""
+    s.react_why = ""
+    s.toggles.push(Toggle { channel: channel.clone(), ts: ts.clone(), name: name.clone(), add })
+    s.outbox.push(Request.React { channel, ts: ts.clone(), name: name.clone(), add })
+}
+
+/// Slack answered a click. `why` is "" when it worked; otherwise the pill goes back to how it
+/// was and the message says why.
+pub fn settle_reaction(mut s: State, done: Toggle, why: str) {
+    let left: Vec<Toggle> = []
+    for t in s.toggles {
+        if t.channel != done.channel || t.ts != done.ts || t.name != done.name { left.push(t.clone()) }
+    }
+    s.toggles = left
+    if why.is_empty() || open_channel(s) != done.channel { return }
+    let me = s.me.clone()
+    let _ = react_in(mut s.messages, done.ts, done.name, me, !done.add)
+    let _ = react_in(mut s.thread.messages, done.ts, done.name, me, !done.add)
+    s.react_ts = done.ts.clone()
+    s.react_why = why.clone()
+}
+
+// ---- drawing ---------------------------------------------------------------------------
+
+/// One pill: the emoji and its count, blue when you're one of the people who reacted.
+priv fn reaction_pill(mut v: ui.View<Msg>, i: u64, ts: str, r: Reaction, mine: bool) {
+    let fill = if mine { tint(LINK, 0.2) } else { tint(PILL, 0.06) }
+    let hover = if mine { tint(LINK, 0.3) } else { tint(PILL, 0.13) }
+    let edge = if mine { rgb(LINK) } else { ui.Color.clear() }
+    let pill = v.style(ui.Style {
+        pad: ui.Insets.xy(PILL_PAD, 0.0), radius: PILL_H * 0.5, bg: .Some(fill), hover_bg: .Some(hover)
+        border_w: 1.0, border: .Some(edge)
+    })
+    let face = if mine { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+    let text = one_line_ink(mut v, if mine { LINK } else { TEXT }, 12.0, face)
+    let glyph = if draws_emoji() { emoji_glyph(r.name) } else { "" }
+    v.row_at("pill", i, ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, gap: PILL_GAP, align: .Center, style: pill }) { mut v =>
+        v.on_click(Msg.React { ts: ts.clone(), name: r.name.clone() })
+        if glyph.is_empty() {
+            v.text("name", reaction_name(r.name), text)
+        } else {
+            v.icon("emoji", glyph, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { kind: ui.IconKind.Emoji, tint: ui.IconTint.Native { alpha: 1.0 } })
+        }
+        v.text("count", "${r.count}", text)
+    }
+}
+
+/// A message's pills, wrapped to `room` points.
+pub fn reaction_bar(mut v: ui.View<Msg>, m: Message, me: str, room: f32) {
+    let starts = pill_rows(m.reactions, room, draws_emoji())
+    v.col("reactions", ui.Box { w: .Fill, h: .Hug, gap: PILL_GAP, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } }) { mut v =>
+        for r in 0..starts.len() {
+            let end = if r + 1u64 < starts.len() { starts[r + 1u64] } else { m.reactions.len() }
+            v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: PILL_GAP }) { mut v =>
+                for i in starts[r]..end {
+                    reaction_pill(mut v, i, m.ts, m.reactions[i], m.reactions[i].mine(me))
+                }
+            }
+        }
+    }
+}
