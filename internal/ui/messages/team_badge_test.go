@@ -43,7 +43,7 @@ func TestExternalSenderBadge(t *testing.T) {
 			fs.mu.Unlock()
 			app.S.PutUsers([]slack.User{
 				{ID: "U0EXT1", TeamID: team, Name: "sam", RealName: "Sam Partner", Profile: slack.Profile{DisplayName: "sam"}},
-				{ID: "U0OWN1", TeamID: "T0266FRGM", Name: "robin", RealName: "Robin Example", Profile: slack.Profile{DisplayName: "robin"}},
+				{ID: "U0OWN1", Name: "robin", RealName: "Robin Example", Profile: slack.Profile{DisplayName: "robin"}},
 			})
 			app.S.PutConv(slack.Conversation{ID: ch, Name: "partners", IsChannel: true, IsMember: true, IsExtShared: true})
 			msg := func(ts, user, text string) slack.Message {
