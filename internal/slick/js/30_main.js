@@ -209,6 +209,18 @@ const electronShim = {
 }
 let dockShim
 
+// Slick #575's main half (BetterHuddles) takes these from electron. Clack
+// has no system-wide shortcuts, so register says no, as Electron does for a
+// key another app has. The screen lock isn't told to plugins: powerMonitor
+// keeps listeners and never calls them.
+const globalShortcut = {
+  register: () => false,
+  registerAll() {},
+  isRegistered: () => false,
+  unregister() {},
+  unregisterAll() {},
+}
+
 // the rest of Node's builtins: loadable, and a clear error when a main half
 // actually uses a part Clack doesn't offer (CustomSounds' macOS afconvert)
 const notInClack = (what) => (...args) => {
@@ -286,6 +298,7 @@ class EventEmitter {
   }
 }
 const appEvents = new EventEmitter()
+const powerMonitor = new EventEmitter()
 
 // ---- nativeTheme: Clack's mode (the window's dark mode, SetDark) ----
 class NativeTheme extends EventEmitter {
@@ -433,6 +446,9 @@ const processShim = {
   env: {},
   argv: [],
   versions: { node: '24.0.0', electron: '0.0.0-clack' },
+  // Electron's; no macOS version, so a main half that checks for one
+  // before loading a native addon leaves it alone (Clack loads none)
+  getSystemVersion: () => '0.0.0',
   version: 'v24.0.0',
   cwd: () => go('os', 'cwd'),
   nextTick: (fn, ...args) => queueMicrotask(() => fn(...args)),
@@ -478,7 +494,7 @@ const bufferShim = {
 const electronOf = new WeakMap()
 function electronFor(owner) {
   let e = electronOf.get(owner)
-  if (!e) electronOf.set(owner, (e = { ...electronShim, nativeImage: nativeImageFor(owner), nativeTheme, systemPreferences }))
+  if (!e) electronOf.set(owner, (e = { ...electronShim, nativeImage: nativeImageFor(owner), nativeTheme, systemPreferences, globalShortcut, powerMonitor }))
   return e
 }
 const noOwner = () => ''
@@ -497,6 +513,14 @@ function requireMain(name, owner = noOwner) {
       return Object.assign(EventEmitter, { EventEmitter, default: EventEmitter })
     case 'url':
       return urlShim
+    case 'module':
+      // createRequire is for native addons (.node), which Clack can't load
+      return {
+        createRequire: () => (what) => {
+          if (/\.node$/.test(String(what))) throw new Error(`[slick] native addons can't load in Clack: ${what}`)
+          return requireMain(String(what), owner)
+        },
+      }
     case 'child_process':
     case 'zlib':
     case 'http':
@@ -661,6 +685,10 @@ const toInput = (ev) => ({
 })
 class WebContents extends EventEmitter {
   id = 1
+  // the page's main frame; nothing opened it, and it has no window name
+  // (Slick's pop-outs are told apart by theirs)
+  mainFrame = Object.freeze({ name: '', processId: 1, routingId: 1, url: 'https://app.slack.com/client' })
+  opener = null
   // ses.fetch: the same path as MainCtx.net.fetch (no Slack cookie added)
   session = Object.freeze({ fetch: (input, init) => pageFetch(input, init) })
   #onKey = (ev) => {

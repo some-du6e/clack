@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 )
 
@@ -43,6 +44,9 @@ func categoryLabel(key string) (string, bool) {
 type SelectOption struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
+	// Aliases are retired values that saved settings still hold: they
+	// read as Value (Slick #575)
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // ScheduleRule is one OfficeHours-style rule.
@@ -129,8 +133,8 @@ func (s Setting) coerce(value any) any {
 	case "select":
 		str, _ := value.(string)
 		for _, o := range s.Options {
-			if o.Value == str {
-				return str
+			if o.Value == str || slices.Contains(o.Aliases, str) {
+				return o.Value
 			}
 		}
 		return s.defaultValue()

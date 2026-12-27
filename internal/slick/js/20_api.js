@@ -476,6 +476,33 @@ function onDocument(cb) {
   return () => void documentListeners.delete(cb)
 }
 
+// ---- patchExport (src/app/slack/webpack.ts hookExport) ----
+// Slick wraps a few of Slack's plain functions by name (its
+// HOOKABLE_EXPORTS). The ones Clack has are wrapped here, once: a caller
+// that took the function from getExport before a patch still runs it. The
+// rest are Slack's own client's (its sounds, its history arrows, which
+// Clack does natively): a wrapper is kept and never called.
+const HOOKABLE_EXPORTS = ['canEditMessage', 'canDeleteMessageHelper', 'canPlaySound', 'isBackDisabledForMainWindow', 'isForwardDisabledForMainWindow']
+const exportHooks = new Map() // name → wrappers, first registered innermost
+for (const name of HOOKABLE_EXPORTS) {
+  const original = T.getExport((e) => typeof e === 'function' && e.name === name)
+  if (!original) continue
+  const hooked = T.named(name, (...args) => (exportHooks.get(name) ?? []).reduce((fn, wrap) => wrap(fn), original)(...args))
+  T.defineModule(T.findModuleId(original), { [name]: hooked })
+}
+function patchExport(name, wrap) {
+  // Slick throws for a name off its list, but its list grows: a plugin
+  // built for a newer Slick must still start here
+  if (!HOOKABLE_EXPORTS.includes(name)) console.warn(`[slick] Clack has no Slack export ${name}; its patch does nothing`)
+  const entry = (original) => wrap(original)
+  exportHooks.set(name, [...(exportHooks.get(name) ?? []), entry])
+  return () => {
+    const left = (exportHooks.get(name) ?? []).filter((e) => e !== entry)
+    if (left.length) exportHooks.set(name, left)
+    else exportHooks.delete(name)
+  }
+}
+
 /** api.fetch: the privileged bridge fetch ({status, body}, no CORS) */
 async function bridgeFetch(url, init) {
   const res = await G.fetch(url, init)
@@ -563,6 +590,7 @@ function createScopedAPI(entry, id, scope) {
     signal: scope.signal,
     isActive: () => !scope.signal.aborted && plugins.get(id)?.scope === scope,
     patchComponent: tracked(T.patchComponent),
+    patchExport: tracked(patchExport),
     onDocument: tracked(onDocument),
     deferResizeWork: tracked(deferResizeWork),
     setStyle: tracked((css, key = 'default') => TA.setStyle(css, `plugin:${id}:${key}`)),

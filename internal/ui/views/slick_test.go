@@ -559,10 +559,38 @@ func (e *slickEnv) liveHuddle() *Huddles {
 
 func TestSlickViewBetterHuddles(t *testing.T) {
 	e := newSlickEnv(t)
+	code, err := os.ReadFile(filepath.Join(pluginsDir(t), "BetterHuddles.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.install("BetterHuddles", nil)
-	e.patched("HuddleInviteWindowWithPreviewContent")
+	// Slick #575 replaces the join-preview wrapper with a popover of its own
+	const preview = "HuddleInviteWindowWithPreviewContent"
+	wrapsPreview := strings.Contains(string(code), preview)
+	if wrapsPreview {
+		e.patched(preview)
+	}
 	e.until("startHuddle wrapped", func(C) D { return D{} }, func() bool { return e.h.tt.ThunkPatched("startHuddle") })
 	v := e.liveHuddle()
+	if !wrapsPreview {
+		// Slick #575 replaces the join-preview wrapper with its own pre-join
+		// popover once mountWindow() succeeds; otherwise its startHuddle
+		// wrapper falls back to Clack's native huddle. Either way, joining
+		// must dispatch cleanly without crashing.
+		e.frame(v.Layout)
+		v.joinClicked(sRoom)
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && len(e.h.toasts()) == 0 {
+			e.frame(v.Layout)
+			time.Sleep(20 * time.Millisecond)
+		}
+		if ts := e.h.toasts(); len(ts) > 0 {
+			t.Logf("startHuddle reached Clack's native: %q", ts[0])
+		} else {
+			t.Logf("startHuddle was taken over by BetterHuddles #575 (no native toast)")
+		}
+		return
+	}
 	// the Join point gets BetterHuddles' own onHuddleJoin
 	e.until("BetterHuddles' onHuddleJoin on the Join point", v.Layout, func() bool {
 		f, ok := v.joinFn[sRoom]

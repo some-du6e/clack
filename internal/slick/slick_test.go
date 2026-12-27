@@ -31,6 +31,9 @@ func TestHost(t *testing.T) {
 	t.Run("ThemeBeforeUserCSS", testThemeBeforeUserCSS)
 	t.Run("LocalConfigAndRoute", testLocalConfigAndRoute)
 	t.Run("SchemaCoercion", testSchemaCoercion)
+	t.Run("SelectAliases", testSelectAliases)
+	t.Run("PatchExport", testPatchExport)
+	t.Run("MainHalfWithNativeAddon", testMainHalfWithNativeAddon)
 	t.Run("ThemeValidation", testThemeValidation)
 	t.Run("DispatchThunkTimesOutLikeSlick", testDispatchThunkTimesOutLikeSlick)
 	t.Run("LateStartDoesNotStopReplacement", testLateStartDoesNotStopReplacement)
@@ -532,6 +535,140 @@ func testSchemaCoercion(t *testing.T) {
 	want := `{"b":false,"enabled":true,"n":9,"names":{"UALICE0001":"Ally"},"sched":[{"days":[1,5],"end":"17:00","start":"09:00","status":"away"}]}`
 	if string(b) != want {
 		t.Fatalf("got  %s\nwant %s", b, want)
+	}
+}
+
+// A select's retired value reads as the option that lists it in aliases
+// (Slick #575), and an unknown one as the default.
+func testSelectAliases(t *testing.T) {
+	var sc Schema
+	if err := json.Unmarshal([]byte(`{"layout":{"type":"select","label":"Layout","default":"a","options":[{"value":"a","label":"A"},{"value":"b","label":"B","aliases":["old-b","older-b"]}]}}`), &sc); err != nil {
+		t.Fatal(err)
+	}
+	b, err := json.Marshal(sc) // as the metadata cache keeps it
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cached Schema
+	if err := json.Unmarshal(b, &cached); err != nil {
+		t.Fatal(err)
+	}
+	for stored, want := range map[string]string{"a": "a", "b": "b", "old-b": "b", "older-b": "b", "gone": "a", "": "a"} {
+		if got := cached.resolve(false, map[string]any{"layout": stored})["layout"]; got != want {
+			t.Errorf("%q reads as %v, want %q", stored, got, want)
+		}
+	}
+}
+
+// api.patchExport (Slick's hookExport): it wraps Slack's function for
+// callers that already hold it, the newest wrapper outermost, and stops
+// with the plugin. A name Clack has no function for doesn't stop the start.
+func testPatchExport(t *testing.T) {
+	h := newHarness(t)
+	for _, id := range []string{"ExportA", "ExportB"} {
+		mustImport(t, h, probePlugin(id, `{}`, fmt.Sprintf(`
+	this.api.patchExport("canEditMessage", (original) => (state, user, message) => {
+		(globalThis.__order ??= []).push(%q);
+		return message?.user === "UALT000001" || original(state, user, message);
+	});
+	this.api.patchExport("isBackDisabledForMainWindow", (original) => (state) => original(state));
+	this.api.patchExport("someLaterSlackExport", (original) => original);`, id)))
+	}
+	h.jsString(`globalThis.__held = T.getExport((e) => e?.name === "canEditMessage"); return ""`)
+	can := func(author string) bool {
+		return h.jsBool(fmt.Sprintf(`return __held({}, "UME0000001", { ts: "1.0", user: %q })`, author))
+	}
+	if !can("UME0000001") || can("UALT000001") {
+		t.Fatal("unpatched canEditMessage: want your own message only")
+	}
+	for _, id := range []string{"ExportA", "ExportB"} {
+		if err := h.s.SetEnabled(h.ctx(), id, true); err != nil {
+			t.Fatal(err)
+		}
+		if p := h.plugin(id); !p.Running || p.StartError != "" {
+			t.Fatalf("%s: running %v, error %q", id, p.Running, p.StartError)
+		}
+	}
+	if !can("UME0000001") || can("UBOB000001") {
+		t.Error("the wrappers didn't pass through to Slack's function")
+	}
+	if got := h.jsString(`globalThis.__order = []; __held({}, "UME0000001", { ts: "1.0", user: "UBOB000001" }); return __order.join()`); got != "ExportB,ExportA" {
+		t.Errorf("wrappers ran %q, want the newest first", got)
+	}
+	if !can("UALT000001") {
+		t.Error("the patch doesn't reach a function taken before it")
+	}
+	for _, id := range []string{"ExportB", "ExportA"} {
+		if err := h.s.SetEnabled(h.ctx(), id, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if can("UALT000001") || len(h.state().ExportHooks) != 0 {
+		t.Errorf("left behind after stop: %v", h.state().ExportHooks)
+	}
+}
+
+// A main half in the shape of Slick #575's: it takes powerMonitor and
+// globalShortcut from electron, createRequire from node:module for a native
+// addon, finds its pop-outs by window name, and has a popup hook. It starts,
+// and each part says what Clack doesn't have.
+func testMainHalfWithNativeAddon(t *testing.T) {
+	h := newHarness(t)
+	mustImport(t, h, probePlugin("AddonProbe", `{}`, ""))
+	mustImport(t, h, probeMain("AddonProbe", `["media"]`, `
+  ready(ctx) {
+    const { powerMonitor } = require("electron");
+    const lock = () => ctx.emit("lock");
+    powerMonitor.on("lock-screen", lock);
+    globalThis.__locks = () => powerMonitor.listenerCount("lock-screen");
+    return () => powerMonitor.off("lock-screen", lock);
+  },
+  window(ctx, window) { globalThis.__frame = window.webContents.mainFrame.name; },
+  popup() { return { frame: false }; },
+  rpc: {
+    probe(ctx, args, sender) {
+      const { BrowserWindow, globalShortcut } = require("electron");
+      const { createRequire } = require("node:module");
+      const popout = BrowserWindow.getAllWindows().find((w) => {
+        const { mainFrame, opener } = w.webContents;
+        return mainFrame.name === "slick-probe" && opener?.processId === sender.mainFrame.processId;
+      });
+      let addon = "loaded";
+      try { createRequire("file:///slick/main.js")("/slick/Probe.node") } catch (e) { addon = e.message }
+      return {
+        addon, popout: !!popout, frame: globalThis.__frame,
+        path: createRequire("file:///slick/main.js")("node:path").basename("/a/b.txt"),
+        registered: globalShortcut.register("Alt+Shift+M", () => {}),
+        major: Number(require("node:process").getSystemVersion().split(".")[0]),
+      };
+    },
+  }`))
+	if err := h.s.SetEnabled(h.ctx(), "AddonProbe", true); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.plugin("AddonProbe"); !p.Running || mainErrorOf(p) != "" {
+		t.Fatalf("running %v, main error %q", p.Running, mainErrorOf(p))
+	}
+	var r struct {
+		Addon      string  `json:"addon"`
+		Popout     bool    `json:"popout"`
+		Frame      *string `json:"frame"`
+		Path       string  `json:"path"`
+		Registered bool    `json:"registered"`
+		Major      int     `json:"major"`
+	}
+	h.jsInto(`return await S.callMain("AddonProbe", "probe", [])`, &r)
+	if !strings.Contains(r.Addon, "native addons can't load in Clack") || r.Popout || r.Frame == nil || *r.Frame != "" || r.Path != "b.txt" || r.Registered || r.Major != 0 {
+		t.Errorf("probe %+v (frame %v)", r, r.Frame)
+	}
+	if !h.jsBool(`return __locks() === 1`) {
+		t.Error("the lock listener wasn't kept")
+	}
+	if err := h.s.SetEnabled(h.ctx(), "AddonProbe", false); err != nil {
+		t.Fatal(err)
+	}
+	if !h.jsBool(`return __locks() === 0`) {
+		t.Error("the lock listener outlived the plugin")
 	}
 }
 
