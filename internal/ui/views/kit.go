@@ -25,6 +25,7 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/popups"
@@ -338,7 +339,10 @@ type base struct {
 	// (expandable.ViewThreads, …): their collapsible previews' keys end
 	// with it ("" where Clack hasn't matched the view's)
 	viewCtx string
-	media   map[string]*viewMedia
+	// badges are the external senders' organization icons (msgAvatar), by
+	// channel/ts
+	badges map[string]*popups.TeamBadge
+	media  map[string]*viewMedia
 	// bkView is this view's drawing of its messages' elements
 	// (blockkit.InView, elements.go)
 	bkView uint64
@@ -933,6 +937,32 @@ func (b *base) avatar(gtx C, url string, size unit.Dp) D {
 		}
 	}
 	return b.th.Placeholder(gtx, sz, rad)
+}
+
+// msgAvatar is a message's avatar: avatar, with an external sender's
+// organization on its corner from 32px up (popups.TeamBadge).
+func (b *base) msgAvatar(gtx C, m *core.Message, url string, size unit.Dp) D {
+	d := b.avatar(gtx, url, size)
+	c := b.h.Core()
+	h, ok := b.h.(popups.Host)
+	if !ok || c == nil || m == nil || size < popups.TeamBadgeMin {
+		return d
+	}
+	team := c.SenderTeam(m.User, m.BotID, m.BotProfile)
+	if team == "" {
+		return d
+	}
+	k := m.Channel + "/" + m.TS
+	t := b.badges[k]
+	if t == nil {
+		if b.badges == nil || len(b.badges) > 500 {
+			b.badges = map[string]*popups.TeamBadge{}
+		}
+		t = new(popups.TeamBadge)
+		b.badges[k] = t
+	}
+	t.OnAvatar(gtx, h, b.th, team, gtx.Dp(size), b.p.Bg)
+	return d
 }
 
 func avatarRadius(gtx C, size unit.Dp) int {

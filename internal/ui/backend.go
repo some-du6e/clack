@@ -989,7 +989,12 @@ func (b *backend) handle(a *App, ev core.Event) {
 		if b.core != nil && ev.Channel != "" && a.router.Current().Channel() == ev.Channel {
 			b.core.RefreshMemberCount(ev.Channel)
 		}
+	case "team_info": // an external organization's name and icon: the Slack Connect bar, senders' badges
+		a.Invalidate()
 	case "member_count":
+		if ev.Conv != nil && ev.Conv.IsShared {
+			a.Invalidate() // the Slack Connect bar counts its external people (core/connect_bar.go)
+		}
 		// users/counts answered after the page showed (core History's side
 		// read): the header draws the count from the row, so set it there
 		// (no snapshot, and no sidebar rebuild, for one number)

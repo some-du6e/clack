@@ -1289,7 +1289,7 @@ func (v *Unreads) message(gtx C, r unrRow) D {
 	if r.header {
 		func() {
 			defer op.Offset(image.Pt(gtx.Dp(20), gtx.Dp(8))).Push(gtx.Ops).Pop()
-			v.avatar(gtx, av, 36)
+			v.msgAvatar(gtx, m, av, 36)
 		}()
 	} else if hovered {
 		// the compact time, right-aligned in the 36px gutter

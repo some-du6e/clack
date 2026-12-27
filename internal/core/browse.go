@@ -239,6 +239,10 @@ type Tab struct {
 // MemberCounts is edge users/counts. Slack's channel header shows People.
 type MemberCounts struct {
 	People, Everyone, Bots, Apps, Guests int
+	// ByTeam is by_team (membershipCounts' member_count_by_team): the
+	// people of each organization in a Slack Connect channel; nil when the
+	// answer had none.
+	ByTeam map[string]int
 }
 
 // ---- loose JSON helpers ----
@@ -1298,6 +1302,8 @@ func parseMemberCounts(raw json.RawMessage) (MemberCounts, error) {
 			Guests   int `json:"guests"`
 			Bots     int `json:"bots"`
 			Apps     int `json:"apps"`
+
+			ByTeam map[string]int `json:"by_team"`
 		} `json:"counts"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
@@ -1308,7 +1314,7 @@ func parseMemberCounts(raw json.RawMessage) (MemberCounts, error) {
 	if people == 0 {
 		people = c.Members
 	}
-	return MemberCounts{People: people, Everyone: c.Everyone, Bots: c.Bots, Apps: c.Apps, Guests: c.Guests}, nil
+	return MemberCounts{People: people, Everyone: c.Everyone, Bots: c.Bots, Apps: c.Apps, Guests: c.Guests, ByTeam: c.ByTeam}, nil
 }
 
 // MemberCounts returns a channel's member counts (edge users/counts, what

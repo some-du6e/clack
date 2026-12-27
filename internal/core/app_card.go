@@ -681,11 +681,18 @@ func (a *App) Team(id string, px int) (name, icon string, ok bool) {
 	}
 	a.mu.Lock()
 	name, ok = a.icon.names[id]
-	raw := a.icon.icons[id]
-	a.mu.Unlock()
-	if raw != nil {
-		icon = pickTeamIcon(raw, px)
+	k := teamIconKey{id, px}
+	icon, had := a.icon.picked[k]
+	if !had {
+		if raw := a.icon.icons[id]; raw != nil {
+			icon = pickTeamIcon(raw, px)
+			if a.icon.picked == nil {
+				a.icon.picked = map[teamIconKey]string{}
+			}
+			a.icon.picked[k] = icon // message rows read it every frame
+		}
 	}
+	a.mu.Unlock()
 	return name, icon, ok
 }
 

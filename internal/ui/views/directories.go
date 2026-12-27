@@ -2447,6 +2447,10 @@ type dirDropdown struct {
 	// picked (#1264a3 on #1d9bd11a, a #1264a3 border).
 	counts  []string
 	applied bool
+	// head is a group's heading in the menu ("People from"), after a
+	// divider, before option headAt; "" for none
+	head   string
+	headAt int
 }
 
 // text is option i's label as drawn (in the active locale when the
@@ -2661,6 +2665,17 @@ func (dd *dirDropdown) menu(b *base, gtx C, btn image.Point, right bool) {
 		w = gtx.Dp(300) // MembersFilter's minOptionsListWidth
 	}
 	h := 2*padY + len(dd.labels)*itemH
+	divH := 2*padY + max(1, gtx.Dp(1))
+	itemY := func(i int) int {
+		y := padY + i*itemH
+		if dd.head != "" && i >= dd.headAt {
+			y += divH + itemH
+		}
+		return y
+	}
+	if dd.head != "" {
+		h += divH + itemH
+	}
 	x := 0
 	if right {
 		x = btn.X - w
@@ -2682,8 +2697,16 @@ func (dd *dirDropdown) menu(b *base, gtx C, btn image.Point, right bool) {
 		if len(dd.shown) == len(labels) {
 			labels = dd.shown
 		}
+		if dd.head != "" {
+			y := padY + dd.headAt*itemH
+			fill(gtx, image.Rect(0, y+padY, w, y+divH-padY), b.p.Border)
+			dirAt(gtx, image.Pt(gtx.Dp(24), y+divH), func(gtx C) D {
+				gtx.Constraints = layout.Exact(image.Pt(w-gtx.Dp(48), itemH))
+				return layout.W.Layout(gtx, func(gtx C) D { return b.label(gtx, 15, wReg, b.p.Sec, dd.head) })
+			})
+		}
 		for i, l := range labels {
-			dirAt(gtx, image.Pt(0, padY+i*itemH), func(gtx C) D {
+			dirAt(gtx, image.Pt(0, itemY(i)), func(gtx C) D {
 				gtx.Constraints = layout.Exact(image.Pt(w, itemH))
 				return dd.items[i].Layout(gtx, func(gtx C) D {
 					pointerCursor(gtx)

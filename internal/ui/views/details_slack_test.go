@@ -1071,3 +1071,32 @@ func TestMembersTab(t *testing.T) {
 func memberNamesFor(u core.User, realNames bool) (primary, secondary string) {
 	return cdMemberNamesPref(u, "", realNames)
 }
+
+// The Slack Connect bar's click (FilterMembers): the Members tab under one
+// organization's filter, asked of the server, with "People from" listing
+// the organizations; back to everyone it shows the whole roster.
+func TestMembersFilterByOrganization(t *testing.T) {
+	const ch = "C0SHARED1"
+	app, fs := vkFake(t, func(method string, f url.Values) (any, bool) { // the fake has no such channel of its own
+		if method != "conversations.info" || f.Get("channel") != ch {
+			return nil, false
+		}
+		return map[string]any{"ok": true, "channel": map[string]any{"id": ch, "name": "partners", "is_channel": true, "is_member": true,
+			"is_ext_shared": true, "connected_team_ids": []string{fakeslack.EnterpriseID, fakeslack.ExternalTeamID}}}, true
+	})
+	app.S.PutConv(slack.Conversation{ID: ch, Name: "partners", IsChannel: true, IsMember: true, IsExtShared: true,
+		ConnectedTeamIDs: []string{fakeslack.EnterpriseID, fakeslack.ExternalTeamID}})
+	fs.SetRoster(ch, fakeslack.SelfID, fakeslack.ProfileID, fakeslack.ExternalID)
+	th := theme.New(false)
+	sh := theme.NewShaper()
+	th.SetShapers(sh, sh)
+	h := &cdTestHost{app: app, th: th}
+	e := &cdTestEnv{t: t, h: h, d: NewChannelDetails(h, ch)}
+	e.d.ShowTab("Members")
+	e.d.FilterMembers(fakeslack.ExternalTeamID)
+	e.until("Partner Co's one person under its filter", func() bool {
+		return e.d.MembersFilterSelected() == "Partner Co" && slices.Equal(e.d.MembersShown(), []string{fakeslack.ExternalID})
+	})
+	e.d.SelectMembersFilter(0)
+	e.until("everyone again", func() bool { return len(e.d.MembersShown()) == 3 })
+}

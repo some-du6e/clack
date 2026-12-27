@@ -22,6 +22,11 @@ import (
 var (
 	// OpenChannelDetails opens the channel details pane for convID.
 	OpenChannelDetails func(convID string)
+	// OpenChannelMembers opens channel details on its Members tab under a
+	// filter: an organization's team id, or "external_teams" for all of
+	// the channel's external ones (openAboutChannelModal {defaultTab:
+	// "members", options: {membersFilters}}).
+	OpenChannelMembers func(convID, filter string)
 	// OpenChannelSettings opens channel details on its Settings tab (the
 	// channel menu's "Edit settings").
 	OpenChannelSettings func(convID string)

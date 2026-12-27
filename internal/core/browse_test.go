@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -717,7 +718,7 @@ func TestBrowse(t *testing.T) {
 
 	t.Run("MemberCountsParse", func(t *testing.T) {
 		c, err := parseMemberCounts(json.RawMessage(`{"ok":true,"counts":{"everyone":34,"people":17,"members":17,"guests":1,"bots":17,"apps":16,"by_team":{"E1":17}}}`))
-		if err != nil || c != (MemberCounts{People: 17, Everyone: 34, Bots: 17, Apps: 16, Guests: 1}) {
+		if err != nil || !reflect.DeepEqual(c, MemberCounts{People: 17, Everyone: 34, Bots: 17, Apps: 16, Guests: 1, ByTeam: map[string]int{"E1": 17}}) {
 			t.Errorf("counts: %+v %v", c, err)
 		}
 		if c, _ := parseMemberCounts(json.RawMessage(`{"counts":{"members":9}}`)); c.People != 9 {

@@ -1680,7 +1680,7 @@ func (v *Threads) msg(gtx C, s *thrMsg, m *core.Message, top unit.Dp) D {
 	rec := op.Record(gtx.Ops)
 	d := layout.Inset{Top: top, Bottom: 8, Left: thrMsgPad, Right: thrMsgPad}.Layout(gtx, func(gtx C) D {
 		return row(gtx, layout.Start,
-			layout.Rigid(func(gtx C) D { return v.avatar(gtx, av, 36) }),
+			layout.Rigid(func(gtx C) D { return v.msgAvatar(gtx, m, av, 36) }),
 			hgap(8),
 			layout.Flexed(1, func(gtx C) D {
 				return col(gtx,

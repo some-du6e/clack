@@ -398,7 +398,7 @@ func (d *ChannelDetails) historyRow(gtx C, rows []core.HistoryRow, i int) D {
 				if adjacent {
 					return D{Size: image.Pt(gtx.Dp(36), 0)}
 				}
-				return d.avatar(gtx, av, 36)
+				return d.msgAvatar(gtx, m, av, 36)
 			}),
 			hgap(8),
 			layout.Flexed(1, func(gtx C) D {

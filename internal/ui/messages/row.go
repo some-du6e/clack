@@ -133,7 +133,9 @@ type row struct {
 	statusSize             image.Point
 	huddle                 string // the huddle channel while the sender is in one (headphones by the name)
 	bot                    bool
-	badge                  string // the sender's app badge (core.SenderBadge: APP, AGENT, WORKFLOW…; "" for people)
+	extTeam                string           // an external sender's organization (core.SenderTeam), "" for none
+	teamBadge              popups.TeamBadge // its icon on the avatar, or before the name in Compact
+	badge                  string           // the sender's app badge (core.SenderBadge: APP, AGENT, WORKFLOW…; "" for people)
 
 	needChan bool   // body mentions channels not resolved yet
 	allRich  bool   // richRaw's blocks are all rich_text (Compact: the text runs on after the sender)
@@ -789,8 +791,9 @@ func (r *row) resolve(rc *rowCtx) {
 		r.name, r.avatar = "", ""
 	}
 	coreName := ""
-	r.badge = ""
+	r.badge, r.extTeam = "", ""
 	if rc.h.Core() != nil {
+		r.extTeam = rc.h.Core().SenderTeam(m.User, "", nil)
 		r.badge = rc.h.Core().SenderBadgeBP(m.User, m.BotID, m.BotProfile)
 	} else if r.bot {
 		r.badge = core.BadgeApp
@@ -1148,6 +1151,9 @@ func (r *row) senderProps() slackc.Props {
 func (r *row) baseSenderProps() slackc.Props {
 	p := slackc.Props{"$key": r.ts, "className": "c-message__sender c-message_kit__sender", "isInteractive": true, "msg": r.message(),
 		"name": r.m.Name, "memberIsHuman": r.badge == ""}
+	if r.extTeam != "" {
+		p["memberIsExternal"], p["memberTeamId"] = true, r.extTeam
+	}
 	if r.m.User != "" {
 		p["userId"] = r.m.User
 	}
@@ -1718,10 +1724,30 @@ func (r *row) layoutAvatar(gtx layout.Context, p slackc.Props) layout.Dimensions
 	}
 	size := image.Pt(s, s)
 	gtx.Constraints = layout.Exact(size)
+	var d layout.Dimensions
 	if st.Active() {
-		return st.WrapPicture(gtx, avatarRadiusDp(gtx, s), func(gtx layout.Context) layout.Dimensions { return r.avatarButton(gtx, url, size) })
+		d = st.WrapPicture(gtx, avatarRadiusDp(gtx, s), func(gtx layout.Context) layout.Dimensions { return r.avatarButton(gtx, url, size) })
+	} else {
+		d = r.avatarButton(gtx, url, size)
 	}
-	return r.avatarButton(gtx, url, size)
+	r.teamBadge.OnAvatar(gtx, rc.h, rc.th, r.avatarTeam(p), s, rc.c.Bg)
+	return d
+}
+
+// avatarTeam is the organization on the avatar's corner: the sender's, or
+// the member's a plugin's props name instead.
+func (r *row) avatarTeam(p slackc.Props) string {
+	a := r.rc.h.Core()
+	if a == nil || p.Has("showBadge") && !p.Bool("showBadge") {
+		return ""
+	}
+	if id := p.StrOr("userId", r.m.User); id != r.m.User {
+		return a.SenderTeam(id, "", nil)
+	}
+	if r.m.User == "" { // a bot alone: its team can arrive at any time
+		return a.SenderTeam("", r.m.BotID, r.m.BotProfile)
+	}
+	return r.extTeam
 }
 
 func (r *row) avatarButton(gtx layout.Context, url string, size image.Point) layout.Dimensions {
@@ -2359,6 +2385,16 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 	if st.Hidden() {
 		return layout.Dimensions{}
 	}
+	lead := 0
+	if rc.dense { // renderTeamIcon: 16px, 3px down, 4px before the name
+		r.teamBadge.Reset()
+		if r.extTeam != "" && !r.custom && !r.hmName {
+			r.teamBadge.Icon(gtx, rc.h, rc.th, r.extTeam, image.Pt(0, dp(gtx, 3)))
+			lead = dp(gtx, popups.TeamBadgeSize+4)
+			gtx.Constraints.Max.X = max(gtx.Constraints.Max.X-lead, 0)
+			defer op.Offset(image.Pt(lead, 0)).Push(gtx.Ops).Pop()
+		}
+	}
 	span := r.custom || r.hmName // not interactive: a span, no button (custom_response.go, huddle_msg.go)
 	if ctxclick.Clicked(gtx, &r.nameBtn) && !span {
 		r.openSender(rc)
@@ -2462,7 +2498,7 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 			xx += dp(gtx, 3)
 		}
 	}
-	return layout.Dimensions{Size: image.Pt(xx, nd.Size.Y), Baseline: nd.Baseline}
+	return layout.Dimensions{Size: image.Pt(lead+xx, nd.Size.Y), Baseline: nd.Baseline}
 }
 
 // nameButton is .c-message__sender_button: the name, underlined on hover.

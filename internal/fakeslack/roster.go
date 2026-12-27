@@ -16,7 +16,8 @@ import (
 //   - SetRoster(ch, ids…) sets ch's members. edge users/counts for ch
 //     then counts them (people: the non-bots, apps: the bots), and edge
 //     users/list for ch lists them (its people filter the non-bots,
-//     "apps" the bots).
+//     "apps" the bots; the Members filter's "external" and external_team
+//     Partner Co's).
 //   - JoinChannel and LeaveChannel change the list and push
 //     member_joined_channel / member_left_channel to every socket, as
 //     Slack tells every member's client when anyone joins or leaves.
@@ -113,15 +114,21 @@ func (s *Server) rosterCounts(edge map[string]json.RawMessage) (any, bool) {
 		return nil, false
 	}
 	people, apps := 0, 0
+	byTeam := map[string]int{}
 	for _, u := range us {
 		if u.IsBot {
 			apps++
+			continue
+		}
+		people++
+		if u.TeamID == ExternalTeamID {
+			byTeam[u.TeamID]++
 		} else {
-			people++
+			byTeam[EnterpriseID]++
 		}
 	}
-	return ok("counts", map[string]int{"everyone": people + apps, "people": people, "members": people,
-		"guests": 0, "bots": apps, "apps": apps}), true
+	return ok("counts", map[string]any{"everyone": people + apps, "people": people, "members": people,
+		"guests": 0, "bots": apps, "apps": apps, "by_team": byTeam}), true
 }
 
 // rosterList answers edge users/list for a channel with a roster.
@@ -135,9 +142,26 @@ func (s *Server) rosterList(edge map[string]json.RawMessage, filter string) (any
 	if !has {
 		return nil, false
 	}
+	var team string
+	_ = json.Unmarshal(edge["external_team"], &team)
 	out := []slack.User{}
 	for _, u := range us {
+		if team != "" && u.TeamID != team {
+			continue
+		}
 		switch filter {
+		case "people":
+			if !u.IsBot {
+				out = append(out, u)
+			}
+		case "external":
+			if u.TeamID == ExternalTeamID {
+				out = append(out, u)
+			}
+		case "people AND NOT deactivated AND NOT external":
+			if !u.IsBot && !u.Deleted && u.TeamID != ExternalTeamID {
+				out = append(out, u)
+			}
 		case "apps":
 			if u.IsBot {
 				out = append(out, u)

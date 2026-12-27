@@ -615,7 +615,7 @@ func (v *ChannelPins) message(gtx C, it core.PinsTabItem, last bool) D {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(inner, 1<<20)}
 		gtx.Constraints.Min.X = inner
 		return row(gtx, layout.Start,
-			layout.Rigid(func(gtx C) D { return v.avatar(gtx, av, 36) }),
+			layout.Rigid(func(gtx C) D { return v.msgAvatar(gtx, m, av, 36) }),
 			hgap(8),
 			layout.Flexed(1, func(gtx C) D {
 				return col(gtx,

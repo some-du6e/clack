@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"maps"
 	"net/url"
 	"sort"
 	"strconv"
@@ -666,6 +667,19 @@ func (a *App) Usergroups(ctx context.Context, query string, limit int) ([]Usergr
 // returned next marker back to continue; peopleOnly drops bots and apps.
 func (a *App) Members(ctx context.Context, ch, marker string, peopleOnly bool) ([]User, string, error) {
 	us, next, err := a.C.ChannelMembers(ctx, ch, marker, 100, peopleOnly)
+	return a.membersRead(us, next, err)
+}
+
+// MembersMatching is a page of ch's members under a Members tab filter
+// Slack leaves to the server (fetchAndUpsertMembersForChannel): the filter
+// clause ("" is "people") and, for one organization, its external_team.
+func (a *App) MembersMatching(ctx context.Context, ch, marker, filter, externalTeam string) ([]User, string, error) {
+	us, next, err := a.C.ChannelMembersMatching(ctx, ch, marker, filter, externalTeam)
+	return a.membersRead(us, next, err)
+}
+
+// membersRead stores a page of members and follows their presence.
+func (a *App) membersRead(us []slack.User, next string, err error) ([]User, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
@@ -1211,7 +1225,7 @@ func (a *App) loadMemberCountNow(ctx context.Context, ch string) error {
 	}
 	a.mu.Lock()
 	old, had := a.memberN[ch]
-	changed := !had || old != mc.People || a.memberA[ch] != mc.Apps
+	changed := !had || old != mc.People || a.memberA[ch] != mc.Apps || !maps.Equal(a.memberMC[ch].ByTeam, mc.ByTeam)
 	a.memberN[ch] = mc.People
 	a.memberG[ch] = mc.Guests
 	a.memberA[ch] = mc.Apps

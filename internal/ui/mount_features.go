@@ -184,6 +184,12 @@ func init() {
 		popups.OpenFullProfile = func(uid string) { a.OpenUserProfile(uid) }
 		popups.OpenOwnProfile = func() { a.OpenUserProfile(a.model().SelfID) }
 		popups.OpenChannelDetails = func(ch string) { a.OpenDetails(ch) }
+		popups.OpenChannelMembers = func(ch, filter string) {
+			d := views.NewChannelDetails(a, ch)
+			d.ShowTab("Members")
+			d.FilterMembers(filter)
+			a.ShowOverlay(detailsOverlay{d: d, a: a})
+		}
 		popups.OpenChannelSettings = func(ch string) { a.OpenDetailsTab(ch, "Settings") }
 		popups.MoveChannel = func(ch string, anchor image.Point) {
 			a.openMoveToMenu(ch, image.Rectangle{Min: anchor, Max: anchor}, true)

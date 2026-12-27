@@ -223,6 +223,7 @@ type App struct {
 	memberMC    map[string]MemberCounts
 	memberStale map[string]bool
 	countThr    map[string]*countThrottle
+	countAsked  map[string]time.Time // counts asked for by the Slack Connect bar (connect_bar.go)
 }
 
 type watchedThread struct {

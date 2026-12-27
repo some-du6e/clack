@@ -43,6 +43,14 @@ type teamIconState struct {
 	// read for that rule this session
 	teams     map[string]teamRecord
 	teamReads map[string]bool
+	// picked is Team's icon URL by team and size, until its icon changes
+	picked map[teamIconKey]string
+}
+
+// teamIconKey is a team's icon at a size.
+type teamIconKey struct {
+	team string
+	px   int
 }
 
 // pickTeamIcon is getIconImage(icon, 2*size): the smallest image_N >= 2*size
@@ -110,6 +118,7 @@ func (a *App) setTeamIcon(team string, icon json.RawMessage) bool {
 		a.icon.icons = map[string]json.RawMessage{}
 	}
 	a.icon.icons[team] = icon
+	clear(a.icon.picked)
 	a.mu.Unlock()
 	return a.applyTeamIcon()
 }

@@ -4535,7 +4535,7 @@ func (b *base) actMsg(gtx C, m *core.Message, bg color.NRGBA, padX unit.Dp) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		return layout.Inset{Top: 8, Bottom: 8, Left: padX, Right: padX}.Layout(gtx, func(gtx C) D {
 			return row(gtx, layout.Start,
-				layout.Rigid(func(gtx C) D { return b.avatar(gtx, av, 36) }),
+				layout.Rigid(func(gtx C) D { return b.msgAvatar(gtx, m, av, 36) }),
 				hgap(8),
 				layout.Flexed(1, func(gtx C) D {
 					return col(gtx,

@@ -192,6 +192,7 @@ type Composer struct {
 	ctxShowing    bool          // onIsContextBarShowing
 	barDrawn      bool          // a context bar was drawn over the box
 	sbar          scheduledBar  // the scheduled-send context bar (schedule_bar.go)
+	xbar          connectBar    // the Slack Connect context bar (connect_bar.go)
 	cmdPick       core.Command  // the command last picked from the / list
 	fbar          floatBar      // the floating formatting bar (floatbar.go)
 	drewInput     bool          // the editor was laid out (no roadblock)

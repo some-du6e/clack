@@ -628,6 +628,29 @@ func (c *Client) ChannelMembers(ctx context.Context, ch, marker string, count in
 	return r.Results, r.NextMarker, err
 }
 
+// ChannelMembersMatching pages a channel's members as Slack's Members
+// filter asks for them (edge users/list: fetchAndUpsertMembersForChannel,
+// 50 at a time): filter "" is its default, "people"; externalTeam keeps one
+// Slack Connect organization's.
+func (c *Client) ChannelMembersMatching(ctx context.Context, ch, marker, filter, externalTeam string) ([]User, string, error) {
+	if filter == "" {
+		filter = "people"
+	}
+	body := map[string]any{"channels": []string{ch}, "present_first": false, "filter": filter, "index": "users_by_display_name", "count": 50}
+	if externalTeam != "" {
+		body["external_team"] = externalTeam
+	}
+	if marker != "" {
+		body["marker"] = marker
+	}
+	var r struct {
+		Results    []User `json:"results"`
+		NextMarker string `json:"next_marker"`
+	}
+	err := c.Edge(ctx, "users/list", body, &r)
+	return r.Results, r.NextMarker, err
+}
+
 // ChannelApps pages a channel's agents and apps (edge users/list with
 // filter "apps" over the users_by_realname index, as Slack's channel
 // details "Agents & apps" tab and fetchChannelAgents ask for them).

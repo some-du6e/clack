@@ -1060,7 +1060,11 @@ func (m *mirror) get(slice, key string) any {
 		if team == "" {
 			team = a.C.Creds.Team
 		}
-		return map[string]any{"counts": map[string]any{"member_count": n, "current_team_member_count": n, "restricted_member_count": guests, "app_count": apps, "member_count_by_team": map[string]int{team: n}}}
+		byTeam := map[string]int{team: n}
+		if mc, ok := a.MemberCountsCached(key); ok && len(mc.ByTeam) > 0 {
+			byTeam = mc.ByTeam
+		}
+		return map[string]any{"counts": map[string]any{"member_count": n, "current_team_member_count": n, "restricted_member_count": guests, "app_count": apps, "member_count_by_team": byTeam}}
 	case "membership":
 		out := map[string]membershipRec{}
 		if c, ok := a.S.Conv(key); ok {

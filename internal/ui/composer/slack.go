@@ -505,7 +505,8 @@ func (c *Composer) layoutPaneBody(gtx layout.Context) layout.Dimensions {
 }
 
 // BaseContextBarV2: the context bar slot between the message list and the
-// box (HaikuWarning, OwlMode). Natively empty. The box keeps its round top
+// box (HaikuWarning, OwlMode). Natively the code channel's bar, the
+// scheduled-send one or the Slack Connect one, else empty. The box keeps its round top
 // corners under a bar, as Slack's does: the bar's 6px filler runs
 // behind them.
 func (c *Composer) contextBarProps() slackc.Props {
@@ -534,11 +535,17 @@ func (c *Composer) layoutContextBar(gtx layout.Context, p slackc.Props) layout.D
 			return d
 		}
 	}
-	return c.layoutScheduledBar(gtx) // schedule_bar.go
+	// useContextBarOverride: a message just scheduled here comes before
+	// the conversation's own bar
+	if d := c.layoutScheduledBar(gtx); d.Size.Y > 0 { // schedule_bar.go
+		return d
+	}
+	return c.layoutConnectBar(gtx) // connect_bar.go
 }
 
 // ContextBarShown reports whether the composer drew a context bar over its
-// box last frame (BaseContextBarV2: the code channel's bar, or a plugin's
+// box last frame (BaseContextBarV2: the code channel's bar, the Slack
+// Connect or scheduled-send one, or a plugin's
 // that said so through onIsContextBarShowing). The message list above
 // shortens its bottom spacer then (getBottomSpacerHeight).
 func (c *Composer) ContextBarShown() bool { return c.barDrawn || c.ctxShowing }

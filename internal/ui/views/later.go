@@ -657,7 +657,7 @@ func (s *savedBase) itemBody(gtx C, it *core.SavedItem) D {
 	name, av := s.authorOf(m)
 	return row(gtx, layout.Start,
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Top: laterCtxH}.Layout(gtx, func(gtx C) D { return s.avatar(gtx, av, laterAvatar) })
+			return layout.Inset{Top: laterCtxH}.Layout(gtx, func(gtx C) D { return s.msgAvatar(gtx, m, av, laterAvatar) })
 		}),
 		hgap(laterAvGap),
 		layout.Flexed(1, func(gtx C) D {

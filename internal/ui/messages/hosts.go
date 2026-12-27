@@ -10,6 +10,7 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/blockkit"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
@@ -65,6 +66,12 @@ func hostAnchor(image.Point) image.Point {
 	return image.Point{}
 }
 
+// hostAvatarState is a hostAvatar's click and team badge.
+type hostAvatarState struct {
+	btn   widget.Clickable
+	badge popups.TeamBadge
+}
+
 // hostAvatar is ConnectedBaseAvatar {userId, botId, botProfile, size,
 // isInteractive}: a size×size (CSS px) avatar that opens the profile.
 func hostAvatar(gtx layout.Context, h *slackc.Host) layout.Dimensions {
@@ -74,18 +81,27 @@ func hostAvatar(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	id := p.StrOr("userId", "")
 	url := avatarURLIn(hostCore(), p, "", "")
 	c := colorsFor(h.Theme())
-	btn := h.State(func() any { return new(widget.Clickable) }).(*widget.Clickable)
+	st := h.State(func() any { return new(hostAvatarState) }).(*hostAvatarState)
+	btn := &st.btn
+	badge := func() {
+		if a := hostCore(); a != nil && lastHost != nil && (!p.Has("showBadge") || p.Bool("showBadge")) {
+			st.badge.OnAvatar(gtx, lastHost, h.Theme(), a.SenderTeam(id, "", nil), s, c.Bg)
+		}
+	}
 	if (!p.Has("isInteractive") || p.Bool("isInteractive")) && id != "" && lastHost != nil {
 		if btn.Clicked(gtx) {
 			lastHost.OpenProfile(hostAnchor(image.Point{}), id)
 		}
 		gtx.Constraints = layout.Exact(size)
-		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		d := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			paintAvatar(gtx, h.Images(), url, image.Rectangle{Max: size}, c)
 			return layout.Dimensions{Size: size}
 		})
+		badge()
+		return d
 	}
 	paintAvatar(gtx, h.Images(), url, image.Rectangle{Max: size}, c)
+	badge()
 	return layout.Dimensions{Size: size}
 }
 

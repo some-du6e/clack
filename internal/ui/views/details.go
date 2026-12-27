@@ -1869,6 +1869,9 @@ func (d *ChannelDetails) idLine(gtx C) D {
 
 // ---- Members ----
 
+// The filter over it is membersFilter (details_agents.go), or
+// All/People/Agents while the agents experiment is off and everyone in the
+// channel is from one organization.
 func (d *ChannelDetails) membersTab(gtx C) D {
 	if !d.members.started() {
 		d.loadMembers("")
@@ -1885,18 +1888,20 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 		d.presN = len(mp.users)
 	}
 	busy := d.members.busy()
-	improved := d.agentsImproved()
+	improved := d.membersFilterOn()
 	filter, kind, hasFilter := &d.memFilter, d.memFilter.sel, true
 	var users []core.User
 	if improved { // e5: KcBz without "Agents & apps" (details_agents.go)
 		filter, kind, hasFilter = d.membersFilter()
 		d.ag().kind = kind
+		mp, loaded, busy, err = d.membersPage(kind)
 		users = d.filteredImproved(mp.users, q, kind)
 	} else {
 		users = d.filtered(mp.users, q, d.memFilter.sel)
 	}
+	server := improved && cdServerFilter(kind)
 	if d.moreMembers.Clicked(gtx) && mp.next != "" && !busy {
-		d.loadMembers(mp.next)
+		d.loadMoreMembers(kind, mp.next)
 		busy = true
 	}
 	filtering := q != "" || kind != 0
@@ -1906,9 +1911,9 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 	}
 	n := 1 + inv + len(users) + 1 // "Add people or agents", invite panel, members, footer
 	l := d.list(cdMembers)
-	if !filtering && loaded && err == nil && mp.next != "" && !busy {
+	if (!filtering || server && q == "") && loaded && err == nil && mp.next != "" && !busy {
 		if p := l.Position; p.First+p.Count >= n-5 {
-			d.loadMembers(mp.next)
+			d.loadMoreMembers(kind, mp.next)
 			busy = true
 		}
 	}
@@ -1966,6 +1971,9 @@ func (d *ChannelDetails) remountMembers() {
 	d.find.ed.SetText("")
 	d.list(cdMembers).Position = layout.Position{}
 	d.loadMembersAs("", false)
+	if d.agents != nil {
+		d.agents.extKey = ""
+	}
 }
 
 // cdSortMembers is the Members list order Slack showed for #clack
@@ -2234,7 +2242,7 @@ func (d *ChannelDetails) membersFooter(gtx C, q string, filtering, loaded bool, 
 		return layout.Inset{Top: 8, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 			return d.button(gtx, &d.moreMembers, btnOutline, true, "Load more members")
 		})
-	case filtering && shown == 0 && d.agentsImproved():
+	case filtering && shown == 0 && d.membersFilterOn():
 		return d.membersEmptyImproved(gtx, q, d.ag().kind)
 	case filtering && shown == 0 && q != "":
 		return msg("No one matches “" + q + "”.")
@@ -2714,9 +2722,10 @@ func (d *ChannelDetails) updateWrites(gtx C, inf core.ChannelDetails, loaded boo
 		if !d.managers.started() {
 			d.managers.load(d.h, false, func(ctx context.Context) ([]string, error) { return c.Managers(ctx, id) })
 		}
-		if !d.counts.started() {
-			d.counts.load(d.h, false, func(ctx context.Context) (core.MemberCounts, error) { return c.MemberCounts(ctx, id) })
-		}
+	}
+	// a group DM's only for its Members filter's organizations
+	if (group == "channel" || group == "mpim" && inf.Conv.IsShared) && loaded && inf.Conv.ID != "" && !d.counts.started() {
+		d.counts.load(d.h, false, func(ctx context.Context) (core.MemberCounts, error) { return c.MemberCounts(ctx, id) })
 	}
 
 	// Add people.

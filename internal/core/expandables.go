@@ -452,6 +452,15 @@ func (a *App) readTeamSoon(team string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		a.fetchTeam(ctx, team)
+		if _, _, ok := a.Team(team, 0); !ok { // failed: a later read asks again
+			time.AfterFunc(5*time.Minute, func() {
+				a.mu.Lock()
+				delete(a.icon.teamReads, team)
+				a.mu.Unlock()
+			})
+			return
+		}
+		a.emit(Event{Type: "team_info"}) // its name and icon are in: draw them
 	}()
 }
 
