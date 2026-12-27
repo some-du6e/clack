@@ -98,12 +98,17 @@ jobs:
         run: |
           git clone -q https://github.com/3kh0/slick /tmp/slick
           case "$SLICK_REF" in -*|"") echo "bad slick ref: $SLICK_REF" >&2; exit 1;; esac
-          git -C /tmp/slick checkout -q "$SLICK_REF"
+          # a pull request's head (pull/<n>/head, or its sha) isn't in the clone
+          git -C /tmp/slick checkout -q "$SLICK_REF" 2>/dev/null || { git -C /tmp/slick fetch -q origin "$SLICK_REF" && git -C /tmp/slick checkout -q FETCH_HEAD; }
           echo "SLICK_SHA=$(git -C /tmp/slick rev-parse HEAD)" >> "$GITHUB_ENV"
           git -C /tmp/slick log --oneline -1
       - name: "install slick deps (no scripts, so no electron download)"
         working-directory: /tmp/slick
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: build.mjs on synthetic plugins (assets, import.meta, node:module)
+        run: node --test internal/slick/build/build.test.mjs
+        env:
+          SLICK_SRC: /tmp/slick
       - name: build every plugin with slick's build
         run: |
           set -o pipefail

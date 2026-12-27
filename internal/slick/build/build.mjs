@@ -53,10 +53,17 @@ const slickExternal = {
   },
 };
 
+// Asset imports, inlined: Slick's own page loaders over these, so an asset
+// kind Slick adds (.webp, Slick #575) works in both halves, and at a Slick
+// ref from before it did.
+const pageOptions = await pageBuildOptions({});
+const loader = { '.gif': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl', '.txt': 'text', ...pageOptions.loader };
+
 async function pageBuild(dir, id) {
   const entry = ['index.tsx', 'index.ts'].map((f) => path.join(dir, f)).find((f) => existsSync(f));
   const { outputFiles } = await build({
-    ...(await pageBuildOptions({})),
+    ...pageOptions,
+    loader,
     absWorkingDir: dir,
     entryPoints: [entry],
     format: 'cjs',
@@ -90,8 +97,17 @@ async function mainBuild(dir, id) {
     target: 'es2022',
     minify: false,
     external: ['electron'],
-    loader: { '.gif': 'dataurl', '.png': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl', '.txt': 'text' },
-    define: { __SLICK_VERSION__: '"clack"', __SLICK_BUILD__: '0', __SLICK_LOADER__: '"electron"' },
+    loader,
+    define: {
+      __SLICK_VERSION__: '"clack"',
+      __SLICK_BUILD__: '0',
+      __SLICK_LOADER__: '"electron"',
+      // a CommonJS bundle has no import.meta (esbuild leaves it {}): a main
+      // half that looks for a file beside itself finds none
+      'import.meta.url': '"file:///slick/main.js"',
+      'import.meta.dirname': '"/slick"',
+      'import.meta.filename': '"/slick/main.js"',
+    },
     plugins: [slickExternal, hostBranding, ...pagePlugins.filter((p) => p.name !== 'slick-shared-alias')],
   });
   // Node's globals, from the host (a main half runs in Electron's main process)

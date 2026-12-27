@@ -361,6 +361,7 @@ S.introspect = () => ({
   mains: [...plugins].filter(([, p]) => p.main?.running).map(([id]) => id),
   deltaTransforms: deltaTransforms.size,
   documentListeners: documentListeners.size,
+  exportHooks: [...exportHooks].flatMap(([name, wraps]) => wraps.map(() => name)),
   mainListeners: [...plugins].reduce((n, [, p]) => n + (p.mainListeners?.size ?? 0), 0),
   protocols: [...protocols.keys()],
   netRules: netRules.size,

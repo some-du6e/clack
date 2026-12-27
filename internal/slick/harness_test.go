@@ -613,6 +613,7 @@ type state struct {
 	NotifyFilters    int            `json:"notificationFilters"`
 	Switches         []string       `json:"switches"`
 	MessageActions   int            `json:"messageActions"`
+	ExportHooks      []string       `json:"exportHooks"`
 	Panels           []string       `json:"panels"`
 	// MessageMenu: Slick's own MAMenu patch is installed (with the first
 	// message action provider, until the last goes)
@@ -651,6 +652,7 @@ func (st state) registrations() []string {
 		}
 	}
 	add("panel", st.Panels)
+	add("export", st.ExportHooks)
 	add("thunk", st.Thunks)
 	add("rtm", st.RTM)
 	add("style", st.Styles)

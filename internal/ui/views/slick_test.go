@@ -559,10 +559,27 @@ func (e *slickEnv) liveHuddle() *Huddles {
 
 func TestSlickViewBetterHuddles(t *testing.T) {
 	e := newSlickEnv(t)
+	code, err := os.ReadFile(filepath.Join(pluginsDir(t), "BetterHuddles.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	e.install("BetterHuddles", nil)
-	e.patched("HuddleInviteWindowWithPreviewContent")
+	// Slick #575 replaces the join-preview wrapper with a popover of its own
+	const preview = "HuddleInviteWindowWithPreviewContent"
+	wrapsPreview := strings.Contains(string(code), preview)
+	if wrapsPreview {
+		e.patched(preview)
+	}
 	e.until("startHuddle wrapped", func(C) D { return D{} }, func() bool { return e.h.tt.ThunkPatched("startHuddle") })
 	v := e.liveHuddle()
+	if !wrapsPreview {
+		// its call window can't render here, so its startHuddle wrapper
+		// must leave the join to Clack's native huddle
+		e.frame(v.Layout)
+		v.joinClicked(sRoom)
+		e.until("the join reaching Clack's native startHuddle", v.Layout, func() bool { return len(e.h.toasts()) > 0 })
+		return
+	}
 	// the Join point gets BetterHuddles' own onHuddleJoin
 	e.until("BetterHuddles' onHuddleJoin on the Join point", v.Layout, func() bool {
 		f, ok := v.joinFn[sRoom]
