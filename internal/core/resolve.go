@@ -27,6 +27,7 @@ import (
 // same event.
 
 func (a *App) resolveLoop(ctx context.Context) {
+	go a.emojiLoop(ctx) // custom emoji the map lacks (resolve_emoji.go)
 	notify := a.S.MissingNotify()
 	for {
 		select {

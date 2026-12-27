@@ -208,6 +208,9 @@ type Store struct {
 	// missBotApps are app ids the lookups that missed a bot knew (a
 	// message's app_id: getBotById's app_id param), for bots.info's app_ids
 	missBotApps map[string]string
+	// missedEmoji are the custom emoji lookups missed (missing_emoji.go)
+	emojiMu     sync.Mutex
+	missedEmoji missedEmoji
 }
 
 // PutName remembers the name of a conversation outside the sidebar.
@@ -1626,11 +1629,17 @@ func (s *Store) UsergroupName(id string) string {
 	return id
 }
 
+// Emoji resolves an emoji name to its image URL and text. A custom one the
+// map lacks is asked for in the background (missing_emoji.go).
 func (s *Store) Emoji(name string) (string, string, bool) {
 	s.mu.RLock()
 	style := s.EmojiStyle
 	s.mu.RUnlock()
-	return s.CustomEmoji.Resolve(name, style)
+	url, text, ok := s.CustomEmoji.Resolve(name, style)
+	if !ok {
+		s.noteMissingEmoji(name) // core asks flannel for it, then "emoji_changed"
+	}
+	return url, text, ok
 }
 
 func (s *Store) SelfID() string {
@@ -2975,6 +2984,7 @@ func (s *Store) TrimForBackground() {
 	s.groupsLoaded = false
 	s.mu.Unlock()
 
+	s.closeEmojiLookups() // first: an answer still out installs nothing
 	s.CustomEmoji.Set(nil)
 	s.emojiPartial.Store(false)
 }
@@ -3126,6 +3136,9 @@ func (s *Store) installCacheRest(d *diskCache) {
 		s.CustomEmoji.Set(d.Emoji)
 		s.emojiPartial.Store(false)
 	}
+	if len(d.EmojiPacked)+len(d.Emoji) > 0 {
+		s.OpenEmojiLookups()
+	}
 	if d.EmojiAt > 0 {
 		s.emojiAtMu.Lock()
 		s.emojiAt = time.Unix(d.EmojiAt, 0)
@@ -3154,8 +3167,9 @@ func (s *Store) SetEmojiList(m map[string]string) {
 	s.CustomEmoji.Set(next)
 	s.emojiPartial.Store(false)
 	s.emojiAtMu.Lock()
-	s.emojiAt = time.Now()
+	s.emojiAt = time.Now().Round(0) // the wall clock: the monotonic one stops while the machine sleeps
 	s.emojiAtMu.Unlock()
+	s.OpenEmojiLookups()
 }
 
 // SetEmojiPacked installs a fresh emoji.list result already packed as
@@ -3184,8 +3198,9 @@ func (s *Store) SetEmojiPacked(p string, before map[string]string) {
 	s.CustomEmoji.Set(m)
 	s.emojiPartial.Store(false)
 	s.emojiAtMu.Lock()
-	s.emojiAt = time.Now()
+	s.emojiAt = time.Now().Round(0) // the wall clock: the monotonic one stops while the machine sleeps
 	s.emojiAtMu.Unlock()
+	s.OpenEmojiLookups()
 }
 
 // UsergroupHandles is a copy of the user groups' handles by id.

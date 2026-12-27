@@ -1965,7 +1965,7 @@ func (s *Server) handle(method string, f url.Values, edge map[string]json.RawMes
 		}
 		return map[string]any{"ok": false, "error": "app_not_found"}
 	case "emoji.list":
-		return ok("emoji", s.withPackEmoji(s.emoji)) // the installed packs' too (emoji_packs.go)
+		return ok("emoji", s.allEmoji()) // the installed packs' too (emoji_packs.go)
 	case "client.getWebSocketURL":
 		ws := "ws" + strings.TrimPrefix(s.URL, "http") + "ws"
 		return ok("primary_websocket_url", ws, "fallback_websocket_url", ws, "routing_context", "fake")
@@ -2103,6 +2103,8 @@ func (s *Server) handle(method string, f url.Values, edge map[string]json.RawMes
 			return ok("results", bots, "next_marker", "")
 		}
 		return ok("results", s.users[:min(len(s.users), 50)], "next_marker", "")
+	case "edge/emojis/info":
+		return s.emojisInfo(edge) // emoji_info.go
 	case "edge/channels/info":
 		var up map[string]int
 		_ = json.Unmarshal(edge["updated_ids"], &up)

@@ -71,6 +71,8 @@ type App struct {
 	bgBootDone  bool
 	bgHydrated  bool
 
+	emojiTried atomic.Int64 // when refreshStaleEmoji last read emoji.list (unix s)
+
 	docs docState // what message Docs read, as the last events left it (msg_refs.go)
 
 	thrUnread threadsMarkedUnread // ThreadsMarkedUnread (message_menu.go)
@@ -628,11 +630,7 @@ func (a *App) hydrateForegroundAsync() {
 	if a.S.CustomEmoji.Len() == 0 || a.S.EmojiPartial() {
 		_ = a.loadEmoji(a.bg)
 	} else if a.S.EmojiAge() > EmojiMaxAge {
-		a.later(10*time.Second, func() {
-			if !a.bgMode.Load() {
-				_ = a.loadEmoji(a.bg)
-			}
-		})
+		a.refreshStaleEmoji()
 	}
 	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
 		if a.bgMode.Load() {
@@ -1104,11 +1102,7 @@ func (a *App) boot(ctx context.Context) error {
 				return a.loadEmoji(ctx)
 			}
 			if a.S.EmojiAge() > EmojiMaxAge {
-				a.later(10*time.Second, func() {
-					if !a.bgMode.Load() {
-						_ = a.loadEmoji(a.bg)
-					}
-				})
+				a.refreshStaleEmoji()
 			}
 			return nil
 		})
@@ -1254,6 +1248,9 @@ func (a *App) loadEmoji(ctx context.Context) error {
 	p, n, err := a.C.EmojiListPacked(ctx)
 	if err != nil {
 		log.Printf("emoji.list: %v", err)
+		if !a.bgMode.Load() {
+			a.S.OpenEmojiLookups() // name by name, then
+		}
 		return err
 	}
 	tf := time.Since(t0)

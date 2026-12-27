@@ -214,18 +214,22 @@ func (a *App) handle(ev slack.Event) {
 		case "add":
 			if e.Name != "" {
 				a.S.CustomEmoji.Put(e.Name, e.Value)
+				a.S.EmojiAdded(e.Name)
 			}
 		case "rename":
 			if e.OldName == "" || e.NewName == "" {
 				break
 			}
 			v := firstNonEmpty(e.Value, a.S.CustomEmoji.Snapshot()[e.OldName])
+			a.S.EmojiRemoved(e.OldName)
 			a.S.CustomEmoji.Remove(e.OldName)
+			a.S.EmojiAdded(e.NewName)
 			if v != "" {
 				a.S.CustomEmoji.Put(e.NewName, v)
 			}
 			e.Name, e.Names = e.NewName, []string{e.OldName}
 		case "remove":
+			a.S.EmojiRemoved(e.Names...)
 			a.S.CustomEmoji.Remove(e.Names...)
 		}
 		// the names, a removal's too: the messages that drew them convert
