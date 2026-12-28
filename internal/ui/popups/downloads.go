@@ -174,11 +174,13 @@ type dlShown struct {
 	received int64
 	total    int64
 	progress float64
+	missing  bool // completed download confirmed missing on disk
 }
 
 // Layout draws the toast at the bottom right of gtx (the window), 20px
 // in, over everything, when the active list has ids.
 func (t *DownloadToast) Layout(gtx layout.Context, h Host) layout.Dimensions {
+	drain()
 	t.rect = image.Rectangle{}
 	c := h.Core()
 	if c == nil {
@@ -443,13 +445,21 @@ func (t *DownloadToast) item(gtx layout.Context, h Host, it *dlToastItem, id str
 			rememberDownloadSeed(id, it.file, it.url)
 			ds.AddActive(id)
 			ds.Start(core.DownloadRequest{ID: id, URL: it.url, File: it.file, Dir: downloadDir})
+			if DownloadsChanged != nil {
+				DownloadsChanged(h)
+			}
+			h.Invalidate()
 		} else {
 			f := it.file
 			StartDownload(h, &f)
 		}
 	}
 	if it.viewAll.Clicked(gtx) {
-		h.ShowOverlay(NewDownloadsModal(h))
+		if OpenDownloads != nil {
+			OpenDownloads()
+		} else {
+			h.ShowOverlay(NewDownloadsModal(h))
+		}
 	}
 	if it.showDir.Clicked(gtx) {
 		showDownload(h, id)
@@ -475,7 +485,7 @@ func (t *DownloadToast) item(gtx layout.Context, h Host, it *dlToastItem, id str
 		// 12px under it
 		bw := w - dp(gtx, 24)
 		r := image.Rect(dp(gtx, 60), y, dp(gtx, 60)+bw, y+dp(gtx, 6))
-		dlProgressBar(gtx, r, s.progress)
+		dlProgressBar(gtx, th, r, s.progress, true, s.state == core.DownloadInterrupted)
 		y += dp(gtx, 6) + dp(gtx, 12)
 	}
 	// DownloadControls: the actions row and the view-all row
@@ -483,11 +493,7 @@ func (t *DownloadToast) item(gtx layout.Context, h Host, it *dlToastItem, id str
 	var viewAll *dlLink
 	if last && anyComplete {
 		if single {
-			lbl := nsPageClient.T("Open containing folder")
-			if runtime.GOOS == "darwin" {
-				lbl = nsPageClient.T("Show in Finder")
-			}
-			viewAll = &dlLink{label: lbl, c: &it.showDir}
+			viewAll = &dlLink{label: dlShowFolderLabel(), c: &it.showDir}
 		} else {
 			viewAll = &dlLink{label: nsPageClient.T("View all downloads"), c: &it.viewAll, tip: &it.viewTip, shortcut: "Mod+Shift+J"}
 		}
@@ -526,12 +532,24 @@ func (t *DownloadToast) actionButtons(it *dlToastItem, s dlShown) []dlLink {
 	switch s.state {
 	case core.DownloadPaused:
 		return []dlLink{{label: nsPageClient.T("Resume"), c: &it.resume}, cancel}
+	case core.DownloadInterrupted:
+		if s.received > 0 {
+			return []dlLink{{label: nsPageClient.T("Resume"), c: &it.resume}, {label: nsPageClient.T("Retry"), c: &it.retry}, cancel}
+		}
+		return []dlLink{{label: nsPageClient.T("Retry"), c: &it.retry}, cancel}
 	case core.DownloadCancelled:
 		return []dlLink{{label: nsPageClient.T("Canceled")}, {label: nsPageClient.T("Retry"), c: &it.retry}}
 	case core.DownloadCompleted:
 		return nil
 	}
 	return []dlLink{{label: nsPageClient.T("Pause"), c: &it.pause}, cancel}
+}
+
+func dlShowFolderLabel() string {
+	if runtime.GOOS == "darwin" {
+		return nsPageClient.T("Show in Finder")
+	}
+	return nsPageClient.T("Open containing folder")
 }
 
 // dlLink is one p-download_controls__button: an unstyled button (c nil:
@@ -585,6 +603,8 @@ func dlPillow(gtx layout.Context, th *theme.Theme, f *richtext.File, s dlShown, 
 	name, meta := cl.Fg, cl.Muted
 	if inverted {
 		name, meta = th.C.TooltipText, th.C.TooltipText
+	} else if s.state == core.DownloadInterrupted || (s.state == core.DownloadCompleted && s.missing) {
+		meta = cl.Danger
 	}
 	tx := pad + ic + pad
 	tw := maxInt(1, w-tx-pad)
@@ -631,7 +651,12 @@ func dlMeta(f *richtext.File, s dlShown, hoverDone bool) string {
 			total = f.Size
 		}
 		return nsMenuFile.T("{downloadedSizeMb} of {totalSizeMb} ", "downloadedSizeMb", ConvertFilesize(s.received), "totalSizeMb", ConvertFilesize(total)) + kind
+	case core.DownloadInterrupted:
+		return nsPageClient.T("Download interrupted")
 	case core.DownloadCompleted:
+		if s.missing {
+			return nsPageClient.T("File no longer exists")
+		}
 		if hoverDone {
 			return i18n.T("files", "Open file")
 		}
@@ -639,11 +664,15 @@ func dlMeta(f *richtext.File, s dlShown, hoverDone bool) string {
 	return kind
 }
 
-// dlProgressBar is DownloadProgress in r: the #ddd track and the
-// #1d9bd1 bar p of its width.
-func dlProgressBar(gtx layout.Context, r image.Rectangle, p float64) {
+// dlProgressBar is DownloadProgress in r: the track and the fill bar p of
+// its width.
+func dlProgressBar(gtx layout.Context, th *theme.Theme, r image.Rectangle, p float64, inverted, interrupted bool) {
 	rad := dp(gtx, 3)
-	rrect(gtx, r, rad, color.NRGBA{R: 0xdd, G: 0xdd, B: 0xdd, A: 0xff})
+	track := color.NRGBA{R: 0xdd, G: 0xdd, B: 0xdd, A: 0xff}
+	if !inverted && th != nil && th.Dark {
+		track = colorsOf(th).Tab
+	}
+	rrect(gtx, r, rad, track)
 	if p <= 0 {
 		return
 	}
@@ -652,7 +681,15 @@ func dlProgressBar(gtx layout.Context, r image.Rectangle, p float64) {
 	}
 	in := r
 	in.Max.X = r.Min.X + int(math.Round(float64(r.Dx())*p))
-	rrect(gtx, in, rad, color.NRGBA{R: 0x1d, G: 0x9b, B: 0xd1, A: 0xff})
+	barCol := color.NRGBA{R: 0x1d, G: 0x9b, B: 0xd1, A: 0xff}
+	if interrupted {
+		if inverted {
+			barCol = color.NRGBA{R: 0xe8, G: 0x57, B: 0x7e, A: 0xff}
+		} else {
+			barCol = colorsOf(th).Danger
+		}
+	}
+	rrect(gtx, in, rad, barCol)
 }
 
 // fileIconTile is a file's ic px svgicon at p, the pillows' icon
@@ -749,22 +786,42 @@ func OpenDownload(h Host, id string) {
 	Confirm(h, nsMessagebox.T("Open File"), detail, nsMessagebox.T("Open File"), false, nil, func() { dlOpenPath(h, id, d.Path) })
 }
 
+// Package-level hooks for openurl so tests can intercept file open/reveal.
+var (
+	dlOpenFile   = openurl.OpenPath
+	dlRevealFile = openurl.Reveal
+)
+
+func dlPathMissing(p string, err error) bool {
+	if errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	_, serr := os.Stat(p)
+	return errors.Is(serr, os.ErrNotExist)
+}
+
+func dlHandleMissing(h Host, id string) {
+	dlMessageBox(h, nsMessagebox.T("That file no longer exists."))
+	if c := h.Core(); c != nil {
+		ds := c.Downloads()
+		ds.RemoveActive(id)
+		go ds.Remove(id)
+	}
+}
+
 // dlOpenPath is shell.openPath, and the main process's answer when it
 // fails because the file is gone.
 func dlOpenPath(h Host, id, p string) {
 	go func() {
-		err := openurl.OpenPath(p)
+		err := dlOpenFile(p)
 		if err == nil {
 			return
 		}
-		if _, serr := os.Stat(p); errors.Is(serr, os.ErrNotExist) {
-			post(h, func() {
-				dlMessageBox(h, nsMessagebox.T("That file no longer exists."))
-				if c := h.Core(); c != nil {
-					go c.Downloads().Remove(id)
-				}
-			})
+		if dlPathMissing(p, err) {
+			post(h, func() { dlHandleMissing(h, id) })
+			return
 		}
+		post(h, func() { FailedToast(h, "popups: open download", err) })
 	}()
 }
 
@@ -775,10 +832,22 @@ func showDownload(h Host, id string) {
 	if c == nil {
 		return
 	}
-	if d, ok := c.Downloads().Get(id); ok && d.Path != "" {
-		p := d.Path
-		go openurl.Reveal(p)
+	d, ok := c.Downloads().Get(id)
+	if !ok || d.State != core.DownloadCompleted || d.Path == "" {
+		return
 	}
+	p := d.Path
+	go func() {
+		err := dlRevealFile(p)
+		if err == nil {
+			return
+		}
+		if dlPathMissing(p, err) {
+			post(h, func() { dlHandleMissing(h, id) })
+			return
+		}
+		post(h, func() { FailedToast(h, "popups: show download", err) })
+	}()
 }
 
 // dlMessageBox is the main process's warning box: the message, OK.
@@ -805,18 +874,27 @@ type downloadsModal struct {
 	tip   TipState
 	rows  map[string]*dlModalRow
 	list  layout.List
+
+	statMu  sync.Mutex
+	statGen uint64
+	statRan bool
+	missing map[string]bool // completed download ID -> confirmed missing on disk
 }
 
 type dlModalRow struct {
+	hover         gesture.Hover
 	pillow        widget.Clickable
 	pause, resume widget.Clickable
 	cancel, retry widget.Clickable
-	canceled      bool
+	showDir       widget.Clickable
+	remove        widget.Clickable
+	showTip       TipState
+	removeTip     TipState
 }
 
 // NewDownloadsModal is openDownloadsModal.
 func NewDownloadsModal(h Host) *Modal {
-	dm := &downloadsModal{h: h, rows: map[string]*dlModalRow{}}
+	dm := &downloadsModal{h: h, rows: map[string]*dlModalRow{}, missing: map[string]bool{}}
 	dm.list.Axis = layout.Vertical
 	downloadsModals.Add(1)
 	dm.m = NewModal(h, ModalOpts{
@@ -851,11 +929,14 @@ func (dm *downloadsModal) over(gtx layout.Context) {
 		for _, id := range ds.Active() {
 			ds.RemoveActive(id)
 		}
+		dm.h.Invalidate()
 	}
 	sz := gtx.Constraints.Max
 	s := dp(gtx, 36)
-	x := sz.X - dp(gtx, 28) - dp(gtx, 36) - dp(gtx, 24) - s // the close button's 36px, 24px apart
-	y := (dp(gtx, 70) - s) / 2
+	// Match Modal.Layout's close button (top 20px, right 20px, 36px square)
+	// with a 24px gap and a centered 1px divider 12px from each button.
+	x := sz.X - dp(gtx, 20) - dp(gtx, 36) - dp(gtx, 24) - s
+	y := dp(gtx, 20)
 	at(gtx, image.Pt(x, y), func(gtx layout.Context) layout.Dimensions {
 		d := iconButton(gtx, &dm.clear, "clear", 36, 20, cl.Muted, cl.Selected, 8)
 		Tooltip(gtx, th, &dm.tip, dm.clear.Hovered(), d.Size, Above, nsPageClient.T("Clear downloads"), "")
@@ -863,6 +944,70 @@ func (dm *downloadsModal) over(gtx layout.Context) {
 	})
 	lx := x + s + dp(gtx, 12)
 	fill(gtx, image.Rect(lx, y+(s-dp(gtx, 25))/2, lx+border1(gtx), y+(s-dp(gtx, 25))/2+dp(gtx, 25)), cl.Divider)
+}
+
+func (dm *downloadsModal) checkDisk(ds *core.Downloads, list []core.Download) {
+	gen := ds.Gen()
+	dm.statMu.Lock()
+	if dm.statRan && dm.statGen == gen {
+		dm.statMu.Unlock()
+		return
+	}
+	dm.statRan = true
+	dm.statGen = gen
+	dm.statMu.Unlock()
+
+	type item struct{ id, path string }
+	var toCheck []item
+	for _, d := range list {
+		if d.State == core.DownloadCompleted && d.Path != "" {
+			toCheck = append(toCheck, item{id: d.ID, path: d.Path})
+		}
+	}
+	go func() {
+		found := make(map[string]bool, len(toCheck))
+		for _, it := range toCheck {
+			if _, err := os.Stat(it.path); errors.Is(err, os.ErrNotExist) {
+				found[it.id] = true
+			}
+		}
+		dm.statMu.Lock()
+		if dm.statGen != gen {
+			dm.statMu.Unlock()
+			return
+		}
+		changed := len(found) != len(dm.missing)
+		if !changed {
+			for id, v := range found {
+				if dm.missing[id] != v {
+					changed = true
+					break
+				}
+			}
+		}
+		dm.missing = found
+		dm.statMu.Unlock()
+		if changed {
+			dm.h.Invalidate()
+		}
+	}()
+}
+
+func (dm *downloadsModal) isMissing(id string) bool {
+	dm.statMu.Lock()
+	defer dm.statMu.Unlock()
+	return dm.missing[id]
+}
+
+func (dm *downloadsModal) rowHeight(gtx layout.Context, d core.Download, missing bool) int {
+	ph := dlPillowH(gtx)
+	if d.State == core.DownloadCompleted {
+		if missing {
+			return ph + dp(gtx, 2) + dp(gtx, 18)
+		}
+		return ph
+	}
+	return ph + dp(gtx, 8) + dp(gtx, 6) + dp(gtx, 4) + dp(gtx, 18)
 }
 
 // body is p-downloads_modal__content: 424px tall (shorter to fit a short
@@ -879,12 +1024,15 @@ func (dm *downloadsModal) body(gtx layout.Context) layout.Dimensions {
 	}
 	if len(list) == 0 {
 		hh := dp(gtx, 424)
+		if gtx.Constraints.Max.Y < hh {
+			hh = gtx.Constraints.Max.Y
+		}
 		mw := minInt(w, dp(gtx, 300))
 		call, d := record(loose(gtx, image.Pt(mw, hh)), func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					return layout.Inset{Bottom: 12}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-						return para(gtx, th, 18, 24, theme.Bold, cl.Fg, nsPageClient.T("Keep track of your downloads"), 0)
+						return paraCenteredW(gtx, th, 18, 24, theme.Bold, cl.Fg, nsPageClient.T("Keep track of your downloads"), mw)
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -895,6 +1043,25 @@ func (dm *downloadsModal) body(gtx layout.Context) layout.Dimensions {
 		macroAt(gtx, call, image.Pt((w-d.Size.X)/2, (hh-d.Size.Y)/2))
 		return layout.Dimensions{Size: image.Pt(w, hh)}
 	}
+	// Modal.Layout calls Body once with Max.Y == 1<<20 to measure height before
+	// laying out at the final body height. Return the exact height without
+	// running dm.list or consuming click/hover events twice per frame.
+	inset := dp(gtx, 5)
+	total := inset
+	for _, d := range list {
+		total += dm.rowHeight(gtx, d, dm.isMissing(d.ID))
+	}
+	hh := dp(gtx, 424)
+	if total+dp(gtx, 20) < hh {
+		hh = total + dp(gtx, 20) // onListHeightChange: the list's height + 20
+	}
+	if gtx.Constraints.Max.Y == 1<<20 {
+		return layout.Dimensions{Size: image.Pt(w, hh)}
+	}
+	if hh > gtx.Constraints.Max.Y {
+		hh = gtx.Constraints.Max.Y
+	}
+	dm.checkDisk(c.Downloads(), list)
 	for id := range dm.rows {
 		found := false
 		for _, d := range list {
@@ -904,53 +1071,128 @@ func (dm *downloadsModal) body(gtx layout.Context) layout.Dimensions {
 			delete(dm.rows, id)
 		}
 	}
-	inner := w - 2*dp(gtx, 13)
-	var calls []op.CallOp
-	var hs []int
-	total := dp(gtx, 5)
 	for _, d := range list {
-		r := dm.rows[d.ID]
-		if r == nil {
-			r = &dlModalRow{}
-			dm.rows[d.ID] = r
+		if dm.rows[d.ID] == nil {
+			dm.rows[d.ID] = &dlModalRow{}
 		}
-		d := d
-		call, sz := record(loose(gtx, image.Pt(inner, 1<<20)), func(gtx layout.Context) layout.Dimensions {
-			return dm.row(gtx, r, d)
-		})
-		calls = append(calls, call)
-		hs = append(hs, sz.Size.Y)
-		total += sz.Size.Y
 	}
-	hh := dp(gtx, 424)
-	if total+dp(gtx, 20) < hh {
-		hh = total + dp(gtx, 20) // onListHeightChange: the list's height + 20
-	}
+	inner := maxInt(1, w-2*dp(gtx, 13))
 	// DownloadsList is a virtual list: past 424px it scrolls
 	lg := exact(gtx, image.Pt(w, hh))
-	inset := dp(gtx, 5)
-	dm.list.Layout(lg, len(calls)+1, func(gtx layout.Context, i int) layout.Dimensions {
+	dm.list.Layout(lg, len(list)+1, func(gtx layout.Context, i int) layout.Dimensions {
 		if i == 0 {
 			return layout.Dimensions{Size: image.Pt(w, inset)} // margin-top 5
 		}
-		macroAt(gtx, calls[i-1], image.Pt(dp(gtx, 13), 0))
-		return layout.Dimensions{Size: image.Pt(w, hs[i-1])}
+		d := list[i-1]
+		r := dm.rows[d.ID]
+		missing := dm.isMissing(d.ID)
+		at(gtx, image.Pt(dp(gtx, 13), 0), func(gtx layout.Context) layout.Dimensions {
+			return dm.row(loose(gtx, image.Pt(inner, 1<<20)), r, d, missing)
+		})
+		return layout.Dimensions{Size: image.Pt(w, dm.rowHeight(gtx, d, missing))}
 	})
 	return layout.Dimensions{Size: image.Pt(w, hh)}
 }
 
+func (dm *downloadsModal) canRetry(d core.Download) bool {
+	if d.URL != "" {
+		return true
+	}
+	if c := dm.h.Core(); c != nil {
+		src := c.FileDownloadURL(d.File.Download)
+		return src != "" && !strings.HasPrefix(src, "blob:")
+	}
+	return false
+}
+
+func (dm *downloadsModal) retryDownload(d core.Download) {
+	h := dm.h
+	c := h.Core()
+	if c == nil {
+		return
+	}
+	dm.statMu.Lock()
+	delete(dm.missing, d.ID)
+	dm.statMu.Unlock()
+	if d.URL != "" {
+		rememberDownloadSeed(d.ID, d.File, d.URL)
+		ds := c.Downloads()
+		ds.AddActive(d.ID)
+		ds.Start(core.DownloadRequest{ID: d.ID, URL: d.URL, File: d.File, Dir: downloadDir})
+		if DownloadsChanged != nil {
+			DownloadsChanged(h)
+		}
+		h.Invalidate()
+		return
+	}
+	f := d.File
+	StartDownload(h, &f)
+}
+
+func (dm *downloadsModal) rowLinks(r *dlModalRow, d core.Download, missing bool) []dlLink {
+	switch d.State {
+	case core.DownloadCompleted:
+		if !missing {
+			return nil
+		}
+		var links []dlLink
+		if dm.canRetry(d) {
+			links = append(links, dlLink{label: nsPageClient.T("Retry"), c: &r.retry})
+		}
+		return append(links, dlLink{label: nsPageClient.T("Remove"), c: &r.remove})
+	case core.DownloadPaused:
+		return []dlLink{{label: nsPageClient.T("Resume"), c: &r.resume}, {label: nsPageClient.T("Cancel"), c: &r.cancel}}
+	case core.DownloadInterrupted:
+		var links []dlLink
+		if d.Received > 0 {
+			links = append(links, dlLink{label: nsPageClient.T("Resume"), c: &r.resume})
+		}
+		if dm.canRetry(d) {
+			links = append(links, dlLink{label: nsPageClient.T("Retry"), c: &r.retry})
+		}
+		return append(links, dlLink{label: nsPageClient.T("Remove"), c: &r.remove})
+	case core.DownloadCancelled:
+		var links []dlLink
+		if dm.canRetry(d) {
+			links = append(links, dlLink{label: nsPageClient.T("Retry"), c: &r.retry})
+		}
+		return append(links, dlLink{label: nsPageClient.T("Remove"), c: &r.remove})
+	default:
+		return []dlLink{{label: nsPageClient.T("Pause"), c: &r.pause}, {label: nsPageClient.T("Cancel"), c: &r.cancel}}
+	}
+}
+
 // row is DownloadsList's renderItem: DownloadFile (action "show": a
-// click opens it) and, while it isn't complete, DownloadProgress and
-// DownloadControls without the view-all row.
-func (dm *downloadsModal) row(gtx layout.Context, r *dlModalRow, d core.Download) layout.Dimensions {
+// click opens it, Shift+click reveals it, hover shows Show in folder and
+// Remove) and, while it isn't complete (or is missing on disk),
+// DownloadProgress and DownloadControls without the view-all row.
+func (dm *downloadsModal) row(gtx layout.Context, r *dlModalRow, d core.Download, missing bool) layout.Dimensions {
 	h := dm.h
 	th := h.Theme()
 	cl := colorsOf(th)
 	ds := h.Core().Downloads()
 	w := gtx.Constraints.Max.X
 	done := d.State == core.DownloadCompleted
-	if r.pillow.Clicked(gtx) {
-		OpenDownload(h, d.ID)
+	// Process clicks first
+	for {
+		ev, ok := r.pillow.Update(gtx)
+		if !ok {
+			break
+		}
+		if done && !missing {
+			if ev.Modifiers.Contain(key.ModShift) {
+				showDownload(h, d.ID)
+			} else {
+				OpenDownload(h, d.ID)
+			}
+		}
+	}
+	if r.showDir.Clicked(gtx) {
+		showDownload(h, d.ID)
+	}
+	if r.remove.Clicked(gtx) {
+		ds.RemoveActive(d.ID)
+		go ds.Remove(d.ID)
 	}
 	if r.pause.Clicked(gtx) {
 		go ds.Pause(d.ID)
@@ -962,35 +1204,62 @@ func (dm *downloadsModal) row(gtx layout.Context, r *dlModalRow, d core.Download
 		ds.RemoveActive(d.ID) // onCancel: removeActiveDownload
 		go ds.Cancel(d.ID)
 	}
-	s := dlShown{state: d.State, received: d.Received, total: d.Total, progress: d.Progress()}
-	if s.state == core.DownloadCancelled {
-		s.state = core.DownloadProgressing
+	if r.retry.Clicked(gtx) {
+		dm.retryDownload(d)
 	}
+	s := dlShown{state: d.State, received: d.Received, total: d.Total, progress: d.Progress(), missing: missing}
 	ph := dlPillowH(gtx)
-	r.pillow.Layout(exact(gtx, image.Pt(w, ph)), func(gtx layout.Context) layout.Dimensions {
-		pointerCursor(gtx, image.Pt(w, ph))
-		if r.pillow.Hovered() {
+	if done && !missing {
+		ra := clip.Rect(image.Rect(0, 0, w, ph)).Push(gtx.Ops)
+		r.hover.Add(gtx.Ops)
+		rowHov := r.hover.Update(gtx.Source) || r.pillow.Hovered() || r.showDir.Hovered() || r.remove.Hovered()
+		if rowHov {
 			rrect(gtx, image.Rect(0, 0, w, ph), dp(gtx, 8), cl.Selected)
 		}
-		dlPillow(gtx, th, &d.File, s, false, r.pillow.Hovered() && done)
+		btnSz, btnGap, btnPadR := dp(gtx, 32), dp(gtx, 4), dp(gtx, 8)
+		pillowW := w
+		if rowHov {
+			pillowW = maxInt(1, w-(2*btnSz+btnGap+btnPadR+dp(gtx, 4)))
+		}
+		r.pillow.Layout(exact(gtx, image.Pt(pillowW, ph)), func(gtx layout.Context) layout.Dimensions {
+			pointerCursor(gtx, image.Pt(pillowW, ph))
+			dlPillow(gtx, th, &d.File, s, false, rowHov && !r.showDir.Hovered() && !r.remove.Hovered())
+			return layout.Dimensions{Size: image.Pt(pillowW, ph)}
+		})
+		if rowHov {
+			btnHover := cl.Bg
+			if th.Dark {
+				btnHover = cl.Tab
+			}
+			by := (ph - btnSz) / 2
+			fx := w - btnPadR - 2*btnSz - btnGap
+			rx := w - btnPadR - btnSz
+			at(gtx, image.Pt(fx, by), func(gtx layout.Context) layout.Dimensions {
+				dd := iconButton(gtx, &r.showDir, "folder", 32, 18, cl.Fg2, btnHover, 6)
+				Tooltip(gtx, th, &r.showTip, r.showDir.Hovered(), dd.Size, Above, dlShowFolderLabel(), "")
+				return dd
+			})
+			at(gtx, image.Pt(rx, by), func(gtx layout.Context) layout.Dimensions {
+				dd := iconButton(gtx, &r.remove, "close", 32, 16, cl.Fg2, btnHover, 6)
+				Tooltip(gtx, th, &r.removeTip, r.remove.Hovered(), dd.Size, Above, nsPageClient.T("Remove"), "")
+				return dd
+			})
+		}
+		ra.Pop()
 		return layout.Dimensions{Size: image.Pt(w, ph)}
-	})
+	}
+	dlPillow(exact(gtx, image.Pt(w, ph)), th, &d.File, s, false, false)
 	y := ph
-	if done {
-		return layout.Dimensions{Size: image.Pt(w, y)}
-	}
-	// .p-downloads_modal__content .p-download_progress__outer: 48px in,
-	// calc(100% - 48px), margin 8 0 4
-	y += dp(gtx, 8)
-	dlProgressBar(gtx, image.Rect(dp(gtx, 48), y, w, y+dp(gtx, 6)), s.progress)
-	y += dp(gtx, 6) + dp(gtx, 4)
-	var links []dlLink
-	cancel := dlLink{label: nsPageClient.T("Cancel"), c: &r.cancel}
-	if s.state == core.DownloadPaused {
-		links = []dlLink{{label: nsPageClient.T("Resume"), c: &r.resume}, cancel}
+	if done && missing {
+		y += dp(gtx, 2)
 	} else {
-		links = []dlLink{{label: nsPageClient.T("Pause"), c: &r.pause}, cancel}
+		// .p-downloads_modal__content .p-download_progress__outer: 48px in,
+		// calc(100% - 48px), margin 8 0 4
+		y += dp(gtx, 8)
+		dlProgressBar(gtx, th, image.Rect(dp(gtx, 48), y, w, y+dp(gtx, 6)), s.progress, false, s.state == core.DownloadInterrupted)
+		y += dp(gtx, 6) + dp(gtx, 4)
 	}
+	links := dm.rowLinks(r, d, missing)
 	x := dp(gtx, 48)
 	for i := range links {
 		l := &links[i]

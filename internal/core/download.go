@@ -72,6 +72,9 @@ func (d Download) Progress() float64 {
 	if d.Total > 0 {
 		return float64(d.Received) / float64(d.Total)
 	}
+	if d.State == DownloadCompleted {
+		return 1
+	}
 	return -1
 }
 
@@ -125,10 +128,13 @@ type Downloads struct {
 type dlItem struct {
 	d      Download
 	req    DownloadRequest
+	prep   chan struct{}      // closed once Start finishes stopping any predecessor
 	cancel context.CancelFunc // the running attempt's (nil when none)
 	done   chan struct{}      // closed when the running attempt ends
 	// why is what the running attempt is stopped for: "pause" or "cancel"
 	why string
+	// dead is set by a cancel: no attempt may start after it
+	dead bool
 	// partial is the intermediate file; dir is the resolved save folder so
 	// transient retries before the body starts don't reopen the chooser;
 	// etag and modified are the answer's validators (a resume must get the
@@ -289,13 +295,19 @@ func (ds *Downloads) Start(req DownloadRequest) {
 		return
 	}
 	old := ds.items[req.ID]
-	it := &dlItem{req: req, d: Download{ID: req.ID, URL: req.URL, File: req.File, State: DownloadNotStarted, Total: -1, Start: time.Now()}}
+	start := time.Now()
+	if old != nil && !start.After(old.d.Start) {
+		start = old.d.Start.Add(time.Nanosecond)
+	}
+	prep := make(chan struct{})
+	it := &dlItem{req: req, prep: prep, d: Download{ID: req.ID, URL: req.URL, File: req.File, State: DownloadNotStarted, Total: -1, Start: start}}
 	ds.items[req.ID] = it
 	notify := ds.changedLocked()
 	ds.mu.Unlock()
 	notify()
 	go func() {
 		if old != nil {
+			ds.waitPrep(old)
 			ds.stopItem(old, "cancel")
 			ds.mu.Lock()
 			partial, keep := old.partial, old.d.State == DownloadCompleted
@@ -304,39 +316,47 @@ func (ds *Downloads) Start(req DownloadRequest) {
 				os.Remove(partial)
 			}
 		}
-		ds.run(it, 0)
+		close(prep)
+		ds.mu.Lock()
+		if it.dead || ds.items[req.ID] != it {
+			ds.mu.Unlock() // cancelled or started over meanwhile
+			return
+		}
+		ctx := ds.beginLocked(it)
+		ds.mu.Unlock()
+		ds.run(ctx, it, 0)
 	}()
 }
 
+// waitPrep waits until it's Start goroutine has finished stopping its predecessor.
+func (ds *Downloads) waitPrep(it *dlItem) {
+	if it != nil && it.prep != nil {
+		<-it.prep
+	}
+}
+
 // Pause is the item's pause(): the stream stops (the request ends), the
-// bytes so far stay in the partial file.
+// bytes so far stay in the partial file. An interrupted download is paused
+// too, ending its wait to auto-resume.
 func (ds *Downloads) Pause(id string) {
 	ds.mu.Lock()
 	it := ds.items[id]
-	if it == nil {
+	if it == nil || (it.d.State != DownloadProgressing && it.d.State != DownloadInterrupted) {
 		ds.mu.Unlock()
-		return
-	}
-	switch it.d.State {
-	case DownloadProgressing:
-		ds.mu.Unlock()
-		ds.stopItem(it, "pause")
-		return
-	case DownloadInterrupted:
-		if it.cancel != nil {
-			// waiting to auto-resume: stop that, as a Pause stops the stream
-			ds.mu.Unlock()
-			ds.stopItem(it, "pause")
-			return
-		}
-		// nothing is running: the item is paused as it stands
-		it.d.State = DownloadPaused
-		notify := ds.changedLocked()
-		ds.mu.Unlock()
-		notify()
 		return
 	}
 	ds.mu.Unlock()
+	ds.stopItem(it, "pause")
+	ds.mu.Lock()
+	// interrupted with nothing left running: paused as it stands
+	if ds.items[id] != it || it.cancel != nil || it.d.State != DownloadInterrupted {
+		ds.mu.Unlock()
+		return
+	}
+	it.d.State = DownloadPaused
+	notify := ds.changedLocked()
+	ds.mu.Unlock()
+	notify()
 }
 
 // Resume is the item's resume() (when canResume): the rest of the file
@@ -344,16 +364,27 @@ func (ds *Downloads) Pause(id string) {
 func (ds *Downloads) Resume(id string) {
 	ds.mu.Lock()
 	it := ds.items[id]
-	if it == nil || it.cancel != nil || (it.d.State != DownloadPaused && it.d.State != DownloadInterrupted) {
+	if it != nil && it.cancel != nil && (it.d.State == DownloadPaused || it.d.State == DownloadInterrupted) {
+		// a runner on its way out, or waiting to auto-resume: end it first
+		ds.mu.Unlock()
+		ds.stopItem(it, "pause")
+		ds.mu.Lock()
+	}
+	if it == nil || ds.items[id] != it || it.dead || it.cancel != nil ||
+		(it.d.State != DownloadPaused && it.d.State != DownloadInterrupted) {
 		ds.mu.Unlock()
 		return
 	}
 	it.d.State = DownloadProgressing
 	it.tries = 0
+	off := it.d.Received
+	// armed before the lock is let go: a Pause or Cancel right after this
+	// finds the attempt to stop
+	ctx := ds.beginLocked(it)
 	notify := ds.changedLocked()
 	ds.mu.Unlock()
 	notify()
-	go ds.run(it, it.d.Received)
+	go ds.run(ctx, it, off)
 }
 
 // Cancel is the item's cancel(): the stream ends, the partial file is
@@ -365,9 +396,18 @@ func (ds *Downloads) Cancel(id string) {
 	ds.mu.Lock()
 	it := ds.items[id]
 	ds.mu.Unlock()
-	if it == nil {
-		return
+	if it != nil {
+		ds.cancelItem(it)
 	}
+}
+
+// cancelItem is Cancel for one entry: a download that completed before it
+// could be stopped stays.
+func (ds *Downloads) cancelItem(it *dlItem) {
+	ds.mu.Lock()
+	it.dead = true
+	ds.mu.Unlock()
+	ds.waitPrep(it)
 	ds.stopItem(it, "cancel")
 	ds.mu.Lock()
 	done := it.d.State == DownloadCompleted
@@ -377,8 +417,8 @@ func (ds *Downloads) Cancel(id string) {
 		os.Remove(partial) // first: once the entry is gone, nothing of it is left
 	}
 	ds.mu.Lock()
-	if ds.items[id] == it && !done {
-		delete(ds.items, id)
+	if ds.items[it.d.ID] == it && !done {
+		delete(ds.items, it.d.ID)
 	}
 	notify := ds.changedLocked()
 	ds.mu.Unlock()
@@ -391,13 +431,13 @@ func (ds *Downloads) Remove(ids ...string) {
 	for _, id := range ids {
 		ds.mu.Lock()
 		it := ds.items[id]
+		completed := it != nil && it.d.State == DownloadCompleted
 		ds.mu.Unlock()
 		if it == nil {
 			continue
 		}
-		if it.d.State != DownloadCompleted {
-			ds.Cancel(id)
-			continue
+		if !completed {
+			ds.cancelItem(it) // it may complete first: removed all the same
 		}
 		ds.mu.Lock()
 		if ds.items[id] == it {
@@ -412,17 +452,24 @@ func (ds *Downloads) Remove(ids ...string) {
 // Clear is clearTeamDesktopDownloads: every download that isn't running
 // leaves the list ("Clears all stopped downloads").
 func (ds *Downloads) Clear() {
+	var partials []string
 	ds.mu.Lock()
 	for id, it := range ds.items {
-		if it.d.State != DownloadProgressing && it.d.State != DownloadNotStarted {
-			delete(ds.items, id)
-			if it.d.State != DownloadCompleted && it.partial != "" {
-				os.Remove(it.partial)
-			}
+		// an interrupted download with a runner is waiting to auto-resume
+		if it.d.State == DownloadProgressing || it.d.State == DownloadNotStarted ||
+			(it.d.State == DownloadInterrupted && it.cancel != nil) {
+			continue
+		}
+		delete(ds.items, id)
+		if it.d.State != DownloadCompleted && it.partial != "" {
+			partials = append(partials, it.partial)
 		}
 	}
 	notify := ds.changedLocked()
 	ds.mu.Unlock()
+	for _, p := range partials {
+		os.Remove(p)
+	}
 	notify()
 }
 
@@ -486,23 +533,23 @@ func (ds *Downloads) remove(it *dlItem) {
 	notify()
 }
 
-// run is one attempt: from off (a resume) or the start.
-func (ds *Downloads) run(it *dlItem, off int64) {
+// beginLocked arms it's next runner: from here stopItem can stop it. The
+// caller holds ds.mu, finds it.cancel nil and calls run with the result.
+func (ds *Downloads) beginLocked(it *dlItem) context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	ds.mu.Lock()
-	if ds.items[it.d.ID] != it || it.cancel != nil {
-		ds.mu.Unlock()
-		cancel()
-		return
-	}
-	it.cancel, it.done, it.why = cancel, done, ""
-	ds.mu.Unlock()
+	it.cancel, it.done, it.why = cancel, make(chan struct{}), ""
+	return ctx
+}
+
+// run is the runner beginLocked armed: from off (a resume) or the start,
+// with its auto-resumes.
+func (ds *Downloads) run(ctx context.Context, it *dlItem, off int64) {
 	defer func() {
-		cancel()
 		ds.mu.Lock()
+		cancel, done := it.cancel, it.done
 		it.cancel = nil
 		ds.mu.Unlock()
+		cancel()
 		close(done)
 	}()
 	for {
@@ -583,24 +630,38 @@ func (ds *Downloads) attempt(ctx context.Context, it *dlItem, off int64) (again 
 		// A 0-byte file answers "Range: bytes=0-" with 416 and total 0:
 		// create an empty file instead of treating it as a failure.
 		var he *slack.HTTPError
-		if !started && off == 0 && errors.As(err, &he) && he.Status == http.StatusRequestedRangeNotSatisfiable && info.Total == 0 {
-			name := responseFileName(nil, req)
-			p, partial, rerr := ds.reserve(dir, name)
-			if rerr == nil {
+		if off == 0 && errors.As(err, &he) && he.Status == http.StatusRequestedRangeNotSatisfiable && info.Total == 0 {
+			var p, partial string
+			var rerr error
+			if !started {
 				var ef *os.File
-				ef, rerr = os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+				p, ef, rerr = ds.reserve(dir, responseFileName(nil, req))
 				if rerr == nil {
-					rerr = ef.Close()
+					partial = ef.Name()
+					if rerr = ef.Close(); rerr != nil {
+						os.Remove(partial)
+					}
 				}
+			} else {
+				p, partial = it.d.Path, it.partial
+				rerr = os.WriteFile(partial, nil, 0o644)
 			}
 			if rerr != nil {
-				ds.remove(it)
+				if !started {
+					ds.remove(it)
+				} else {
+					ds.set(it, true, func(d *Download) { d.State = DownloadInterrupted })
+				}
 				return false, rerr
 			}
 			final, ferr := finishDownload(partial, p)
 			if ferr != nil {
-				os.Remove(partial)
-				ds.remove(it)
+				if !started {
+					os.Remove(partial)
+					ds.remove(it)
+				} else {
+					ds.set(it, true, func(d *Download) { d.State = DownloadInterrupted })
+				}
 				return false, ferr
 			}
 			MarkDownloaded(final, req.URL)
@@ -608,6 +669,11 @@ func (ds *Downloads) attempt(ctx context.Context, it *dlItem, off int64) (again 
 				d.Path, d.State, d.Received, d.Total, d.End = final, DownloadCompleted, 0, 0, time.Now()
 			})
 			return false, nil
+		}
+		// A 416 on a resumed offset (e.g. server file shrank or offset reached EOF):
+		// restart cleanly from byte 0.
+		if started && off > 0 && errors.As(err, &he) && he.Status == http.StatusRequestedRangeNotSatisfiable {
+			return ds.attempt(ctx, it, 0)
 		}
 		if !started {
 			if ctx.Err() == nil && isTransient(err) {
@@ -625,17 +691,14 @@ func (ds *Downloads) attempt(ctx context.Context, it *dlItem, off int64) (again 
 	var f *os.File
 	switch {
 	case !started:
-		name := responseFileName(resp, req)
-		p, partial, err := ds.reserve(dir, name)
-		if err == nil {
-			f, err = os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		}
+		p, pf, err := ds.reserve(dir, responseFileName(resp, req))
 		if err != nil {
 			ds.remove(it)
 			return false, err
 		}
+		f = pf
 		ds.mu.Lock()
-		it.partial = partial
+		it.partial = pf.Name()
 		ds.mu.Unlock()
 		ds.set(it, true, func(d *Download) { d.Path, d.State = p, DownloadProgressing })
 	case off > 0 && info.Status == http.StatusPartialContent && sameVersion(it, info):
@@ -646,9 +709,14 @@ func (ds *Downloads) attempt(ctx context.Context, it *dlItem, off int64) (again 
 				f, err = nil, errors.New("core: download: the partial file changed")
 			}
 		}
+		if err != nil {
+			// The partial file was removed or changed on disk: restart cleanly from byte 0.
+			resp.Body.Close()
+			return ds.attempt(ctx, it, 0)
+		}
 	case info.Status == http.StatusOK || info.Start == 0:
-		// the whole file (a server that answers no ranges): over again
-		f, err = os.OpenFile(it.partial, os.O_WRONLY|os.O_TRUNC, 0)
+		// the whole file (a server that answers no ranges, or restarted from 0): over again
+		f, err = os.OpenFile(it.partial, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 		off = 0
 	default:
 		// a range of another version of the file: all of the new one
@@ -735,8 +803,9 @@ func isTransient(err error) bool {
 // reserve is setUniqueSavePath: the save path in dir for name, as Slack
 // numbers it ("name (1).ext", or a "(n)" the name ends with counted on),
 // skipping names a file, another download's partial file or save path
-// has; and creates nothing (the partial file comes with the body).
-func (ds *Downloads) reserve(dir, name string) (savePath, partial string, err error) {
+// has. It creates and returns the path's partial file, so downloads of one
+// name that start together never share a path.
+func (ds *Downloads) reserve(dir, name string) (savePath string, partial *os.File, err error) {
 	taken := func(p string) bool {
 		if _, err := os.Lstat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
 			return true
@@ -753,11 +822,21 @@ func (ds *Downloads) reserve(dir, name string) (savePath, partial string, err er
 		}
 		return false
 	}
-	p := uniqueSavePath(dir, name, taken)
-	if p == "" {
-		return "", "", errors.New("core: download: no free file name")
+	for range 100 {
+		p := uniqueSavePath(dir, name, taken)
+		if p == "" {
+			break
+		}
+		f, err := os.OpenFile(p+partialSuffix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			continue // another download took it just now
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return p, f, nil
 	}
-	return p, p + partialSuffix, nil
+	return "", nil, errors.New("core: download: no free file name")
 }
 
 // partialSuffix is Chromium's intermediate file's (.crdownload).
