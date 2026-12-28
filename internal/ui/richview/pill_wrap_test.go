@@ -650,7 +650,7 @@ func TestCodeChipWrapBorders(t *testing.T) {
 // Chromium makes a line box with an inline-block in it. A code-styled
 // colour has the swatch inside its code chip (WithFormattingStyles wraps
 // both of Color's children in the code element), before the chip's 3px
-// end padding.
+// end padding and 1px border.
 func TestColorSwatchAfterValue(t *testing.T) {
 	st := NewStyle(themeShaper(), noImages{}, LightPalette())
 	d := doc(para(txt("brand colour "), rt.Span{Kind: rt.ColorSwatch, Text: "#1D9BD1"}, txt(" ok")))
@@ -738,8 +738,8 @@ func TestColorSwatchAfterValue(t *testing.T) {
 	if sw == nil || chip == nil {
 		t.Fatalf("code: swatch %v, chip %v", sw, chip)
 	}
-	if sw.r.Min.X <= chip.r.Min.X || chip.r.Max.X != sw.r.Max.X+3 {
-		t.Errorf("code: the chip %v, the swatch %v: want the swatch inside the chip, 3px before its end", chip.r, sw.r)
+	if sw.r.Min.X <= chip.r.Min.X || chip.r.Max.X != sw.r.Max.X+4 {
+		t.Errorf("code: the chip %v, the swatch %v: want the swatch inside the chip, 4px before its end", chip.r, sw.r)
 	}
 }
 

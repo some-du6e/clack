@@ -1028,22 +1028,23 @@ func TestSharePromptRichText(t *testing.T) {
 	}
 }
 
-// TestOpaqueFillsStayOverUnder: dark mode's code and pre fills,
-// rgba(232,232,232,.04) over the pane, come to (34,37,41), the color of
+// TestOpaqueFillsStayOverUnder: dark mode's pre fill,
+// rgba(232,232,232,.04) over the pane, comes to (34,37,41), the color of
 // the opaque Placeholder a colourless attachment's bar, a v2 card's bar
 // and a gallery tile take. See-through fills were found by that color, so
 // on a hovered, active-thread, pinned or flashing row the opaque bar took
 // the row's tint too. Slack's .c-message_attachment__border is base-ter,
-// opaque, on every row, and its code chip shows the row through it.
+// opaque, on every row; a pre block shows the row through it, and an
+// inline code chip (base-sec) doesn't.
 func TestOpaqueFillsStayOverUnder(t *testing.T) {
 	p := DarkPalette()
 	st := NewStyle(sharedShaper(), noImages{}, p)
 	st.Face, st.Mono = "Go", "Go Mono"
-	m := slack.Message{Type: "message", TS: "1762700000.000200", User: "U0", Text: "see `code` here",
+	m := slack.Message{Type: "message", TS: "1762700000.000200", User: "U0", Text: "see `code` here\n```block```",
 		Attachments: []slack.Attachment{{ID: 1, Fallback: "a note", Title: "A note", Text: "an attachment with no colour"}}}
 	v := New(rt.FromMessage(codeRes{}, &m), Options{})
 	v.Layout(testGtx(new(op.Ops), 600), st, nil) // a real layout: it takes the palette's see-through fills
-	code := rgba(232, 232, 232, 0.04)
+	pre := rgba(232, 232, 232, 0.04)
 	for _, under := range []struct {
 		name string
 		c    color.NRGBA
@@ -1053,7 +1054,7 @@ func TestOpaqueFillsStayOverUnder(t *testing.T) {
 		{"the jump highlight's hold", rgb(0x45, 0x3f, 0x28)},
 	} {
 		v.SetUnder(under.c)
-		bars, chips := 0, 0
+		bars, chips, blocks := 0, 0, 0
 		for i := range v.d.boxes {
 			b := &v.d.boxes[i]
 			switch {
@@ -1064,18 +1065,23 @@ func TestOpaqueFillsStayOverUnder(t *testing.T) {
 				}
 			case b.kind == bBorder && b.inline:
 				chips++
-				if got, want := v.drawnFill(b, false), Over(code, under.c); got != want {
-					t.Errorf("on %s the code chip drew %v; want its rgba over the row, %v", under.name, got, want)
+				if got := v.drawnFill(b, false); got != p.CodeBg {
+					t.Errorf("on %s the code chip drew %v; want its opaque fill %v", under.name, got, p.CodeBg)
+				}
+			case b.kind == bBorder && b.fill == p.PreBg:
+				blocks++
+				if got, want := v.drawnFill(b, false), Over(pre, under.c); got != want {
+					t.Errorf("on %s the pre block drew %v; want its rgba over the row, %v", under.name, got, want)
 				}
 			}
 		}
-		if bars == 0 || chips == 0 {
-			t.Fatalf("on %s: %d attachment bars and %d code chips laid out", under.name, bars, chips)
+		if bars == 0 || chips == 0 || blocks == 0 {
+			t.Fatalf("on %s: %d attachment bars, %d code chips and %d pre blocks laid out", under.name, bars, chips, blocks)
 		}
 	}
 }
 
-// TestSeeThroughFillsOverUnder: Slack's code, pre and mention fills are
+// TestSeeThroughFillsOverUnder: Slack's pre and mention fills are
 // rgba, so over a row's own background (the jump highlight's yellow, a
 // hover) they show it through them. A View over such a fill (SetUnder)
 // composites its palette's see-through fills over it instead of the pane,
@@ -1084,15 +1090,14 @@ func TestSeeThroughFillsOverUnder(t *testing.T) {
 	p := LightPalette()
 	yellow := color.NRGBA{R: 0xfc, G: 0xf4, B: 0xda, A: 255} // #f2c74433 over white
 	v := &View{}
-	if got := v.overUnder(p.CodeBg, p.raw.CodeBg); got != p.CodeBg {
-		t.Errorf("over the pane: code %v, want the palette's %v", got, p.CodeBg)
+	if got := v.overUnder(p.PreBg, p.raw.PreBg); got != p.PreBg {
+		t.Errorf("over the pane: pre %v, want the palette's %v", got, p.PreBg)
 	}
 	v.SetUnder(yellow)
 	for _, c := range []struct {
 		name          string
 		flat, raw, in color.NRGBA
 	}{
-		{"code", p.CodeBg, p.raw.CodeBg, rgba(29, 28, 29, 0.04)},
 		{"pre", p.PreBg, p.raw.PreBg, rgba(29, 28, 29, 0.04)},
 		{"a mention", p.MentionBg, p.raw.MentionBg, rgba(54, 197, 240, 0.13)},
 		{"your own mention", p.SelfMentionBg, p.raw.SelfMentionBg, rgba(255, 198, 0, 0.18)},

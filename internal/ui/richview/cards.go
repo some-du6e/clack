@@ -326,14 +326,15 @@ func (l *lay) attachment(b *richtext.Block, x, y, w int) int {
 	if len(a.Footer) > 0 || a.TS > 0 || (a.IsShare && a.ShareChannel != "") || v1 && a.IsAppUnfurl && a.BotID != "" {
 		cy += l.dp(4)
 		ct := l.enter(attFooterClass)
-		fs := l.small(p.Text2)
-		// .c-message_attachment__footer{font-size:12px;line-height:1.25}
+		// .c-message_attachment__footer{color:content-ter;font-size:12px;
+		// line-height:1.25}, its links color:inherit
+		fs := l.small(p.CardFooter)
 		fs.size, fs.lineH = l.sp(12), l.dp(15)
 		fx := cx
 		if a.FooterIcon != "" {
 			s := l.dp(16)
 			l.d.imgs = append(l.d.imgs, imgPrim{r: image.Rect(fx, cy, fx+s, cy+s), url: a.FooterIcon, radii: [4]int{2, 2, 2, 2}, target: -1, px: s})
-			fx += s + l.dp(6)
+			fx += s + l.dp(4) // .c-message_attachment__footer_icon margin-right
 		}
 		footer := a.Footer
 		if a.IsShare && a.ShareChannel != "" && len(footer) == 0 {

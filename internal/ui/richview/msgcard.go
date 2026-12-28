@@ -133,7 +133,7 @@ func (l *lay) privateChannel(sp *richtext.Span, fs *flowStyle, k faceKey, pt uin
 	if sp.ID != "" {
 		tg = l.d.addTarget(target{kind: tChannel, id: sp.ID, cardOnly: true})
 	}
-	l.decos = append(l.decos, deco{kind: 1, bg: p.CodeBorder, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
+	l.decos = append(l.decos, deco{kind: 1, bg: p.MutedChipBg, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
 	dc := int16(len(l.decos) - 1)
 	l.addIcon("lock", fs.size, k, fg, dc, tg)
 	l.addPad(l.dpf(3), dc, k) // gap 4 (the icon item ends with 1px)
@@ -152,7 +152,7 @@ func (l *lay) hiddenMember(sp *richtext.Span, fs *flowStyle, k faceKey, pt uint8
 	p := &l.st.Palette
 	fg := rgba(p.Text.R, p.Text.G, p.Text.B, 0.7)
 	tg := l.d.addTarget(target{kind: tUser, id: sp.ID, underline: true})
-	l.decos = append(l.decos, deco{kind: 1, bg: p.CodeBorder, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
+	l.decos = append(l.decos, deco{kind: 1, bg: p.MutedChipBg, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
 	dc := int16(len(l.decos) - 1)
 	l.addIcon("user-hide", fs.size, k, fg, dc, tg)
 	l.addText("\u00a0"+sp.Text, fs, k, fg, sp.Style, dc, tg)

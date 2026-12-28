@@ -134,14 +134,17 @@ type Palette struct {
 	// (c-member_slug--link / c-mrkdwn__user_group--link with --mention):
 	// the link's content-hgl-1, content-hgl-3 in dark
 	SelfLinkText                 color.NRGBA
-	CodeText, CodeBg, CodeBorder color.NRGBA
+	CodeText, CodeBg, CodeBorder color.NRGBA // inline code
 	PreBg, PreBorder             color.NRGBA
-	QuoteBar                     color.NRGBA
-	Border, BorderHover          color.NRGBA // cards
-	Panel                        color.NRGBA // card background
-	Placeholder                  color.NRGBA // image loading background
-	Selection                    color.NRGBA
-	Highlight                    color.NRGBA // Style Highlight
+	// MutedChipBg is the rgba(foreground_low, .13) behind a private
+	// channel's and a hidden member's chip
+	MutedChipBg         color.NRGBA
+	QuoteBar            color.NRGBA
+	Border, BorderHover color.NRGBA // cards
+	Panel               color.NRGBA // card background
+	Placeholder         color.NRGBA // image loading background
+	Selection           color.NRGBA
+	Highlight           color.NRGBA // Style Highlight
 	// Style FindHighlight (.p-threads_flexpane
 	// .c-mrkdwn__highlight--find-in-thread), and in the message of the
 	// focused result (.c-message_kit__blocks--focused-result)
@@ -172,7 +175,7 @@ type Palette struct {
 	// or flashing message row) composites that over it instead, as Slack's
 	// fills blend over the row's background. Found by its flattened color,
 	// an opaque fill of the same color blended too: dark mode's
-	// Placeholder is dark code's fill over the panel.
+	// Placeholder is a dark pre block's fill over the panel.
 	raw seeRaw
 }
 
@@ -213,9 +216,10 @@ func (p Palette) flat() Palette {
 		*c.fill = Over(*c.fill, p.Panel)
 	}
 	for _, c := range []*color.NRGBA{&p.Border, &p.BorderHover, &p.QuoteBar, &p.Divider, &p.ButtonBorder,
-		&p.CodeBorder, &p.PreBorder} {
+		&p.PreBorder, &p.MutedChipBg} {
 		*c = Over(*c, p.Panel)
 	}
+	p.CodeBorder = Over(p.CodeBorder, p.CodeBg) // over the chip's own fill
 	return p
 }
 
@@ -230,10 +234,13 @@ func lightPalette() Palette {
 		MentionText: rgb(18, 100, 163), MentionBg: rgba(54, 197, 240, 0.13), MentionHoverBg: rgba(29, 155, 209, 0.2),
 		SlugHoverText:   rgb(0x0b, 0x4c, 0x8c), // .p-rich_text_slug:hover
 		SelfMentionText: rgb(29, 28, 29), SelfMentionBg: rgba(255, 198, 0, 0.18), SelfLinkText: rgb(18, 100, 163),
-		CodeText: rgb(192, 19, 67), CodeBg: rgba(29, 28, 29, 0.04), CodeBorder: rgba(29, 28, 29, 0.13),
+		// code{background-color:base-sec;border:1px solid otl-ter}: an
+		// opaque fill, which a hovered or pinned row doesn't show through
+		CodeText: rgb(192, 19, 67), CodeBg: rgb(248, 248, 248), CodeBorder: rgba(94, 93, 96, 0x21/255.0),
 		PreBg: rgba(29, 28, 29, 0.04), PreBorder: rgba(29, 28, 29, 0.13),
-		QuoteBar: rgb(221, 221, 221),
-		Border:   rgba(94, 93, 96, 0.13), BorderHover: rgba(94, 93, 96, 0.45),
+		MutedChipBg: rgba(29, 28, 29, 0.13),
+		QuoteBar:    rgb(221, 221, 221),
+		Border:      rgba(94, 93, 96, 0.13), BorderHover: rgba(94, 93, 96, 0.45),
 		Panel: rgb(255, 255, 255), Placeholder: rgb(234, 234, 234),
 		Selection: rgba(29, 155, 209, 0.3), Highlight: rgba(255, 198, 0, 0.18),
 		FindHighlight: rgba(18, 100, 163, 0x59/255.0), FindFocused: rgba(18, 100, 163, 0x8c/255.0),
@@ -258,7 +265,7 @@ func DarkPalette() Palette { return darkPalette().flat() }
 func darkPalette() Palette {
 	p := lightPalette()
 	p.Text, p.Text2, p.Text3, p.Link = rgb(185, 186, 189), rgb(171, 171, 173), rgb(209, 210, 211), rgb(29, 155, 209)
-	p.Edited, p.CardText, p.CardFooter = rgb(134, 134, 134), rgb(209, 210, 211), rgb(171, 171, 173)
+	p.Edited, p.CardText, p.CardFooter = rgb(134, 134, 134), rgb(209, 210, 211), rgb(154, 155, 158)
 	p.FileIconBg, p.FileIconText = rgba(232, 232, 232, 0.06), rgb(171, 171, 173)
 	// the 2026 dark tokens (slack-kit-gantry-v2-styles .sk-client-theme--dark):
 	// content-hgl-1 #2ba5ce on surf-hgl-1 #03669640; a mention of you
@@ -267,8 +274,9 @@ func darkPalette() Palette {
 	p.SlugHoverText = color.NRGBA{}  // the dark theme's hover color isn't in the async CSS chunks: keep the pill's own
 	p.HexBorder = rgb(171, 171, 173) // --sk_foreground_max_solid
 	p.SelfMentionText, p.SelfMentionBg, p.SelfLinkText = rgb(222, 167, 0), rgba(160, 115, 0, 0x2e/255.0), rgb(222, 167, 0)
-	p.CodeText, p.CodeBg, p.CodeBorder = rgb(232, 145, 45), rgba(232, 232, 232, 0.04), rgba(232, 232, 232, 0.13)
+	p.CodeText, p.CodeBg, p.CodeBorder = rgb(232, 145, 45), rgb(26, 29, 33), rgba(121, 124, 129, 0x4d/255.0)
 	p.PreBg, p.PreBorder = rgba(232, 232, 232, 0.04), rgba(232, 232, 232, 0.13)
+	p.MutedChipBg = rgba(232, 232, 232, 0.13)
 	p.QuoteBar = rgba(232, 232, 232, 0.2)
 	p.Border, p.BorderHover = rgba(232, 232, 232, 0.13), rgba(232, 232, 232, 0.3)
 	p.Panel, p.Placeholder = rgb(26, 29, 33), rgb(34, 37, 41)

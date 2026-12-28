@@ -1137,13 +1137,15 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 		}
 	}
 	codeCap := float32(0) // a code mention's chip caps: their room beside the pill
+	// code{padding:2px 3px 1px} plus its 1px border, which takes room too
+	codeSide, codeTop, codeBot := l.dpf(4), l.dpf(3), l.dpf(2)
 	if st&richtext.Code != 0 && !fs.pre && dc >= 0 && l.decos[dc].kind == 1 {
 		d := &l.decos[dc]
 		d.inCode, d.noL, d.noR = true, l.codeL, l.codeR
-		codeCap = l.dpf(3)
+		codeCap = codeSide
 	}
 	if st&richtext.Code != 0 && !fs.pre && dc < 0 {
-		d := deco{kind: 2, bg: p.CodeBg, see: p.raw.CodeBg, border: p.CodeBorder, padL: l.dpf(3), padR: l.dpf(3), padT: l.dpf(2), padB: l.dpf(1),
+		d := deco{kind: 2, bg: p.CodeBg, see: p.raw.CodeBg, border: p.CodeBorder, padL: codeSide, padR: codeSide, padT: codeTop, padB: codeBot,
 			radius: l.dp(3), target: tg, face: k, part: pt, noL: l.codeL, noR: l.codeR}
 		if d.noL {
 			d.padL = 0
@@ -1649,8 +1651,8 @@ func (l *lay) flow(x0, y0, maxW int, fs *flowStyle) (h, wmax int) {
 					// </code>, the slug's padding 0 in code): inline code's
 					// box at the pill's sides, plus its caps, under the pill
 					p := &l.st.Palette
-					capW := l.dp(3)
-					cr := image.Rect(rr.Min.X, int(bl-fm.asc-l.dpf(2)+0.5), rr.Max.X, int(bl+fm.desc+l.dpf(1)+0.5))
+					capW := l.dp(4)
+					cr := image.Rect(rr.Min.X, int(bl-fm.asc-l.dpf(3)+0.5), rr.Max.X, int(bl+fm.desc+l.dpf(2)+0.5))
 					if !dc.noL && r.line == dl[r.decoI].first {
 						cr.Min.X -= capW
 					}
