@@ -1723,6 +1723,9 @@ func TestMenuToolbarActions(t *testing.T) {
 		);
 		globalThis.__probeMenu = this.api.menu;
 	`))
+	if err := h.s.SetEnabled(h.ctx(), "ToolbarProbe", true); err != nil {
+		t.Fatal(err)
+	}
 	got := h.jsString(`return JSON.stringify(__probeMenu.withToolbarActions({
 		channelId: 'C1', ts: '1.0',
 		actionsForButtons: [{ id: 'reply' }, { id: 'more_message_actions' }]
