@@ -137,9 +137,9 @@ priv fn run_proc(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Pr
 /// Computes the lowercase SHA-256 of the file at `path` using system `shasum` / `sha256sum`.
 pub fn file_sha256(path: str) -> str needs { std.sys.Process } {
     let (ok, stdout) = if std.os.target_os() == 1u8 {
-        run_proc("/usr/bin/shasum", ["-a", "256", path])
+        run_proc("/usr/bin/shasum", ["-a", "256", path.clone()])
     } else {
-        run_proc("sha256sum", [path])
+        run_proc("sha256sum", [path.clone()])
     }
     if !ok { return "" }
     for tok in stdout.split_whitespace() {
@@ -153,7 +153,7 @@ priv fn fetch_text(url: str, max_secs: str) -> str needs { std.sys.Process } fai
     if !update_url_allowed(url) {
         fail SlackError { why: "Refusing update URL that isn't https." }
     }
-    let (ok, stdout) = run_proc("curl", ["-fsSL", "--max-time", max_secs, "--user-agent", USER_AGENT, url])
+    let (ok, stdout) = run_proc("curl", ["-fsSL", "--max-time", max_secs.clone(), "--user-agent", USER_AGENT.clone(), url.clone()])
     if !ok { fail SlackError { why: "Couldn't check for Blood updates." } }
     stdout
 }
@@ -162,27 +162,27 @@ priv fn download_file(url: str, dst: str) needs { std.sys.Process } fails { Slac
     if !update_url_allowed(url) {
         fail SlackError { why: "Refusing update URL that isn't https." }
     }
-    let (ok, _) = run_proc("curl", ["-fsSL", "--max-time", "300", "--user-agent", USER_AGENT, "-o", dst, url])
+    let (ok, _) = run_proc("curl", ["-fsSL", "--max-time", "300", "--user-agent", USER_AGENT.clone(), "-o", dst.clone(), url.clone()])
     if !ok { fail SlackError { why: "Couldn't download the Blood update." } }
 }
 
 priv fn run_mkdir(path: str) -> bool needs { std.sys.Process } {
-    let (ok, _) = run_proc("mkdir", ["-p", path])
+    let (ok, _) = run_proc("mkdir", ["-p", path.clone()])
     ok
 }
 
 priv fn run_rm_rf(path: str) needs { std.sys.Process } {
     if path.is_empty() || path == "/" { return }
-    let _ = run_proc("rm", ["-rf", path])
+    let _ = run_proc("rm", ["-rf", path.clone()])
 }
 
 priv fn run_mv(src: str, dst: str) -> bool needs { std.sys.Process } {
-    let (ok, _) = run_proc("mv", [src, dst])
+    let (ok, _) = run_proc("mv", [src.clone(), dst.clone()])
     ok
 }
 
 priv fn run_chmod_x(path: str) -> bool needs { std.sys.Process } {
-    let (ok, _) = run_proc("chmod", ["755", path])
+    let (ok, _) = run_proc("chmod", ["755", path.clone()])
     ok
 }
 
@@ -231,7 +231,7 @@ pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process 
             run_rm_rf(pkg_part)
             fail SlackError { why: "Couldn't prepare Blood update stage." }
         }
-        let (ok, _) = run_proc("tar", ["-xzf", pkg_part, "-C", stage])
+        let (ok, _) = run_proc("tar", ["-xzf", pkg_part.clone(), "-C", stage.clone()])
         run_rm_rf(pkg_part)
         if !ok {
             run_rm_rf(stage)
