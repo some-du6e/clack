@@ -25,8 +25,8 @@ test "load_ui_theme reads ui.json from MemFs and falls back when absent" {
         let missing = load_ui_theme("/tmp/no-such-dir")
         assert missing.dark && missing.bg == BG
 
-        std.sys.Fs.write("/tmp/cfg/ui.json", std.bytes.of_str(r#"{"dark":false}"#))?
-        let loaded = load_ui_theme("/tmp/cfg")
+        std.sys.Fs.write("ui.json", std.bytes.of_str(r#"{"dark":false}"#))?
+        let loaded = load_ui_theme(".")
         assert !loaded.dark && loaded.bg == 0xFFFFFF
     }
 }
@@ -63,9 +63,11 @@ test "an available update shows the Update Blood button and drives the update st
         assert w.rect_of(bar.child("update")) is .None
 
         receive(mut s, Reply.UpdateAvailable { digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
-        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
-        let .Some(upd) = w.rect_of(bar.child("update")) else { fail std.NotFound {} }
-        let .Some(go) = w.rect_of(bar.child("go")) else { fail std.NotFound {} }
+        let w2 = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        let sh2 = ui.FakeShell {}
+        let _ = w2.step_with(s, mut sh2, ui.OutlineText {}, draw)
+        let .Some(upd) = w2.rect_of(bar.child("update")) else { fail std.NotFound {} }
+        let .Some(go) = w2.rect_of(bar.child("go")) else { fail std.NotFound {} }
         assert upd.x + upd.w < go.x && upd.y >= 0.0 && upd.y + upd.h <= TITLEBAR_H
 
         update(mut s, Msg.ApplyUpdate)

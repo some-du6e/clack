@@ -326,7 +326,8 @@ pub fn parse_ui_theme(text: str) -> Palette {
 /// Loads Go Clack's `ui.json` from `cfg_dir`, falling back to the default dark theme.
 pub fn load_ui_theme(cfg_dir: str) -> Palette needs { std.sys.Fs } {
     if cfg_dir.is_empty() { return Palette.dark() }
-    let text = std.sys.Fs.read_text("$cfg_dir/ui.json") catch {
+    let path = if cfg_dir == "." { "ui.json" } else { "$cfg_dir/ui.json" }
+    let text = std.sys.Fs.read_text(path) catch {
         std.sys.IoError { .. } => return Palette.dark()
         std.Malformed { .. } => return Palette.dark()
     }
