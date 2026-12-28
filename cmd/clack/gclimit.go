@@ -10,11 +10,12 @@ import (
 //
 // A fixed limit has a cliff: once the live heap and the runtime's own
 // overhead reach it, every collection ends with the next one already due,
-// and the collector runs nonstop on up to half the CPU, even while the
-// window idles. With the limit fixed at 512 MiB, perf.yml's scale session
-// (about 470 MB live, 530 MB in spans) collected 10 times a second and used
-// 174% of a core with nobody touching it; the same session under 768 MiB
-// collected once a minute and used 3%.
+// and the collector runs nonstop on up to half the CPU. With the limit
+// fixed at 512 MiB, perf.yml's scale session (400 to 460 MB live) collected
+// 418 times on Windows while it opened 40 channels, 12 times with the limit
+// following (run 52353730878, the same tree but for this file). An idle
+// window does it too when that much stays live: 174% of a core on
+// 2026-12-19 (run 50432007880), before c160f7e5b let dead plugin views go.
 //
 // So memoryLimit is only the floor. After each collection the limit is set
 // to leave the heap room to grow by half of what that collection found
