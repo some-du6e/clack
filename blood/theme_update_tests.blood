@@ -1,0 +1,97 @@
+/// Unit and layout tests for `ui.json` theming and the `blood-latest` self-updater.
+namespace clack_blood
+
+test "ui.json picks dark, light, named palettes, and custom hex themes" {
+    let fallback = parse_ui_theme("not json")
+    assert fallback.dark && fallback.bg == BG && fallback.chrome == CHROME
+
+    let light = parse_ui_theme(r#"{"dark":false}"#)
+    assert !light.dark && light.bg == 0xFFFFFF && light.text == 0x1D1C1D
+    assert light.sidebar == 0x4A154B && light.selected == 0xF9EDFF && light.selected_ink == 0x39063A
+
+    let lagoon = parse_ui_theme(r#"{"dark":true,"acct_theme":"{\"primary\":{\"palette\":\"lagoon\"},\"highlight1\":{\"palette\":\"lagoon\"},\"sidebarInverted\":true}"}"#)
+    assert lagoon.dark && lagoon.chrome != CHROME && lagoon.selected == 0x036696
+
+    let light_non_inv = parse_ui_theme(r#"{"dark":false,"acct_theme":"{\"primary\":{\"palette\":\"jade\"},\"highlight1\":{\"palette\":\"jade\"},\"sidebarInverted\":false}"}"#)
+    assert !light_non_inv.dark && is_light_rgb(light_non_inv.sidebar) && light_non_inv.sidebar_heading == 0x1D1C1D
+
+    let custom = parse_ui_theme(r#"{"dark":true,"acct_theme":"{\"primary\":{\"palette\":\"tangerine\",\"custom\":\"#FED4BE\"},\"highlight1\":{\"palette\":\"ocean\",\"custom\":\"#1264A3\"},\"useCustomHex\":true,\"sidebarInverted\":true}"}"#)
+    assert custom.dark && !is_light_rgb(custom.chrome) && custom.selected == 0x1264A3 && custom.selected_ink == 0xFFFFFF
+}
+
+test "load_ui_theme reads ui.json from MemFs and falls back when absent" {
+    provide { std.sys.MemFs } {
+        let missing = load_ui_theme("/tmp/no-such-dir")
+        assert missing.dark && missing.bg == BG
+
+        std.sys.Fs.write("/tmp/cfg/ui.json", std.bytes.of_str(r#"{"dark":false}"#))?
+        let loaded = load_ui_theme("/tmp/cfg")
+        assert !loaded.dark && loaded.bg == 0xFFFFFF
+    }
+}
+
+test "app_bundle_of extracts macOS .app bundle paths" {
+    assert app_bundle_of("/Applications/Clack.app/Contents/MacOS/clack") == "/Applications/Clack.app"
+    assert app_bundle_of("/Users/example/Library/Application Support/clack/blood/Clack Blood.app/Contents/MacOS/clack-blood") == "/Users/example/Library/Application Support/clack/blood/Clack Blood.app"
+    assert app_bundle_of("/usr/local/bin/clack") == ""
+    assert app_bundle_of("/opt/not-an-app/Contents/MacOS/clack") == ""
+}
+
+test "parse_sha256sum reads GNU and BSD checksum lines" {
+    let good_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let good_b = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    let sums = "$good_a  clack-blood-darwin-arm64\n$good_b *Clack-Blood-darwin-arm64.tar.gz\nshort  broken\n"
+    assert parse_sha256sum(sums, "clack-blood-darwin-arm64") == good_a
+    assert parse_sha256sum(sums, "Clack-Blood-darwin-arm64.tar.gz") == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    assert parse_sha256sum(sums, "broken") == ""
+    assert parse_sha256sum(sums, "missing") == ""
+    assert update_url_allowed(BLOOD_RELEASE_URL)
+    assert update_url_allowed("http://127.0.0.1:8080")
+    assert !update_url_allowed("http://evil.example/blood")
+}
+
+test "an available update shows the Update Blood button and drives the update state" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        s.config_dir = "/tmp/synthetic-clack"
+        s.update_url = BLOOD_RELEASE_URL.clone()
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let bar = ui.key("root").child("titlebar")
+        assert w.rect_of(bar.child("update")) is .None
+
+        receive(mut s, Reply.UpdateAvailable { digest: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" })
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let .Some(upd) = w.rect_of(bar.child("update")) else { fail std.NotFound {} }
+        let .Some(go) = w.rect_of(bar.child("go")) else { fail std.NotFound {} }
+        assert upd.x + upd.w < go.x && upd.y >= 0.0 && upd.y + upd.h <= TITLEBAR_H
+
+        update(mut s, Msg.ApplyUpdate)
+        assert s.updating && s.outbox.len() == 1
+
+        receive(mut s, Reply.UpdateFailed { why: "synthetic network error" })
+        assert !s.updating && s.status == "synthetic network error" && !s.update_digest.is_empty()
+
+        update(mut s, Msg.ApplyUpdate)
+        assert s.updating
+        receive(mut s, Reply.UpdateApplied { launch_path: "/tmp/synthetic-clack/blood/Clack Blood.app" })
+        assert !s.updating && s.update_digest.is_empty() && s.relaunch_blood == "/tmp/synthetic-clack/blood/Clack Blood.app"
+    }
+}
+
+test "light theme draws with white pane and Aubergine sidebar" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo_thread()
+        s.theme = Palette.light()
+        let w = ui.Scene.open<Msg>(512, 1000.0, 680.0)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let main = ui.key("root").child("body").child("shell").child("main")
+        let .Some(ix) = w.slab.shown.find(main) else { fail std.NotFound {} }
+        assert w.slab.shown.style[ix].bg is .Some { value } && value == rgb(0xFFFFFF)
+        let side = ui.key("root").child("body").child("shell").child("side")
+        let .Some(six) = w.slab.shown.find(side) else { fail std.NotFound {} }
+        assert w.slab.shown.style[six].bg is .Some { value } && value == rgb(0x4A154B)
+    }
+}

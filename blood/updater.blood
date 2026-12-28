@@ -1,0 +1,286 @@
+/// In-app self-updater for `clack-blood` against the rolling `blood-latest` pre-release.
+///
+/// Checks `SHA256SUMS.txt` via system `curl` (never sending Slack credentials), verifies every
+/// downloaded file's SHA-256 before replacing the cached `.app` bundle (macOS) or binary +
+/// `libwgpu_native.so` (Linux), and hands the new launch path back to the window loop.
+namespace clack_blood
+
+pub const BLOOD_RELEASE_URL: str = "https://github.com/some-du6e/clack/releases/download/blood-latest"
+pub const BLOOD_APP_NAME: str = "Clack Blood.app"
+pub const BLOOD_APP_ASSET: str = "Clack-Blood-darwin-arm64.tar.gz"
+pub const BLOOD_WGPU_ASSET: str = "libwgpu_native.so"
+
+/// Where Go Clack and Blood keep config, `creds.json`, `ui.json`, and `blood/`.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    for name in ["CLACK_CONFIG_DIR", "CLACK_HOME", "YOLOSLACK_HOME"] {
+        let dir = std.sys.Env.var(name) ?? ""
+        if !dir.is_empty() { return dir }
+    }
+    let home = std.sys.Env.var("HOME") ?? ""
+    if std.os.target_os() == 1u8 { return "$home/Library/Application Support/clack" }
+    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    if xdg.is_empty() { "$home/.config/clack" } else { "$xdg/clack" }
+}
+
+/// The release base URL: `CLACK_BLOOD_UPDATE_URL` when set (for tests), else `blood-latest`.
+pub fn update_base_url() -> str needs { std.sys.Env } {
+    let custom = std.sys.Env.var("CLACK_BLOOD_UPDATE_URL") ?? ""
+    if !custom.is_empty() { return custom }
+    BLOOD_RELEASE_URL.clone()
+}
+
+/// Only HTTPS release URLs (or local loopback for tests) are accepted.
+pub fn update_url_allowed(url: str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://127.0.0.1:")
+}
+
+/// The platform's binary name inside `SHA256SUMS.txt`.
+pub fn update_binary_asset() -> str {
+    if std.os.target_os() == 1u8 { "clack-blood-darwin-arm64" } else { "clack-blood-linux-amd64" }
+}
+
+/// Where the managed `clack-blood` executable lives inside `cfg_dir`.
+pub fn installed_binary_path(cfg_dir: str) -> str {
+    if std.os.target_os() == 1u8 {
+        "$cfg_dir/blood/$BLOOD_APP_NAME/Contents/MacOS/clack-blood"
+    } else {
+        "$cfg_dir/blood/clack-blood"
+    }
+}
+
+/// What the window loop relaunches after an update installs.
+pub fn installed_launch_path(cfg_dir: str) -> str {
+    if std.os.target_os() == 1u8 {
+        "$cfg_dir/blood/$BLOOD_APP_NAME"
+    } else {
+        "$cfg_dir/blood/clack-blood"
+    }
+}
+
+/// The `.app` bundle path when `bin` is `<something>.app/Contents/MacOS/<exe>`; "" otherwise.
+pub fn app_bundle_of(bin: str) -> str {
+    let at = try { bin.find("/Contents/MacOS/")? } catch { NotFound => return "" }
+    let app = bin[0..at].clone()
+    if app.ends_with(".app") { app } else { "" }
+}
+
+/// Lowercases hexadecimal letters `A..F` in a SHA-256 digest.
+pub fn ascii_lower(s: str) -> str {
+    let out: str = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 'A' {
+            out.push("a")
+        } else if b == 'B' {
+            out.push("b")
+        } else if b == 'C' {
+            out.push("c")
+        } else if b == 'D' {
+            out.push("d")
+        } else if b == 'E' {
+            out.push("e")
+        } else if b == 'F' {
+            out.push("f")
+        } else {
+            out.push(s[i..i + 1u64])
+        }
+    }
+    out
+}
+
+/// Whether `s` is a 64-character hexadecimal SHA-256 digest.
+pub fn is_hex64(s: str) -> bool {
+    if s.len() != 64u64 { return false }
+    for i in 0..64u64 {
+        let b = s.byte(i)
+        let ok = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !ok { return false }
+    }
+    true
+}
+
+/// Extracts `asset`'s lowercase SHA-256 from `sha256sum` / `shasum -a 256` output, or "".
+pub fn parse_sha256sum(sums: str, asset: str) -> str {
+    if asset.is_empty() { return "" }
+    for raw in sums.lines() {
+        let line = raw.trim()
+        if line.is_empty() { continue }
+        let parts: Vec<str> = []
+        for tok in line.split_whitespace() {
+            if !tok.is_empty() { parts.push(tok.clone()) }
+        }
+        if parts.len() != 2u64 { continue }
+        let sum = parts[0]
+        let name = if parts[1].starts_with("*") { parts[1][1..].clone() } else { parts[1].clone() }
+        if name == asset && is_hex64(sum) {
+            return ascii_lower(sum)
+        }
+    }
+    ""
+}
+
+priv fn run_proc(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    try {
+        let cmd = std.sys.command(program)
+        for a in args { std.sys.arg(mut cmd, a) }
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let out = child.close()?
+        if out.status is .Code { code } {
+            if code == 0u8 { return (true, out.stdout.clone()) }
+        }
+        (false, "")
+    } catch {
+        std.sys.IoError { .. } => (false, "")
+    }
+}
+
+/// Computes the lowercase SHA-256 of the file at `path` using system `shasum` / `sha256sum`.
+pub fn file_sha256(path: str) -> str needs { std.sys.Process } {
+    let (ok, stdout) = if std.os.target_os() == 1u8 {
+        run_proc("/usr/bin/shasum", ["-a", "256", path])
+    } else {
+        run_proc("sha256sum", [path])
+    }
+    if !ok { return "" }
+    for tok in stdout.split_whitespace() {
+        if is_hex64(tok) { return ascii_lower(tok) }
+        return ""
+    }
+    ""
+}
+
+priv fn fetch_text(url: str, max_secs: str) -> str needs { std.sys.Process } fails { SlackError } {
+    if !update_url_allowed(url) {
+        fail SlackError { why: "Refusing update URL that isn't https." }
+    }
+    let (ok, stdout) = run_proc("curl", ["-fsSL", "--max-time", max_secs, "--user-agent", USER_AGENT, url])
+    if !ok { fail SlackError { why: "Couldn't check for Blood updates." } }
+    stdout
+}
+
+priv fn download_file(url: str, dst: str) needs { std.sys.Process } fails { SlackError } {
+    if !update_url_allowed(url) {
+        fail SlackError { why: "Refusing update URL that isn't https." }
+    }
+    let (ok, _) = run_proc("curl", ["-fsSL", "--max-time", "300", "--user-agent", USER_AGENT, "-o", dst, url])
+    if !ok { fail SlackError { why: "Couldn't download the Blood update." } }
+}
+
+priv fn run_mkdir(path: str) -> bool needs { std.sys.Process } {
+    let (ok, _) = run_proc("mkdir", ["-p", path])
+    ok
+}
+
+priv fn run_rm_rf(path: str) needs { std.sys.Process } {
+    if path.is_empty() || path == "/" { return }
+    let _ = run_proc("rm", ["-rf", path])
+}
+
+priv fn run_mv(src: str, dst: str) -> bool needs { std.sys.Process } {
+    let (ok, _) = run_proc("mv", [src, dst])
+    ok
+}
+
+priv fn run_chmod_x(path: str) -> bool needs { std.sys.Process } {
+    let (ok, _) = run_proc("chmod", ["755", path])
+    ok
+}
+
+/// Compares the cached binary's SHA-256 against `blood-latest/SHA256SUMS.txt`.
+/// Returns the newer digest when an update is available, or "" when current or unmanaged.
+pub fn check_for_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process } {
+    if cfg_dir.is_empty() || !update_url_allowed(base_url) { return "" }
+    let have = file_sha256(installed_binary_path(cfg_dir))
+    if !is_hex64(have) { return "" }
+    let sums = fetch_text("$base_url/SHA256SUMS.txt", "12") catch { SlackError { .. } => return "" }
+    let want = parse_sha256sum(sums, update_binary_asset())
+    if want.is_empty() || want == have { return "" }
+    want
+}
+
+/// Downloads, verifies, and atomically installs the latest `blood-latest` build into `cfg_dir/blood`.
+/// Returns the path to relaunch (`Clack Blood.app` on macOS, `clack-blood` on Linux).
+pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process } fails { SlackError } {
+    if cfg_dir.is_empty() { fail SlackError { why: "No config directory for Blood update." } }
+    let blood_dir = "$cfg_dir/blood"
+    if !run_mkdir(blood_dir) {
+        fail SlackError { why: "Couldn't create Blood update folder." }
+    }
+    let sums = fetch_text("$base_url/SHA256SUMS.txt", "15")?
+    let bin_asset = update_binary_asset()
+    let bin_want = parse_sha256sum(sums, bin_asset)
+    if bin_want.is_empty() {
+        fail SlackError { why: "Update checksums didn't list $bin_asset." }
+    }
+
+    if std.os.target_os() == 1u8 {
+        let pkg_want = parse_sha256sum(sums, BLOOD_APP_ASSET)
+        if pkg_want.is_empty() {
+            fail SlackError { why: "Update checksums didn't list $BLOOD_APP_ASSET." }
+        }
+        let pkg_part = "$blood_dir/update.tar.gz.part"
+        let stage = "$blood_dir/update-stage"
+        run_rm_rf(pkg_part)
+        run_rm_rf(stage)
+        download_file("$base_url/$BLOOD_APP_ASSET", pkg_part)?
+        if file_sha256(pkg_part) != pkg_want {
+            run_rm_rf(pkg_part)
+            fail SlackError { why: "Downloaded Blood bundle failed its checksum." }
+        }
+        if !run_mkdir(stage) {
+            run_rm_rf(pkg_part)
+            fail SlackError { why: "Couldn't prepare Blood update stage." }
+        }
+        let (ok, _) = run_proc("tar", ["-xzf", pkg_part, "-C", stage])
+        run_rm_rf(pkg_part)
+        if !ok {
+            run_rm_rf(stage)
+            fail SlackError { why: "Couldn't unpack the Blood app bundle." }
+        }
+        let fresh = "$stage/$BLOOD_APP_NAME"
+        let fresh_bin = "$fresh/Contents/MacOS/clack-blood"
+        if file_sha256(fresh_bin) != bin_want {
+            run_rm_rf(stage)
+            fail SlackError { why: "Unpacked Blood binary failed its checksum." }
+        }
+        let app = "$blood_dir/$BLOOD_APP_NAME"
+        let aside = "$stage/old.app"
+        let moved_old = run_mv(app, aside)
+        if !run_mv(fresh, app) {
+            if moved_old { let _ = run_mv(aside, app) }
+            run_rm_rf(stage)
+            fail SlackError { why: "Couldn't replace $BLOOD_APP_NAME." }
+        }
+        run_rm_rf(stage)
+        return app
+    }
+
+    let lib_want = parse_sha256sum(sums, BLOOD_WGPU_ASSET)
+    if lib_want.is_empty() {
+        fail SlackError { why: "Update checksums didn't list $BLOOD_WGPU_ASSET." }
+    }
+    let bin_part = "$blood_dir/clack-blood.part"
+    let lib_part = "$blood_dir/$BLOOD_WGPU_ASSET.part"
+    run_rm_rf(bin_part)
+    run_rm_rf(lib_part)
+    download_file("$base_url/$BLOOD_WGPU_ASSET", lib_part)?
+    if file_sha256(lib_part) != lib_want {
+        run_rm_rf(lib_part)
+        fail SlackError { why: "Downloaded renderer library failed its checksum." }
+    }
+    download_file("$base_url/$bin_asset", bin_part)?
+    if file_sha256(bin_part) != bin_want || !run_chmod_x(bin_part) {
+        run_rm_rf(bin_part)
+        run_rm_rf(lib_part)
+        fail SlackError { why: "Downloaded Blood binary failed its checksum." }
+    }
+    let _ = run_chmod_x(lib_part)
+    let lib_dst = "$blood_dir/$BLOOD_WGPU_ASSET"
+    let bin_dst = "$blood_dir/clack-blood"
+    if !run_mv(lib_part, lib_dst) || !run_mv(bin_part, bin_dst) {
+        run_rm_rf(bin_part)
+        run_rm_rf(lib_part)
+        fail SlackError { why: "Couldn't replace the installed Blood binary." }
+    }
+    bin_dst
+}

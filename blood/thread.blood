@@ -199,12 +199,12 @@ pub fn receive_thread(mut s: State, since: str, move fresh: Vec<Message>, has_mo
 // ---- drawing ---------------------------------------------------------------------------
 
 /// The reply bar under a message with replies: `3 replies · View thread`.
-pub fn reply_bar(mut v: ui.View<Msg>, m: Message) {
+pub fn reply_bar(mut v: ui.View<Msg>, th: Palette, m: Message) {
     let bar = v.style(ui.Style {
-        pad: ui.Insets.xy(6.0, 3.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(BG))
+        pad: ui.Insets.xy(6.0, 3.0), radius: 6.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(rgb(th.bg))
     })
-    let count = one_line_ink(mut v, LINK, 13.0, ui.FACE_SEMIBOLD)
-    let more = one_line_ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
+    let count = one_line_ink(mut v, th.link, 13.0, ui.FACE_SEMIBOLD)
+    let more = one_line_ink(mut v, th.muted, 13.0, ui.FACE_REGULAR)
     v.row("replies", ui.Box { w: .Hug, h: .Fixed { pt: 24.0 }, gap: 4.0, align: .Center, style: bar }) { mut v =>
         v.on_click(Msg.OpenThread { ts: thread_root(m) })
         v.text("count", replies_label(m.reply_count), count)
@@ -214,20 +214,21 @@ pub fn reply_bar(mut v: ui.View<Msg>, m: Message) {
 
 /// The thread pane: a header, the parent and its replies, and a composer of its own.
 pub fn draw_thread(s: State, mut v: ui.View<Msg>, width: f32) needs { std.sys.Clock } {
-    let pane = v.style(ui.Style { bg: .Some(rgb(BG)), clip_children: true })
+    let th = s.theme
+    let pane = v.style(ui.Style { bg: .Some(rgb(th.bg)), clip_children: true })
     let bar = v.style(ui.Style {
-        pad: ui.Insets { left: PANE_PAD, top: 0.0, right: 8.0, bottom: 0.0 }, bg: .Some(rgb(BG))
+        pad: ui.Insets { left: PANE_PAD, top: 0.0, right: 8.0, bottom: 0.0 }, bg: .Some(rgb(th.bg))
     })
-    let title = one_line_ink(mut v, WHITE, 16.0, ui.FACE_BOLD)
-    let muted = one_line_ink(mut v, MUTED, 13.0, ui.FACE_REGULAR)
-    let rule = v.style(ui.Style { bg: .Some(rgb(BORDER)) })
+    let title = one_line_ink(mut v, th.heading, 16.0, ui.FACE_BOLD)
+    let muted = one_line_ink(mut v, th.muted, 13.0, ui.FACE_REGULAR)
+    let rule = v.style(ui.Style { bg: .Some(rgb(th.border)) })
     let close = v.style(ui.Style {
         pad: ui.Insets.xy(8.0, 2.0), radius: 6.0
-        bg: .Some(rgb(BG)), hover_bg: .Some(rgb(RAISED)), pressed_bg: .Some(rgb(BORDER))
-        color: .Some(rgb(MUTED)), hover_color: .Some(rgb(WHITE))
+        bg: .Some(rgb(th.bg)), hover_bg: .Some(rgb(th.raised)), pressed_bg: .Some(rgb(th.border))
+        color: .Some(rgb(th.muted)), hover_color: .Some(rgb(th.heading))
         font: ui.Font.sized(20.0, ui.FACE_REGULAR)
     })
-    let note = v.style(ui.Style { pad: ui.Insets.xy(PANE_PAD, 8.0), bg: .Some(rgb(BG)) })
+    let note = v.style(ui.Style { pad: ui.Insets.xy(PANE_PAD, 8.0), bg: .Some(rgb(th.bg)) })
     let subtitle = if s.selected < s.channels.len() { thread_subtitle(s.channels[s.selected]) } else { "" }
     v.col("thread", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: pane }) { mut v =>
         v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: CHANNEL_HEADER_H }, gap: 8.0, align: .Center, style: bar }) { mut v =>
@@ -271,6 +272,6 @@ pub fn draw_thread(s: State, mut v: ui.View<Msg>, width: f32) needs { std.sys.Cl
             }
         }
         v.rect("composer-rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
-        composer_box(s.thread.composer, true, mut v)
+        composer_box(s.thread.composer, th, true, mut v)
     }
 }

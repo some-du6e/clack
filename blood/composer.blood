@@ -118,32 +118,33 @@ priv fn composer_ink(mut v: ui.View<Msg>, color: u32, size: f32, face: u8) -> ui
 /// The composer at the bottom of the message pane, or with `thread` of the thread pane: an error
 /// banner when the last send failed, then the box itself. The field is a plain `View.field`
 /// keyed `draft`, so a click focuses it and Enter/Send posts it.
-pub fn composer_box(c: ComposerState, thread: bool, mut v: ui.View<Msg>) {
+pub fn composer_box(c: ComposerState, th: Palette, thread: bool, mut v: ui.View<Msg>) {
     let send = if thread { Msg.SendReply } else { Msg.Send }
     let enter = if thread { Msg.SendReply } else { Msg.Send }
-    let wrap = v.style(ui.Style { bg: .Some(rgb(BG)) })
+    let active = can_send(c)
+    let wrap = v.style(ui.Style { bg: .Some(rgb(th.bg)) })
     let field_id = v.scope_id().child("draft")
     let box_style = v.style(ui.Style {
-        radius: 8.0, border_w: 1.0, border: .Some(rgb(COMPOSER_BORDER)), bg: .Some(rgb(COMPOSER_BG))
+        radius: 8.0, border_w: 1.0, border: .Some(rgb(th.composer_border)), bg: .Some(rgb(th.composer_bg))
         focus_for: field_id
         pad: ui.Insets { left: 12.0, top: 6.0, right: 6.0, bottom: 6.0 }
     })
     let field_style = v.style(ui.Style {
-        color: .Some(rgb(TEXT)), font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+        color: .Some(rgb(th.text)), font: ui.Font.sized(15.0, ui.FACE_REGULAR)
     })
     let send_style = v.style(ui.Style {
         pad: ui.Insets.xy(12.0, 6.0), radius: 6.0
-        bg: .Some(rgb(if can_send(c) { SEND_BG } else { COMPOSER_BORDER }))
-        hover_bg: .Some(rgb(if can_send(c) { SEND_HOVER } else { COMPOSER_BORDER }))
-        pressed_bg: .Some(rgb(SEND_BG))
-        color: .Some(rgb(SEND_INK))
+        bg: .Some(rgb(if active { th.send_bg } else { th.send_disabled }))
+        hover_bg: .Some(rgb(if active { th.send_hover } else { th.send_disabled }))
+        pressed_bg: .Some(rgb(if active { th.send_bg } else { th.send_disabled }))
+        color: .Some(rgb(if active { th.send_ink } else { th.send_disabled_ink }))
         font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD)
     })
     let banner_style = v.style(ui.Style {
-        radius: 6.0, bg: .Some(rgb(ERROR_BG))
+        radius: 6.0, bg: .Some(rgb(th.error_bg))
         pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0 }
     })
-    let error_ink = composer_ink(mut v, ERROR_INK, 13.0, ui.FACE_REGULAR)
+    let error_ink = composer_ink(mut v, th.error_ink, 13.0, ui.FACE_REGULAR)
 
     v.col("composer", ui.Box {
         w: .Fill, h: .Hug, gap: 6.0, style: wrap

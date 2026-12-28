@@ -110,14 +110,7 @@ priv fn jbool(v: std.json.Value, key: str) -> bool {
 
 /// Where Go Clack keeps creds.json (cmd/clack/main.go, `configDir`), plus `CLACK_CONFIG_DIR`.
 pub fn creds_path() -> str needs { std.sys.Env } {
-    for name in ["CLACK_CONFIG_DIR", "CLACK_HOME", "YOLOSLACK_HOME"] {
-        let dir = std.sys.Env.var(name) ?? ""
-        if !dir.is_empty() { return "$dir/creds.json" }
-    }
-    let home = std.sys.Env.var("HOME") ?? ""
-    if std.os.target_os() == 1u8 { return "$home/Library/Application Support/clack/creds.json" }
-    let xdg = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
-    if xdg.is_empty() { "$home/.config/clack/creds.json" } else { "$xdg/clack/creds.json" }
+    "${config_dir()}/creds.json"
 }
 
 /// Only https slack.com origins may receive the token and cookie (Go's `CheckCredsHosts`).

@@ -249,16 +249,16 @@ pub fn settle_reaction(mut s: State, done: Toggle, why: str) {
 // ---- drawing ---------------------------------------------------------------------------
 
 /// One pill: the emoji and its count, blue when you're one of the people who reacted.
-priv fn reaction_pill(mut v: ui.View<Msg>, i: u64, ts: str, r: Reaction, mine: bool) {
-    let fill = if mine { tint(LINK, 0.2) } else { tint(PILL, 0.06) }
-    let hover = if mine { tint(LINK, 0.3) } else { tint(PILL, 0.13) }
-    let edge = if mine { rgb(LINK) } else { ui.Color.clear() }
+priv fn reaction_pill(mut v: ui.View<Msg>, th: Palette, i: u64, ts: str, r: Reaction, mine: bool) {
+    let fill = if mine { tint(th.link, 0.2) } else { tint(th.pill, th.pill_alpha) }
+    let hover = if mine { tint(th.link, 0.3) } else { tint(th.pill, th.pill_hover_alpha) }
+    let edge = if mine { rgb(th.link) } else { ui.Color.clear() }
     let pill = v.style(ui.Style {
         pad: ui.Insets.xy(PILL_PAD, 0.0), radius: PILL_H * 0.5, bg: .Some(fill), hover_bg: .Some(hover)
         border_w: 1.0, border: .Some(edge)
     })
     let face = if mine { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
-    let text = one_line_ink(mut v, if mine { LINK } else { TEXT }, 12.0, face)
+    let text = one_line_ink(mut v, if mine { th.link } else { th.text }, 12.0, face)
     let glyph = if draws_emoji() { emoji_glyph(r.name) } else { "" }
     v.row_at("pill", i, ui.Box { w: .Hug, h: .Fixed { pt: PILL_H }, gap: PILL_GAP, align: .Center, style: pill }) { mut v =>
         v.on_click(Msg.React { ts: ts.clone(), name: r.name.clone() })
@@ -272,14 +272,14 @@ priv fn reaction_pill(mut v: ui.View<Msg>, i: u64, ts: str, r: Reaction, mine: b
 }
 
 /// A message's pills, wrapped to `room` points.
-pub fn reaction_bar(mut v: ui.View<Msg>, m: Message, me: str, room: f32) {
+pub fn reaction_bar(mut v: ui.View<Msg>, th: Palette, m: Message, me: str, room: f32) {
     let starts = pill_rows(m.reactions, room, draws_emoji())
     v.col("reactions", ui.Box { w: .Fill, h: .Hug, gap: PILL_GAP, pad: ui.Insets { left: 0.0, top: 4.0, right: 0.0, bottom: 2.0 } }) { mut v =>
         for r in 0..starts.len() {
             let end = if r + 1u64 < starts.len() { starts[r + 1u64] } else { m.reactions.len() }
             v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: PILL_GAP }) { mut v =>
                 for i in starts[r]..end {
-                    reaction_pill(mut v, i, m.ts, m.reactions[i], m.reactions[i].mine(me))
+                    reaction_pill(mut v, th, i, m.ts, m.reactions[i], m.reactions[i].mine(me))
                 }
             }
         }

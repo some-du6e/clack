@@ -17,6 +17,10 @@ pub enum Request {
     Post { channel: str, thread: str, text: str }
     /// `reactions.add` or `reactions.remove` on the message at `ts`.
     React { channel: str, ts: str, name: str, add: bool }
+    /// Checks `blood-latest/SHA256SUMS.txt` against the installed binary.
+    CheckUpdate { config_dir: str, base_url: str }
+    /// Downloads, verifies and installs the newest `blood-latest` build.
+    ApplyUpdate { config_dir: str, base_url: str }
 }
 
 pub enum Reply {
@@ -37,6 +41,12 @@ pub enum Reply {
     PostFailed { channel: str, why: str, thread: str = "" }
     /// Slack answered a click on a reaction; `why` is "" when it took it.
     Reacted { done: Toggle, why: str }
+    /// `digest` is non-empty when `blood-latest` has a newer build than what's installed.
+    UpdateAvailable { digest: str }
+    /// The update installed cleanly; relaunch `launch_path` and exit.
+    UpdateApplied { launch_path: str }
+    /// Installing the update failed; `why` says what went wrong.
+    UpdateFailed { why: str }
 }
 
 priv fn need_session(session: Vec<Creds>) fails { SlackError } {
@@ -99,6 +109,18 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
                 SlackError { why } => why.clone()
             }
             Reply.Reacted { done: Toggle { channel: channel.clone(), ts: ts.clone(), name: name.clone(), add: add }, why }
+        }
+        .CheckUpdate { config_dir, base_url } => {
+            let digest = check_for_update(config_dir, base_url)
+            Reply.UpdateAvailable { digest }
+        }
+        .ApplyUpdate { config_dir, base_url } => {
+            let launch = try {
+                apply_update(config_dir, base_url)?
+            } catch {
+                SlackError { why } => return Reply.UpdateFailed { why: why.clone() }
+            }
+            Reply.UpdateApplied { launch_path: launch }
         }
     }
 }

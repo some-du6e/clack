@@ -1,38 +1,38 @@
-/// The dark shell's colours, type and metrics: Slack's dark theme in one place so the window
-/// can be re-skinned without hunting through layout code.
+/// Colours, type and metrics: Slack's dark and light themes plus Go Clack's `ui.json`
+/// (`dark` and `acct_theme`) in one place so the window matches Clack's look.
 namespace clack_blood
 
-// ---- surfaces -------------------------------------------------------------------------
+// ---- default dark palette constants (Slack Aubergine dark) ----------------------------
 
 /// The outermost window chrome behind the titlebar and around the rounded shell.
-pub const CHROME: u32 = 0x121016
+pub const CHROME: u32 = 0x2B092E
 /// The main message pane.
 pub const BG: u32 = 0x1A1D21
 /// The sidebar list.
-pub const SIDEBAR: u32 = 0x19171D
+pub const SIDEBAR: u32 = 0x1C0E1F
 /// Raised surfaces inside the shell: attachment cards and hovered message rows.
 pub const RAISED: u32 = 0x222529
 /// The sidebar's own hover fill, a touch lighter than its resting background.
-pub const SIDEBAR_HOVER: u32 = 0x27242C
+pub const SIDEBAR_HOVER: u32 = 0x321E36
 /// Hairline dividers and the inner shell's border.
 pub const BORDER: u32 = 0x35373B
 /// The active conversation pill.
-pub const SELECTED: u32 = 0x1264A3
+pub const SELECTED: u32 = 0x7D3986
 /// The active conversation pill's hover fill.
-pub const SELECTED_HOVER: u32 = 0x1D72B8
+pub const SELECTED_HOVER: u32 = 0x8F4999
 /// A quieter pill behind hovered buttons in the top bar.
-pub const BAR_HOVER: u32 = 0x232028
-/// The top bar button's resting fill and border.
-pub const BAR_BUTTON: u32 = 0x1F1D24
+pub const BAR_HOVER: u32 = 0x451D49
+/// The top bar button's resting fill.
+pub const BAR_BUTTON: u32 = 0x38133B
 /// The hairline under the sidebar's workspace name.
-pub const SIDEBAR_RULE: u32 = 0x2B2A30
+pub const SIDEBAR_RULE: u32 = 0x3D2642
 
 // ---- ink ------------------------------------------------------------------------------
 
 /// Primary message and heading text.
 pub const TEXT: u32 = 0xD1D2D3
 /// Secondary text: timestamps, section headings, offline status.
-pub const MUTED: u32 = 0x9A9B9D
+pub const MUTED: u32 = 0xB9BABD
 pub const WHITE: u32 = 0xFFFFFF
 /// Links: the reply bar, and the ink and border of a reaction you've added.
 pub const LINK: u32 = 0x1D9BD1
@@ -40,6 +40,298 @@ pub const LINK: u32 = 0x1D9BD1
 pub const PILL: u32 = 0xE8E8E8
 /// The offline indicator dot.
 pub const DANGER: u32 = 0xE01E5A
+/// Crimson accent for the Blood update action, matching the Blood app icon.
+pub const BLOOD_RED: u32 = 0xB5142C
+pub const BLOOD_RED_HOVER: u32 = 0xCF1A36
+
+// ---- resolved palette -----------------------------------------------------------------
+
+/// Every colour the window draws with, computed from `ui.json` (light/dark + `acct_theme`).
+pub struct Palette {
+    pub dark: bool = true
+    pub chrome: u32 = CHROME
+    pub bg: u32 = BG
+    pub sidebar: u32 = SIDEBAR
+    pub raised: u32 = RAISED
+    pub sidebar_hover: u32 = SIDEBAR_HOVER
+    pub border: u32 = BORDER
+    pub shell_border: u32 = 0x462D4B
+    pub selected: u32 = SELECTED
+    pub selected_hover: u32 = SELECTED_HOVER
+    pub selected_ink: u32 = 0xEFE1F5
+    pub bar_button: u32 = BAR_BUTTON
+    pub bar_hover: u32 = BAR_HOVER
+    pub bar_border: u32 = 0x572F5B
+    pub bar_ink: u32 = 0xF8F8F8
+    pub bar_muted: u32 = 0xD5C0DC
+    pub sidebar_rule: u32 = SIDEBAR_RULE
+    pub sidebar_heading: u32 = 0xF8F8F8
+    pub sidebar_ink: u32 = 0xD5C0DC
+    pub sidebar_muted: u32 = 0xA995B0
+    pub text: u32 = TEXT
+    pub heading: u32 = WHITE
+    pub muted: u32 = MUTED
+    pub link: u32 = LINK
+    pub pill: u32 = PILL
+    pub pill_alpha: f32 = 0.06
+    pub pill_hover_alpha: f32 = 0.13
+    pub danger: u32 = DANGER
+    pub composer_bg: u32 = COMPOSER_BG
+    pub composer_border: u32 = COMPOSER_BORDER
+    pub send_bg: u32 = SEND_BG
+    pub send_hover: u32 = SEND_HOVER
+    pub send_disabled: u32 = 0x35373B
+    pub send_disabled_ink: u32 = 0x9A9B9D
+    pub send_ink: u32 = SEND_INK
+    pub error_bg: u32 = ERROR_BG
+    pub error_ink: u32 = ERROR_INK
+    pub update_bg: u32 = BLOOD_RED
+    pub update_hover: u32 = BLOOD_RED_HOVER
+    pub update_ink: u32 = WHITE
+}
+
+pub fn Palette.dark() -> Palette { Palette {} }
+
+/// Slack's default light theme with the Aubergine chrome and inverted sidebar.
+pub fn Palette.light() -> Palette {
+    Palette {
+        dark: false
+        chrome: 0x39063A
+        bg: 0xFFFFFF
+        sidebar: 0x4A154B
+        raised: 0xF8F8F8
+        sidebar_hover: 0x59255A
+        border: 0xDDDDDD
+        shell_border: 0x5D2A5E
+        selected: 0xF9EDFF
+        selected_hover: 0xEFDEF6
+        selected_ink: 0x39063A
+        bar_button: 0x4B1A4C
+        bar_hover: 0x5D295E
+        bar_border: 0x6F3B70
+        bar_ink: 0xFFFFFF
+        bar_muted: 0xE7D0EE
+        sidebar_rule: 0x633364
+        sidebar_heading: 0xFFFFFF
+        sidebar_ink: 0xEFE1F5
+        sidebar_muted: 0xD4B6DC
+        text: 0x1D1C1D
+        heading: 0x1D1C1D
+        muted: 0x616061
+        link: 0x1264A3
+        pill: 0x1D1C1D
+        pill_alpha: 0.05
+        pill_hover_alpha: 0.10
+        danger: 0xE01E5A
+        composer_bg: 0xFFFFFF
+        composer_border: 0xBBBBBB
+        send_bg: 0x007A5A
+        send_hover: 0x148567
+        send_disabled: 0xE8E8E8
+        send_disabled_ink: 0x616061
+        send_ink: 0xFFFFFF
+        error_bg: 0xFCE8EC
+        error_ink: 0xC01343
+        update_bg: BLOOD_RED
+        update_hover: BLOOD_RED_HOVER
+        update_ink: WHITE
+    }
+}
+
+// ---- colour math ----------------------------------------------------------------------
+
+priv fn rgb_r(c: u32) -> u32 { (c / 65536u32) % 256u32 }
+priv fn rgb_g(c: u32) -> u32 { (c / 256u32) % 256u32 }
+priv fn rgb_b(c: u32) -> u32 { c % 256u32 }
+
+priv fn pack_rgb(r: u32, g: u32, b: u32) -> u32 {
+    let rc = if r > 255u32 { 255u32 } else { r }
+    let gc = if g > 255u32 { 255u32 } else { g }
+    let bc = if b > 255u32 { 255u32 } else { b }
+    rc * 65536u32 + gc * 256u32 + bc
+}
+
+/// Blends `a` toward `b` by `pct` percent (0 = all `a`, 100 = all `b`).
+pub fn mix_rgb(a: u32, b: u32, pct: u32) -> u32 {
+    let p = if pct > 100u32 { 100u32 } else { pct }
+    let inv = 100u32 - p
+    let r = (rgb_r(a) * inv + rgb_r(b) * p + 50u32) / 100u32
+    let g = (rgb_g(a) * inv + rgb_g(b) * p + 50u32) / 100u32
+    let bl = (rgb_b(a) * inv + rgb_b(b) * p + 50u32) / 100u32
+    pack_rgb(r, g, bl)
+}
+
+/// Perceived brightness on 0..255 (Rec. 709 integer weights).
+pub fn luma(c: u32) -> u32 {
+    (rgb_r(c) * 2126u32 + rgb_g(c) * 7152u32 + rgb_b(c) * 722u32) / 10000u32
+}
+
+/// Whether dark ink reads better than white ink over `c`.
+pub fn is_light_rgb(c: u32) -> bool { luma(c) >= 145u32 }
+
+priv fn is_hex_byte(c: u8) -> bool {
+    (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+priv fn hex_val(c: u8) -> u32 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u32() }
+    if c >= 'a' && c <= 'f' { return (c - 'a' + 10).to_u32() }
+    if c >= 'A' && c <= 'F' { return (c - 'A' + 10).to_u32() }
+    0u32
+}
+
+/// Parses `#RRGGBB` or `RRGGBB` into `0xRRGGBB`.
+pub fn parse_hex_color(raw: str) -> Option<u32> {
+    let s = raw.trim()
+    let hex = if s.starts_with("#") { s[1..].clone() } else { s.clone() }
+    if hex.len() != 6u64 { return .None }
+    let out: u32 = 0u32
+    for i in 0..6u64 {
+        let b = hex.byte(i)
+        if !is_hex_byte(b) { return .None }
+        out = out * 16u32 + hex_val(b)
+    }
+    .Some(out)
+}
+
+/// Slack's named palette chrome colour (from `internal/ui/theme/plt_ramps.go`), dark or light.
+pub fn palette_chrome_rgb(name: str, dark: bool) -> u32 {
+    if name == "tomato" { return if dark { 0x450B04 } else { 0x92220C } }
+    if name == "paprika" { return if dark { 0x471100 } else { 0xA23004 } }
+    if name == "tangerine" { return if dark { 0x4A1600 } else { 0xAC3D00 } }
+    if name == "campfire" { return if dark { 0x3E1B00 } else { 0x864300 } }
+    if name == "honeycomb" { return if dark { 0x412400 } else { 0x8E5B00 } }
+    if name == "sunflower" { return if dark { 0x3D2900 } else { 0x8B6800 } }
+    if name == "grass" { return if dark { 0x1B2B04 } else { 0x40600A } }
+    if name == "cilantro" { return if dark { 0x112A10 } else { 0x0B6400 } }
+    if name == "mojito" { return if dark { 0x052B14 } else { 0x1A713C } }
+    if name == "jade" { return if dark { 0x052B20 } else { 0x0E674D } }
+    if name == "aquarium" { return if dark { 0x02262E } else { 0x085867 } }
+    if name == "lagoon" { return if dark { 0x00243C } else { 0x0B527B } }
+    if name == "ocean" { return if dark { 0x071E45 } else { 0x0B4C8C } }
+    if name == "indigo" { return if dark { 0x07104B } else { 0x1E328F } }
+    if name == "sangria" { return if dark { 0x3B051C } else { 0x7C2852 } }
+    if name == "flamingo" { return if dark { 0x41010A } else { 0x9E0B2E } }
+    if name == "rose" { return if dark { 0x410203 } else { 0x921D21 } }
+    if name == "horchata" { return if dark { 0x311B08 } else { 0x663F18 } }
+    if name == "gray" { return if dark { 0x15171A } else { 0x333133 } }
+    if dark { CHROME } else { 0x39063A }
+}
+
+/// Slack's named palette active-pill colour (from `plt_ramps.go`).
+pub fn palette_accent_rgb(name: str, dark: bool) -> u32 {
+    if name == "tomato" { return if dark { 0xA22B14 } else { 0xDE4E2B } }
+    if name == "paprika" { return if dark { 0xA63713 } else { 0xD65D30 } }
+    if name == "tangerine" { return if dark { 0xB43E08 } else { 0xE96825 } }
+    if name == "campfire" { return if dark { 0x954700 } else { 0xCF6C02 } }
+    if name == "honeycomb" { return if dark { 0x9B6100 } else { 0xD38D00 } }
+    if name == "sunflower" { return if dark { 0xA07300 } else { 0xDEA900 } }
+    if name == "grass" { return if dark { 0x47680D } else { 0x729C1A } }
+    if name == "cilantro" { return if dark { 0x1D670B } else { 0x379E15 } }
+    if name == "mojito" { return if dark { 0x187439 } else { 0x2FA659 } }
+    if name == "jade" { return if dark { 0x106F4D } else { 0x20A271 } }
+    if name == "aquarium" { return if dark { 0x0F5F6E } else { 0x2392A2 } }
+    if name == "lagoon" { return if dark { 0x036696 } else { 0x0E9DD3 } }
+    if name == "ocean" { return if dark { 0x135795 } else { 0x1264A3 } }
+    if name == "indigo" { return if dark { 0x263B9C } else { 0x4864D2 } }
+    if name == "sangria" { return if dark { 0x8E335E } else { 0xC05B8C } }
+    if name == "flamingo" { return if dark { 0xB41541 } else { 0xE01E5A } }
+    if name == "rose" { return if dark { 0xAF3036 } else { 0xD9454D } }
+    if name == "horchata" { return if dark { 0x6B441E } else { 0x9C6C39 } }
+    if name == "gray" { return if dark { 0x414549 } else { 0x5E5D60 } }
+    if dark { SELECTED } else { 0x83388A }
+}
+
+priv fn role_field(doc: std.json.Value, role: str, key: str) -> str {
+    let .Some(r) = doc.get_view(role) else { return "" }
+    let .Some(v) = r.get_view(key) else { return "" }
+    v.as_str() ?? ""
+}
+
+priv fn apply_chrome_and_sidebar(mut p: Palette, chrome_base: u32, accent_base: u32, sidebar_inverted: bool) {
+    let dark = p.dark
+    let chrome = if dark && is_light_rgb(chrome_base) {
+        mix_rgb(chrome_base, 0x101214, 72u32)
+    } else if dark {
+        mix_rgb(chrome_base, 0x101214, 20u32)
+    } else {
+        chrome_base
+    }
+    let chrome_light = is_light_rgb(chrome)
+    p.chrome = chrome
+    p.bar_ink = if chrome_light { 0x1D1C1D } else { 0xFFFFFF }
+    p.bar_muted = if chrome_light { mix_rgb(0x1D1C1D, chrome, 28u32) } else { mix_rgb(0xFFFFFF, chrome, 24u32) }
+    p.bar_button = if chrome_light { mix_rgb(chrome, 0x000000, 8u32) } else { mix_rgb(chrome, 0xFFFFFF, 10u32) }
+    p.bar_hover = if chrome_light { mix_rgb(chrome, 0x000000, 16u32) } else { mix_rgb(chrome, 0xFFFFFF, 18u32) }
+    p.bar_border = if chrome_light { mix_rgb(chrome, 0x000000, 22u32) } else { mix_rgb(chrome, 0xFFFFFF, 22u32) }
+    p.shell_border = if chrome_light { mix_rgb(chrome, 0x000000, 18u32) } else { mix_rgb(chrome, 0xFFFFFF, 16u32) }
+
+    let sidebar = if dark {
+        mix_rgb(chrome, 0x101214, 48u32)
+    } else if sidebar_inverted {
+        mix_rgb(chrome, 0xFFFFFF, 10u32)
+    } else {
+        mix_rgb(chrome, 0xFFFFFF, 84u32)
+    }
+    let side_light = is_light_rgb(sidebar)
+    p.sidebar = sidebar
+    p.sidebar_hover = if side_light { mix_rgb(sidebar, 0x000000, 8u32) } else { mix_rgb(sidebar, 0xFFFFFF, 10u32) }
+    p.sidebar_rule = if side_light { mix_rgb(sidebar, 0x000000, 14u32) } else { mix_rgb(sidebar, 0xFFFFFF, 14u32) }
+    p.sidebar_heading = if side_light { 0x1D1C1D } else { 0xFFFFFF }
+    p.sidebar_ink = if side_light { 0x2C2B2C } else { mix_rgb(0xFFFFFF, sidebar, 16u32) }
+    p.sidebar_muted = if side_light { 0x616061 } else { mix_rgb(0xFFFFFF, sidebar, 36u32) }
+
+    let sel = if !dark && sidebar_inverted && !side_light {
+        mix_rgb(accent_base, 0xFFFFFF, 88u32)
+    } else {
+        accent_base
+    }
+    let sel_light = is_light_rgb(sel)
+    p.selected = sel
+    p.selected_hover = if sel_light { mix_rgb(sel, 0x000000, 8u32) } else { mix_rgb(sel, 0xFFFFFF, 12u32) }
+    p.selected_ink = if sel_light { 0x1D1C1D } else { 0xFFFFFF }
+}
+
+/// Reads Go Clack's `ui.json` (`dark` and `acct_theme`) into a `Palette`.
+/// Invalid or empty JSON falls back to the default dark Aubergine palette.
+pub fn parse_ui_theme(text: str) -> Palette {
+    let doc = std.json.Value.parse(text) catch { std.json.Bad { .. } => return Palette.dark() }
+    let dark = if doc.get_view("dark") is .Some(d) { d.as_bool() ?? true } else { true }
+    let p = if dark { Palette.dark() } else { Palette.light() }
+    let raw_acct = if doc.get_view("acct_theme") is .Some(a) { a.as_str() ?? "" } else { "" }
+    if raw_acct.trim().is_empty() { return p }
+    let acct = std.json.Value.parse(raw_acct) catch { std.json.Bad { .. } => return p }
+    let use_custom = if acct.get_view("useCustomHex") is .Some(u) { u.as_bool() ?? false } else { false }
+    let inverted = if acct.get_view("sidebarInverted") is .Some(i) { i.as_bool() ?? true } else { true }
+    let p_pal = role_field(acct, "primary", "palette")
+    let h_pal = role_field(acct, "highlight1", "palette")
+    let p_hex = role_field(acct, "primary", "custom")
+    let h_hex = role_field(acct, "highlight1", "custom")
+    let is_default_aubergine = !use_custom && (p_pal.is_empty() || p_pal == "aubergine") && (h_pal.is_empty() || h_pal == "aubergine") && inverted
+    if is_default_aubergine { return p }
+    let chrome_base = if use_custom {
+        parse_hex_color(p_hex) ?? palette_chrome_rgb(p_pal, dark)
+    } else {
+        palette_chrome_rgb(p_pal, dark)
+    }
+    let accent_base = if use_custom {
+        parse_hex_color(h_hex) ?? palette_accent_rgb(h_pal, dark)
+    } else {
+        palette_accent_rgb(h_pal, dark)
+    }
+    apply_chrome_and_sidebar(mut p, chrome_base, accent_base, inverted)
+    p
+}
+
+/// Loads Go Clack's `ui.json` from `cfg_dir`, falling back to the default dark theme.
+pub fn load_ui_theme(cfg_dir: str) -> Palette needs { std.sys.Fs } {
+    if cfg_dir.is_empty() { return Palette.dark() }
+    let text = std.sys.Fs.read_text("$cfg_dir/ui.json") catch {
+        std.sys.IoError { .. } => return Palette.dark()
+        std.Malformed { .. } => return Palette.dark()
+    }
+    parse_ui_theme(text)
+}
 
 // ---- metrics --------------------------------------------------------------------------
 

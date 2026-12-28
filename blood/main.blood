@@ -10,6 +10,9 @@ const REFRESH_NS: u64 = 30_000_000_000
 /// How often the open channel asks for messages newer than the newest it shows.
 const POLL_NS: u64 = 3_500_000_000
 
+/// How often Blood re-checks `blood-latest/SHA256SUMS.txt` for an update.
+const UPDATE_CHECK_NS: u64 = 7_200_000_000_000
+
 priv fn spawn_detached(program: str) -> bool needs { std.sys.Process } {
     let options = std.sys.SpawnOptions {
         stdin: std.sys.StdinMode.Null
@@ -34,13 +37,53 @@ priv fn spawn_detached(program: str) -> bool needs { std.sys.Process } {
     }
 }
 
-/// Starts Go Clack in its own session: `CLACK_GO_BIN` if set, else `clack` from `PATH`, else
-/// the macOS app. False if it didn't start.
+/// Starts a macOS `.app` bundle via LaunchServices (`open -n`), so the launched app is its own
+/// launchd job and never leaves the caller lit as "Running in Background" in the Dock.
+priv fn open_macos_app(app: str, env_pairs: Vec<str>) -> bool needs { std.sys.Process } {
+    if std.os.target_os() != 1u8 || app.is_empty() { return false }
+    let cmd = std.sys.command("/usr/bin/open")
+    std.sys.arg(mut cmd, "-n")
+    for kv in env_pairs {
+        std.sys.arg(mut cmd, "--env")
+        std.sys.arg(mut cmd, kv)
+    }
+    std.sys.arg(mut cmd, app)
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let out = child.close()?
+        if out.status is .Code { code } { return code == 0u8 }
+        false
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Starts Go Clack in its own session: `CLACK_GO_BIN` if set (via `open -n` for a `.app` bundle
+/// on macOS), else `clack` from `PATH`, else `/Applications/Clack.app`. False if it didn't start.
 priv fn launch_go_clack() -> bool needs { std.sys.Env, std.sys.Process } {
     let chosen = std.sys.Env.var("CLACK_GO_BIN") ?? ""
-    if !chosen.is_empty() { return spawn_detached(chosen) }
+    if !chosen.is_empty() {
+        let app = app_bundle_of(chosen)
+        if !app.is_empty() && open_macos_app(app, []) { return true }
+        return spawn_detached(chosen)
+    }
+    if std.os.target_os() == 1u8 && open_macos_app("/Applications/Clack.app", []) { return true }
     if spawn_detached("clack") { return true }
     std.os.target_os() == 1u8 && spawn_detached("/Applications/Clack.app/Contents/MacOS/clack")
+}
+
+/// Relaunches `clack-blood` from `path` after an in-app update, keeping `CLACK_GO_BIN` and
+/// `CLACK_CONFIG_DIR` across LaunchServices on macOS.
+priv fn relaunch_updated_blood(path: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    if std.os.target_os() == 1u8 && path.ends_with(".app") {
+        let env_pairs: Vec<str> = []
+        for name in ["CLACK_GO_BIN", "CLACK_CONFIG_DIR", "CLACK_GO_PID"] {
+            let val = std.sys.Env.var(name) ?? ""
+            if !val.is_empty() { env_pairs.push("$name=$val") }
+        }
+        return open_macos_app(path, env_pairs)
+    }
+    spawn_detached(path)
 }
 
 /// Moves queued requests to the worker and applies whatever it has answered.
@@ -61,23 +104,38 @@ priv fn pump(mut s: State, requests: std.sync.Channel<Request>, replies: std.syn
     got
 }
 
-priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, demo: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Process } {
+priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, demo: bool) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } {
     let r = ui.app.Runner.open<ui.app.Main, Msg>()
     defer r.close()
     r.set_idle_wait_ms(REPLY_WAIT_MS)
+    let cfg_dir = config_dir()
     let s = if demo { State.demo_thread() } else { State.new(creds_path()) }
+    s.theme = load_ui_theme(cfg_dir)
+    if !demo {
+        s.config_dir = cfg_dir
+        s.update_url = update_base_url()
+        update(mut s, Msg.CheckUpdate)
+    }
     let opened = false
     let loaded_at = std.sys.Clock.now()
     let polled_at = std.sys.Clock.now()
+    let checked_at = std.sys.Clock.now()
     while r.next(
         mut s,
-        { _, mut sh => sh.window(ui.app.MAIN, "Clack (Blood)", 1000.0, 680.0) },
+        { _, mut sh => sh.window(ui.app.MAIN, "Clack Blood", 1000.0, 680.0) },
         { _, st, mut v => draw(st, mut v) },
         { mut st, move msg, mut _cmds => update(mut st, move msg) },
     ) {
         if !opened {
             if !r.is_open(ui.app.MAIN) { return 2u8 }
             opened = true
+        }
+        if !s.relaunch_blood.is_empty() {
+            let target = s.relaunch_blood.clone()
+            s.relaunch_blood = ""
+            if relaunch_updated_blood(target) { return 0u8 }
+            s.status = "Update installed, but couldn't relaunch automatically."
+            r.invalidate(ui.app.MAIN)
         }
         if s.want_go {
             s.want_go = false
@@ -86,6 +144,11 @@ priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Chann
             r.invalidate(ui.app.MAIN)
         }
         let now = std.sys.Clock.now()
+        if !demo && !s.updating && now - checked_at >= UPDATE_CHECK_NS {
+            checked_at = now
+            update(mut s, Msg.CheckUpdate)
+            r.invalidate(ui.app.MAIN)
+        }
         if !demo && s.connected && !s.busy && now - loaded_at >= REFRESH_NS {
             loaded_at = now
             polled_at = now

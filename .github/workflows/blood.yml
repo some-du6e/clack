@@ -91,7 +91,7 @@ jobs:
       - name: blood check
         run: blood check
       - name: blood test
-        run: blood test clack_blood_tests.blood send_tests.blood richtext_tests.blood
+        run: blood test clack_blood_tests.blood send_tests.blood richtext_tests.blood theme_update_tests.blood
       - name: blood build
         run: blood build clack_blood.main -o clack-blood
       - name: the binary links its renderer
@@ -107,16 +107,55 @@ jobs:
       - name: package
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/dist"
-          cp clack-blood "$RUNNER_TEMP/dist/"
-          if [ "$RUNNER_OS" = Linux ]; then cp /usr/local/lib/libwgpu_native.so "$RUNNER_TEMP/dist/"; fi
+          mkdir -p "$RUNNER_TEMP/dist"
+          if [ "$RUNNER_OS" = macOS ]; then
+            app="$RUNNER_TEMP/bundle/Clack Blood.app"
+            mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+            cp clack-blood "$app/Contents/MacOS/clack-blood"
+            chmod 755 "$app/Contents/MacOS/clack-blood"
+            cp icon/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
+            cat > "$app/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleDevelopmentRegion</key><string>en</string>
+            <key>CFBundleDisplayName</key><string>Clack Blood</string>
+            <key>CFBundleExecutable</key><string>clack-blood</string>
+            <key>CFBundleIconFile</key><string>AppIcon</string>
+            <key>CFBundleIdentifier</key><string>club.getclack.blood</string>
+            <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+            <key>CFBundleName</key><string>Clack Blood</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+            codesign --force --deep --sign - "$app"
+            codesign --verify --deep --strict "$app"
+            # Copy the signed binary so its SHA-256 matches Clack Blood.app/Contents/MacOS/clack-blood.
+            cp "$app/Contents/MacOS/clack-blood" "$RUNNER_TEMP/dist/clack-blood"
+            COPYFILE_DISABLE=1 tar -C "$RUNNER_TEMP/bundle" -czf "$RUNNER_TEMP/dist/Clack-Blood-darwin-arm64.tar.gz" "Clack Blood.app"
+            tar -tzf "$RUNNER_TEMP/dist/Clack-Blood-darwin-arm64.tar.gz"
+          else
+            cp clack-blood "$RUNNER_TEMP/dist/"
+            cp /usr/local/lib/libwgpu_native.so "$RUNNER_TEMP/dist/"
+          fi
           tar -C "$RUNNER_TEMP/dist" -czf "$RUNNER_TEMP/${{ matrix.artifact }}.tar.gz" .
       # synthetic content only; a runner's virtual GPU may not render, which
       # doesn't make the binary bad, so it only warns
       - name: screenshot
         run: |
-          perl -e 'alarm 120; exec @ARGV' ./clack-blood --demo --headless-render "$RUNNER_TEMP/clack-blood.png" --frames 3 ||
-            echo "::warning::headless render failed on $RUNNER_OS"
+          mkdir -p "$RUNNER_TEMP/cfg-dark" "$RUNNER_TEMP/cfg-light"
+          printf '{"dark":true}\n' > "$RUNNER_TEMP/cfg-dark/ui.json"
+          printf '{"dark":false}\n' > "$RUNNER_TEMP/cfg-light/ui.json"
+          CLACK_CONFIG_DIR="$RUNNER_TEMP/cfg-dark" perl -e 'alarm 120; exec @ARGV' ./clack-blood --demo --headless-render "$RUNNER_TEMP/clack-blood.png" --frames 3 ||
+            echo "::warning::headless dark render failed on $RUNNER_OS"
+          CLACK_CONFIG_DIR="$RUNNER_TEMP/cfg-light" perl -e 'alarm 120; exec @ARGV' ./clack-blood --demo --headless-render "$RUNNER_TEMP/clack-blood-light.png" --frames 3 ||
+            echo "::warning::headless light render failed on $RUNNER_OS"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}
@@ -125,7 +164,9 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.artifact }}-screenshot
-          path: ${{ runner.temp }}/clack-blood.png
+          path: |
+            ${{ runner.temp }}/clack-blood.png
+            ${{ runner.temp }}/clack-blood-light.png
           if-no-files-found: ignore
 
   publish:
@@ -148,8 +189,9 @@ jobs:
         with:
           name: clack-blood-linux-amd64
           path: build
-      # release names are Go's GOOS-GOARCH. The Linux binary doesn't start
-      # without libwgpu_native.so beside it, so that ships too.
+      # release names are Go's GOOS-GOARCH. macOS ships Clack Blood.app in
+      # Clack-Blood-darwin-arm64.tar.gz plus the signed bare binary; Linux
+      # ships libwgpu_native.so beside the binary.
       - name: stage the release files
         run: |
           set -euo pipefail
@@ -157,11 +199,11 @@ jobs:
           tar -xzf build/clack-blood-macos-arm64.tar.gz -C mac
           tar -xzf build/clack-blood-linux-amd64.tar.gz -C linux
           cp mac/clack-blood dist/clack-blood-darwin-arm64
+          cp mac/Clack-Blood-darwin-arm64.tar.gz dist/Clack-Blood-darwin-arm64.tar.gz
           cp linux/clack-blood dist/clack-blood-linux-amd64
           cp linux/libwgpu_native.so dist/
           cd dist
-          sha256sum clack-blood-darwin-arm64 clack-blood-linux-amd64 > SHA256SUMS.txt
-          sha256sum libwgpu_native.so >> SHA256SUMS.txt
+          sha256sum clack-blood-darwin-arm64 Clack-Blood-darwin-arm64.tar.gz clack-blood-linux-amd64 libwgpu_native.so > SHA256SUMS.txt
           cat SHA256SUMS.txt
       - name: publish the `blood-latest` pre-release
         working-directory: dist
@@ -181,12 +223,12 @@ jobs:
           fi || echo "::warning::could not point the $tag tag at $GITHUB_SHA"
           notes="Rolling experimental builds of clack-blood from the blood branch.
 
-          Built from $GITHUB_SHA. On Linux, keep libwgpu_native.so beside the binary."
+          Built from $GITHUB_SHA. macOS downloads Clack-Blood-darwin-arm64.tar.gz (Clack Blood.app); on Linux, keep libwgpu_native.so beside the binary."
           # without the tag (refused above), create puts it on the default branch
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --prerelease --latest=false --title "Blood Engine (experimental)" --notes "$notes"
           fi
-          gh release upload "$tag" --clobber clack-blood-darwin-arm64 clack-blood-linux-amd64 libwgpu_native.so
+          gh release upload "$tag" --clobber clack-blood-darwin-arm64 Clack-Blood-darwin-arm64.tar.gz clack-blood-linux-amd64 libwgpu_native.so
           # checksums last, so they never name files that aren't up yet
           gh release upload "$tag" --clobber SHA256SUMS.txt
           gh release edit "$tag" --prerelease --title "Blood Engine (experimental)" --notes "$notes"
