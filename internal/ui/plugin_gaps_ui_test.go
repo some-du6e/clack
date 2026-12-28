@@ -9,6 +9,7 @@ import (
 	"image"
 	"image/color"
 	"image/gif"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -122,14 +123,23 @@ func TestPluginGapHideResolved(t *testing.T) {
 		e.frame()
 		time.Sleep(time.Millisecond)
 	}
+	// every tree with the class is searched: more than one root can name it,
+	// and one picked in map order (treeWith) needn't be the one with the
+	// button
 	toggle := func() (k int64, tip string) {
-		tree := e.treeWith("slick-hide-resolved")
-		if tree == "" {
-			return 0, ""
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		for _, root := range slices.Sorted(maps.Keys(e.trees)) {
+			if !bytes.Contains(e.trees[root], []byte("slick-hide-resolved")) {
+				continue
+			}
+			var nodes []any
+			_ = json.Unmarshal(e.trees[root], &nodes)
+			if k, tip = hideToggleNode(nodes, ""); k != 0 {
+				return k, tip
+			}
 		}
-		var nodes []any
-		_ = json.Unmarshal([]byte(tree), &nodes)
-		return hideToggleNode(nodes, "")
+		return 0, ""
 	}
 	e.until("the toggle before the search button", 15*time.Second, func() bool {
 		k, tip := toggle()
