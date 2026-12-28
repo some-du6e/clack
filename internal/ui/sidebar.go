@@ -134,6 +134,11 @@ type sidebarState struct {
 	// the controller's Gen when last checked and its HuddleChannels then
 	hudGen uint64
 	hudKey string
+
+	// floating "↑/↓ More unreads" pills over the list (sidebar_more_unreads.go)
+	moreUnreads sbMoreUnreads
+	selFor      string
+	draftChans  map[string]bool
 }
 
 // sbLinks are the page links in Slack's order (client-channel-list-view
@@ -261,8 +266,9 @@ func (s *sidebarState) rebuildRows(m *model, rows []sbRow) []sbRow {
 		}
 	}
 	rows = append(rows, sbRow{kind: sbDivider, gap: 24})
-	for i := range m.Sections {
-		sec := m.Sections[i]
+	secs := sbEffectiveSections(m, s.selFor, s.draftChans)
+	for i := range secs {
+		sec := secs[i]
 		if i > 0 {
 			rows = append(rows, sbRow{kind: sbGap, gap: 10})
 		}
@@ -284,7 +290,7 @@ func (s *sidebarState) rebuildRows(m *model, rows []sbRow) []sbRow {
 			if s.edit.collapsed[sec.ID] {
 				continue
 			}
-			for _, id := range sbEditRows(m, &m.Sections[i], s.improveMute) {
+			for _, id := range sbEditRows(m, &secs[i], s.improveMute) {
 				rows = append(rows, sbRow{kind: sbConv, key: id, section: sec.ID})
 			}
 			continue
@@ -340,6 +346,12 @@ func (a *App) sbStale(m *model) bool {
 	s.fq, s.fm2, s.fm3, s.filterFor = q, m2, m3, key
 	s.improveMute = im
 	s.starBadgeID, s.starForcedID = badge, forced
+	s.selFor = a.router.Current().Channel()
+	if a.data != nil {
+		s.draftChans = a.data.draftChans
+	} else {
+		s.draftChans = nil
+	}
 	return stale
 }
 
@@ -385,27 +397,32 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 
 	// header: team name 18px/900 + chevron; settings + compose on the right.
+	// Record the ellipsized title first so the chevron hugs the drawn text
+	// instead of leaving dead space up to the maximum width budget.
 	hh := gtx.Dp(49)
-	nameW := a.th.Measure(gtx, 18, theme.Black, m.TeamName)
-	if max := sz.X - gtx.Dp(110); nameW > max {
-		nameW = max
-	}
-	at(gtx, image.Pt(gtx.Dp(8), gtx.Dp(9)), image.Pt(nameW+gtx.Dp(34), gtx.Dp(32)), func(gtx layout.Context) layout.Dimensions {
+	h := gtx.Dp(32)
+	maxNameW := max(0, sz.X-gtx.Dp(114))
+	rec := op.Record(gtx.Ops)
+	lg := gtx
+	lg.Constraints = layout.Constraints{Max: image.Pt(maxNameW, h)}
+	nd := a.th.Label(lg, 18, theme.Black, c.SidebarTextUnread, m.TeamName)
+	nameCall := rec.Stop()
+	drawnW := min(nd.Size.X, maxNameW)
+	btnW := gtx.Dp(8) + drawnW + gtx.Dp(2) + gtx.Dp(16) + gtx.Dp(6)
+	at(gtx, image.Pt(gtx.Dp(8), gtx.Dp(9)), image.Pt(btnW, h), func(gtx layout.Context) layout.Dimensions {
 		return clickArea(gtx, a.clicks.get("sb.team"), func(gtx layout.Context, sz image.Point, hovered bool) {
 			if hovered {
 				theme.RRect(gtx, image.Rectangle{Max: sz}, gtx.Dp(6), c.SidebarHover)
 			}
 		}, func(gtx layout.Context) layout.Dimensions {
-			h := gtx.Dp(32)
-			at(gtx, image.Pt(gtx.Dp(8), 0), image.Pt(nameW, h), func(gtx layout.Context) layout.Dimensions {
-				return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-					return a.th.Label(gtx, 18, theme.Black, c.SidebarTextUnread, m.TeamName)
-				})
-			})
-			at(gtx, image.Pt(gtx.Dp(10)+nameW, (h-gtx.Dp(16))/2+gtx.Dp(1)), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
+			ny := max(0, (h-nd.Size.Y)/2)
+			st := op.Offset(image.Pt(gtx.Dp(8), ny)).Push(gtx.Ops)
+			nameCall.Add(gtx.Ops)
+			st.Pop()
+			at(gtx, image.Pt(gtx.Dp(10)+drawnW, (h-gtx.Dp(16))/2+gtx.Dp(1)), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
 				return icons.Get("chevron-down")(gtx, 16, c.SidebarTextUnread)
 			})
-			return layout.Dimensions{Size: image.Pt(nameW+gtx.Dp(34), h)}
+			return layout.Dimensions{Size: image.Pt(btnW, h)}
 		})
 	})
 	if clicked(a.clicks.get("sb.team")) {
@@ -483,14 +500,18 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 		a.sbListEvents(gtx)
 		area := a.sbListFocusArea(gtx, gtx.Constraints.Max)
 		defer area.Pop()
+		var d layout.Dimensions
 		if shown != nil {
-			return s.list.List.Layout(gtx, len(shown), func(gtx layout.Context, i int) layout.Dimensions {
+			d = s.list.List.Layout(gtx, len(shown), func(gtx layout.Context, i int) layout.Dimensions {
 				return a.layoutSidebarRow(gtx, &s.rows[shown[i]])
 			})
+		} else {
+			d = s.list.List.Layout(gtx, len(s.rows), func(gtx layout.Context, i int) layout.Dimensions {
+				return a.layoutSidebarRow(gtx, &s.rows[i])
+			})
 		}
-		return s.list.List.Layout(gtx, len(s.rows), func(gtx layout.Context, i int) layout.Dimensions {
-			return a.layoutSidebarRow(gtx, &s.rows[i])
-		})
+		a.layoutSidebarMoreUnreads(gtx, sz.X, listH)
+		return d
 	})
 	// the Home header's divider (.p-ia4_home_header--with_divider: box-shadow
 	// 0 1px 0 0 rgba(var(--sk_foreground_low), .13)) shows once the list

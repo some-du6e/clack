@@ -266,9 +266,10 @@ func (a *App) sidebarFilterFocused() {
 // sbFilterSections are the model's sections as the filter reads them:
 // every conversation each holds before its own filter.
 func sbFilterSections(m *model) []core.FilterSection {
-	out := make([]core.FilterSection, 0, len(m.Sections))
-	for i := range m.Sections {
-		s := &m.Sections[i]
+	secs := sbEffectiveSections(m, "", nil)
+	out := make([]core.FilterSection, 0, len(secs))
+	for i := range secs {
+		s := &secs[i]
 		rows := s.All
 		if len(rows) == 0 {
 			rows = s.Rows
@@ -284,10 +285,11 @@ func sbFilterSections(m *model) []core.FilterSection {
 // (shouldShowAddMoreLinks false); nothing matching is the one
 // TextFilterNoResultsRow.
 func (s *sidebarState) rebuildFiltered(m *model, rows []sbRow) []sbRow {
+	secs := sbEffectiveSections(m, s.selFor, s.draftChans)
 	res := core.FilterSidebar(sbFilterSections(m), s.fq, s.fm2, s.fm3, m.FilterNames)
-	byID := make(map[string]*sbSection, len(m.Sections))
-	for i := range m.Sections {
-		byID[m.Sections[i].ID] = &m.Sections[i]
+	byID := make(map[string]*sbSection, len(secs))
+	for i := range secs {
+		byID[secs[i].ID] = &secs[i]
 	}
 	n := 0
 	for _, fs := range res {
