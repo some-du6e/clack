@@ -1717,12 +1717,23 @@ func testStartupSwitchesFollowSettings(t *testing.T) {
 
 func TestMenuToolbarActions(t *testing.T) {
 	h := newHarness(t)
-	mustImport(t, h, probePlugin("ToolbarProbe", `{}`, `
-		this.api.menu.addToolbarActions(({ channelId, ts }) =>
-			channelId && ts ? [{ id: 'probe_act', name: 'Probe', icon: 'quote', onSelect() {} }] : []
-		);
-		globalThis.__probeMenu = this.api.menu;
-	`))
+	mustImport(t, h, `// slick-plugin {"id":"ToolbarProbe","name":"ToolbarProbe","description":"probe"}
+(globalThis.__slickPlugins ??= []).push((require) => {
+var import_slick = require("$slick");
+class ToolbarProbe extends import_slick.SlickPlugin {
+  static id = "ToolbarProbe";
+  static pluginName = "ToolbarProbe";
+  static requiredAPIs = ["menu"];
+  async start() {
+    this.api.menu.addToolbarActions(({ channelId, ts }) =>
+      channelId && ts ? [{ id: 'probe_act', name: 'Probe', icon: 'quote', onSelect() {} }] : []
+    );
+    globalThis.__probeMenu = this.api.menu;
+  }
+}
+return ToolbarProbe;
+});
+`)
 	if err := h.s.SetEnabled(h.ctx(), "ToolbarProbe", true); err != nil {
 		t.Fatal(err)
 	}
