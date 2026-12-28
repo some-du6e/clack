@@ -565,6 +565,19 @@ func HoldLoad(ch, threadTS string) (release func()) {
 	}
 }
 
+// CountLoads (tests) counts the loads of ch's list model that land until
+// stop: each converts every message core holds of the conversation.
+func CountLoads(ch string) (loads func() int, stop func()) {
+	var n atomic.Int64
+	f := func(m *model) {
+		if m.ch == ch && m.threadTS == "" && !m.win {
+			n.Add(1)
+		}
+	}
+	loadLanded.Store(&f)
+	return func() int { return int(n.Load()) }, func() { loadLanded.CompareAndSwap(&f, nil) }
+}
+
 // afterLoad converts again what of m's messages read something that
 // changed while its load was out (reconvert recorded it).
 func (hb *hub) afterLoad(m *model) {

@@ -1016,10 +1016,13 @@ func (b *backend) handle(a *App, ev core.Event) {
 		b.resnapshot(a)
 		a.Invalidate()
 	case "names":
-		// core resolved channel/user/bot names in the background: re-read
-		// the visible conversations so mentions and headers re-render.
+		// core resolved channel/user/bot names in the background: the
+		// sidebar and the headers read them again. The message lists see
+		// to themselves: their hub converts again the messages that read
+		// one of the names, and only those (messages/hub.go reconvert).
+		// Read again whole here too, a conversation paged back to 3,000
+		// messages parsed all of them for every few people a scroll met.
 		b.resnapshot(a)
-		a.refreshVisible()
 		a.Invalidate()
 		a.canvasJumpNames(ev.Users) // a jump that waited for its canvas's files.info (canvas_open.go)
 		for id := range b.ext {

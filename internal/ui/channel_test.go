@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/ui/messages"
 )
@@ -210,4 +211,37 @@ func TestArchivedFooterUnarchive(t *testing.T) {
 	e.shot("channel-archived-unarchive")
 	c.jp.unarchive.Click()
 	e.until("conversations.unarchive", 10*time.Second, func() bool { return calls.Load() == 1 })
+}
+
+// core's "names" (a lookup answered: a scroll through old messages brings
+// one for every few people it meets) doesn't read the open conversation
+// again: the messages' hub converts the ones that name them. Every "names"
+// used to convert each message the channel had loaded, twice a second over
+// 3,000 of them while paging back.
+func TestNamesDoNotReloadTheChannel(t *testing.T) {
+	fs, err := fakeslack.Start(fakeslack.Small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fs.Close() })
+	ch := fs.ChannelIDs()[0]
+	e := startEnv(t, fs, t.TempDir())
+	e.waitReady()
+	e.openChannel(ch)
+	e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
+	e.settle(time.Second)
+
+	loads, stop := messages.CountLoads(ch)
+	defer stop()
+	const events = 20
+	for i := 0; i < events; i++ {
+		ev := core.Event{Type: "names", Users: []string{fmt.Sprintf("U0NAMED%04d", i)}}
+		messages.ApplyEvent(e.a.Core(), ev)
+		e.a.data.handle(e.a, ev)
+		e.settle(50 * time.Millisecond) // a load it started has landed
+	}
+	// core's own poll may read the channel once or twice meanwhile
+	if n := loads(); n > 2 {
+		t.Errorf("%d names events read the open channel again %d times", events, n)
+	}
 }
