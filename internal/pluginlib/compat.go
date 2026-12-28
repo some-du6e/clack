@@ -41,6 +41,7 @@ var compat = map[string]Compat{
 	Slick + "/LetMeSee":             partial("Hide drawings does nothing"),
 	Slick + "/PrivateChannelMapper": partial("the missing-channel pill never shows"),
 	Slick + "/QuietSpotify":         broken("Clack has no Spotify players to quiet"),
+	Slick + "/RichBlocks":           partial("fences send as blocks; no toolbar or preview"),
 	Slick + "/SelfCare":             partial("a break pauses notifications, not the app badge"),
 	Slick + "/ShowRealUser":         partial("forwarded copies aren't matched"),
 	Slick + "/SlickMCP":             broken("its MCP server needs Node's http module"),

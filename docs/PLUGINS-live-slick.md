@@ -27,6 +27,7 @@ Legend: ✅ works as in Slick · ⚠️ partly (what's missing is listed) · ❌
 | AccountSwitcher | ⚠️ | CI (`TestSlickViewAccountSwitcher`) | "Switch account" and "Add another account" sit before Sign out in the user menu. Switching moves Slack session cookies between accounts; Clack has one session, so it goes through Clack's sign-in. |
 | AdminBackend | ✅ | live | "Open in Identity / Telescreen / Fire Engine / Attend" in the profile ⋮ menu. |
 | AnonymiseFileNames | ⚠️ | CI (`TestSlickViewAnonymiseFileNames`) | A file attached in the composer uploads under a random name (extension kept), and the chip's toggle switches it between its original and anonymous name. Its `FileFieldset` and `EditFileDialogTitle` patches have nothing to wrap: Clack has no edit-file dialog. |
+| AntiZalgo | ✅ | CI (source review) | Cleans combining marks in `members`, `bots` and `BaseMessageSender`, and clips message overflow with CSS. |
 | bChannel | ✅ | CI (`TestSlickViewbChannel*`) | Its /bchannel relay, the @ rows offering every broadcast keyword, its confirm step and the relayed send. Not run live (it posts and invites). |
 | BetterBlock | ✅ | CI (messages, popups, composer, views, shell `TestSlickViewBetterBlock*`) | Blocked people's messages, thread replies, reply-bar avatars, mentions, reactions, profile card, search, @ rows, Activity, DMs, People and sidebar DMs. Notifications go through its `showNotification` patch. |
 | BetterGifs | ✅ | CI (`TestSlickViewBetterGifs`) | Favourite stars on Giphy items in the GIF grid (GifListItem inside the GifPicker boundary). |
@@ -72,6 +73,7 @@ Legend: ✅ works as in Slick · ⚠️ partly (what's missing is listed) · ❌
 | QuickJoin | ✅ | CI (`TestSlickViewQuickJoin`) | A Join button under a channel you can join. |
 | QuietSpotify | ❌ | — | No Spotify embeds or frames in Clack. |
 | RestrictedChannelWarning | ✅ | CI (acceptance check) | "Post anyway" in the roadblock of an admin-only channel. Not testable live (needs such a channel). |
+| RichBlocks | ⚠️ | CI (source review) | `;;;` fenced blocks convert to Block Kit on send via `onMessageSendBlocks` (keeping fallback text for non-`rich_text` blocks). Its toolbar button, live fence preview and edit-time unparsing rely on Slack's Quill DOM, which Clack's native composer does not expose. |
 | SelfCare | ⚠️ | CI (acceptance check; its main half's shape: `TestMainHalfBreakHooks`) | Its main half starts and, during a break, holds notifications back with its notification filter. The badge it clears and the window it mutes for the break are Electron's: Clack's shim keeps what it sets and changes nothing, so the app badge keeps its count. Its main half used to throw during a break (no `app.getBadgeCount` or `isAudioMuted` in the shim) and leave its filter behind. Not run live. |
 | ShowRealUser | ⚠️ | — | Direct relay posts work; forwarded copies carry a numeric `ts`. |
 | ShowSendingBot | ✅ | CI (`TestSlickViewShowSendingBot`, messages and shell) | The bot's badge on the avatar of a message a bot posted for a person. |

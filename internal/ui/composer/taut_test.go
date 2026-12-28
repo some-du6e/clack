@@ -789,3 +789,25 @@ func TestTautSlimMessageBoxOneLine(t *testing.T) {
 	c.att.Clear()
 	e.until(5*time.Second, "one line again once the file is gone", frame, func() bool { return c.ui.f.oneLine })
 }
+
+// A send-block transform that emits non-rich_text Block Kit blocks (such as
+// RichBlocks turning fenced blocks into section/context blocks) must keep the
+// message's fallback text rather than wiping it to empty.
+func TestTransformBlocksKeepsFallbackTextForNonRichText(t *testing.T) {
+	app, _ := syntheticApp(t)
+	tt := pluginTaut(t, app, `
+		start() {
+			this.off = this.api.onMessageSendBlocks(() => [{ type: 'section', text: { type: 'mrkdwn', text: '*synthetic*' } }])
+		}
+		stop() { this.off?.() }
+	`)
+	waitFor(t, 5*time.Second, "send transforms registered", func() bool { return tt.HasSendTransforms() })
+	in := json.RawMessage(`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"synthetic fallback"}]}]}]`)
+	text, out := transformBlocks(context.Background(), "synthetic fallback", in)
+	if text != "synthetic fallback" {
+		t.Errorf("fallback text = %q, want %q", text, "synthetic fallback")
+	}
+	if !strings.Contains(string(out), `"type":"section"`) {
+		t.Errorf("transformed blocks = %s", out)
+	}
+}

@@ -1714,3 +1714,30 @@ func testStartupSwitchesFollowSettings(t *testing.T) {
 		t.Errorf("Slick off: %v", got)
 	}
 }
+
+func TestMenuToolbarActions(t *testing.T) {
+	h := newHarness(t)
+	mustImport(t, h, probePlugin("ToolbarProbe", `{}`, `
+		this.api.menu.addToolbarActions(({ channelId, ts }) =>
+			channelId && ts ? [{ id: 'probe_act', name: 'Probe', icon: 'quote', onSelect() {} }] : []
+		);
+		globalThis.__probeMenu = this.api.menu;
+	`))
+	got := h.jsString(`return JSON.stringify(__probeMenu.withToolbarActions({
+		channelId: 'C1', ts: '1.0',
+		actionsForButtons: [{ id: 'reply' }, { id: 'more_message_actions' }]
+	}).map(a => a.id))`)
+	if got != `["reply","probe_act","more_message_actions"]` {
+		t.Fatalf("withToolbarActions = %s", got)
+	}
+	if err := h.s.SetEnabled(h.ctx(), "ToolbarProbe", false); err != nil {
+		t.Fatal(err)
+	}
+	after := h.jsString(`return JSON.stringify(__probeMenu.withToolbarActions({
+		channelId: 'C1', ts: '1.0',
+		actionsForButtons: [{ id: 'reply' }, { id: 'more_message_actions' }]
+	}).map(a => a.id))`)
+	if after != `["reply","more_message_actions"]` {
+		t.Fatalf("after disable = %s", after)
+	}
+}

@@ -254,7 +254,9 @@ func transformBlocks(ctx context.Context, text string, blocks json.RawMessage) (
 		return text, blocks
 	}
 	if d, err := DocFromBlocksJSON(out, nil); err == nil && d != nil {
-		text = d.Mrkdwn()
+		if m := d.Mrkdwn(); m != "" {
+			text = m
+		}
 	}
 	return text, out
 }

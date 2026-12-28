@@ -262,6 +262,7 @@ function elements() {
 // plugin's MAMenu patch wraps it (BetterMessageMenu's places the actions
 // and passes slickMessageActionsHandled to it).
 const messageActions = new Set()
+const toolbarActions = new Set()
 let uninstallMessageMenu = null
 
 function addMessageActions(provider) {
@@ -273,6 +274,40 @@ function addMessageActions(provider) {
     uninstallMessageMenu = null
     off()
   }
+}
+
+function addToolbarActions(provider) {
+  toolbarActions.add(provider)
+  TA.redux.refresh?.()
+  return () => {
+    if (!toolbarActions.delete(provider)) return
+    TA.redux.refresh?.()
+  }
+}
+
+function getToolbarActions(context) {
+  const actions = new Map()
+  for (const provider of toolbarActions) {
+    try {
+      for (const action of provider(context)) actions.set(action.id, action)
+    } catch (error) {
+      console.error('[slick] toolbar action provider failed:', error)
+    }
+  }
+  return [...actions.values()]
+}
+
+function withToolbarActions(props) {
+  if (!props || props.persistActions || !Array.isArray(props.actionsForButtons)) return props?.actionsForButtons
+  const added = getToolbarActions(props).map((action) => ({ ...action, slickAction: action }))
+  if (!added.length) return props.actionsForButtons
+  const have = new Set(props.actionsForButtons.map((a) => a?.id).filter(Boolean))
+  const extra = added.filter((a) => !have.has(a.id))
+  if (!extra.length) return props.actionsForButtons
+  const moreAt = props.actionsForButtons.findIndex((a) => a?.id === 'more_message_actions')
+  return moreAt >= 0
+    ? [...props.actionsForButtons.slice(0, moreAt), ...extra, ...props.actionsForButtons.slice(moreAt)]
+    : [...props.actionsForButtons, ...extra]
 }
 
 function getMessageActions(context) {
@@ -314,7 +349,7 @@ function installMessageMenu() {
   })
 }
 
-const menuBase = () => ({ Menu: T.menuApi().Menu, addMessageActions, getMessageActions })
+const menuBase = () => ({ Menu: T.menuApi().Menu, addMessageActions, getMessageActions, addToolbarActions, withToolbarActions })
 
 // ---- settings.panel (src/app/api/settingsTabs.ts pluginPanels) ----
 // A plugin's own React on its Preferences > Slick page, in a "Customize"
@@ -553,7 +588,7 @@ function createScopedAPI(entry, id, scope) {
     blocks: () => blocksBase,
     files: () => ({ upload: TA.files.upload }),
     elements: () => elements(),
-    menu: () => ({ ...menuBase(), addMessageActions: tracked(addMessageActions) }),
+    menu: () => ({ ...menuBase(), addMessageActions: tracked(addMessageActions), addToolbarActions: tracked(addToolbarActions) }),
     modal: () => {
       const m = T.modalApi()
       return { openModal: m.openModal, confirm: m.confirm, alert: m.alert }

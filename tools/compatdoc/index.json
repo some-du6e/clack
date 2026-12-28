@@ -1,11 +1,11 @@
 {
  "schema": 1,
- "generated": "2026-11-22T17:23:23.421Z",
+ "generated": "2026-12-27T04:38:17.798Z",
  "sources": {
   "taut": {
    "name": "Taut",
    "repo": "https://github.com/jeremy46231/taut",
-   "commit": "efe682dec8b84da7f65420106df55e52584923c1",
+   "commit": "b1b9bd90466f8f60c98205c25019b1a87be6781c",
    "license": "GPL-3.0",
    "licenseFile": "taut-LICENSE",
    "build": "npm run build:user-plugin"
@@ -13,7 +13,7 @@
   "slick": {
    "name": "Slick",
    "repo": "https://github.com/3kh0/slick",
-   "commit": "f6be3bde30f080a6ca4e33327ae99816d08bb131",
+   "commit": "d26a6ae6100a1910ad15e7b2494248a9b6f48b0f",
    "license": "GPL-3.0",
    "licenseFile": "slick-LICENSE",
    "build": "internal/slick/build/build.mjs (Slick build:plugin / page build)"
@@ -42,8 +42,8 @@
     "Jeremy Woolley"
    ],
    "file": "taut-AccountSwitcher.js",
-   "sha256": "53aef6b542de2d7e0359d386ae1e0de017f8500309efdf04f272b50c551ec544",
-   "size": 4612
+   "sha256": "8a7e640b0f5245546790f49814838fb32c0db38c7dd485b529f813ff4acdd398",
+   "size": 4617
   },
   {
    "system": "taut",
@@ -73,8 +73,8 @@
     "Leo"
    ],
    "file": "taut-AdminBackend.js",
-   "sha256": "658c30a1d1564790978a900038413ba494214bc752410b70d4941af75042c44d",
-   "size": 9320
+   "sha256": "a236a89b4ebef41d4b83a78e8632c0b9f0f5110bef639322e32047ddd0a9b514",
+   "size": 9325
   },
   {
    "system": "taut",
@@ -128,8 +128,8 @@
     "Jeremy Woolley"
    ],
    "file": "taut-BetterTypingIndicator.js",
-   "sha256": "15d01169f553382a88e33b8e53a8d76ac7a57c49f06bcb4e45c717836f27e96c",
-   "size": 5533
+   "sha256": "3176ba4e0d3a332719189b2907bd4e4154452980f677b8cf4a3ccc93799fcd4c",
+   "size": 5732
   },
   {
    "system": "taut",
@@ -145,16 +145,16 @@
      "slackId": "U06UYA5GMB5"
     }
    ],
-   "hackClubOnly": false,
+   "hackClubOnly": true,
    "defaultEnabled": true,
    "upstreamDisabled": false,
-   "source": "plugins/BringBackSlackbot.ts",
+   "source": "plugins/BringBackSlackbot.tsx",
    "contributors": [
     "Jeremy Woolley"
    ],
    "file": "taut-BringBackSlackbot.js",
-   "sha256": "df6c2038345e32a4e5312b942fd95c5ffa8ebe9d23cbee90c1f9b4416738f0fb",
-   "size": 421
+   "sha256": "c4593fe93fbd64a31165f0d95772b089923c6ae119a05b071fb69d211b826b49",
+   "size": 1581
   },
   {
    "system": "taut",
@@ -611,8 +611,8 @@
     "izie"
    ],
    "file": "taut-Nicknames.js",
-   "sha256": "a35817f44fc8d8c37158e468e940afddfb3594ae9a0722165a1d3f27801306d0",
-   "size": 5907
+   "sha256": "0e74be90bbcd238bfe9fa37238a2819d7943f9ce4841546cafde06f99cb8f918",
+   "size": 5912
   },
   {
    "system": "taut",
@@ -1133,8 +1133,8 @@
     "Jeremy Woolley"
    ],
    "file": "taut-UserPronouns.js",
-   "sha256": "ab90e904e46dffc5db350c9076103916b86dc705df4e576ff72db16f5351058a",
-   "size": 2131
+   "sha256": "d7da0430f41b93645409fff3e18ad6fd06dcbc566b831f0688e011b5d5be2acf",
+   "size": 2127
   },
   {
    "system": "taut",
@@ -1170,7 +1170,7 @@
    "system": "slick",
    "id": "AccountSwitcher",
    "name": "Account Switcher",
-   "description": "Switch between saved accounts from the profile menu",
+   "description": "Switch between saved accounts, or send and react as them without switching",
    "category": "app",
    "categoryLabel": "App",
    "authors": [],
@@ -1178,15 +1178,16 @@
    "build": "page-build",
    "source": "src/plugins/AccountSwitcher/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-AccountSwitcher.js",
-   "sha256": "c1bb32bf75d06adbec699df09b9fa013f66fa01977a09fdda198dbeea4cb7a71",
-   "size": 17972,
+   "sha256": "3589bd1b9c42dcc1b1fa667628bdbad185ef4c01f4dbdf07ff965ec03fb869d1",
+   "size": 107997,
    "main": {
     "file": "slick-AccountSwitcher.main.js",
-    "sha256": "640483b35518cbf1410210a2173752d8d87238a5af241770b47c4a5098f0d5c5",
-    "size": 18511
+    "sha256": "dcb9c4f9ab40be8919da8b2582d4ce4e5b56a216ee70df27c4b861472af56d24",
+    "size": 33092
    }
   },
   {
@@ -1204,8 +1205,8 @@
     "Echo"
    ],
    "file": "slick-AdminBackend.js",
-   "sha256": "c6e3481753c3d0b401d7a26dbf7045350ebb5867ae7a626a1bddca2aa44cd3f3",
-   "size": 4767,
+   "sha256": "c63f025ff4a46b33bee0d26dabab08335d615c87e68562e8a041a358fbf64c86",
+   "size": 4713,
    "main": {
     "file": "slick-AdminBackend.main.js",
     "sha256": "604ca92c49febaf00e3fb522fd591b14856cdef766ee77b899892ba2a024c0b5",
@@ -1224,11 +1225,48 @@
    "build": "build:plugin",
    "source": "src/plugins/AnonymiseFileNames/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-AnonymiseFileNames.js",
-   "sha256": "34982cff4df6b438c750e6f97f9ff4cffc0635ea83d8e689e24f9b0940cb44ec",
-   "size": 11198
+   "sha256": "261799f4d3171c013ba309ce3717c7e697fdf80f8fcea00aa1b3e02d1c670d34",
+   "size": 11407
+  },
+  {
+   "system": "slick",
+   "id": "AntiZalgo",
+   "name": "AntiZalgo",
+   "description": "Keep zalgo text in messages and profiles from covering the screen.",
+   "category": "people",
+   "categoryLabel": "People",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "build:plugin",
+   "source": "src/plugins/AntiZalgo/",
+   "contributors": [
+    "Izie"
+   ],
+   "file": "slick-AntiZalgo.js",
+   "sha256": "dc3a7c80f701426cd1064e2dfbd7774dc2c483095daa4d1ff71e3cfb58fcfa07",
+   "size": 3862
+  },
+  {
+   "system": "slick",
+   "id": "Australian",
+   "name": "Australian",
+   "description": "Adds an Australia button to the message box that sends your messages and images upside down, with Australian versions of emoji.",
+   "category": "composer",
+   "categoryLabel": "Composer",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "build:plugin",
+   "source": "src/plugins/Australian/",
+   "contributors": [
+    "Ingo Wolf"
+   ],
+   "file": "slick-Australian.js",
+   "sha256": "4de53e7b9ae4b7730a399d48c47387ae5c4d54dd8d7714b8011ae6383d06e230",
+   "size": 26447
   },
   {
    "system": "slick",
@@ -1242,11 +1280,12 @@
    "build": "build:plugin",
    "source": "src/plugins/BetterBlock/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-BetterBlock.js",
-   "sha256": "f61635190da54005f1f7927fd72fb9aaca1d3ec1267723777d4678c5a44f2745",
-   "size": 39204
+   "sha256": "87649006546cd171fbd14301fe2c7804d125774f5301ad6e8ab24ce1798b307b",
+   "size": 39818
   },
   {
    "system": "slick",
@@ -1281,15 +1320,39 @@
    "categoryLabel": "Huddles & sounds",
    "authors": [],
    "defaultEnabled": false,
-   "build": "build:plugin",
+   "build": "page-build",
    "source": "src/plugins/BetterHuddles/",
    "contributors": [
     "Echo",
+    "Ingo Wolf",
     "Evan Gan"
    ],
    "file": "slick-BetterHuddles.js",
-   "sha256": "e639746d8a5ff4d76262177b4b3ded1031a8e6a0a6e2b6d7c554d788dc8cafcb",
-   "size": 2081036
+   "sha256": "6415306e18b34d1ad13b74ab4f9836b377dd9415d5cfe13f1f35bc9eeaef4bbd",
+   "size": 2293042,
+   "main": {
+    "file": "slick-BetterHuddles.main.js",
+    "sha256": "ac11db1a819635d7b4ae33238734c83632ec9b6349079b4a8ec6254ccc347cf6",
+    "size": 4529
+   }
+  },
+  {
+   "system": "slick",
+   "id": "BetterMentions",
+   "name": "Better Mentions",
+   "description": "See who’s out of office or missing from the channel when you mention people or groups.",
+   "category": "people",
+   "categoryLabel": "People",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "build:plugin",
+   "source": "src/plugins/BetterMentions/",
+   "contributors": [
+    "Ingo Wolf"
+   ],
+   "file": "slick-BetterMentions.js",
+   "sha256": "cfac5c6ffce6a87441f59135c4f03e7ac7c535731af1903be00d7368235f8e4b",
+   "size": 25872
   },
   {
    "system": "slick",
@@ -1303,11 +1366,12 @@
    "build": "build:plugin",
    "source": "src/plugins/BetterMessageMenu/",
    "contributors": [
-    "Izie"
+    "Izie",
+    "Echo"
    ],
    "file": "slick-BetterMessageMenu.js",
-   "sha256": "ffa4424942976074cdcd47f5a8028f7dedfb37c79486990a7f7c024d6f1fc567",
-   "size": 30397
+   "sha256": "349e1de35b65287323f759f851e3a465aa0087a2b52e856fad8fd3bdb7df4f2f",
+   "size": 31467
   },
   {
    "system": "slick",
@@ -1321,11 +1385,12 @@
    "build": "build:plugin",
    "source": "src/plugins/BetterTypingIndicator/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-BetterTypingIndicator.js",
-   "sha256": "f7d90a020d093a96d4778efe8e92a858790b24dfc2f7952034b294f6b47c6819",
-   "size": 12672
+   "sha256": "2112faac3b572c2ee482cbc43901ba8a6f53e977550691ec8720b40addbfe800",
+   "size": 12802
   },
   {
    "system": "slick",
@@ -1357,11 +1422,13 @@
    "build": "build:plugin",
    "source": "src/plugins/Censorship/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Colten Brant",
+    "Ingo Wolf"
    ],
    "file": "slick-Censorship.js",
-   "sha256": "2ebb07795d461349d271c0be2237e82a48085b6eb0717628a20fe7a0c0f00342",
-   "size": 10033
+   "sha256": "24d89374ab2ad8b04fa9c2cb2222faf96a867eb3bb6c57d025d709fcb4b1e5b2",
+   "size": 36259
   },
   {
    "system": "slick",
@@ -1412,12 +1479,13 @@
    "source": "src/plugins/ChatTabs/",
    "contributors": [
     "Echo",
+    "skavvy",
     "Ingo Wolf",
     "Izie"
    ],
    "file": "slick-ChatTabs.js",
-   "sha256": "d71c1cb643160dc0c1b17ac5863c3e90e461109fa30535d254507bcc24607746",
-   "size": 62030,
+   "sha256": "bd69ba9187ff6c9ad3db147bf7e28c7e307665bc95e1936910fdd4d0345f667c",
+   "size": 73880,
    "main": {
     "file": "slick-ChatTabs.main.js",
     "sha256": "3b12f9569a9393bb2598ad69b53bf82c23d5cd7fceb44a07bdf0e85d945f125c",
@@ -1436,11 +1504,12 @@
    "build": "page-build",
    "source": "src/plugins/ClearURLs/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-ClearURLs.js",
-   "sha256": "825efa1be6c391b6627ada5eda960b6497da1dae0d8301f9b681cc03c0a51111",
-   "size": 12887,
+   "sha256": "2f4efd3ddc7a684d190c6469c1beb38d9ac0015510e79d382da52ba9f54b7a0a",
+   "size": 13752,
    "main": {
     "file": "slick-ClearURLs.main.js",
     "sha256": "6944dbf124c6734a6b9d55a69bd13d5f4bbc10ba431d9c17eea38272dbf2c840",
@@ -1487,6 +1556,35 @@
    "file": "slick-CopyReacted.js",
    "sha256": "9a2e1f2a5472d5513ed1eab2afb0fd5e98d92284e8867ede053b59567cd5109b",
    "size": 5844
+  },
+  {
+   "system": "slick",
+   "id": "CustomAppIcon",
+   "name": "Custom App Icon",
+   "description": "Swap the Slick dock, taskbar or browser tab icon for a built-in design or your own image.",
+   "category": "appearance",
+   "categoryLabel": "Look & feel",
+   "authors": [
+    {
+     "name": "JosTheDude"
+    }
+   ],
+   "defaultEnabled": false,
+   "build": "page-build",
+   "source": "src/plugins/CustomAppIcon/",
+   "contributors": [
+    "Echo",
+    "Barnav M.",
+    "Maaren"
+   ],
+   "file": "slick-CustomAppIcon.js",
+   "sha256": "f971a8e550d3f7d73de6c7c7bdd8d65542724ff9a7a86576d03d382f8ecaba74",
+   "size": 27834,
+   "main": {
+    "file": "slick-CustomAppIcon.main.js",
+    "sha256": "9d8f72f029b1a8d4fe79febf84bb343cf68ebf1087506f0d447dd4e45378bd1d",
+    "size": 528754
+   }
   },
   {
    "system": "slick",
@@ -1559,11 +1657,12 @@
    "build": "page-build",
    "source": "src/plugins/CustomSounds/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-CustomSounds.js",
-   "sha256": "8ebe624a62e2e3fc14c96570bb467602b0c99bf9e6f5159c9e761c70a30ea3a8",
-   "size": 5467,
+   "sha256": "7b333837c190fad679ba60df1539ccffa6503673ef33d98f174ae98bf6ba3e68",
+   "size": 3167,
    "main": {
     "file": "slick-CustomSounds.main.js",
     "sha256": "60cf220153cfcaed5b733276ee8f633903d95e7eae20c4841d396d9eac53e7fe",
@@ -1585,12 +1684,12 @@
     "Echo"
    ],
    "file": "slick-DeArrow.js",
-   "sha256": "8b9f4051cddc4e623bde7db69a6bbcb9f0dddd00ff7729640380f47d4d2a695e",
-   "size": 9707,
+   "sha256": "4f0028f99c1fc980547bf80cf8530c5694de3969b170cbca73126a8655259339",
+   "size": 12502,
    "main": {
     "file": "slick-DeArrow.main.js",
-    "sha256": "60efad7db385ce7ec01d60ea011cbb0c9fe3afb78b2a388a6267cc68753ba6a8",
-    "size": 2612
+    "sha256": "86216538f0d30a726e73eb2c4791ddc705acc3dc3edd9ef725911156024e25f0",
+    "size": 4216
    }
   },
   {
@@ -1608,8 +1707,32 @@
     "Echo"
    ],
    "file": "slick-Experiments.js",
-   "sha256": "e95600df21ab0420a799f662f2ef100eaa49d32a091ab474d61388f5e40d716b",
-   "size": 16532
+   "sha256": "ce22cf8516b37330d6f0013fccbe350eb887ea21e5492f9e31afbcf74ec29fc1",
+   "size": 16970
+  },
+  {
+   "system": "slick",
+   "id": "FocusProfiles",
+   "name": "Focus Profiles",
+   "description": "Switch between profiles that limit Slack to the channels and people you choose, and quiet the rest.",
+   "category": "app",
+   "categoryLabel": "App",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "page-build",
+   "source": "src/plugins/FocusProfiles/",
+   "contributors": [
+    "Ingo Wolf",
+    "Echo"
+   ],
+   "file": "slick-FocusProfiles.js",
+   "sha256": "b846b6fcebc256f998461e7ece4e798d4469308d2f051e3973d8695a93a2e74b",
+   "size": 124349,
+   "main": {
+    "file": "slick-FocusProfiles.main.js",
+    "sha256": "a8ddbd1648d1decab9ebe50b041c6b986d9bb94fa7a8cfcc9f7a7d22a6bdcb92",
+    "size": 14349
+   }
   },
   {
    "system": "slick",
@@ -1627,8 +1750,8 @@
     "qwikster"
    ],
    "file": "slick-HaikuWarning.js",
-   "sha256": "688c3c31dd5831cec4d406a6b6d792c33a6f604347e6523e2d338cb069028aa7",
-   "size": 109961
+   "sha256": "55f27a4e30ef9e5ec980bae6867f613fe24f2a2ca6a777e59e2ca113bbed9f22",
+   "size": 110095
   },
   {
    "system": "slick",
@@ -1665,11 +1788,30 @@
    "build": "build:plugin",
    "source": "src/plugins/HideResolved/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-HideResolved.js",
-   "sha256": "f44c649835e752578aa3477458238321ec0b8f103a9259eaa9da72c93f23c111",
-   "size": 9791
+   "sha256": "06df41e353da36a601f3700014e7e2f86788216e3947c82be788ffdd5cbf2b50",
+   "size": 13537
+  },
+  {
+   "system": "slick",
+   "id": "HoldForActions",
+   "name": "Hold For Actions",
+   "description": "Keeps the message hover toolbar out of the way until you hold a key, with per-button control over what shows.",
+   "category": "messages",
+   "categoryLabel": "Messages",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "build:plugin",
+   "source": "src/plugins/HoldForActions/",
+   "contributors": [
+    "Ingo Wolf"
+   ],
+   "file": "slick-HoldForActions.js",
+   "sha256": "1cf920ce3f266ef1074a882b8725d290bac0800b0af942e983b3c9adc7f1a63f",
+   "size": 23789
   },
   {
    "system": "slick",
@@ -1719,11 +1861,12 @@
    "build": "build:plugin",
    "source": "src/plugins/IgnoreTime/",
    "contributors": [
+    "Echo",
     "Izie"
    ],
    "file": "slick-IgnoreTime.js",
-   "sha256": "9f1f8921b06cff08089230b390553701239a0570e124f84330eb50c2c987054d",
-   "size": 2005
+   "sha256": "d4642a06cc4da5956116cca22faf86b2d01e8f3077d51693d5ba3bfdc1fd99b1",
+   "size": 2313
   },
   {
    "system": "slick",
@@ -1744,8 +1887,8 @@
    "size": 19194,
    "main": {
     "file": "slick-InstalledApps.main.js",
-    "sha256": "4fdaa820b43fa84a78f9cff8638841e8a4c158c410805ed5d0f5a6783b8bfcaa",
-    "size": 3644
+    "sha256": "883cb047dda873ebdb625d089e86c1311c78b1a1b19b2569678b110dd96d10f0",
+    "size": 4326
    }
   },
   {
@@ -1763,8 +1906,8 @@
     "Echo"
    ],
    "file": "slick-LastSeen.js",
-   "sha256": "4280b78c4480f06695cf4245767ed7116823b48fe12528780356360a69ce4f61",
-   "size": 9938
+   "sha256": "3351da0a9ae23fe48a2e588d7fcb38afd9b4cd31507bd812bf9e096e95dbf256",
+   "size": 10029
   },
   {
    "system": "slick",
@@ -1774,15 +1917,16 @@
    "category": "sounds",
    "categoryLabel": "Huddles & sounds",
    "authors": [],
-   "defaultEnabled": true,
+   "defaultEnabled": false,
    "build": "build:plugin",
    "source": "src/plugins/LetMeSee/",
    "contributors": [
-    "Izie"
+    "Izie",
+    "Echo"
    ],
    "file": "slick-LetMeSee.js",
-   "sha256": "d0685d4bfc66b9b68ff1b07baf0c28d229f3923f2fea8e77c46140bf2a9a6372",
-   "size": 10795
+   "sha256": "3c36394524a632db4c6687b69bc4013eab3965ab6bcb7a4ff8a7a75c8eddfa4d",
+   "size": 10796
   },
   {
    "system": "slick",
@@ -1796,12 +1940,12 @@
    "build": "build:plugin",
    "source": "src/plugins/LocalTime/",
    "contributors": [
-    "Echo",
-    "Izie"
+    "Izie",
+    "Echo"
    ],
    "file": "slick-LocalTime.js",
-   "sha256": "20ddabd1b4200c40bd39a9aaf011a50d0651c277e63008db93daa44708f9120f",
-   "size": 9085
+   "sha256": "3e542de3ab317c5c758268762a973337770245e9f4d6d847ddd2fb7e638090d1",
+   "size": 9498
   },
   {
    "system": "slick",
@@ -1830,17 +1974,18 @@
    "categoryLabel": "Messages",
    "authors": [],
    "defaultEnabled": false,
-   "build": "build:plugin",
+   "build": "page-build",
    "source": "src/plugins/MessageLogger/",
    "contributors": [
     "Echo",
     "Izie",
+    "stelle",
     "vxs",
     "Devansh Awatramani"
    ],
    "file": "slick-MessageLogger.js",
-   "sha256": "07a99f05c45ad5203850d2879f66f8a606a94e61373924b1dfe70c5642ff843c",
-   "size": 61160
+   "sha256": "76f80363d92e9c54eafeb957031817455c04df4dcbb533af7a9012b902a31fde",
+   "size": 67720
   },
   {
    "system": "slick",
@@ -1858,11 +2003,12 @@
    "build": "build:plugin",
    "source": "src/plugins/NeutralPronouns/",
    "contributors": [
+    "Barnav M.",
     "Echo"
    ],
    "file": "slick-NeutralPronouns.js",
-   "sha256": "bcf479c8a6f1cd9a2964f48440f96832fdc73a8c4ffa18fbdf6b86bd5a4525f9",
-   "size": 6918
+   "sha256": "c35c8f22adcd117a5ceed076c8f4d62d00c284703a985a6dfdda66908ac3fde7",
+   "size": 7800
   },
   {
    "system": "slick",
@@ -1872,15 +2018,16 @@
    "category": "people",
    "categoryLabel": "People",
    "authors": [],
-   "defaultEnabled": true,
+   "defaultEnabled": false,
    "build": "build:plugin",
    "source": "src/plugins/Nicknames/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-Nicknames.js",
-   "sha256": "f3a997cccc6b8866989b71d8889bc3436b8ce4b3bdbb64291a4bfa664e6572ff",
-   "size": 10190
+   "sha256": "0654bddb433d66d98ed767e3e72c8d95728d8a8cda94f3f590d8b987b6fe4d1c",
+   "size": 11443
   },
   {
    "system": "slick",
@@ -1934,14 +2081,33 @@
    "categoryLabel": "Composer",
    "authors": [],
    "defaultEnabled": false,
-   "build": "build:plugin",
+   "build": "page-build",
    "source": "src/plugins/NotShitMarkdown/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-NotShitMarkdown.js",
-   "sha256": "fbb13d0dfa20aa3e105ee6e988c190ea32be3259aab7eea7aa08c842518401a7",
-   "size": 7766
+   "sha256": "8a443a340bb63996540cea072c6ac41fae2fd9708860732772baa073fc4a67a8",
+   "size": 8405
+  },
+  {
+   "system": "slick",
+   "id": "NotificationRules",
+   "name": "Notification Rules",
+   "description": "Choose which message notifications to hide, redact or silence based on who sent them, where and what they say.",
+   "category": "sounds",
+   "categoryLabel": "Huddles & sounds",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "page-build",
+   "source": "src/plugins/NotificationRules/",
+   "contributors": [
+    "Ingo Wolf"
+   ],
+   "file": "slick-NotificationRules.js",
+   "sha256": "237ba46ed04bceeb67146c332e88f0ba88104cfcae251564606676de9c11b5fd",
+   "size": 337376
   },
   {
    "system": "slick",
@@ -1976,8 +2142,8 @@
     "Echo"
    ],
    "file": "slick-OnlineCount.js",
-   "sha256": "62099228b189a7ee14968871e03c0e9e35d60647ad2528e967a46ca5cf4ecc71",
-   "size": 10908
+   "sha256": "017a4e920c40240129dccbefdb32a8e26d29492d42ce45fba781685f6e57c711",
+   "size": 11319
   },
   {
    "system": "slick",
@@ -2045,9 +2211,27 @@
   },
   {
    "system": "slick",
+   "id": "ReplyActions",
+   "name": "Reply Actions",
+   "description": "Run actions after Slack sends a message, automatically or with a custom shortcut.",
+   "category": "composer",
+   "categoryLabel": "Composer",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "page-build",
+   "source": "src/plugins/ReplyActions/",
+   "contributors": [
+    "Ingo Wolf"
+   ],
+   "file": "slick-ReplyActions.js",
+   "sha256": "40f35afffb4faaafbeb0750538ff92795c791b43c4788413c9d578c343a67e46",
+   "size": 44888
+  },
+  {
+   "system": "slick",
    "id": "RestrictedChannelWarning",
    "name": "Restricted Channel Warning",
-   "description": "Warn before posting in channels where only admins can post",
+   "description": "Warn admins before posting or sending a thread reply to an admins-only channel",
    "category": "composer",
    "categoryLabel": "Composer",
    "authors": [],
@@ -2055,11 +2239,30 @@
    "build": "build:plugin",
    "source": "src/plugins/RestrictedChannelWarning/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-RestrictedChannelWarning.js",
-   "sha256": "1c4e8da4afea57ecbc945b38748ce768c766efba9e1cf261c0782e69fb0e3ef6",
-   "size": 5196
+   "sha256": "22be81403133b354bfeb4e5dd89700a1447a9ea4d0240c44d8ba622a5aa8a819",
+   "size": 7960
+  },
+  {
+   "system": "slick",
+   "id": "RichBlocks",
+   "name": "Rich Blocks",
+   "description": "Add rich blocks of content to your messages!",
+   "category": "composer",
+   "categoryLabel": "Composer",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "build:plugin",
+   "source": "src/plugins/RichBlocks/",
+   "contributors": [
+    "Tsunami014"
+   ],
+   "file": "slick-RichBlocks.js",
+   "sha256": "e7841d18b0fdbc7fa226bfb5849ae7b023d951d3e2d5eca159b4f226252e055b",
+   "size": 48627
   },
   {
    "system": "slick",
@@ -2073,11 +2276,12 @@
    "build": "page-build",
    "source": "src/plugins/SelfCare/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-SelfCare.js",
-   "sha256": "84f85de581c6bd9f20a08afaef5b52f155b214aa3f62d77977f1fa1b9c746048",
-   "size": 12440,
+   "sha256": "ebfba700699f22069d952ddf996b8baf1bae26099b47518ec7a49f867ce6d873",
+   "size": 11597,
    "main": {
     "file": "slick-SelfCare.main.js",
     "sha256": "3c9e66044fe18b5fc3f59877cf92a1f28a8916d2630caa5abf9118a3b93055e6",
@@ -2092,7 +2296,7 @@
    "category": "messages",
    "categoryLabel": "Messages",
    "authors": [],
-   "defaultEnabled": true,
+   "defaultEnabled": false,
    "build": "build:plugin",
    "source": "src/plugins/ShowRealUser/",
    "contributors": [
@@ -2101,8 +2305,8 @@
     "vxs"
    ],
    "file": "slick-ShowRealUser.js",
-   "sha256": "e92d6b0421e846ddc1573cafbe24f7b70086ebf890077017dada0a479e217316",
-   "size": 8479
+   "sha256": "fbcd819150a1f919d9f760556438e04edf86957da7bf8ef239b5057792cd6985",
+   "size": 8480
   },
   {
    "system": "slick",
@@ -2112,7 +2316,7 @@
    "category": "messages",
    "categoryLabel": "Messages",
    "authors": [],
-   "defaultEnabled": true,
+   "defaultEnabled": false,
    "build": "build:plugin",
    "source": "src/plugins/ShowSendingBot/",
    "contributors": [
@@ -2120,8 +2324,8 @@
     "vxs"
    ],
    "file": "slick-ShowSendingBot.js",
-   "sha256": "1c4286906d4ae7b32309dcb3910ce4a10b2bc927766bcad207b814ffe67e405a",
-   "size": 14186
+   "sha256": "0a1b09e78a993f37d06629315e7504ddbb0c7d9ca7ce103289c39a9ddd63531a",
+   "size": 14187
   },
   {
    "system": "slick",
@@ -2135,11 +2339,12 @@
    "build": "page-build",
    "source": "src/plugins/ShutUpSlackbot/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-ShutUpSlackbot.js",
-   "sha256": "ebe1ca4c6f76ace24d7e0ec118552719f4f322220a8d4d8d73cad15e255e3b69",
-   "size": 4115,
+   "sha256": "3d46ea33895c7320794e52c44dd0a88240c997cfa2f15e57772b962d505cb713",
+   "size": 3953,
    "main": {
     "file": "slick-ShutUpSlackbot.main.js",
     "sha256": "3a83d8a5aef09b3f75d6268dc6f9c851d35098c38d311a85862f5ddb252ffd2c",
@@ -2176,15 +2381,16 @@
    "build": "page-build",
    "source": "src/plugins/SlickMCP/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Ingo Wolf"
    ],
    "file": "slick-SlickMCP.js",
-   "sha256": "73f1050570158dbb4f3cba4f8bd1a171cd5026cafe820875e9e0abe88070515f",
-   "size": 46130,
+   "sha256": "26c4d7268bb7f41f2f0152df7c981146a38848bf660c1c90fd38b3f5568d3c1c",
+   "size": 50373,
    "main": {
     "file": "slick-SlickMCP.main.js",
-    "sha256": "02c07ec776745c7646d70b877171e5fef4e5d8762763a9171897162dc243fa34",
-    "size": 1741165
+    "sha256": "ed9e126cd6270103d84c2d691bf55cea2126bc67c68c3ee23811c1b14a512c99",
+    "size": 1793185
    }
   },
   {
@@ -2218,11 +2424,12 @@
    "source": "src/plugins/Snappy/",
    "contributors": [
     "Echo",
-    "vxs"
+    "vxs",
+    "Karim"
    ],
    "file": "slick-Snappy.js",
-   "sha256": "17419c44e0d5bdfc19b4282f624e48ed415f5c9712d0c18ca7056dff57476df5",
-   "size": 24418,
+   "sha256": "a0009c6a2b4f5cf5caf704efef8cf4f6c2e424d05d7fad8119a2e22bca0c6616",
+   "size": 24294,
    "main": {
     "file": "slick-Snappy.main.js",
     "sha256": "a78c833b0d51064f6bef6345e9030fa9dec8880d5f96ed4eb3cb7c679c6e0e79",
@@ -2254,13 +2461,31 @@
   },
   {
    "system": "slick",
+   "id": "SwipeActions",
+   "name": "Swipe Actions",
+   "description": "Swipe messages and Activity items sideways with two fingers on a trackpad to run a menu or hover action.",
+   "category": "messages",
+   "categoryLabel": "Messages",
+   "authors": [],
+   "defaultEnabled": false,
+   "build": "build:plugin",
+   "source": "src/plugins/SwipeActions/",
+   "contributors": [
+    "Ingo Wolf"
+   ],
+   "file": "slick-SwipeActions.js",
+   "sha256": "51034d56fa93b7d0d632b74addc93a59f307ad53247ee9396c20c07ce0c1be69",
+   "size": 49363
+  },
+  {
+   "system": "slick",
    "id": "UserPronouns",
    "name": "User Pronouns",
    "description": "Display users' pronouns next to their messages",
    "category": "people",
    "categoryLabel": "People",
    "authors": [],
-   "defaultEnabled": true,
+   "defaultEnabled": false,
    "build": "build:plugin",
    "source": "src/plugins/UserPronouns/",
    "contributors": [
@@ -2268,8 +2493,8 @@
     "Ruben Sutton"
    ],
    "file": "slick-UserPronouns.js",
-   "sha256": "8b58d343615acb62f4552bf662cc8365eebef004fcf7dfa6abed63fc5cd574d1",
-   "size": 4864
+   "sha256": "d94b7977f39c8d48ae9a2228e27b49058d95152df6f8a800cac98adde4432d71",
+   "size": 5044
   },
   {
    "system": "slick",
@@ -2286,8 +2511,8 @@
     "Echo"
    ],
    "file": "slick-WhoReacted.js",
-   "sha256": "0054121abcf976b889cad1a648ed36c1ae812f4802e22ad34b118b99bb73a338",
-   "size": 4524
+   "sha256": "5b2c38c6720d125ac4586ed622242dd160fccfe460a0303b79f936ef76360375",
+   "size": 4853
   },
   {
    "system": "slick",
@@ -2298,14 +2523,15 @@
    "categoryLabel": "Composer",
    "authors": [],
    "defaultEnabled": false,
-   "build": "build:plugin",
+   "build": "page-build",
    "source": "src/plugins/bChannel/",
    "contributors": [
-    "Echo"
+    "Echo",
+    "Izie"
    ],
    "file": "slick-bChannel.js",
-   "sha256": "82313f35c53a11070e41f3d9521762ab5b1075e1fddd2125125dae9a09f8496b",
-   "size": 37931
+   "sha256": "62f9e8c2f039446f71fc387024bb2a0be77ce752e206446f4a39f9abae5093fe",
+   "size": 38202
   },
   {
    "system": "slick",
