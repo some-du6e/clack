@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/some-du6e/clack/internal/imgcache"
+	"github.com/some-du6e/clack/internal/store"
 )
 
 // The Windows toast, in Chrome's layout (Karim's choice, 2026-11-12: "this
@@ -75,6 +78,12 @@ type desktopNote struct {
 	// present), so Clack plays no sound for it. Silent above is the
 	// payload's own, which says nothing about Clack's sound.
 	muted bool
+	// sender is the message's author, and emojiStore and images where its
+	// custom emoji and their pictures come from: macOS 15 draws them inside
+	// the body (notify_mac.go). Unset: the body is text alone.
+	sender     string
+	emojiStore *store.Store
+	images     *imgcache.Cache
 }
 
 // noteButton is one of actionButtons: buildNotificationActionButtons'

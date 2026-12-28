@@ -47,6 +47,12 @@
 	<string>Clack uses your camera when you turn on video in a huddle.</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © Clack contributors</string>
+	<!-- Custom emoji inside a notification's body (macOS 15) travel with a
+	     message intent, which the app declares here. -->
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>INSendMessageIntent</string>
+	</array>
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>

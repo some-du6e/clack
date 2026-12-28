@@ -52,6 +52,21 @@ type UserNotification struct {
 	CloseText        string   `json:"closeButtonText"` // CLOSE_ACTION's text ("": none)
 	Silent           bool     `json:"silent"`
 	Sound            string   `json:"sound"` // "" the default sound
+
+	// Emoji are the custom emoji Body names as :shortcode:, drawn inline on
+	// macOS 15 and later (usernotify_darwin.m); Body stays the text
+	// everywhere else. SenderName and ConversationID are the message intent
+	// they travel with. All three are empty without custom emoji.
+	Emoji          []NotificationEmoji `json:"emoji,omitempty"`
+	SenderName     string              `json:"senderName,omitempty"`
+	ConversationID string              `json:"conversationId,omitempty"`
+}
+
+// NotificationEmoji is one custom emoji of a notification's body.
+type NotificationEmoji struct {
+	Shortcode string `json:"shortcode"` // the name in the body, without colons
+	ID        string `json:"id"`        // stable for one image
+	Data      []byte `json:"data"`      // the image file (PNG, JPEG, GIF or WebP)
 }
 
 // UserNotificationEvent is what the user did with a notification.

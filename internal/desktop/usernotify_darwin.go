@@ -4,7 +4,7 @@ package desktop
 
 /*
 #cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework Foundation -framework UserNotifications
+#cgo LDFLAGS: -framework Foundation -framework UserNotifications -framework Intents -framework ImageIO -framework CoreGraphics -framework AppKit
 #include <stdint.h>
 #include <stdlib.h>
 int clack_un_available(void);
@@ -12,11 +12,14 @@ void clack_un_set_delegate(void);
 void clack_un_request(uintptr_t h);
 void clack_un_status(uintptr_t h);
 void clack_un_show(const char *json, uintptr_t h);
+int clack_un_inline_emoji(void);
+char *clack_un_rich_report(const char *json);
 */
 import "C"
 
 import (
 	"encoding/json"
+	"log"
 	"runtime/cgo"
 	"sync"
 	"unsafe"
@@ -36,6 +39,34 @@ var (
 	unAvailOnce sync.Once
 	unAvail     bool
 )
+
+// UserNotificationInlineEmoji reports whether this macOS can draw custom
+// emoji inside a notification's body (15 and later: NSAdaptiveImageGlyph
+// and UNNotificationAttributedMessageContext). Cheap; any goroutine.
+func UserNotificationInlineEmoji() bool { return C.clack_un_inline_emoji() != 0 }
+
+// inlineEmojiReport is what the .m side makes of a notification's body
+// before it asks the center's content to use it; the tests read it.
+type inlineEmojiReport struct {
+	Replaced     int      `json:"replaced"`     // shortcodes now glyphs
+	Text         string   `json:"text"`         // the attributed body's characters
+	Identifiers  []string `json:"identifiers"`  // each glyph's contentIdentifier
+	Descriptions []string `json:"descriptions"` // each glyph's contentDescription
+}
+
+func inlineEmojiBody(n UserNotification) (inlineEmojiReport, error) {
+	var r inlineEmojiReport
+	b, err := json.Marshal(n)
+	if err != nil {
+		return r, err
+	}
+	cs := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cs))
+	out := C.clack_un_rich_report(cs)
+	defer C.free(unsafe.Pointer(out))
+	err = json.Unmarshal([]byte(C.GoString(out)), &r)
+	return r, err
+}
 
 // platformSetUserNotifyDelegate sets the center's delegate, which delivers
 // every response to the router in usernotify.go.
@@ -127,6 +158,21 @@ func clackUNShowDone(h C.uintptr_t, domain *C.char, code C.long, desc *C.char) {
 	hd.Delete()
 	if f != nil {
 		f(unErr(domain, code, desc))
+	}
+}
+
+// clackUNRich logs what became of a notification's inline emoji: never its
+// text.
+//
+//export clackUNRich
+func clackUNRich(wanted, replaced, used C.int, domain *C.char, code C.long) {
+	switch {
+	case used != 0:
+		log.Printf("notify: macOS notification with %d inline emoji", int(replaced))
+	case domain != nil:
+		log.Printf("notify: macOS refused the inline emoji, showing the plain notification: %s %d", C.GoString(domain), int(code))
+	default:
+		log.Printf("notify: no inline emoji from %d custom emoji; the plain notification shows", int(wanted))
 	}
 }
 

@@ -1,10 +1,17 @@
 package ui
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"net/url"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +19,9 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/desktop"
+	"github.com/some-du6e/clack/internal/imgcache"
+	"github.com/some-du6e/clack/internal/slick"
+	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/huddleui"
 )
 
@@ -202,6 +212,7 @@ type fakeCenter struct {
 	status    desktop.UserNotificationAuth
 	noAnswer  bool // Show never answers
 	showErr   error
+	textOnly  bool // before macOS 15
 	shown     []desktop.UserNotification
 	requested chan struct{}
 }
@@ -241,6 +252,8 @@ func (f *fakeCenter) Show(n desktop.UserNotification, done func(error)) {
 		done(err)
 	}
 }
+
+func (f *fakeCenter) InlineEmoji() bool { return !f.textOnly }
 
 func (f *fakeCenter) counts() (handlers, requests, statuses, shown int) {
 	f.mu.Lock()
@@ -289,6 +302,10 @@ func TestMacNotifierCases(t *testing.T) {
 	t.Run("HuddleInvite", testMacNotifierHuddleInvite)
 	t.Run("ShowAndCheck", testMacNotifierShowAndCheck)
 	t.Run("StartsAtLaunch", testMacNotifierStartsAtLaunch)
+	t.Run("EmojiNames", testMacNoteCustomEmoji)
+	t.Run("EmojiPictures", testMacNotifierEmojiPictures)
+	t.Run("EmojiMessage", testMacNotifierEmojiMessage)
+	t.Run("EmojiBackground", testMacNotifierEmojiBackground)
 }
 
 // testMacNotifierMessages: a DM's notification is Slack's (the title, the
@@ -494,3 +511,183 @@ func testMacNotifierStartsAtLaunch(t *testing.T) {
 		t.Fatalf("after second startNotifier: handlers=%d requests=%d, want 1, 1", h, r)
 	}
 }
+
+// testMacNoteCustomEmoji: the custom emoji a body names, through aliases,
+// once each and capped; standard emoji and unknown names stay text.
+func testMacNoteCustomEmoji(t *testing.T) {
+	custom := map[string]string{
+		"synth_wave":   "https://emoji.example/synth_wave.png",
+		"synth_parrot": "https://emoji.example/synth_parrot.gif",
+		"synth_bird":   "alias:synth_parrot",
+		"synth_chick":  "alias:synth_bird",
+		"synth_smile":  "alias:smile", // a standard emoji's
+		"synth_loop":   "alias:synth_loop",
+	}
+	got := noteCustomEmoji(custom, "Ada: 12:30 :smile: :synth_wave::synth_wave: :synth_chick: :synth_smile: :synth_loop: "+
+		":synth_missing:synth_parrot: https://example.com 😀 :")
+	want := []noteEmojiRef{
+		{"synth_wave", custom["synth_wave"]},
+		{"synth_chick", custom["synth_parrot"]},
+		{"synth_parrot", custom["synth_parrot"]},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v\nwant %+v", got, want)
+	}
+	var body strings.Builder
+	many := map[string]string{}
+	for i := range macNoteEmojiMax + 3 {
+		name := "synth_" + strconv.Itoa(i)
+		many[name] = "https://emoji.example/" + name + ".png"
+		body.WriteString(":" + name + ": ")
+	}
+	if got := noteCustomEmoji(many, body.String()); len(got) != macNoteEmojiMax || got[0].name != "synth_0" {
+		t.Errorf("%d emoji of %d, want the first %d", len(got), len(many), macNoteEmojiMax)
+	}
+}
+
+// synthPNG is a small synthetic picture.
+func synthPNG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 8))
+	img.Set(3, 3, color.RGBA{R: 200, A: 255})
+	var b bytes.Buffer
+	if err := png.Encode(&b, img); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// synthImages is an image cache that has synth_wave and synth_parrot, fails
+// synth_broken, gets no image for synth_text and never hears back about
+// synth_slow.
+func synthImages(t *testing.T, c *imgcache.Cache) {
+	t.Helper()
+	pic := synthPNG(t)
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
+	c.SetFetcher(func(_ context.Context, url string) ([]byte, error) {
+		switch {
+		case strings.Contains(url, "synth_broken"):
+			return nil, errors.New("offline")
+		case strings.Contains(url, "synth_text"):
+			return []byte("<html>"), nil
+		case strings.Contains(url, "synth_slow"):
+			<-stop
+			return nil, errors.New("gone")
+		}
+		return pic, nil
+	})
+}
+
+func synthEmojiStore(names ...string) *store.Store {
+	st := store.New("")
+	m := map[string]string{}
+	for _, n := range names {
+		m[n] = "https://emoji.example/" + n + ".png"
+	}
+	st.CustomEmoji.Set(m)
+	return st
+}
+
+func emojiNames(u desktop.UserNotification) []string {
+	var out []string
+	for _, e := range u.Emoji {
+		out = append(out, e.Shortcode)
+	}
+	return out
+}
+
+// testMacNotifierEmojiPictures: the pictures that load travel with the
+// notification; one that fails, isn't an image or is too slow leaves its
+// name as text, and the notification shows all the same. Before macOS 15
+// nothing is fetched.
+func testMacNotifierEmojiPictures(t *testing.T) {
+	images := imgcache.New(nil, "", nil)
+	synthImages(t, images)
+	st := synthEmojiStore("synth_wave", "synth_broken", "synth_text", "synth_slow", "synth_parrot")
+	const body = ":synth_wave: :synth_broken: :synth_text: :synth_slow: :synth_parrot: :synth_wave:"
+	note := func() *desktopNote {
+		return &desktopNote{Title: "t", Body: body, Team: "T", Channel: "C1", GroupID: "g", sender: "Ada", emojiStore: st, images: images}
+	}
+	fc := newFakeCenter()
+	m := newMacNotifier(fc)
+	start := time.Now()
+	n := note()
+	if err := m.NotifyNote(n); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > macNoteEmojiWait+10*time.Second {
+		t.Errorf("a slow emoji held the notification for %v", d)
+	}
+	u := fc.waitShown(t, nil, 1)
+	if got := emojiNames(u); !reflect.DeepEqual(got, []string{"synth_wave", "synth_parrot"}) {
+		t.Fatalf("emoji %q, want synth_wave and synth_parrot", got)
+	}
+	if u.Body != body || u.SenderName != "Ada" || u.ConversationID != "g" {
+		t.Errorf("body %q sender %q conversation %q", u.Body, u.SenderName, u.ConversationID)
+	}
+	if a, b := u.Emoji[0], u.Emoji[1]; a.ID == "" || a.ID == b.ID || !bytes.Equal(a.Data, synthPNG(t)) {
+		t.Errorf("ids %q and %q, %d bytes", a.ID, b.ID, len(a.Data))
+	}
+	if n.emojiStore != nil || n.images != nil {
+		t.Error("a note waiting for its click holds the workspace's store")
+	}
+
+	old := newFakeCenter()
+	old.textOnly = true
+	if err := newMacNotifier(old).NotifyNote(note()); err != nil {
+		t.Fatal(err)
+	}
+	if u := old.waitShown(t, nil, 1); u.Emoji != nil || u.SenderName != "" || u.ConversationID != "" || u.Body != body {
+		t.Errorf("before macOS 15: %+v", u)
+	}
+}
+
+// testMacNotifierEmojiMessage: a message's custom emoji reach Notification
+// Center with its sender and conversation.
+func testMacNotifierEmojiMessage(t *testing.T) {
+	a, ca, _, _ := noteApp(t)
+	storeTeam(ca)
+	synthImages(t, a.images)
+	ca.S.CustomEmoji.Set(map[string]string{"synth_wave": "https://emoji.example/synth_wave.png"})
+	fc := newFakeCenter()
+	a.notify = newMacNotifier(fc)
+	msg := noteMsg("1762520099.000300", "", "hello :synth_wave:")
+	a.data.handle(a, core.Event{Type: "message", Channel: "D0NOTE0001", TS: msg.TS, ConvKind: "im", Msg: msg})
+	u := fc.waitShown(t, a, 1)
+	if got := emojiNames(u); !reflect.DeepEqual(got, []string{"synth_wave"}) || u.Body != "hello :synth_wave:" {
+		t.Fatalf("body %q emoji %q", u.Body, got)
+	}
+	if u.SenderName == "" || u.ConversationID != "D0NOTE0001" {
+		t.Errorf("sender %q conversation %q", u.SenderName, u.ConversationID)
+	}
+}
+
+// testMacNotifierEmojiBackground: a background workspace's toast draws its
+// own workspace's emoji.
+func testMacNotifierEmojiBackground(t *testing.T) {
+	images := imgcache.New(nil, "", nil)
+	synthImages(t, images)
+	fc := newFakeCenter()
+	sink, err := NewBGOSSink(BGOSConfig{Notify: newMacNotifier(fc), Routes: NewBGRoutes(nil), Images: images,
+		Slick:     func(string) BGSlickFilter { return allowAll{} },
+		DNDActive: func(string) bool { return false }, DeviceDND: func() bool { return false }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = sink.Show(BGToast{Account: "acct-a", ID: "n1", Title: "t", Body: "Ada: :synth_parrot:", Team: "T",
+		Activation: BGActivation{Account: "acct-a", Team: "T", Channel: "C1", TS: "1"},
+		sender:     "Ada", emojiStore: synthEmojiStore("synth_parrot")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := fc.waitShown(t, nil, 1)
+	if got := emojiNames(u); !reflect.DeepEqual(got, []string{"synth_parrot"}) || u.SenderName != "Ada" || u.ConversationID != "C1" {
+		t.Errorf("emoji %q sender %q conversation %q", got, u.SenderName, u.ConversationID)
+	}
+}
+
+// allowAll is an account with no notification filters.
+type allowAll struct{}
+
+func (allowAll) AllowNotification(context.Context, slick.NotificationOptions) bool { return true }

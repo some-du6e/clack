@@ -1,8 +1,11 @@
 package usernotifyprobe
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
+	"image"
+	"image/png"
 	"reflect"
 	"strings"
 	"testing"
@@ -76,6 +79,51 @@ type categoryAction struct {
 	ID, Title                string
 	Foreground, TextInput    bool
 	ButtonTitle, Placeholder string
+}
+
+// showWithEmoji shows a message whose body names a custom emoji and reads it
+// back: from the ad-hoc signed bundle, without the communication
+// notification entitlement, it must be delivered whether macOS draws the
+// emoji inline or keeps the plain content. What the center kept is logged.
+func showWithEmoji(t *testing.T) {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for i := range img.Pix {
+		img.Pix[i] = 0xff
+	}
+	var pic bytes.Buffer
+	if err := png.Encode(&pic, img); err != nil {
+		t.Fatal(err)
+	}
+	n := desktop.UserNotification{ID: "T0FAKE|msg|C0FAKE|1762520101.000500", Title: "New message in #general", Body: "Ada: look :synth_wave:",
+		GroupID: "T0FAKE|msg|C0FAKE", HasReply: true, Silent: true, Sound: "none", SenderName: "Ada", ConversationID: "T0FAKE|msg|C0FAKE",
+		Emoji: []desktop.NotificationEmoji{{Shortcode: "synth_wave", ID: "wave1", Data: pic.Bytes()}}}
+	done := make(chan error, 1)
+	desktop.ShowUserNotification(n, func(err error) { done <- err })
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("with custom emoji: %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("with custom emoji: no answer")
+	}
+	time.Sleep(time.Second)
+	var notes []deliveredNote
+	if err := json.Unmarshal([]byte(deliveredJSON(10)), &notes); err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range notes {
+		if got.ID != n.ID {
+			continue
+		}
+		t.Logf("with custom emoji (inline on this macOS: %t): delivered %+v", desktop.UserNotificationInlineEmoji(), got)
+		if got.Title != n.Title || got.Thread != n.GroupID || !strings.HasPrefix(got.Category, "CATEGORY_") || got.Sound {
+			t.Errorf("with custom emoji: delivered %+v", got)
+		}
+		return
+	}
+	t.Error("the notification with custom emoji wasn't delivered")
 }
 
 // TestShowUserNotificationInBundle shows notifications through
@@ -169,6 +217,8 @@ func TestShowUserNotificationInBundle(t *testing.T) {
 	} else if len(plainNote.ID) != 36 || plainNote.Category != "" || !plainNote.Sound {
 		t.Errorf("the plain notification: %+v, want a UUID, no category, the default sound", *plainNote)
 	}
+
+	showWithEmoji(t)
 
 	// frontmost: list, banner and sound (Electron's willPresentNotification)
 	if o := willPresent(msg.ID, 10); o != 1<<3|1<<4|1<<1 {

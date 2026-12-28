@@ -6,6 +6,9 @@ package desktop
 // reaching it takes cgo.
 func UserNotificationsAvailable() bool { return false }
 
+// UserNotificationInlineEmoji: inline custom emoji are macOS 15's.
+func UserNotificationInlineEmoji() bool { return false }
+
 // platformSetUserNotifyDelegate: no center to set a delegate on.
 func platformSetUserNotifyDelegate() {}
 

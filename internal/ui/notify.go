@@ -416,6 +416,9 @@ func (a *App) messageNote(ch, ts, thread string) *desktopNote {
 		n.ID = shellNoteID(team, ts)
 	}
 	n.Activated = func(act toastActivation) { a.Post(func() { a.toastActivated(n, act) }) }
+	if c := a.Core(); c != nil {
+		n.emojiStore, n.images = c.S, a.images
+	}
 	return n
 }
 

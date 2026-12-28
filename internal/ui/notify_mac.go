@@ -1,7 +1,11 @@
 package ui
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +50,10 @@ import (
 // that is logged ("macOS accepted a notification it will not render"), and
 // while it is undetermined Clack asks again (l9's "delivery": at most 3
 // times a session, 10 minutes apart).
+//
+// One thing Electron doesn't do: on macOS 15 a message's custom emoji are
+// drawn inside the body (desktop.UserNotification.Emoji). The body stays
+// the text Slack writes, :shortcode: and all, wherever they can't be.
 
 const (
 	macNoteShowWait = 5 * time.Second  // h0.show's showTimeout
@@ -53,7 +61,13 @@ const (
 	macCheckEvery   = 5 * time.Minute  // the delivery check's hK
 	macAskEvery     = 10 * time.Minute // l9's interval
 	macAskMax       = 3                // l9's session_limit
+
+	macNoteEmojiMax   = 8       // distinct custom emoji drawn in one notification
+	macNoteEmojiBytes = 1 << 20 // one emoji's image file
 )
+
+// macNoteEmojiWait is all a notification waits for its emoji's pictures.
+const macNoteEmojiWait = 750 * time.Millisecond
 
 // macOptions is h6 and getElectronNotificationOptions for n.
 func macOptions(n *desktopNote) desktop.UserNotification {
@@ -114,6 +128,85 @@ func macActivation(n *desktopNote, ev desktop.UserNotificationEvent) (toastActiv
 	return act, true
 }
 
+// noteEmojiRef is a custom emoji a body names, and its picture.
+type noteEmojiRef struct{ name, url string }
+
+// noteCustomEmoji are the custom emoji body names as :name:, in the order
+// first used, each once, at most macNoteEmojiMax. custom is the workspace's
+// map (name to URL or "alias:name"); a name it lacks, standard emoji and
+// aliases of them included, stays text.
+func noteCustomEmoji(custom map[string]string, body string) []noteEmojiRef {
+	var out []noteEmojiRef
+	seen := map[string]bool{}
+	open := strings.IndexByte(body, ':')
+	for open >= 0 && len(out) < macNoteEmojiMax {
+		n := strings.IndexByte(body[open+1:], ':')
+		if n < 0 {
+			break
+		}
+		end := open + 1 + n
+		name := body[open+1 : end]
+		v, ok := custom[name]
+		for i := 0; ok && i < 5 && strings.HasPrefix(v, "alias:"); i++ {
+			v, ok = custom[strings.TrimPrefix(v, "alias:")]
+		}
+		if !ok || !strings.HasPrefix(v, "https://") && !strings.HasPrefix(v, "http://") {
+			open = end // this colon may open the next name
+			continue
+		}
+		if !seen[name] {
+			seen[name] = true
+			out = append(out, noteEmojiRef{name, v})
+		}
+		next := strings.IndexByte(body[end+1:], ':')
+		if next < 0 {
+			break
+		}
+		open = end + 1 + next
+	}
+	return out
+}
+
+// macNoteEmoji are the pictures of the custom emoji in n's body. One that
+// doesn't load within wait stays text; the notification shows either way.
+func macNoteEmoji(n *desktopNote, body string, wait time.Duration) []desktop.NotificationEmoji {
+	// emoji_mode as_text: the viewer reads emoji as their names
+	if n.emojiStore == nil || n.images == nil || n.emojiStore.EmojiAsText() {
+		return nil
+	}
+	refs := noteCustomEmoji(n.emojiStore.CustomEmoji.Snapshot(), body)
+	if len(refs) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	data := make([][]byte, len(refs))
+	var wg sync.WaitGroup
+	for i, r := range refs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			b, err := n.images.Bytes(ctx, r.url)
+			if err == nil && len(b) <= macNoteEmojiBytes {
+				data[i] = b
+			}
+		}()
+	}
+	wg.Wait()
+	var out []desktop.NotificationEmoji
+	for i, r := range refs {
+		if data[i] == nil {
+			continue
+		}
+		sum := sha256.Sum256([]byte(r.url))
+		out = append(out, desktop.NotificationEmoji{Shortcode: r.name, ID: hex.EncodeToString(sum[:16]), Data: data[i]})
+	}
+	if len(out) < len(refs) {
+		log.Printf("notify: %d of %d custom emoji didn't load in time for a notification", len(refs)-len(out), len(refs))
+	}
+	return out
+}
+
 // macNoteSys is Notification Center: desktop's UNUserNotificationCenter,
 // a fake in tests.
 type macNoteSys interface {
@@ -121,6 +214,7 @@ type macNoteSys interface {
 	Request(done func(granted bool, err error))
 	Status(done func(desktop.UserNotificationAuth, error))
 	Show(n desktop.UserNotification, done func(error))
+	InlineEmoji() bool // custom emoji can be drawn in a body (macOS 15)
 }
 
 type desktopUserNotifications struct{}
@@ -137,6 +231,7 @@ func (desktopUserNotifications) Status(done func(desktop.UserNotificationAuth, e
 func (desktopUserNotifications) Show(n desktop.UserNotification, done func(error)) {
 	desktop.ShowUserNotification(n, done)
 }
+func (desktopUserNotifications) InlineEmoji() bool { return desktop.UserNotificationInlineEmoji() }
 
 // macNotifier shows Clack's notifications in macOS's Notification Center.
 type macNotifier struct {
@@ -207,14 +302,24 @@ func (m *macNotifier) NotifyActions(title, body string, actions []string, on fun
 	return m.NotifyNote(n)
 }
 
-// NotifyNote shows n (h0's constructor and show). It returns at once; the
-// center answers later.
+// NotifyNote shows n (h0's constructor and show). It doesn't wait for the
+// center, which answers later; with custom emoji in the body it first waits
+// up to macNoteEmojiWait for their pictures.
 func (m *macNotifier) NotifyNote(n *desktopNote) error {
 	m.start()
 	if n.ID == "" {
 		n.ID = shellNoteID(n.Team, n.Msg)
 	}
 	opts := macOptions(n)
+	if m.sys.InlineEmoji() {
+		if opts.Emoji = macNoteEmoji(n, opts.Body, macNoteEmojiWait); len(opts.Emoji) > 0 {
+			opts.SenderName, opts.ConversationID = n.sender, n.GroupID
+			if opts.ConversationID == "" {
+				opts.ConversationID = n.Channel
+			}
+		}
+	}
+	n.emojiStore, n.images = nil, nil // a kept note holds no workspace's store
 	m.keep(n)
 	// the decision log's "notify: show" is the rules' (notify_decisions.go);
 	// whether the center shows it is logged here, with its tags

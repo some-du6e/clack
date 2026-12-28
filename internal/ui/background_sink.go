@@ -9,6 +9,7 @@ import (
 	"runtime"
 
 	"github.com/some-du6e/clack/internal/desktop"
+	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/slick"
 	"github.com/some-du6e/clack/internal/ui/huddleui"
@@ -87,6 +88,9 @@ type BGOSConfig struct {
 	SuppressSound func() bool
 	// Play plays a sound file. nil: huddleui.PlaySlackSound.
 	Play func(file string)
+	// Images loads the custom emoji a toast's body names, for a notifier that
+	// draws them inline. nil: they stay text.
+	Images *imgcache.Cache
 	// OnShown optionally runs after a toast is delivered (for example, to
 	// bounce the Dock or flash the taskbar frame).
 	OnShown func()
@@ -103,6 +107,7 @@ type BGOSSink struct {
 	suppressSound func() bool
 	play          func(string)
 	onShown       func()
+	images        *imgcache.Cache
 }
 
 // NewBGOSSink returns the sink for c. It refuses (fail closed) without a
@@ -121,7 +126,7 @@ func NewBGOSSink(c BGOSConfig) (*BGOSSink, error) {
 		return nil, errors.New("background OS delivery: no account Do Not Disturb")
 	}
 	s := &BGOSSink{notify: c.Notify, routes: c.Routes, slick: c.Slick, dndActive: c.DNDActive,
-		deviceDND: c.DeviceDND, canPlay: c.CanPlay, suppressSound: c.SuppressSound, play: c.Play, onShown: c.OnShown}
+		deviceDND: c.DeviceDND, canPlay: c.CanPlay, suppressSound: c.SuppressSound, play: c.Play, onShown: c.OnShown, images: c.Images}
 	if s.deviceDND == nil {
 		s.deviceDND = desktop.DoNotDisturb
 	}
@@ -156,6 +161,7 @@ func (s *BGOSSink) Show(t BGToast) error {
 	if !bgOSAllowed(f, n) {
 		return nil
 	}
+	n.images = s.images
 	n.Silent = true // the sound is played below, once, under the DND rules
 	if err := s.deliver(t, n); err != nil {
 		return err
@@ -171,18 +177,20 @@ func (s *BGOSSink) Show(t BGToast) error {
 // (Show sets it to true for the OS afterwards).
 func bgOSNote(t BGToast) *desktopNote {
 	return &desktopNote{
-		ID:        bgOSID(t.Account, t.ID),
-		GroupID:   t.GroupID,
-		Title:     t.Title,
-		Body:      t.Body,
-		Subtitle:  t.Workspace,
-		Workspace: t.Workspace,
-		Team:      t.Team,
-		Account:   t.Account,
-		Channel:   t.Activation.Channel,
-		Msg:       t.Activation.TS,
-		ThreadTS:  t.Activation.ThreadTS,
-		Silent:    t.SoundFile == "",
+		sender:     t.sender,
+		emojiStore: t.emojiStore,
+		ID:         bgOSID(t.Account, t.ID),
+		GroupID:    t.GroupID,
+		Title:      t.Title,
+		Body:       t.Body,
+		Subtitle:   t.Workspace,
+		Workspace:  t.Workspace,
+		Team:       t.Team,
+		Account:    t.Account,
+		Channel:    t.Activation.Channel,
+		Msg:        t.Activation.TS,
+		ThreadTS:   t.Activation.ThreadTS,
+		Silent:     t.SoundFile == "",
 	}
 }
 
@@ -296,6 +304,7 @@ func (a *App) NewBGOSSink(routes *BGRoutes, dndActive func(account string) bool)
 	return NewBGOSSink(BGOSConfig{
 		Notify:        a.osNotifier(),
 		Routes:        routes,
+		Images:        a.images,
 		Slick:         func(string) BGSlickFilter { return bgPrivacyFilter{a: a} },
 		DNDActive:     dndActive,
 		SuppressSound: func() bool { return inHuddle(a) },

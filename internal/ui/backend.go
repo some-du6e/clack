@@ -1316,6 +1316,7 @@ func (b *backend) noteShowForeground(a *App, ev core.Event, c *convInfo) {
 	// applied here (notePushOn, notifyBody): notifyShow leaves them be
 	note.pushChecked, note.textChecked = true, true
 	note.soundThroughDND, note.prioritySound = b.noteVIPOverride(ev, c), b.notePrioritySound(ev, c)
+	note.sender = b.notifyFrom(ev)
 	// with message previews off Slack writes the body from the message the
 	// plugins pass and then hides it (shouldHideNotificationText): a
 	// plugin's rewrite of the text never shows either
@@ -1452,7 +1453,7 @@ func (b *backend) notifyHiddenBody(ev core.Event, c *convInfo) string {
 // with no user, a webhook's or a legacy bot's post: getMemberById has no
 // member for it, so Slack writes no prefix (Clack wrote the username).
 func (b *backend) notifySender(ev core.Event) string {
-	if ev.Msg.User == "" || b.core == nil {
+	if b == nil || ev.Msg == nil || ev.Msg.User == "" || b.core == nil {
 		return ""
 	}
 	n, _ := b.core.S.PrefNameHeld(ev.Msg.User)
@@ -1465,6 +1466,9 @@ func (b *backend) notifySender(ev core.Event) string {
 func (b *backend) notifyFrom(ev core.Event) string {
 	if n := b.notifySender(ev); n != "" {
 		return n
+	}
+	if ev.Msg == nil {
+		return ""
 	}
 	return ev.Msg.Name
 }

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/store"
 )
 
 // Headless desktop notifications for a signed-in account that isn't the
@@ -83,6 +84,9 @@ type BGToast struct {
 	SoundFile  string
 	ThroughDND bool
 	Activation BGActivation
+
+	sender     string       // the message's author
+	emojiStore *store.Store // the account's, for its custom emoji
 }
 
 // BGRoutes is the activation registry for background toasts. One can be
@@ -327,6 +331,8 @@ func (n *BGNotifier) show(ev core.Event, c *convInfo) {
 		Workspace:  ws,
 		ThroughDND: b.noteVIPOverride(ev, c),
 		Activation: BGActivation{Account: n.key, Team: team, Channel: ev.Channel, TS: ev.TS, ThreadTS: ev.Msg.ThreadTS},
+		sender:     b.notifyFrom(ev),
+		emojiStore: cr.S,
 	}
 	if !cr.PrefBool("mute_sounds", false) {
 		pref := "desktop_sound"

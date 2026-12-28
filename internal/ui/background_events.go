@@ -124,6 +124,8 @@ func (n *BGNotifier) threadRun(ev core.Event, resolved bool) {
 		Account: n.key, Title: title, Body: body, Team: team, Workspace: ws,
 		SoundFile:  n.soundFile("desktop_sound"),
 		Activation: BGActivation{Account: n.key, Team: team, Channel: e.Channel, TS: at, ThreadTS: e.ThreadTS},
+		sender:     b.notifySender(core.Event{Msg: &core.Message{User: e.User}}),
+		emojiStore: b.core.S,
 	}
 	if b.core.Experiment("desktop_notification_actions") == "on" {
 		t.ID = buildNotificationID(team, noteTypeMessage, messageNotificationPayload(e.Channel, at, e.ThreadTS)...)
@@ -160,6 +162,7 @@ func (n *BGNotifier) savedRun(ev core.Event) {
 	t := BGToast{
 		Account: n.key, Title: nsGrowl.T("Reminder due"), Body: b.savedBody(it), Team: team, Workspace: ws,
 		Activation: BGActivation{Account: n.key, Team: team, TS: it.TS, SavedKey: key},
+		emojiStore: b.core.S,
 	}
 	if it.ItemType == "message" {
 		t.Activation.Channel = it.Channel
