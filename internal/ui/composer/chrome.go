@@ -295,6 +295,9 @@ var crFootOverflow = [...]crBtn{crAa, crEmoji, crMention, crVideo, crAudio, crSh
 // crPal is the chrome's colors, pre-composited where Slack's are
 // translucent (Gio blends in linear light; theme.Over matches browsers).
 type crPal struct {
+	// pane is the background the box sits on: the hint bar and the focus
+	// shadow are drawn over it, bg and everything else over the box
+	pane, tip                              color.NRGBA
 	bg, bar, fg, icon, iconDis             color.NRGBA
 	pressed, pressedHover, pressTint       color.NRGBA
 	sepBar, sepFoot                        color.NRGBA
@@ -327,8 +330,16 @@ func crMakePal(th *theme.Theme) crPal {
 		ter, typing = c.FgSubtle, rgb(0xababad)
 	}
 	var p crPal
+	p.pane = c.Bg
 	p.bg = c.Bg
 	p.bar = c.BgInset // #f8f8f8
+	if th.Dark {
+		// .c-wysiwyg_container--theme_dark {background-color:
+		// var(--TextyTheme-wysiwyg-bg, var(--dt_color-ctr-sec))}: the whole
+		// box is the formatting bar's surface. Light has no such rule: a
+		// white box under the grey bar.
+		p.bg = p.bar
+	}
 	p.fg = c.Fg
 	p.icon = c.FgMuted // #454447
 	p.iconDis = crFade(ter, p.bar, .3)
@@ -352,6 +363,7 @@ func crMakePal(th *theme.Theme) crPal {
 	p.lineFocus = crFade(ink, p.bg, .3)
 	p.ph = ter
 	p.hint = crFade(ink, p.bg, .7)
+	p.tip = crFade(ink, p.pane, .7)
 	p.typing = typing
 	p.send = c.Send
 	p.sendHover = rgb(0x148567)
@@ -359,12 +371,15 @@ func crMakePal(th *theme.Theme) crPal {
 	p.sendDiv = crFade(c.SendText, c.Send, .4)
 	p.sendDisIcon = crFade(ink, p.bg, .3)
 	p.sendDisDiv = crFade(p.footHover, p.bg, .3)
+	if th.Dark {
+		crDarkBox(th, &p)
+	}
 	p.yellow = rgb(0xecb22e) // --dt_color-brand-core-slack-yellow
 	// .c-wysiwyg_container__button--with_badge:before's border:
 	// sk_primary_background, in a dark container --dt_color-otl-ter
 	p.badgeRing = c.Bg
 	if th.Dark {
-		p.badgeRing = theme.Over(theme.WithAlpha(rgb(0x797c81), 0x4d), c.Bg) // --dt_color-otl-ter, dark
+		p.badgeRing = theme.Over(theme.WithAlpha(rgb(0x797c81), 0x4d), p.bg) // --dt_color-otl-ter, dark
 	}
 	// the hovered emoji button's icon: the button's hover colour
 	// (content-pry) in light, .sk-client-theme--dark …--emoji:hover
@@ -387,8 +402,34 @@ func crMakePal(th *theme.Theme) crPal {
 	// the box only the 2/255 row shows (the rect is 1px down, its first
 	// ring is under the top border): 253 over white. Measured on a page
 	// with just that box (composer-gap-light).
-	p.shadow = [3]color.NRGBA{theme.Over(color.NRGBA{A: 12}, p.bg), theme.Over(color.NRGBA{A: 7}, p.bg), theme.Over(color.NRGBA{A: 2}, p.bg)}
+	p.shadow = [3]color.NRGBA{theme.Over(color.NRGBA{A: 12}, p.pane), theme.Over(color.NRGBA{A: 7}, p.pane), theme.Over(color.NRGBA{A: 2}, p.pane)}
 	return p
+}
+
+// crDarkBox is what Slack's dark theme draws differently on the box. Its
+// translucent tokens are of --dt_color-content-pry #f8f8f8 and
+// --dt_color-otl-ter, not of the text color.
+func crDarkBox(th *theme.Theme, p *crPal) {
+	pry := rgb(0xf8f8f8)
+	// .p-composer__separator and .c-wysiwyg_container__footer_divider
+	ter := theme.WithAlpha(rgb(0x797c81), 0x4d)
+	theme.SetColor(th.Tokens, &ter, "var(--dt_color-otl-ter)")
+	p.sepBar = theme.Over(ter, p.bg)
+	p.sepFoot = p.sepBar
+	// .c-wysiwyg_container--theme_dark_bordered {border-color:
+	// var(--TextyTheme-wysiwyg-border-color, #565856)}, :focus-within otl-pry
+	p.border = rgb(0x565856)
+	p.line = p.border
+	p.borderFocus = rgb(0x797c81)
+	theme.SetColor(th.Tokens, &p.borderFocus, "var(--dt_color-otl-pry)")
+	p.lineFocus = p.borderFocus
+	// the +: --dt_color-surf-pry, #f8f8f80f
+	p.plus = crFade(pry, p.bg, .06)
+	p.plusHover = crFade(pry, p.bg, .13)
+	// the disabled split button: content-pry at .3, and its divider is
+	// --dt_color-base-ter, the box's own color
+	p.sendDisIcon = crFade(pry, p.bg, .3)
+	p.sendDisDiv = p.bg
 }
 
 // chrome is the composer's box and toolbars. The zero value is ready.
@@ -413,6 +454,8 @@ type chrome struct {
 	pal            crPal
 	palOK, palDark bool
 	palBg, palFg   color.NRGBA
+	palInset       color.NRGBA
+	palGen         uint64
 
 	spKey float32
 	spSh  *text.Shaper // the shaper spW was measured with
