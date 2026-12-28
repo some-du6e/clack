@@ -331,8 +331,29 @@ func newBootedHarness(t *testing.T, fs *fakeslack.Server) *harness {
 	return newHarnessApp(t, newFakeAPI(t), app)
 }
 
+// newHarnessWithTimeout is newHarness with a custom JS task timeout (for
+// interrupt-recovery tests).
+func newHarnessWithTimeout(t *testing.T, taskTimeout time.Duration) *harness {
+	t.Helper()
+	api := newFakeAPI(t)
+	c := slack.New(slack.Creds{Token: "xoxc-test", Cookie: "xoxd-test%2Fcookie", UserID: selfID, Team: teamID, EnterpriseID: entID,
+		TeamURL: api.srv.URL + "/", EnterpriseURL: api.srv.URL + "/"})
+	st := store.New("")
+	seed(st)
+	app := core.New(c, st)
+	if u, ok := st.User(selfID); ok {
+		app.S.Self = *u
+	}
+	app.ServeOffline()
+	return newHarnessAppOpts(t, api, app, func(o *taut.Options) { o.TaskTimeout = taskTimeout })
+}
+
 // newHarnessApp is the harness's Taut, Slick and UI over app.
 func newHarnessApp(t *testing.T, api *fakeAPI, app *core.App) *harness {
+	return newHarnessAppOpts(t, api, app, nil)
+}
+
+func newHarnessAppOpts(t *testing.T, api *fakeAPI, app *core.App, tweak func(*taut.Options)) *harness {
 	t.Helper()
 	h := &harness{t: t, app: app, api: api, dir: t.TempDir(), fetches: map[string]string{},
 		ui: &testUI{trees: map[uint64][]byte{}, styles: map[string]string{}}, media: &harnessMedia{}}
@@ -348,6 +369,9 @@ func newHarnessApp(t *testing.T, api *fakeAPI, app *core.App) *harness {
 	withPageMedia(&opts, h.media) // media_api_test.go
 	withPageAudio(&opts)          // audio_api_test.go: decodeAudioData and MediaRecorder, as the client has them
 	opts.PickFiles = h.pickFiles  // what a file input's chooser gives (willPick)
+	if tweak != nil {
+		tweak(&opts)
+	}
 	tt, err := taut.New(opts)
 	if err != nil {
 		t.Fatal(err)

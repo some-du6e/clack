@@ -87,16 +87,33 @@ S.SlickPlugin = SlickPlugin
 
 // ---- loading user plugin files ----
 
+// A QuickJS timeout interrupt unwinds past factoryFrom's finally block;
+// restore the global queue property so an interrupted load leaves nothing behind.
+let activeQueue = null
+function restoreQueue(entry) {
+  if (entry.previous) Object.defineProperty(G, entry.queue, entry.previous)
+  else delete G[entry.queue]
+}
+host.onInterrupt?.(() => {
+  while (activeQueue) {
+    const entry = activeQueue
+    activeQueue = entry.parent
+    restoreQueue(entry)
+  }
+})
+
 /** runs a plugin file, which pushes one factory onto globalThis[queue] */
 function factoryFrom(code, queue, what) {
   const previous = Object.getOwnPropertyDescriptor(G, queue)
   const found = []
+  const entry = { queue, previous, parent: activeQueue }
+  activeQueue = entry
   G[queue] = found
   try {
     new Function(code)()
   } finally {
-    if (previous) Object.defineProperty(G, queue, previous)
-    else delete G[queue]
+    if (activeQueue === entry) activeQueue = entry.parent
+    restoreQueue(entry)
   }
   if (found.length !== 1 || typeof found[0] !== 'function') throw new Error(`That file is not a Slick ${what}.`)
   return found[0]

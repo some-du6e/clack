@@ -32,8 +32,12 @@ func TestHost(t *testing.T) {
 	t.Run("LocalConfigAndRoute", testLocalConfigAndRoute)
 	t.Run("SchemaCoercion", testSchemaCoercion)
 	t.Run("SelectAliases", testSelectAliases)
+	t.Run("SettingWhenVisibility", testSettingWhenVisibility)
 	t.Run("PatchExport", testPatchExport)
+	t.Run("ElementsAndSettingsOpenTab", testElementsAndSettingsOpenTab)
 	t.Run("MainHalfWithNativeAddon", testMainHalfWithNativeAddon)
+	t.Run("MainHalfPR575Shims", testMainHalfPR575Shims)
+	t.Run("TellPanelsRecovery", testTellPanelsRecovery)
 	t.Run("ThemeValidation", testThemeValidation)
 	t.Run("DispatchThunkTimesOutLikeSlick", testDispatchThunkTimesOutLikeSlick)
 	t.Run("LateStartDoesNotStopReplacement", testLateStartDoesNotStopReplacement)
@@ -1753,5 +1757,232 @@ return ToolbarProbe;
 	}).map(a => a.id))`)
 	if after != `["reply","more_message_actions"]` {
 		t.Fatalf("after disable = %s", after)
+	}
+}
+
+// Conditional setting visibility (`when` rules, including chained parents)
+// matches Slick's src/shared/settings.ts settingShown, surviving metadata
+// cache round-trips and updating OptionInfo.Hidden in Preferences.
+func testSettingWhenVisibility(t *testing.T) {
+	h := newHarness(t)
+	mustImport(t, h, probePlugin("WhenProbe", `{
+		parent: { type: "boolean", label: "Parent", default: true },
+		mode: { type: "select", label: "Mode", default: "auto", when: { setting: "parent", is: true }, options: [{ value: "auto", label: "Auto" }, { value: "custom", label: "Custom" }] },
+		custom: { type: "text", label: "Custom", default: "", when: { setting: "mode", is: "custom" } },
+		secret: { type: "boolean", label: "Secret", default: false, hidden: true }
+	}`, ``))
+	shown := func() map[string]bool {
+		out := map[string]bool{}
+		for _, o := range h.plugin("WhenProbe").Options {
+			out[o.Key] = !o.Hidden
+		}
+		return out
+	}
+	if s := shown(); !s["parent"] || !s["mode"] || s["custom"] || s["secret"] {
+		t.Fatalf("default visibility = %v, want parent=true mode=true custom=false secret=false", s)
+	}
+	if err := h.s.SetOption(h.ctx(), "WhenProbe", "mode", "custom"); err != nil {
+		t.Fatal(err)
+	}
+	if s := shown(); !s["parent"] || !s["mode"] || !s["custom"] || s["secret"] {
+		t.Fatalf("mode=custom visibility = %v, want parent=true mode=true custom=true secret=false", s)
+	}
+	// Chained when: turning parent off hides both mode and custom.
+	if err := h.s.SetOption(h.ctx(), "WhenProbe", "parent", false); err != nil {
+		t.Fatal(err)
+	}
+	if s := shown(); !s["parent"] || s["mode"] || s["custom"] || s["secret"] {
+		t.Fatalf("parent=false visibility = %v, want parent=true mode=false custom=false secret=false", s)
+	}
+}
+
+// api.elements exposes Slick's Emoji, Popover and Menu* components alongside
+// the Taut set, and api.settings.openTab / api.isStartup match SlickAPI.
+func testElementsAndSettingsOpenTab(t *testing.T) {
+	h := newHarness(t)
+	mustImport(t, h, `// slick-plugin {"id":"ElementsProbe","name":"ElementsProbe","description":"probe"}
+(globalThis.__slickPlugins ??= []).push((require) => {
+var import_slick = require("$slick");
+class ElementsProbe extends import_slick.SlickPlugin {
+  static id = "ElementsProbe";
+  static pluginName = "ElementsProbe";
+  static requiredAPIs = ["elements"];
+  async start() {
+    const e = this.api.elements;
+    const names = ["Emoji", "Popover", "Menu", "MenuItem", "MenuItemHeader", "MenuSeparator", "MemberLink", "Button"];
+    globalThis.__elemCheck = {
+      missing: names.filter((n) => typeof e[n] !== "function"),
+      isStartupType: typeof this.api.isStartup,
+      openTab: await this.api.settings.openTab(),
+    };
+  }
+}
+return ElementsProbe;
+});
+`)
+	if err := h.s.SetEnabled(h.ctx(), "ElementsProbe", true); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Missing       []string `json:"missing"`
+		IsStartupType string   `json:"isStartupType"`
+		OpenTab       bool     `json:"openTab"`
+	}
+	h.jsInto(`return globalThis.__elemCheck`, &got)
+	if len(got.Missing) != 0 || got.IsStartupType != "boolean" || got.OpenTab {
+		t.Fatalf("elements/openTab probe = %+v", got)
+	}
+}
+
+// Main-half shims added for Slick #575's screen picker and audio helpers:
+// electron's app.getAppMetrics, app.commandLine, screen, desktopCapturer,
+// shell.showItemInFolder, BrowserWindow focus/bounds helpers, webContents
+// getZoomFactor, node:path parse, Buffer.alloc/concat, process.pid/execPath,
+// and async ctx.media.onDisplayMediaRequest handlers.
+func testMainHalfPR575Shims(t *testing.T) {
+	h := newHarness(t)
+	mustImport(t, h, probePlugin("PR575MainProbe", `{}`, ""))
+	mustImport(t, h, probeMain("PR575MainProbe", `["media"]`, `
+  rpc: {
+    check(ctx, _args, sender) {
+      const { app, BrowserWindow, screen, desktopCapturer, shell } = require("electron");
+      const path = require("node:path");
+      const { Buffer } = require("node:buffer");
+      const proc = require("node:process");
+      const win = BrowserWindow.fromWebContents(sender);
+      win.restore();
+      win.show();
+      win.showInactive();
+      win.focus();
+      win.setAlwaysOnTop(true);
+      shell.showItemInFolder("/tmp/synthetic.txt");
+      const offMedia = ctx.media.onDisplayMediaRequest(async () => null);
+      offMedia();
+      const parsed = path.parse("/synthetic/dir/notes.txt");
+      const alloc = Buffer.alloc(3, 7);
+      const joined = Buffer.concat([Buffer.from([1, 2]), Buffer.from([3, 4])]);
+      return desktopCapturer.getSources({ types: ["screen"] }).then((sources) => ({
+        metrics: Array.isArray(app.getAppMetrics()),
+        ozone: app.commandLine.getSwitchValue("ozone-platform"),
+        hasSwitch: app.commandLine.hasSwitch("ozone-platform"),
+        displayW: screen.getDisplayMatching({ x: 0, y: 0, width: 100, height: 100 }).workArea.width,
+        nearestW: screen.getDisplayNearestPoint({ x: 10, y: 10 }).workArea.width,
+        sources: Array.isArray(sources) && sources.length === 0,
+        minimized: win.isMinimized(),
+        contentW: win.getContentBounds().width,
+        zoom: sender.getZoomFactor(),
+        parsed,
+        alloc: Array.from(alloc),
+        joined: Array.from(joined),
+        pid: proc.pid,
+        execPathType: typeof proc.execPath,
+      }));
+    },
+  }`))
+	if err := h.s.SetEnabled(h.ctx(), "PR575MainProbe", true); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.plugin("PR575MainProbe"); !p.Running || mainErrorOf(p) != "" {
+		t.Fatalf("running %v, main error %q", p.Running, mainErrorOf(p))
+	}
+	var r struct {
+		Metrics   bool   `json:"metrics"`
+		Ozone     string `json:"ozone"`
+		HasSwitch bool   `json:"hasSwitch"`
+		DisplayW  int    `json:"displayW"`
+		NearestW  int    `json:"nearestW"`
+		Sources   bool   `json:"sources"`
+		Minimized bool   `json:"minimized"`
+		ContentW  int    `json:"contentW"`
+		Zoom      int    `json:"zoom"`
+		Parsed    struct {
+			Root string `json:"root"`
+			Dir  string `json:"dir"`
+			Base string `json:"base"`
+			Ext  string `json:"ext"`
+			Name string `json:"name"`
+		} `json:"parsed"`
+		Alloc        []int  `json:"alloc"`
+		Joined       []int  `json:"joined"`
+		PID          int    `json:"pid"`
+		ExecPathType string `json:"execPathType"`
+	}
+	h.jsInto(`return await S.callMain("PR575MainProbe", "check", [])`, &r)
+	if !r.Metrics || r.Ozone != "" || r.HasSwitch || r.DisplayW <= 0 || r.NearestW <= 0 || !r.Sources ||
+		r.Minimized || r.ContentW <= 0 || r.Zoom != 1 ||
+		r.Parsed.Root != "/" || r.Parsed.Dir != "/synthetic/dir" || r.Parsed.Base != "notes.txt" || r.Parsed.Ext != ".txt" || r.Parsed.Name != "notes" ||
+		!slices.Equal(r.Alloc, []int{7, 7, 7}) || !slices.Equal(r.Joined, []int{1, 2, 3, 4}) ||
+		r.PID <= 0 || r.ExecPathType != "string" {
+		t.Fatalf("PR575 shims probe = %+v", r)
+	}
+}
+
+// tellPanels must never leave panelsQueued stuck true: neither after a QuickJS
+// timeout interrupt cuts off its queued microtask nor after a synchronous throw
+// during queueing, and factoryFrom must not leak globalThis.__slickPlugins on
+// an interrupted plugin evaluation.
+func testTellPanelsRecovery(t *testing.T) {
+	h := newHarnessWithTimeout(t, 400*time.Millisecond)
+	mustImport(t, h, probePlugin("PanelHangA", `{}`, `
+		globalThis.__hangAfterPanel = () => {
+			this.api.settings.panel(() => React.createElement("div", null, "panel A"));
+			for (;;) {}
+		};
+		globalThis.__throwOncePanel = () => {
+			const orig = globalThis.queueMicrotask;
+			globalThis.queueMicrotask = () => { throw new Error("synthetic queueMicrotask failure"); };
+			try {
+				this.api.settings.panel(() => React.createElement("div", null, "panel A throw"));
+			} finally {
+				globalThis.queueMicrotask = orig;
+			}
+		};
+	`))
+	mustImport(t, h, probePlugin("PanelAfterB", `{}`, `
+		this.api.settings.panel(() => React.createElement("div", null, "panel B"));
+	`))
+
+	if err := h.s.SetEnabled(h.ctx(), "PanelHangA", true); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Throw during tellPanels queueing must reset panelsQueued so later updates succeed.
+	if got := h.jsString(`try { globalThis.__throwOncePanel(); return "ok"; } catch (e) { return e.message; }`); !strings.Contains(got, "synthetic queueMicrotask failure") {
+		t.Fatalf("expected queueMicrotask failure, got %q", got)
+	}
+	if h.plugin("PanelHangA").Panel {
+		t.Fatal("PanelHangA panel should not be delivered when queueMicrotask threw")
+	}
+
+	// 2. QuickJS timeout interrupt after tellPanels() queues its microtask must
+	// re-queue flushPanels via host.onInterrupt instead of wedging panelsQueued.
+	rt := h.rt()
+	if _, err := rt.Eval("hang-panel.js", `globalThis.__hangAfterPanel()`); err == nil {
+		t.Fatal("expected JS timeout interrupt from __hangAfterPanel")
+	}
+	eventually(t, 5*time.Second, "PanelHangA panel delivered after interrupt", func() bool {
+		return h.plugin("PanelHangA").Panel
+	})
+
+	// 3. Subsequent plugins registering and removing panels continue to update Go.
+	if err := h.s.SetEnabled(h.ctx(), "PanelAfterB", true); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "PanelAfterB panel delivered", func() bool {
+		return h.plugin("PanelAfterB").Panel
+	})
+	if err := h.s.SetEnabled(h.ctx(), "PanelAfterB", false); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, 5*time.Second, "PanelAfterB panel cleared", func() bool {
+		return !h.plugin("PanelAfterB").Panel
+	})
+
+	// 4. An interrupted factoryFrom evaluation must not leak globalThis.__slickPlugins.
+	if _, err := rt.Eval("hang-describe.js", `__slick.describe("for (;;) {}")`); err == nil {
+		t.Fatal("expected JS timeout interrupt from __slick.describe")
+	}
+	if leaked := h.jsBool(`return "__slickPlugins" in globalThis`); leaked {
+		t.Fatal("globalThis.__slickPlugins leaked after interrupted factoryFrom")
 	}
 }

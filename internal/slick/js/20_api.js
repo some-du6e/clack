@@ -230,10 +230,15 @@ function elements() {
   if (!elementsBase) {
     const taut = T.elementsApi()
     elementsBase = {}
-    for (const name of ['SvgIcon', 'Avatar', 'ProfileHoverTrigger', 'MrkdwnElement', 'Button', 'Tooltip', 'IconButtonBase', 'ConfirmationModal', 'InlineAlert', 'Label', 'FormTextInput', 'FieldSet', 'Legend', 'Hint', 'BasicSelect', 'Blocks', 'MenuTrigger', 'MenuFromTemplate']) {
+    for (const name of ['SvgIcon', 'Avatar', 'ProfileHoverTrigger', 'MrkdwnElement', 'Button', 'Tooltip', 'IconButtonBase', 'ConfirmationModal', 'InlineAlert', 'Label', 'FormTextInput', 'FieldSet', 'Legend', 'Hint', 'BasicSelect', 'Blocks', 'MenuTrigger', 'MenuFromTemplate', 'Popover']) {
       elementsBase[name] = taut[name]
     }
     elementsBase.MemberLink = T.lazyComponent('MemberLink')
+    elementsBase.Emoji = T.lazyComponent('Emoji')
+    elementsBase.Menu = T.lazyComponent('Menu')
+    elementsBase.MenuItem = T.lazyComponent('MenuItem')
+    elementsBase.MenuItemHeader = T.lazyComponent('MenuItemHeaderComponent')
+    elementsBase.MenuSeparator = T.lazyComponent('MenuSeparatorComponent')
   }
   return elementsBase
 }
@@ -363,14 +368,34 @@ const pluginPanels = new TA.Store({})
 /** bumps when a plugin starts, stops or applies live settings (what re-renders Slick's PluginDetail) */
 const panelPage = new TA.Store(0)
 let panelsQueued = false
+let panelsDirty = false
+function flushPanels() {
+  if (!panelsQueued) return
+  panelsDirty = false
+  try {
+    go('panels', Object.keys(pluginPanels.get()))
+  } finally {
+    panelsQueued = false
+    if (panelsDirty) tellPanels()
+  }
+}
 function tellPanels() {
+  panelsDirty = true
   if (panelsQueued) return
   panelsQueued = true
-  queueMicrotask(() => {
+  try {
+    queueMicrotask(flushPanels)
+  } catch (err) {
     panelsQueued = false
-    go('panels', Object.keys(pluginPanels.get()))
-  })
+    throw err
+  }
 }
+// A JS timeout can cut the microtask off before it runs (or unwind past
+// flushPanels' finally): queue it again, or panelsQueued stays true and
+// Go never hears of panel changes again.
+host.onInterrupt?.(() => {
+  if (panelsQueued) queueMicrotask(flushPanels)
+})
 
 function setPluginPanel(id, render) {
   pluginPanels.update((panels) => ({ ...panels, [id]: render }))
@@ -436,7 +461,8 @@ function watchEdits(original) {
       try {
         return await thunk(...a)
       } finally {
-        editsGoingOut.splice(editsGoingOut.indexOf(key), 1)
+        const idx = editsGoingOut.indexOf(key)
+        if (idx >= 0) editsGoingOut.splice(idx, 1)
       }
     }
   }
@@ -620,6 +646,7 @@ function createScopedAPI(entry, id, scope) {
     Store: TA.Store,
     fetch: bridgeFetch,
     loader: 'electron',
+    isStartup: false,
     userAPI: T.slickUserAPI, // Slick's own (src/app/api/userAPI.ts): its messages say [slick]
     id,
     signal: scope.signal,
@@ -646,6 +673,7 @@ function createScopedAPI(entry, id, scope) {
     settings: {
       set: (key, value) => go('setSetting', id, key, value === undefined ? null : value),
       addTab: tracked((tab) => TA.preferences.addTab({ ...tab, id: `slick-plugin-${id}` })),
+      openTab: async () => false,
       panel: tracked((render) => setPluginPanel(id, render)),
     },
     main: {

@@ -46,6 +46,18 @@ const pathShim = (() => {
     },
     basename,
     extname,
+    parse: (p) => {
+      const s = String(p)
+      const root = s.startsWith('/') ? '/' : ''
+      const trimmed = s.length > 1 ? s.replace(/\/+$/, '') : s
+      const i = trimmed.lastIndexOf('/')
+      const dir = i < 0 ? '' : i === 0 ? '/' : trimmed.slice(0, i)
+      const base = i < 0 ? trimmed : trimmed.slice(i + 1)
+      const dot = base.lastIndexOf('.')
+      const ext = dot > 0 ? base.slice(dot) : ''
+      const name = ext ? base.slice(0, dot) : base
+      return { root, dir, base, ext, name }
+    },
     isAbsolute: (p) => String(p).startsWith('/'),
     relative: (from, to) => {
       const a = normalize(from).split('/').filter(Boolean)
@@ -145,6 +157,13 @@ const electronShim = {
     whenReady: () => Promise.resolve(),
     getPath: (name) => go('os', name === 'home' ? 'home' : 'tmp'),
     getVersion: () => '0.0.0',
+    getAppMetrics: () => [],
+    commandLine: Object.freeze({
+      getSwitchValue: () => '',
+      hasSwitch: () => false,
+      appendSwitch() {},
+      appendArgument() {},
+    }),
     // Clack runs as a packaged app: Slick's dev-build fallbacks (its dev
     // tile for the Dock) don't apply
     isPackaged: true,
@@ -198,7 +217,10 @@ const electronShim = {
       webRequest: { onBeforeRequest() {} },
     },
   },
-  shell: { openExternal: async (url) => void go('openURL', new URL(String(url)).href) },
+  shell: {
+    openExternal: async (url) => void go('openURL', new URL(String(url)).href),
+    showItemInFolder() {},
+  },
   webContents: { getAllWebContents: () => [] },
   // Clack's one window (clackWindow, below)
   BrowserWindow: {
@@ -220,6 +242,21 @@ const globalShortcut = {
   unregister() {},
   unregisterAll() {},
 }
+const defaultDisplay = Object.freeze({
+  id: 1,
+  bounds: Object.freeze({ x: 0, y: 0, width: 1920, height: 1080 }),
+  workArea: Object.freeze({ x: 0, y: 0, width: 1920, height: 1080 }),
+  scaleFactor: 1,
+})
+const screen = Object.freeze({
+  getPrimaryDisplay: () => defaultDisplay,
+  getAllDisplays: () => [defaultDisplay],
+  getDisplayNearestPoint: () => defaultDisplay,
+  getDisplayMatching: () => defaultDisplay,
+})
+const desktopCapturer = Object.freeze({
+  getSources: async () => [],
+})
 
 // the rest of Node's builtins: loadable, and a clear error when a main half
 // actually uses a part Clack doesn't offer (CustomSounds' macOS afconvert)
@@ -414,6 +451,14 @@ function clackWindow() {
     isDestroyed: () => false,
     isFocused: () => go('focused') === true,
     isVisible: () => true,
+    isMinimized: () => false,
+    restore() {},
+    show() {},
+    showInactive() {},
+    focus() {},
+    getBounds: () => ({ x: 0, y: 0, width: 1280, height: 800 }),
+    getContentBounds: () => ({ x: 0, y: 0, width: 1280, height: 800 }),
+    setAlwaysOnTop() {},
     getTitle: () => fakeSender.getTitle(),
     setIcon(image) {
       if (processFor().platform !== 'darwin') go('appIcon', imagePNG(image))
@@ -443,6 +488,8 @@ const urlShim = {
 const processShim = {
   platform: 'linux',
   arch: 'x64',
+  pid: 1,
+  execPath: '',
   env: {},
   argv: [],
   versions: { node: '24.0.0', electron: '0.0.0-clack' },
@@ -471,6 +518,7 @@ function processFor() {
       // Node's names (win32, x64), as Electron's process has them
       processShim.platform = go('os', 'platform')
       processShim.arch = go('os', 'arch') || processShim.arch
+      processShim.pid = go('os', 'pid') || processShim.pid
       // the installed Slack's, where Slick's main halves read Slack's own
       // files (CustomAppIcon's Slack icon); "" without one
       processShim.resourcesPath = go('os', 'resources') ?? ''
@@ -481,6 +529,24 @@ function processFor() {
 const bufferShim = {
   Buffer: {
     from: (v, enc) => (typeof v === 'string' ? (enc === 'base64' ? Uint8Array.from(atob(v), (c) => c.charCodeAt(0)) : new TextEncoder().encode(v)) : new Uint8Array(v)),
+    alloc: (size, fill = 0) => {
+      const b = new Uint8Array(Math.max(0, Math.floor(+size || 0)))
+      if (typeof fill === 'number' && fill !== 0) b.fill(fill)
+      return b
+    },
+    concat: (list, totalLength) => {
+      const parts = Array.isArray(list) ? list.map((x) => (x instanceof Uint8Array ? x : new Uint8Array(x))) : []
+      const total = totalLength !== undefined ? Math.max(0, Math.floor(+totalLength || 0)) : parts.reduce((n, p) => n + p.length, 0)
+      const out = new Uint8Array(total)
+      let offset = 0
+      for (const p of parts) {
+        if (offset >= total) break
+        const slice = offset + p.length > total ? p.subarray(0, total - offset) : p
+        out.set(slice, offset)
+        offset += slice.length
+      }
+      return out
+    },
     isBuffer: (v) => v instanceof Uint8Array,
     byteLength: (s) => new TextEncoder().encode(String(s)).length,
   },
@@ -494,7 +560,7 @@ const bufferShim = {
 const electronOf = new WeakMap()
 function electronFor(owner) {
   let e = electronOf.get(owner)
-  if (!e) electronOf.set(owner, (e = { ...electronShim, nativeImage: nativeImageFor(owner), nativeTheme, systemPreferences, globalShortcut, powerMonitor }))
+  if (!e) electronOf.set(owner, (e = { ...electronShim, nativeImage: nativeImageFor(owner), nativeTheme, systemPreferences, globalShortcut, powerMonitor, screen, desktopCapturer }))
   return e
 }
 const noOwner = () => ''
@@ -737,6 +803,9 @@ class WebContents extends EventEmitter {
   }
   isLoading() {
     return false
+  }
+  getZoomFactor() {
+    return 1
   }
   // Clack plays its own sounds natively: a main half's mute is kept, and
   // changes nothing (SelfCare mutes the window during a break)
@@ -1000,8 +1069,11 @@ S.startMain = async (id, settings) => {
     }
     main.booted = true
   }
-  main.starting = readyMain(id, main, main.ctx)
-  return main.starting
+  const p = readyMain(id, main, main.ctx).finally(() => {
+    if (main.starting === p) main.starting = null
+  })
+  main.starting = p
+  return p
 }
 
 async function readyMain(id, main, ctx) {

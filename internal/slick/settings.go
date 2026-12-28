@@ -240,7 +240,7 @@ func (s *Slick) infoLocked(p *plugin, ws string) PluginInfo {
 			Value: resolved[k], Default: set.defaultValue(), Stored: isStored,
 			Min: set.Min, Max: set.Max, MaxLength: set.MaxLength, Accept: set.Accept,
 			Options: set.Options, Statuses: set.Statuses,
-			Live: live[k], Relaunch: relaunch[k], RestartRequired: set.RestartRequired, Hidden: set.Hidden,
+			Live: live[k], Relaunch: relaunch[k], RestartRequired: set.RestartRequired, Hidden: !m.Settings.settingShown(set, resolved),
 		})
 	}
 	return info

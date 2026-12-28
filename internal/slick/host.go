@@ -182,6 +182,8 @@ func (s *Slick) installHost(rt *jsrt.Runtime) {
 		case "cwd":
 			wd, _ := os.Getwd()
 			return wd, nil
+		case "pid":
+			return os.Getpid(), nil
 		case "resources":
 			return s.slackResources(), nil
 		}
