@@ -9,6 +9,8 @@ import (
 	"gioui.org/io/input"
 	"gioui.org/io/pointer"
 	"gioui.org/op"
+
+	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // Which frames a plugin's tree asks for. Every one lays the whole window
@@ -22,6 +24,7 @@ type redrawEnv struct {
 	r     input.Router
 	now   time.Time
 	at    image.Point
+	moves int
 }
 
 func newRedrawEnv(t *testing.T, tree string) *redrawEnv {
@@ -58,11 +61,14 @@ func (e *redrawEnv) settle() {
 	e.t.Fatal("the tree asks for a frame after every frame")
 }
 
+// move is the pointer at x, y, at a time of its own: a view takes two
+// events of one time for the same one, heard by two of its scopes (dup).
 func (e *redrawEnv) move(x, y float32) {
-	e.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(x, y), Source: pointer.Mouse})
+	e.moves++
+	e.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(x, y), Source: pointer.Mouse, Time: time.Duration(e.moves) * time.Millisecond})
 }
 
-// Three boxes 100px tall under each other; the pointer goes from the first
+// Two boxes 100px tall under each other; the pointer goes from the first
 // to the second. The tree is restyled, laid out again and the window drawn
 // again only when something about those boxes shows a hover.
 func TestHoverRedrawsOnlyWhatShowsIt(t *testing.T) {
@@ -110,6 +116,9 @@ func TestHoverRedrawsOnlyWhatShowsIt(t *testing.T) {
 // A title's tooltip still comes: the hover asks for the frame it is due in,
 // not for one before.
 func TestTitleTipAsksForItsFrame(t *testing.T) {
+	prev := CurrentEnv()
+	Init(Env{Theme: theme.New(false)})
+	t.Cleanup(func() { Init(prev) })
 	SetStyle("test:redraw", `.one{height:100px}`)
 	defer RemoveStyle("test:redraw")
 	e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{"className":"one"}},{"t":"div","k":2,"p":{"className":"one","title":"what it does"}}]`)
@@ -119,9 +128,6 @@ func TestTitleTipAsksForItsFrame(t *testing.T) {
 	e.move(300, 150)
 	at, asked := e.frame()
 	if want := e.now.Add(500 * time.Millisecond); !asked || !at.Equal(want) {
-		if CurrentEnv().Theme == nil {
-			t.Skip("no theme to draw a tooltip with")
-		}
 		t.Errorf("the title asked for a frame %v at %v, want one at %v", asked, at, want)
 	}
 }
