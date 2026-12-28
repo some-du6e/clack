@@ -128,6 +128,9 @@ func (v *libraryPage) pluginItems(ts *taut.Settings, ss *slick.Settings, hackClu
 		for _, c := range ts.Categories {
 			for i := range c.Plugins {
 				pl := &c.Plugins[i]
+				if !hackClub && pl.HackClubOnly {
+					continue
+				}
 				tauts[pl.ID] = pl
 				own = append(own, pluginlib.Entry{System: pluginlib.Taut, ID: pl.ID, Name: pl.Name, Description: pl.Description,
 					Category: pl.Category, HackClubOnly: pl.HackClubOnly})
@@ -160,22 +163,6 @@ func (v *libraryPage) pluginItems(ts *taut.Settings, ss *slick.Settings, hackClu
 				it.act, it.on = inst[i], true
 			}
 		}
-		it.title = orStr(it.act.Name, it.act.ID)
-		it.desc = plainMrkdwn(rowDescription(g, it.act))
-		it.cat = sharedCategory(it.home.System, it.home.ID, it.home.Category)
-		it.hackClub = it.act.HackClubOnly
-		for _, e := range g.Entries {
-			if it.act.ID == "PrivateChannel" && e.ID == "PrivateChannelMapper" { // the name that says what it does
-				it.title = orStr(e.Name, it.title)
-			}
-			it.offUpstream = it.offUpstream || e.UpstreamDisabled
-			k := libKey(e)
-			it.busy = it.busy || v.busy[k]
-			if st := v.status[k]; st != "" && it.status == "" {
-				it.status, it.failed = st, v.failed[k]
-			}
-		}
-		it.limit = entryLimit(it.home, it.offUpstream)
 		if len(inst) > 0 {
 			switch it.act.System {
 			case pluginlib.Taut:
@@ -188,10 +175,50 @@ func (v *libraryPage) pluginItems(ts *taut.Settings, ss *slick.Settings, hackClu
 				}
 			}
 		}
+		it.title = orStr(it.act.Name, it.act.ID)
+		desc := rowDescription(it.act)
+		switch {
+		case it.taut != nil:
+			it.title = orStr(it.taut.Name, it.title)
+			desc = orStr(it.taut.Description, desc)
+		case it.slick != nil:
+			it.title = orStr(it.slick.Name, it.title)
+			desc = orStr(it.slick.Description, desc)
+		}
+		it.desc = plainMrkdwn(desc)
+		it.cat = sharedCategory(it.home.System, it.home.ID, it.home.Category)
+		it.hackClub = it.act.HackClubOnly || it.taut != nil && it.taut.HackClubOnly || it.slick != nil && hackClubOnly(it.slick.Workspaces)
+		it.offUpstream = it.act.UpstreamDisabled
+		if st := v.status[libKey(it.act)]; st != "" {
+			it.status, it.failed = st, v.failed[libKey(it.act)]
+		}
+		for _, e := range g.Entries {
+			if it.act.ID == "PrivateChannel" && e.ID == "PrivateChannelMapper" { // the name that says what it does
+				it.title = orStr(e.Name, it.title)
+			}
+			k := libKey(e)
+			it.busy = it.busy || v.busy[k]
+			if st := v.status[k]; st != "" && it.status == "" {
+				it.status, it.failed = st, v.failed[k]
+			}
+		}
+		it.limit = entryLimit(it.act, it.offUpstream)
 		it.credit = cr.short(it.people())
 		out = append(out, it)
 	}
+	type pendingGroup struct {
+		g       libGroup
+		inst    []pluginlib.Entry
+		updates []pluginlib.Entry
+	}
 	listed := map[string]bool{}
+	var groups []pendingGroup
+	byName, byFoldID, byPair := map[string]int{}, map[string]int{}, map[string]int{}
+	pairPartner := map[string]string{}
+	for _, p := range pluginlib.Pairs() {
+		pairPartner[pluginlib.Taut+"/"+p.Taut] = pluginlib.Slick + "/" + p.Slick
+		pairPartner[pluginlib.Slick+"/"+p.Slick] = pluginlib.Taut + "/" + p.Taut
+	}
 	for _, g := range v.allGroups() {
 		if !hackClub { // Taut leaves its Hack Club plugins out anywhere else, installed ones too
 			g.Entries = slices.DeleteFunc(slices.Clone(g.Entries), func(e pluginlib.Entry) bool {
@@ -201,21 +228,67 @@ func (v *libraryPage) pluginItems(ts *taut.Settings, ss *slick.Settings, hackClu
 				continue
 			}
 		}
+		idx := len(groups)
 		for _, e := range g.Entries {
-			listed[libKey(e)] = true
+			k := libKey(e)
+			listed[k] = true
+			if nk := libNameKey(orStr(e.Name, e.ID)); nk != "" {
+				byName[nk] = idx
+			}
+			if ik := libNameKey(e.ID); ik != "" {
+				byFoldID[ik] = idx
+			}
+			if partner, ok := pairPartner[k]; ok {
+				byPair[partner] = idx
+			}
 		}
 		inst, updates := v.groupStates(g)
-		add(g, inst, updates)
+		groups = append(groups, pendingGroup{g: g, inst: inst, updates: updates})
 	}
+	var unlisted []pluginlib.Entry
 	for _, e := range own {
-		if !listed[libKey(e)] {
-			add(libGroup{Entries: []pluginlib.Entry{e}}, []pluginlib.Entry{e}, nil)
+		k := libKey(e)
+		if listed[k] {
+			continue
 		}
+		idx := -1
+		if i, ok := byPair[k]; ok {
+			idx = i
+		} else if ik := libNameKey(e.ID); ik != "" {
+			if i, ok := byFoldID[ik]; ok {
+				idx = i
+			}
+		}
+		if idx < 0 {
+			if nk := libNameKey(orStr(e.Name, e.ID)); nk != "" {
+				if i, ok := byName[nk]; ok {
+					idx = i
+				}
+			}
+		}
+		if idx >= 0 && !slices.ContainsFunc(groups[idx].g.Entries, func(x pluginlib.Entry) bool { return x.System == e.System }) {
+			es := append(slices.Clone(groups[idx].g.Entries), e)
+			sort.SliceStable(es, func(a, b int) bool {
+				return es[a].System == pluginlib.Taut && es[b].System != pluginlib.Taut
+			})
+			groups[idx].g.Entries = es
+			groups[idx].inst = append(slices.Clone(groups[idx].inst), e)
+			listed[k] = true
+			continue
+		}
+		unlisted = append(unlisted, e)
+	}
+	for _, pg := range groups {
+		add(pg.g, pg.inst, pg.updates)
+	}
+	for _, g := range libraryGroups(unlisted) {
+		add(g, g.Entries, nil)
 	}
 	return out
 }
 
-// people is who made the version the row shows, else any version.
+// people is who made the version the row shows; it never falls back to
+// another variant in the same paired group.
 func (it *pluginItem) people() []creditPerson {
 	if out := libraryPeople(it.act); len(out) > 0 {
 		return out
@@ -230,11 +303,7 @@ func (it *pluginItem) people() []creditPerson {
 			return out
 		}
 	}
-	var out []creditPerson
-	for _, e := range it.group.Entries {
-		out = append(out, libraryPeople(e)...)
-	}
-	return out
+	return nil
 }
 
 // tautProblem is why an installed Taut plugin needs a look ("" when it

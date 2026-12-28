@@ -36,6 +36,7 @@ var libraryIndexCategories = map[string][]string{
 func TestPluginsPrefs(t *testing.T) {
 	t.Run("PluginCategories", testPluginCategories)
 	t.Run("PluginList", testPluginList)
+	t.Run("PluginPairing", testPluginPairing)
 	t.Run("PluginNav", testPluginNav)
 	t.Run("RowPointer", testRowPointer)
 	t.Run("ConfigEditor", testConfigEditor)
@@ -507,5 +508,133 @@ func testRowPointer(t *testing.T) {
 	}
 	if move(16+name+6+7, 12+11); !tip {
 		t.Error("no tooltip on the logo in the frame the pointer reached it")
+	}
+}
+
+// Paired Taut and Slick plugins collapse to one row across library, offline,
+// and mixed local+library setups, and per-variant metadata (HackClubOnly,
+// UpstreamDisabled, compatibility status, authors, descriptions) never leaks
+// across variants.
+func testPluginPairing(t *testing.T) {
+	// 1. Every explicit pair in pluginlib.Pairs() collapses to one row even
+	// when display names differ or are empty, and same-ID plugins across
+	// systems collapse even if display names diverge.
+	var entries []pluginlib.Entry
+	for i, p := range pluginlib.Pairs() {
+		entries = append(entries,
+			testEntry(pluginlib.Taut, p.Taut, fmt.Sprintf("Taut Name %d", i), "Synthetic taut desc", "app"),
+			testEntry(pluginlib.Slick, p.Slick, fmt.Sprintf("Slick Name %d", i), "Synthetic slick desc", "app"),
+		)
+	}
+	entries = append(entries,
+		testEntry(pluginlib.Taut, "SynthSameID", "Alpha Display", "Synthetic taut desc", "messages"),
+		testEntry(pluginlib.Slick, "synthsameid", "Beta Display", "Synthetic slick desc", "messages"),
+	)
+	groups := libraryGroups(entries)
+	wantGroups := len(pluginlib.Pairs()) + 1
+	if len(groups) != wantGroups {
+		t.Fatalf("libraryGroups produced %d rows, want %d (no duplicates)", len(groups), wantGroups)
+	}
+	for _, g := range groups {
+		if len(g.Entries) != 2 {
+			t.Errorf("expected paired row with 2 entries, got %+v", g.Entries)
+		}
+	}
+
+	// 2. Offline / no-index installed plugins still pair with no duplicate rows.
+	offlineLib := testLibrary(t, nil, nil)
+	tsOffline := &taut.Settings{Categories: []taut.SettingsCategory{{Plugins: []taut.PluginInfo{
+		{ID: "BringBackSlackbot", Name: "Bring Back Slackbot", Description: "Synthetic taut desc", Category: "messages", Enabled: false, HackClubOnly: true},
+		{ID: "ClickToLoad", Name: "Click to Load", Description: "Synthetic taut desc", Category: "messages", Enabled: true},
+	}}}}
+	ssOffline := &slick.Settings{Plugins: []slick.PluginInfo{
+		{ID: "CustomSlackbot", Name: "Custom Slackbot", Description: "Synthetic slick desc", Category: "messages", Enabled: true},
+		{ID: "Click2Load", Name: "Click2Load", Description: "Synthetic slick desc", Category: "messages", Enabled: false},
+	}}
+	offlineItems := offlineLib.pluginItems(tsOffline, ssOffline, true, creditResolver{hc: true})
+	if len(offlineItems) != 2 {
+		t.Fatalf("offline installed pairs produced %d rows, want 2: %+v", len(offlineItems), offlineItems)
+	}
+	for _, it := range offlineItems {
+		if len(it.group.Entries) != 2 || len(it.inst) != 2 {
+			t.Errorf("offline pair %s did not merge both installed variants: entries=%d inst=%d", it.act.ID, len(it.group.Entries), len(it.inst))
+		}
+	}
+
+	// 3. One variant in the library + paired variant installed locally merges
+	// into one row without creating a duplicate or false update.
+	partialIX := &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{
+		testEntry(pluginlib.Taut, "NoTrack", "No Tracking", "Synthetic taut desc", "privacy"),
+	}}
+	partialLib := testLibrary(t, partialIX, nil)
+	ssPartial := &slick.Settings{Plugins: []slick.PluginInfo{
+		{ID: "NoTrack", Name: "No Track", Description: "Synthetic slick desc", Category: "privacy", Enabled: true},
+	}}
+	partialItems := partialLib.pluginItems(&taut.Settings{}, ssPartial, true, creditResolver{hc: true})
+	if len(partialItems) != 1 || len(partialItems[0].group.Entries) != 2 || len(partialItems[0].inst) != 1 || len(partialItems[0].updates) != 0 || partialItems[0].act.System != pluginlib.Slick {
+		t.Errorf("mixed library + local pair: %+v", partialItems)
+	}
+
+	// 4. UpstreamDisabled never leaks from an inactive variant to a working one,
+	// and installPick prefers the working variant over an upstream-disabled one.
+	tautOff := testEntry(pluginlib.Taut, "NoTrack", "No Tracking", "Synthetic taut desc", "privacy")
+	tautOff.UpstreamDisabled = true
+	tautOff.Authors = []pluginlib.Author{{Name: "Author Alpha"}}
+	slickOK := testEntry(pluginlib.Slick, "NoTrack", "No Track", "", "privacy")
+	offLib := testLibrary(t, &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{tautOff, slickOK}}, nil)
+	offItems := offLib.pluginItems(&taut.Settings{}, &slick.Settings{}, true, creditResolver{hc: true})
+	if len(offItems) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(offItems))
+	}
+	it := offItems[0]
+	if it.home.System != pluginlib.Slick || it.act.System != pluginlib.Slick {
+		t.Errorf("installPick chose upstream-disabled variant: home=%s act=%s", it.home.System, it.act.System)
+	}
+	if it.offUpstream || it.limited() || it.blocked() {
+		t.Errorf("Slick variant inherited UpstreamDisabled from Taut: off=%v limit=%+v blocked=%v", it.offUpstream, it.limit, it.blocked())
+	}
+	// 5. Authors and descriptions never leak from the inactive variant.
+	if it.credit != "" {
+		t.Errorf("Slick variant without authors inherited credit %q from Taut", it.credit)
+	}
+	if it.desc != "" {
+		t.Errorf("Slick variant without description inherited %q from Taut", it.desc)
+	}
+
+	// 6. Active variant's compatibility status is shown instead of home's.
+	tautCTL := testEntry(pluginlib.Taut, "ClickToLoad", "Click to Load", "Synthetic taut desc", "messages")
+	slickCTL := testEntry(pluginlib.Slick, "Click2Load", "Click to Load", "Synthetic slick desc", "messages")
+	ctlLib := testLibrary(t, &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{tautCTL, slickCTL}}, map[string]bool{"slick/Click2Load": true})
+	ctlItems := ctlLib.pluginItems(&taut.Settings{}, &slick.Settings{Plugins: []slick.PluginInfo{
+		{ID: "Click2Load", Name: "Click to Load", Description: "Synthetic slick desc", Enabled: true},
+	}}, true, creditResolver{hc: true})
+	if len(ctlItems) != 1 || ctlItems[0].home.ID != "ClickToLoad" || ctlItems[0].act.ID != "Click2Load" {
+		t.Fatalf("unexpected Click2Load active state: %+v", ctlItems)
+	}
+	if ctlItems[0].limit != pluginlib.CompatOf(pluginlib.Slick, "Click2Load") {
+		t.Errorf("Click2Load row inherited home's compat %+v, want %+v", ctlItems[0].limit, pluginlib.CompatOf(pluginlib.Slick, "Click2Load"))
+	}
+
+	// 7. Installed Slick workspace restriction sets hackClub on that variant
+	// only, and non-Hack-Club workspaces exclude installed HackClubOnly Taut plugins.
+	tautOpen := testEntry(pluginlib.Taut, "AdminBackend", "Admin Backend", "Synthetic taut desc", "people")
+	tautOpen.HackClubOnly = true
+	slickHC := testEntry(pluginlib.Slick, "AdminBackend", "Admin Backend", "Synthetic slick desc", "hackclub")
+	hcLib := testLibrary(t, &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{tautOpen, slickHC}}, map[string]bool{"slick/AdminBackend": true})
+	var hcTeam string
+	for id := range taut.HackClubIDs {
+		hcTeam = id
+		break
+	}
+	ssHC := &slick.Settings{Plugins: []slick.PluginInfo{{ID: "AdminBackend", Name: "Admin Backend", Enabled: true, Workspaces: []string{hcTeam}}}}
+	hcItems := hcLib.pluginItems(&taut.Settings{}, ssHC, true, creditResolver{hc: true})
+	if len(hcItems) != 1 || hcItems[0].act.System != pluginlib.Slick || !hcItems[0].hackClub {
+		t.Errorf("installed Hack Club-only Slick variant missed hackClub badge: %+v", hcItems)
+	}
+	nonHCItems := hcLib.pluginItems(&taut.Settings{Categories: []taut.SettingsCategory{{Plugins: []taut.PluginInfo{
+		{ID: "AdminBackend", Name: "Admin Backend", Enabled: true, HackClubOnly: true},
+	}}}}, &slick.Settings{}, false, creditResolver{hc: false})
+	if len(nonHCItems) != 1 || len(nonHCItems[0].group.Entries) != 1 || nonHCItems[0].group.Entries[0].System != pluginlib.Slick {
+		t.Errorf("non-Hack-Club workspace leaked HackClubOnly Taut plugin: %+v", nonHCItems)
 	}
 }

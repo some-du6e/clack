@@ -42,7 +42,7 @@ var pluginCategoryKeys = map[string]map[string]string{
 // funPlugins are for fun whatever their own category says.
 var funPlugins = map[string]bool{
 	"Australian": true, "Oneko": true, "oneko": true, "Censorship": true, "HaikuWarning": true, "bChannel": true,
-	"OwlMode": true, "CustomSlackbot": true, "ShutUpSlackbot": true,
+	"OwlMode": true, "BringBackSlackbot": true, "CustomSlackbot": true, "ShutUpSlackbot": true,
 }
 
 // sharedCategory is the group of system's plugin id, whose own category is

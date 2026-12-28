@@ -180,7 +180,7 @@ A pair is one plugin when both systems use its name (spaces and case aside: "Cle
 | Better Typing Indicator | `BetterTypingIndicator` | `BetterTypingIndicator` | name | |
 | Censorship | `Censorship` | `Censorship` | name | |
 | Clear URLs | `ClearURLs` | `ClearURLs` | name | |
-| Click to Load | `ClickToLoad` | `Click2Load` | name | |
+| Click to Load | `ClickToLoad` | `Click2Load` | sources | Both replace third-party media embeds with click-to-load placeholders; their ids differ (`ClickToLoad` vs `Click2Load`). |
 | Copy Reacted | `CopyReacted` | `CopyReacted` | name | |
 | Custom Name Recording | `CustomNameRecording` | `CustomNameRecording` | name | |
 | Experiments | `Experiments` | `Experiments` | name | |

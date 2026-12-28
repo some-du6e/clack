@@ -236,7 +236,8 @@ func (pp *pluginsPage) versionCard(f *flow, it *pluginItem, cur pluginlib.Entry)
 	p := pp.s
 	pick, why := pp.lib.installPick(pp.lib.installChoices(it.group))
 	note := "Available for both Taut and Slick."
-	if d, ok := libDiff(es); ok {
+	d, diff := libDiff(es)
+	if diff {
 		note = "Taut: " + lowerFirst(d.Taut) + ". Slick: " + lowerFirst(d.Slick) + "."
 	} else if why != "" {
 		note = AppName + " recommends " + systemName(pick.System) + "'s version (" + why + ")."
@@ -249,7 +250,7 @@ func (pp *pluginsPage) versionCard(f *flow, it *pluginItem, cur pluginlib.Entry)
 				if libKey(e) == libKey(cur) {
 					kind = popups.BtnPrimary
 				}
-				if why != "" && libKey(e) == libKey(pick) {
+				if !diff && why != "" && libKey(e) == libKey(pick) {
 					icon = popups.IconEnd + "star-filled"
 				}
 				b := p.k.btn("version." + libKey(e))

@@ -470,13 +470,22 @@ func libraryGroups(entries []pluginlib.Entry) []libGroup {
 			root[max(a, b)] = min(a, b)
 		}
 	}
-	byName, byID := map[string]int{}, map[string]int{}
+	byName, byID, byFoldID := map[string]int{}, map[string]int{}, map[string]int{}
 	for i, e := range entries {
 		k := libNameKey(orStr(e.Name, e.ID))
 		if j, ok := byName[k]; ok {
 			join(j, i)
 		} else {
 			byName[k] = i
+		}
+		if ik := libNameKey(e.ID); ik != "" {
+			if j, ok := byFoldID[ik]; ok {
+				if entries[j].System != e.System {
+					join(j, i)
+				}
+			} else {
+				byFoldID[ik] = i
+			}
 		}
 		byID[libKey(e)] = i
 	}
@@ -613,7 +622,9 @@ func (v *libraryPage) installPick(choices []pluginlib.Entry) (pluginlib.Entry, s
 	case 1:
 		return choices[0], ""
 	}
-	status := func(e pluginlib.Entry) pluginlib.CompatStatus { return pluginlib.CompatOf(e.System, e.ID).Status }
+	status := func(e pluginlib.Entry) pluginlib.CompatStatus {
+		return entryLimit(e, e.UpstreamDisabled).Status
+	}
 	best := status(choices[0])
 	for _, e := range choices[1:] {
 		best = min(best, status(e))
@@ -697,18 +708,10 @@ func benchCost(p pluginbench.Pick) string {
 	return "its pick"
 }
 
-// rowDescription is the shown version's description, or another version's when it
-// has none.
-func rowDescription(g libGroup, face pluginlib.Entry) string {
-	if face.Description != "" {
-		return face.Description
-	}
-	for _, e := range g.Entries {
-		if e.Description != "" {
-			return e.Description
-		}
-	}
-	return ""
+// rowDescription is the shown version's own description; it does not fall
+// back to another variant so per-variant copy never leaks across a pair.
+func rowDescription(face pluginlib.Entry) string {
+	return face.Description
 }
 
 // groupRank is a row's best libraryRank over its systems' entries.

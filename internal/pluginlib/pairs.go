@@ -12,6 +12,7 @@ package pluginlib
 // (TestPairsMatchDocs keeps the two in step).
 var pairs = []Pair{
 	{Taut: "NoTrack", Slick: "NoTrack"},                       // No Tracking / No Track
+	{Taut: "ClickToLoad", Slick: "Click2Load"},                // Click to Load (different ids)
 	{Taut: "AnonymizeFilenames", Slick: "AnonymiseFileNames"}, // Anonymize Filenames / Anonymise File Names
 	{Taut: "PrivateChannel", Slick: "PrivateChannelMapper"},   // Private Channel / Private Channel Mapper
 	{Taut: "RealMarkdown", Slick: "NotShitMarkdown"},          // Real Markdown / Not Shit Markdown
