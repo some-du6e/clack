@@ -357,8 +357,10 @@ func main() {
 	// flushSession writes the live desktop session's last rotated cookies
 	// before the process ends.
 	flushSession := hub.flush
+	var quit func(why string) // set below, before the window runs
 	opts := ui.Options{ConfigDir: cfg, Dark: *dark, Started: started, NoRealtime: *noRealtime, InvokedOnStartup: *startup,
 		LogDir: logs.Dir(), LogTail: logs.Tail, Spellcheck: true, FlushSession: flushSession,
+		EndProcess: func(why string) { quit(why) },
 		// SignOut runs on the UI goroutine before the session is torn down. An
 		// error keeps the session open and the UI reports it. The active account
 		// is forgotten; the saved others stay. A failure after the record exists
@@ -705,7 +707,7 @@ func main() {
 	// before anything that can block: a window that never closes (its
 	// thread stuck) still ends the process, 10 s on, and says so.
 	var quitOnce sync.Once
-	quit := func(why string) {
+	quit = func(why string) {
 		quitOnce.Do(func() {
 			time.AfterFunc(10*time.Second, func() {
 				log.Printf("exit: the window didn't close within 10 s of %q, so Clack ended itself", why)

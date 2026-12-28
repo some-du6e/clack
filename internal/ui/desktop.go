@@ -145,6 +145,19 @@ func (a *App) QuitBecause(why string) {
 	a.perform(system.ActionClose)
 }
 
+// endProcess is QuitBecause for a handover to another app, where a window
+// that won't close mustn't leave Clack behind: the shell's Options.EndProcess
+// also ends the process if the quit takes too long.
+func (a *App) endProcess(why string) {
+	a.noteExit(why)
+	a.quitting.Store(true)
+	if f := a.opts.EndProcess; f != nil {
+		f(why)
+		return
+	}
+	a.QuitBecause(why)
+}
+
 // noteExit records why Run is about to end, unless a reason is already
 // recorded.
 func (a *App) noteExit(why string) {

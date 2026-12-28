@@ -6,8 +6,10 @@ package ui
 // blood_engine_card.go is the card.
 
 import (
+	"archive/tar"
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -29,6 +31,8 @@ import (
 const (
 	bloodName      = "clack-blood"
 	bloodWGPU      = "libwgpu_native.so" // the Linux build's renderer
+	bloodApp       = "Clack Blood.app"   // the macOS build, with its icon
+	bloodAppAsset  = "Clack-Blood-darwin-arm64.tar.gz"
 	bloodMaxBinary = 200 << 20
 	bloodMaxSums   = 1 << 20
 	bloodTimeout   = 10 * time.Minute // per file, body included
@@ -51,7 +55,8 @@ var (
 	bloodExecutable = os.Executable
 	bloodLookPath   = desktop.FindProgram
 	bloodStart      = desktop.StartDetached
-	bloodExit       = func(a *App) { a.QuitBecause("handed over to the Blood Engine") }
+	bloodOpen       = desktop.OpenApp
+	bloodExit       = func(a *App) { a.endProcess("handed over to the Blood Engine") }
 )
 
 var (
@@ -67,9 +72,24 @@ func bloodFileName() string {
 	return bloodName
 }
 
-// bloodCache is where a downloaded clack-blood is kept.
+// bloodCache is where a downloaded clack-blood is kept: on macOS inside its
+// app bundle, which clack-blood's own updater replaces too.
 func bloodCache(configDir string) string {
-	return filepath.Join(absPath(configDir), "blood", bloodFileName())
+	dir := filepath.Join(absPath(configDir), "blood")
+	if bloodGOOS == "darwin" {
+		dir = filepath.Join(dir, bloodApp, "Contents", "MacOS")
+	}
+	return filepath.Join(dir, bloodFileName())
+}
+
+// bloodBundle is the app bundle bin is the executable of, "" for a bare one.
+func bloodBundle(bin string) string {
+	macos := filepath.Dir(bin)
+	app := filepath.Dir(filepath.Dir(macos))
+	if filepath.Base(macos) == "MacOS" && filepath.Ext(app) == ".app" {
+		return app
+	}
+	return ""
 }
 
 // findBlood is clack-blood's path: CLACK_BLOOD_BIN, then beside Clack
@@ -168,9 +188,12 @@ func syncBlood(configDir string, cached bool, omen func(string)) (string, error)
 		return "", err
 	}
 	dst := bloodCache(configDir)
-	dir := filepath.Dir(dst)
+	dir := filepath.Join(absPath(configDir), "blood")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("%w: %w", errBloodDownload, err)
+	}
+	if bloodGOOS == "darwin" {
+		return dst, syncBloodApp(client, sums.Bytes(), asset, dir, dst, omen)
 	}
 	// the binary goes last: once it is there, so is what it needs
 	type file struct{ asset, dst, want, tmp string }
@@ -212,6 +235,106 @@ func syncBlood(configDir string, cached bool, omen func(string)) (string, error)
 		}
 	}
 	return dst, nil
+}
+
+// syncBloodApp replaces dir's app bundle when its executable isn't the one
+// the sums name. The bundle's signature is in the executable and covers the
+// icon and Info.plist, so that one digest stands for all of it.
+func syncBloodApp(client *http.Client, sums []byte, asset, dir, dst string, omen func(string)) error {
+	want, ok := bloodSum(sums, asset)
+	if !ok {
+		return fmt.Errorf("%w: no entry for %s", errBloodChecksum, asset)
+	}
+	old := filepath.Join(dir, bloodName) // the bare binary Clack kept before the bundle
+	if bloodMatches(dst, want) && runnable(dst) {
+		os.Remove(old)
+		return nil
+	}
+	pkgSum, ok := bloodSum(sums, bloodAppAsset)
+	if !ok {
+		return fmt.Errorf("%w: no entry for %s", errBloodChecksum, bloodAppAsset)
+	}
+	omen(bloodSummoning)
+	pkg, err := fetchBloodFile(client, bloodAppAsset, dir, pkgSum)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(pkg)
+	stage, err := os.MkdirTemp(dir, "stage-*")
+	if err != nil {
+		return fmt.Errorf("%w: %w", errBloodDownload, err)
+	}
+	defer os.RemoveAll(stage)
+	if err := unpackBlood(pkg, stage); err != nil {
+		return fmt.Errorf("%w: %w", errBloodDownload, err)
+	}
+	fresh := filepath.Join(stage, bloodApp)
+	if bin := filepath.Join(fresh, "Contents", "MacOS", bloodName); !bloodMatches(bin, want) || !runnable(bin) {
+		return fmt.Errorf("%w: %s in %s", errBloodChecksum, bloodName, bloodAppAsset)
+	}
+	app, aside := filepath.Join(dir, bloodApp), filepath.Join(stage, "old.app")
+	if err := os.Rename(app, aside); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("%w: %w", errBloodDownload, err)
+	}
+	if err := os.Rename(fresh, app); err != nil {
+		os.Rename(aside, app) // the old one still works
+		return fmt.Errorf("%w: %w", errBloodDownload, err)
+	}
+	os.Remove(old)
+	return nil
+}
+
+// unpackBlood unpacks the .tar.gz pkg into dir: plain files and folders
+// inside it only.
+func unpackBlood(pkg, dir string) error {
+	f, err := os.Open(pkg)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(io.LimitReader(gz, bloodMaxBinary))
+	for {
+		h, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		name := filepath.FromSlash(h.Name)
+		if !filepath.IsLocal(name) {
+			return fmt.Errorf("unpacking: bad path %q", h.Name)
+		}
+		p := filepath.Join(dir, name)
+		switch h.Typeflag {
+		case tar.TypeDir:
+			err = os.MkdirAll(p, 0o755)
+		case tar.TypeReg:
+			err = writeBloodFile(p, tr, os.FileMode(h.Mode)&0o755|0o600)
+		default:
+			err = fmt.Errorf("unpacking: %q is not a file", h.Name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+}
+
+func writeBloodFile(p string, r io.Reader, mode os.FileMode) error {
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(f, r)
+	return errors.Join(err, f.Close())
 }
 
 // bloodMatches reports whether the file at path has the SHA-256 want.
@@ -320,7 +443,15 @@ func launchBlood(configDir string, flush func(), omen func(string)) error {
 	if flush != nil {
 		flush()
 	}
-	return bloodStart(bin, "CLACK_GO_BIN="+goBin, "CLACK_CONFIG_DIR="+absPath(configDir))
+	env := []string{"CLACK_GO_BIN=" + goBin, "CLACK_CONFIG_DIR=" + absPath(configDir),
+		fmt.Sprintf("CLACK_GO_PID=%d", os.Getpid())} // coming back waits for this Clack to be gone
+	// Through LaunchServices, not as Clack's child: macOS counts a child as
+	// part of the app that spawned it, and the Dock kept Clack's icon lit as
+	// "Running in Background" for as long as Blood ran.
+	if app := bloodBundle(bin); app != "" && bloodGOOS == "darwin" {
+		return bloodOpen(app, env...)
+	}
+	return bloodStart(bin, env...)
 }
 
 // wakeBlood launches clack-blood off the UI goroutine, downloading or

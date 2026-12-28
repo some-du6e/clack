@@ -104,6 +104,10 @@ type Options struct {
 	// update helper starts the new version; ErrUpdateManual: the system
 	// installer opened instead.
 	InstallUpdate func(u UpdateInfo) error
+	// EndProcess quits Clack like QuitBecause, and ends the process anyway
+	// if the window hasn't closed soon after (nil: QuitBecause). Any
+	// goroutine.
+	EndProcess func(why string)
 	// InstallUpdateOnQuit installs the downloaded u as Clack quits, with
 	// no restart (App.InstallUpdateOnQuit, after Run): Slack desktop's
 	// downloaded update applies on quit, so a Clack that's quit and
