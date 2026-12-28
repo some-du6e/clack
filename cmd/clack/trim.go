@@ -19,15 +19,14 @@ import (
 
 func init() { startTrim = trimMemory }
 
-// memoryLimit is the Go runtime's soft memory limit (debug.SetMemoryLimit),
-// a backstop and not how Clack stays small: the caches are bounded on
-// their own (the memory workflow, perf.yml's scale jobs, measures them).
-// With GOGC at 100 the heap may grow to twice what's live before the
-// collector runs; near the limit it runs sooner instead. It sits above
-// the heaviest session the scale jobs drive (two 3,000-message channels
-// loaded at once: about 500 MB live), so it never makes the collector run
-// nonstop while scrolling; if what's live ever exceeds it, the runtime's
-// GC CPU limit (half the CPU) lets the heap grow rather than thrash.
+// memoryLimit is the least the Go runtime's soft memory limit is ever set
+// to (debug.SetMemoryLimit), a backstop and not how Clack stays small: the
+// caches are bounded on their own (the memory workflow, perf.yml's scale
+// jobs, measures them). Near the limit the collector runs sooner than
+// GOGC asks. The heaviest session the scale jobs drive (two 3,000-message
+// channels loaded at once: about 500 MB live) reaches it, so the limit
+// rises with what's live (gclimit.go): fixed here, it made the collector
+// run nonstop.
 // The plugin engine's wasm memory isn't in it: it lives outside the Go
 // heap, under its own cap (internal/jsrt/wasmmem.go; it used to be a Go
 // slice, and a few hundred MB of it brought a long session to this limit).
@@ -80,7 +79,7 @@ const freeOSGap = 10 * time.Second
 // metrics stops nothing.
 func trimMemory() {
 	if os.Getenv("GOMEMLIMIT") == "" {
-		debug.SetMemoryLimit(memoryLimit)
+		followMemoryLimit(memoryLimit)
 	}
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(defaultGCPercent)

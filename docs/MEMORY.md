@@ -31,7 +31,7 @@ Slack's web client bounds its own caches with a CacheManager (client-boot `WcSL`
 | emboldened runs (`theme`) | 1,500 runs or 16 MB of outlines | Clack |
 | emoji picker index | dropped 5 minutes after the last use | Clack |
 | font glyphs | parsed as they're used; in-memory fonts' tables read in place | go-text patches (`third_party/typesetting`) |
-| Go heap | soft limit 768 MiB (`GOMEMLIMIT` wins); a backstop, not a budget | Go runtime |
+| Go heap | soft limit 512 MiB, or 1.5 times what the last collection left live (plus the runtime's overhead) when that is more (`cmd/clack/gclimit.go`; `GOMEMLIMIT` wins); a backstop, not a budget. A fixed limit under the live heap collects nonstop | Go runtime |
 | plugin JS engine (wasm memory) | QuickJS's heap limit 512 MiB, the wasm memory capped at 1 GiB; outside the Go heap since 2026-11-16 (below) | jsrt (`Options.MemoryLimit`) |
 | users saved in `meta.json` | the viewer and the 1,000 fetched most recently (`store.MaxSavedUsers`); anyone else is fetched when a message, mention or profile needs them | Slack persists its members store (`ukWt` persistenceEnabled), which its members cache bounds |
 
