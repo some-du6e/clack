@@ -79,6 +79,7 @@ test "react_picker_items includes custom shortcodes unless already an exact buil
     let custom = react_picker_items(":synthetic_star:")
     assert custom.len() == 1 && custom[0] == "synthetic_star"
 
+    // Input Slack would reject offers nothing, not the presets.
     let invalid = react_picker_items("not valid!")
     assert invalid.is_empty()
 }
@@ -144,9 +145,11 @@ test "quick reaction picker opens from hover + button, filters, and adds reactio
         assert s.messages[1].reactions.len() == 1 && s.messages[1].reactions[0].name == "fire"
         assert s.outbox.len() == 1
 
-        // Re-open on message 1, type a custom shortcode, and press Enter.
+        // Re-open on message 1, type a custom shortcode, and press Enter. The new pill moved
+        // the bottom-aligned row up, so find its button again.
         s.outbox.clear()
-        qf_click(mut w, mut s, mut sh, react_btn.x + react_btn.w * 0.5, react_btn.y + react_btn.h * 0.5)
+        let .Some(moved_btn) = w.rect_of(row.child("actions").child("react")) else { fail std.NotFound {} }
+        qf_click(mut w, mut s, mut sh, moved_btn.x + moved_btn.w * 0.5, moved_btn.y + moved_btn.h * 0.5)
         assert s.react_picker.is_open() && w.eph.focus == react_picker_query_id()
         w.input_with(mut s, ui.Input.Commit { text: ":demo_badge:" }, qf_draw, qf_apply)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
@@ -247,6 +250,49 @@ test "Cmd+K / Ctrl+K opens the quick-switcher, focuses search, filters, and jump
         w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, qf_draw, qf_apply)
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
         assert !s.switcher.open && s.selected == 1u64
+
+        // The sidebar's "Jump to…" opens it too, and a click outside the panel closes it.
+        let jump = ui.key("root").child("body").child("shell").child("side").child("jump-wrap").child("jump")
+        let .Some(j) = w.rect_of(jump) else { fail std.NotFound {} }
+        qf_click(mut w, mut s, mut sh, j.x + j.w * 0.5, j.y + j.h * 0.5)
+        assert s.switcher.open && w.eph.focus == switcher_query_id()
+        let panel = ui.key("root").child("body").child("switcher").child("center").child("middle").child("panel")
+        let .Some(p) = w.rect_of(panel) else { fail std.NotFound {} }
+        qf_click(mut w, mut s, mut sh, p.x - 20.0, p.y + p.h * 0.5)
+        assert !s.switcher.open
+    }
+}
+
+test "the quick-switcher takes the keyboard from a focused composer" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        s.outbox.clear()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+
+        let main = ui.key("root").child("body").child("shell").child("main")
+        let .Some(field) = w.rect_of(main.child("composer").child("box").child("draft")) else { fail std.NotFound {} }
+        qf_click(mut w, mut s, mut sh, field.x + 10.0, field.y + field.h * 0.5)
+        w.input_with(mut s, ui.Input.Commit { text: "half a draft" }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.composer.draft == "half a draft"
+
+        // Typing and Enter now go to the switcher: the draft stays and nothing is posted.
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        w.input_with(mut s, ui.Input.Commit { text: "random" }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.switcher.query == "random" && s.composer.draft == "half a draft"
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.switcher.open && s.selected == 2u64
+        assert s.outbox.len() == 1
+        match s.outbox[0] {
+            .History { channel } => assert channel == "C003"
+            _ => fail std.NotFound {}
+        }
     }
 }
 
@@ -267,8 +313,9 @@ test "Escape closes overlays before closing an open thread" {
         assert !s.switcher.open && s.thread.is_open()
 
         // Open reaction picker over the open thread; first Escape closes only the picker.
-        let cmds = ui.Cmds.new<Msg>()
-        update_cmds(mut s, Msg.OpenReactPicker { ts: s.messages[0].ts.clone() }, mut cmds)
+        let parent_ts = s.messages[0].ts.clone()
+        update(mut s, Msg.OpenReactPicker { ts: parent_ts })
+        w.invalidate()
         let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
         assert s.react_picker.is_open() && s.thread.is_open()
         w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, qf_draw, qf_apply)

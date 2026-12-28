@@ -66,7 +66,7 @@ pub fn filter_channels(channels: Vec<Channel>, query: str) -> Vec<u64> {
     let only_channels = raw.starts_with("#")
     let only_dms = raw.starts_with("@")
     let stripped = if only_channels || only_dms { raw[1..].trim().clone() } else { raw.clone() }
-    let needle = ascii_lower(stripped)
+    let needle = std.text.ascii_lower_str(stripped)
 
     let t0: Vec<u64> = []
     let t1: Vec<u64> = []
@@ -77,7 +77,7 @@ pub fn filter_channels(channels: Vec<Channel>, query: str) -> Vec<u64> {
         let ch = channels[i]
         if only_channels && ch.is_dm() { continue }
         if only_dms && !ch.is_dm() { continue }
-        let name = ascii_lower(single_line(ch.display_name()))
+        let name = std.text.ascii_lower_str(single_line(ch.display_name()))
         let tier = channel_match_tier(name, needle)
         if tier == 0u64 { t0.push(i) }
         else if tier == 1u64 { t1.push(i) }

@@ -303,7 +303,7 @@ priv fn valid_shortcode_byte(b: u8) -> bool {
 /// Cleans user input into a Slack shortcode without outer colons (`:Party_Parrot:` -> `party_parrot`),
 /// or "" when empty or containing characters Slack rejects.
 pub fn normalize_shortcode(raw: str) -> str {
-    let s = ascii_lower(raw.trim())
+    let s = std.text.ascii_lower_str(raw.trim())
     let start: u64 = 0u64
     let end: u64 = s.len()
     while start < end && s.byte(start) == ':' { start += 1u64 }
@@ -318,15 +318,16 @@ pub fn normalize_shortcode(raw: str) -> str {
 }
 
 /// Filters built-in Slack shortcodes by `query`. Empty query returns the 8 quick presets;
-/// non-empty query returns exact/prefix matches first, then substring matches across the
-/// full built-in catalog.
+/// non-empty query returns exact matches, then prefix, then substring matches across the
+/// full built-in catalog. A query that can't be a shortcode matches nothing.
 pub fn filter_reactions(query: str) -> Vec<str> {
     let needle = normalize_shortcode(query)
-    if needle.is_empty() {
+    if query.trim().is_empty() {
         let defaults: Vec<str> = []
         for name in QUICK_REACTIONS { defaults.push(name.clone()) }
         return defaults
     }
+    if needle.is_empty() { return [] }
     let exact: Vec<str> = []
     let prefix: Vec<str> = []
     let substr: Vec<str> = []
@@ -340,11 +341,9 @@ pub fn filter_reactions(query: str) -> Vec<str> {
         else if name.starts_with(needle) { prefix.push(name.clone()) }
         else if name.contains(needle) { substr.push(name.clone()) }
     }
-    let out: Vec<str> = []
-    for name in exact { out.push(name) }
-    for name in prefix { out.push(name) }
-    for name in substr { out.push(name) }
-    out
+    exact.append_move(move prefix)
+    exact.append_move(move substr)
+    exact
 }
 
 /// A custom shortcode candidate for `query` when it is valid and not already an exact match
