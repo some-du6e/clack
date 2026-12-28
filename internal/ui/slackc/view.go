@@ -605,19 +605,25 @@ func (v *View) sweep() {
 
 // --- scopes ---
 
-func (s *scope) windowOrigin() (float32, float32) {
+// windowOrigin is where the scope is in the window. What is drawn by it
+// follows it (WindowPos): a move asks for the frame that sees it.
+func (s *scope) windowOrigin() (float32, float32) { return s.originBy(WindowPos) }
+
+// originBy is windowOrigin read with pos: WindowPos, WindowPosSettled or
+// windowPosNow, by what a move of the scope has to ask for.
+func (s *scope) originBy(pos func(layout.Context, event.Tag) (image.Point, bool)) (float32, float32) {
 	if s.v.overlay && s.host == nil {
 		return 0, 0
 	}
 	// where the router had it last frame, else what pointer events taught
-	if p, ok := WindowPos(s.gtx, &s.otag); ok {
+	if p, ok := pos(s.gtx, &s.otag); ok {
 		return float32(p.X), float32(p.Y)
 	}
 	if s.originOK {
 		return s.origin.X, s.origin.Y
 	}
 	if s.host != nil && s.host.scope != nil && s.host.scope != s {
-		hx, hy := s.host.scope.windowOrigin()
+		hx, hy := s.host.scope.originBy(pos)
 		return hx + s.host.ax + s.host.bd[3] + s.host.pad[3] + s.place.X, hy + s.host.ay + s.host.bd[0] + s.host.pad[0] + s.place.Y
 	}
 	return 0, 0
@@ -1257,8 +1263,9 @@ func (s *scope) flushRects() {
 	}
 	// A sub scope's origin follows its host, painted after the native
 	// that runs the scope: when only the host moved (its first frame, a
-	// placement after the measures), its boxes' rects move too.
-	ox, oy := s.windowOrigin()
+	// placement after the measures), its boxes' rects move too. Nothing is
+	// drawn by them: a move's last rects reach JS once it is over.
+	ox, oy := s.originBy(WindowPosSettled)
 	if !s.rectsDirty && ox == s.rectsAt.X && oy == s.rectsAt.Y {
 		return
 	}

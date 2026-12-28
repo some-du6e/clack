@@ -91,11 +91,12 @@ type tipOpts struct {
 // show draws the tip of a trigger of size sz at the gtx origin while it
 // is hovered, after the delay: Slack's BaseTooltip, as Tooltip draws it.
 func (st *tooltipState) show(gtx layout.Context, h *slackc.Host, sz image.Point, hovered bool, opt tipOpts) {
-	st.org.track(gtx, image.Rectangle{Max: sz})
 	if !hovered || !h.HasElement(opt.prop) {
+		st.org.track(gtx, image.Rectangle{Max: sz})
 		st.on = false
 		return
 	}
+	st.org.follow(gtx, image.Rectangle{Max: sz})
 	if !st.on {
 		st.on = true
 		st.since, st.gen = gtx.Now, theme.TipGen()
@@ -274,8 +275,8 @@ func domRect(gtx layout.Context, p slackc.Props) (image.Rectangle, bool) {
 // Slack's c-popover is a bare layer: the children draw their own card.
 func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	st := stateOf[popoverState](h)
-	st.org.track(gtx, image.Rectangle{Max: gtx.Constraints.Min})
 	if !h.Props.Bool("isOpen") {
+		st.org.track(gtx, image.Rectangle{Max: gtx.Constraints.Min})
 		st.layer.opened = false // the next open takes the focus again
 		st.hasAnchor = false
 		for _, k := range st.hosted { // they go with the content that opened them
@@ -284,6 +285,7 @@ func popover(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 		st.hosted = nil
 		return layout.Dimensions{}
 	}
+	st.org.follow(gtx, image.Rectangle{Max: gtx.Constraints.Min})
 	st.h = h
 	anchor, ok := domRect(gtx, h.Props.Map("targetBounds"))
 	if !ok {

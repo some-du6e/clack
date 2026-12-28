@@ -555,8 +555,20 @@ type origin struct {
 }
 
 // track reads last frame's events and registers a pass-through handler
-// over r (local coordinates). Call it while laying out the widget.
+// over r (local coordinates). Call it while laying out the widget. It is
+// for a widget that needs its place later, when it is clicked; one that
+// draws something by it now calls follow.
 func (o *origin) track(gtx layout.Context, r image.Rectangle) {
+	o.trackBy(gtx, r, slackc.WindowPosSettled)
+}
+
+// follow is track for a widget with something open by its place (a
+// popover, a tooltip): a frame that moves it asks for the next at once.
+func (o *origin) follow(gtx layout.Context, r image.Rectangle) {
+	o.trackBy(gtx, r, slackc.WindowPos)
+}
+
+func (o *origin) trackBy(gtx layout.Context, r image.Rectangle, pos func(layout.Context, event.Tag) (image.Point, bool)) {
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &o.tag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag | pointer.Release})
 		if !ok {
@@ -566,7 +578,7 @@ func (o *origin) track(gtx layout.Context, r image.Rectangle) {
 			o.learn(pe.Position.X, pe.Position.Y)
 		}
 	}
-	if p, ok := slackc.WindowPos(gtx, &o.mark); ok {
+	if p, ok := pos(gtx, &o.mark); ok {
 		o.pt, o.ok, o.exact = p, true, true
 	}
 	slackc.MarkOrigin(gtx, &o.mark)

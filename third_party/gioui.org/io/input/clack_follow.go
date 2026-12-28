@@ -19,11 +19,22 @@ import (
 // Frame given the ops it was asked from asks for another frame at once
 // when they put the area elsewhere (or give it one, or none).
 func (q *Router) FollowArea(tag event.Tag) (full, shown image.Rectangle, ok bool) {
+	return q.FollowAreaBy(tag, time.Time{})
+}
+
+// FollowAreaBy is FollowArea for a reader that can wait until by to learn
+// where a move put the area: a scroll that moves it every frame asks for no
+// frame of its own then, only for one once it is over. An area new to its
+// reader (or gone from it) still asks at once.
+func (q *Router) FollowAreaBy(tag event.Tag, by time.Time) (full, shown image.Rectangle, ok bool) {
 	full, shown, ok = q.AreaBounds(tag)
 	if q.follow == nil {
 		q.follow = map[event.Tag]followedArea{}
 	}
-	q.follow[tag] = followedArea{full: full, ok: ok}
+	if f, read := q.follow[tag]; read && f.by.Before(by) {
+		by = f.by // another reader can't wait as long
+	}
+	q.follow[tag] = followedArea{full: full, ok: ok, by: by}
 	return full, shown, ok
 }
 
@@ -35,23 +46,41 @@ func (s Source) FollowArea(tag event.Tag) (full, shown image.Rectangle, ok bool)
 	return s.r.FollowArea(tag)
 }
 
-// followedArea is where FollowArea said a tag's area was.
+// FollowAreaBy is the router's (Clack patch 57); false without one.
+func (s Source) FollowAreaBy(tag event.Tag, by time.Time) (full, shown image.Rectangle, ok bool) {
+	if s.r == nil {
+		return image.Rectangle{}, image.Rectangle{}, false
+	}
+	return s.r.FollowAreaBy(tag, by)
+}
+
+// followedArea is where FollowArea said a tag's area was, and when its
+// reader has to know of a move (zero: at once).
 type followedArea struct {
 	full image.Rectangle
 	ok   bool
+	by   time.Time
 }
 
 // followFrame runs once a frame's areas are collected: a tag read through
-// FollowArea whose area isn't where its reader was told asks for a frame
-// now. The reads are the laid-out frame's: the next layout reads again.
+// FollowArea whose area isn't where its reader was told asks for a frame,
+// now or by the reader's time. The reads are the laid-out frame's: the next
+// layout reads again.
 func (q *Router) followFrame() {
 	for tag, f := range q.follow {
 		full, _, ok := q.AreaBounds(tag)
-		if ok != f.ok || ok && full != f.full {
-			if h := ExecuteHook; h != nil {
-				h(op.InvalidateCmd{}) // patch 10: the idle probe names this frame's asker (followFrame)
-			}
-			q.wakeup, q.wakeupTime = true, time.Time{}
+		if ok == f.ok && (!ok || full == f.full) {
+			continue
+		}
+		var at time.Time
+		if ok && f.ok {
+			at = f.by
+		}
+		if h := ExecuteHook; h != nil {
+			h(op.InvalidateCmd{At: at}) // patch 10: the idle probe names this frame's asker (followFrame)
+		}
+		if !q.wakeup || at.Before(q.wakeupTime) {
+			q.wakeup, q.wakeupTime = true, at
 		}
 	}
 	clear(q.follow)

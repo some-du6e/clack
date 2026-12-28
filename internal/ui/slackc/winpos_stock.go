@@ -15,3 +15,7 @@ import (
 func MarkOrigin(layout.Context, event.Tag) {}
 
 func WindowPos(layout.Context, event.Tag) (image.Point, bool) { return image.Point{}, false }
+
+func WindowPosSettled(layout.Context, event.Tag) (image.Point, bool) { return image.Point{}, false }
+
+func windowPosNow(layout.Context, event.Tag) (image.Point, bool) { return image.Point{}, false }

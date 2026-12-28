@@ -5,6 +5,7 @@ package input
 import (
 	"image"
 	"testing"
+	"time"
 
 	"gioui.org/io/event"
 	"gioui.org/op"
@@ -82,5 +83,62 @@ func TestClackFollowArea(t *testing.T) {
 	}
 	if _, _, ok := r.Source().FollowArea(tag); !ok {
 		t.Error("Source.FollowArea didn't reach the router")
+	}
+}
+
+// A reader that can wait (FollowAreaBy) hears of a move by its time, not at
+// once, unless another reader of the same area can't, or the area is new.
+func TestClackFollowAreaBy(t *testing.T) {
+	var r Router
+	tag := new(int)
+	frame := func(y int, there bool) (time.Time, bool) {
+		var ops op.Ops
+		if there {
+			off := op.Offset(image.Pt(0, y)).Push(&ops)
+			cl := clip.Rect(image.Rect(0, 0, 60, 20)).Push(&ops)
+			event.Op(&ops, tag)
+			cl.Pop()
+			off.Pop()
+		}
+		r.Frame(&ops)
+		return r.WakeupTime()
+	}
+	by := time.Unix(100, 0)
+	r.FollowAreaBy(tag, by)
+	if at, w := frame(10, true); !w || !at.IsZero() {
+		t.Errorf("a new area asked for a frame %v at %v, want one now", w, at)
+	}
+	if full, _, ok := r.FollowAreaBy(tag, by); !ok || full != image.Rect(0, 10, 60, 30) {
+		t.Errorf("FollowAreaBy %v %v", full, ok)
+	}
+	if at, w := frame(10, true); w {
+		t.Errorf("an area that stayed put asked for a frame at %v", at)
+	}
+	r.FollowAreaBy(tag, by)
+	if at, w := frame(40, true); !w || !at.Equal(by) {
+		t.Errorf("a moved area asked for a frame %v at %v, want one at %v", w, at, by)
+	}
+	for _, first := range []bool{true, false} { // whichever reads it first
+		if first {
+			r.FollowArea(tag)
+		}
+		r.FollowAreaBy(tag, by)
+		if !first {
+			r.FollowArea(tag)
+		}
+		y := 70
+		if !first {
+			y = 90
+		}
+		if at, w := frame(y, true); !w || !at.IsZero() {
+			t.Errorf("read by both (at once first: %v): a frame %v at %v, want one now", first, w, at)
+		}
+	}
+	r.FollowAreaBy(tag, by)
+	if at, w := frame(0, false); !w || !at.IsZero() {
+		t.Errorf("an area that went asked for a frame %v at %v, want one now", w, at)
+	}
+	if _, _, ok := r.Source().FollowAreaBy(tag, by); ok {
+		t.Error("a tag with no area has bounds")
 	}
 }

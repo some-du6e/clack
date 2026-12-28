@@ -892,7 +892,7 @@ func (v *View) endEventThen(t *box, b []byte, done func(stopped bool)) {
 		n++
 		ox, oy := float32(0), float32(0)
 		if x.scope != nil {
-			ox, oy = x.scope.windowOrigin()
+			ox, oy = x.scope.originBy(windowPosNow)
 		}
 		r := x.rect
 		b = append(b, '"')
@@ -950,7 +950,7 @@ func (v *View) dispatchPointer(s *scope, t *box, typ string, pe *pointer.Event, 
 	b := v.beginEvent(typ)
 	cx, cy := pe.Position.X, pe.Position.Y
 	if s != nil {
-		ox, oy := s.windowOrigin()
+		ox, oy := s.originBy(windowPosNow)
 		cx, cy = cx+ox, cy+oy
 	}
 	if f := env().PointerWin; f != nil && pe.Kind != pointer.Kind(0) {

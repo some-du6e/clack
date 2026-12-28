@@ -3034,7 +3034,7 @@ ci's macos launch budget). Not in `UPSTREAM.patch`.
 ## 57. io/input: a frame when an area a widget follows moves
 
 `io/input/clack_follow.go` (new: `Router.FollowArea`, `Source.FollowArea`,
-`Router.followFrame`), `io/input/router.go` (the `follow` field; `Frame`
+`FollowAreaBy` on both, `Router.followFrame`), `io/input/router.go` (the `follow` field; `Frame`
 calls `followFrame` once the frame's areas are collected). An addition:
 nothing changes for a program that doesn't call `FollowArea`.
 
@@ -3057,6 +3057,12 @@ card would stay where the mention was until the pointer moved.
   widget's next read sees where it went. The wake goes through patch 10's
   `ExecuteHook` as an `op.InvalidateCmd{}`, so the idle probe names
   `followFrame` as that frame's asker.
+- `FollowAreaBy(tag, by)` is `FollowArea` for a reader that draws nothing
+  by the area: a move asks for a frame at `by`, not at once. slackc reads
+  where every plugin tree is this way, to tell JS its rects: read with
+  `FollowArea`, a scrolled list, which moves every patched row in every
+  frame, laid the window out once more for each. An area that came or went
+  still asks at once, and two readers of one area get the earlier time.
 
 Like `AreaBounds`, `FollowArea` answers in the router's coordinates:
 those of the ops the window hands the router, which wrap the client's
