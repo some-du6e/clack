@@ -57,7 +57,7 @@ const slickExternal = {
 // kind Slick adds (.webp, Slick #575) works in both halves, and at a Slick
 // ref from before it did.
 const pageOptions = await pageBuildOptions({});
-const loader = { '.gif': 'dataurl', '.png': 'dataurl', '.webp': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl', '.txt': 'text', ...pageOptions.loader };
+const loader = { '.gif': 'dataurl', '.ico': 'binary', '.png': 'dataurl', '.webp': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl', '.txt': 'text', ...pageOptions.loader };
 
 async function pageBuild(dir, id) {
   const entry = ['index.tsx', 'index.ts'].map((f) => path.join(dir, f)).find((f) => existsSync(f));
