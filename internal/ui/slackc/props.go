@@ -117,6 +117,29 @@ type Slot struct {
 	// element the native enters: painted by both, a rule's translucent
 	// fill showed twice as strong, and its ring square round a round pill.
 	OwnBox bool
+	// Fills: given an exact size, Native takes it. The layout engine then
+	// doesn't lay it out only to learn that (measureNative).
+	Fills bool
+}
+
+// fillNatives are the components whose native fills an exact size, as
+// Slot.Fills says of a slot's (MarkFills).
+var fillNatives = map[string]bool{}
+
+// MarkFills says the natives of these components take the size they're
+// given when it's exact. Call it from an init: it isn't guarded.
+func MarkFills(names ...string) {
+	for _, n := range names {
+		fillNatives[n] = true
+	}
+}
+
+// fills reports whether the native behind n fills an exact size.
+func fills(n *Node) bool {
+	if s, ok := SlotOf(n); ok {
+		return s.Fills
+	}
+	return fillNatives[n.N]
 }
 
 // Child makes a Slot.

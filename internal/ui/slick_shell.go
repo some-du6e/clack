@@ -718,6 +718,8 @@ var (
 	clsTabPanel        = slackc.Class("p-client_workspace__tabpanel", "role", "tabpanel")
 )
 
+func init() { slackc.MarkFills("ClientPrimaryView", "RenderedViewContents") }
+
 // workspaceView is what the patched ClientPrimaryView needs to draw the
 // primary view inside a tree laid out over the whole workspace.
 type workspaceView struct {
@@ -830,7 +832,7 @@ func (a *App) viewContentsProps() slackc.Props {
 		"$key":      "primary",
 		"className": "p-workspace__primary_view",
 		"viewType":  "primary",
-		"children":  slackc.Child(viewBodySlot, slackc.Props{"style": viewBodyStyle}, a.layoutViewBody),
+		"children":  slackc.Slot{Name: viewBodySlot, Props: slackc.Props{"style": viewBodyStyle}, Native: a.layoutViewBody, Fills: true},
 	}
 }
 

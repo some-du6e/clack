@@ -822,6 +822,14 @@ func (s *scope) measureNative(b *box, cs layout.Constraints) dimsF {
 	if b.natDrawn && b.natFrame == v.frameNo && b.natDrawCons == k {
 		return b.natReal
 	}
+	if k.minW == k.maxW && k.minH == k.maxH && fills(b.n) {
+		// its size is known. The primary view is such a native under a
+		// plugin's layout (ChatTabs): each restyle of the plugin's tree laid
+		// the whole channel out here, threw it away and laid it out again
+		// to draw. One that doesn't fill after all is laid out again with
+		// its real size (drawNatives).
+		return dimsF{float32(k.maxW), float32(k.maxH), -1}
+	}
 	if b.natMeasFr != v.frameNo {
 		b.natMeasFr = v.frameNo
 		for i := range b.natMeas {

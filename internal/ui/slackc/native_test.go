@@ -30,6 +30,7 @@ func TestNativeParts(t *testing.T) {
 	t.Run("ViewContentsTabBar", testViewContentsTabBar)
 	t.Run("ContentsAtRootIsTransparent", testContentsAtRootIsTransparent)
 	t.Run("ChatTabsTopBar", testChatTabsTopBar)
+	t.Run("FillingNativeLaidOutOnce", testFillingNativeLaidOutOnce)
 }
 
 // recBridge records renders and unmounts by root.
@@ -955,4 +956,51 @@ func testChatTabsTopBar(t *testing.T) {
 	if got.Max != image.Pt(600, 360) {
 		t.Errorf("primary view constraints %v, want 600x360 (the panel less the bar)", got)
 	}
+}
+
+// A native that fills its box is laid out once a frame, also in the frames
+// that lay its plugin's tree out again (a new size, a restyle: a hover under
+// plugin CSS). It was measured first, so a channel under ChatTabs was laid
+// out twice in each. One marked so that doesn't fill still gets its size.
+func testFillingNativeLaidOutOnce(t *testing.T) {
+	js := `[{"t":"div","k":1,"p":{"style":{"display":"flex","flexDirection":"column","height":"100%"}},"c":[
+		{"t":"div","k":3,"p":{"id":"bar","style":{"height":"40px"}}},
+		{"t":"@","n":"FillBody","k":4,"p":{"id":"body","style":{"flex":"1 1 0","minHeight":0}}}]}]`
+	calls, short := 0, 0
+	native := func(gtx layout.Context, _ Props) layout.Dimensions {
+		calls++
+		return layout.Dimensions{Size: gtx.Constraints.Max.Sub(image.Pt(0, short))}
+	}
+	run := func(marked bool) (first, still, restyled int) {
+		if marked {
+			MarkFills("FillBody")
+			defer delete(fillNatives, "FillBody")
+		}
+		v, tree := NewView(1), mustTree(t, js)
+		frame := func() int {
+			calls = 0
+			gtx := testGtx(600, 400)
+			gtx.Constraints.Min = gtx.Constraints.Max
+			v.Layout(gtx, tree, "FillBody", nil, native)
+			return calls
+		}
+		first, still = frame(), frame()
+		v.needStyle = true
+		restyled = frame()
+		if short == 0 {
+			checkBox(t, v, "body", 0, 40, 600, 360)
+		} else if b := byID(v, "body"); b.natReal.h != float32(360-short) || b.natReal != b.natLaid {
+			t.Errorf("marked %v: a native %dpx short: drawn %v, laid out as %v", marked, short, b.natReal, b.natLaid)
+		}
+		return
+	}
+	if a, b, c := run(false); a != 2 || b != 1 || c != 2 {
+		t.Errorf("control: an unmarked native laid out %d, %d and %d times (first, still, restyled), want 2, 1 and 2", a, b, c)
+	}
+	if a, b, c := run(true); a != 1 || b != 1 || c != 1 {
+		t.Errorf("a filling native laid out %d, %d and %d times (first, still, restyled), want once each", a, b, c)
+	}
+	short = 25
+	run(false)
+	run(true)
 }
