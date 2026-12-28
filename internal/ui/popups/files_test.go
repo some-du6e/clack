@@ -569,6 +569,7 @@ func TestDownloadLocation(t *testing.T) {
 func TestDownloadToastFiles(t *testing.T) {
 	t.Run("downloadToastFlow", testDownloadToastFlow)
 	t.Run("downloadToastFailedStart", testDownloadToastFailedStart)
+	t.Run("downloadToastFastFailureBeforeFirstFrame", testDownloadToastFastFailureBeforeFirstFrame)
 }
 
 // Slack's download toast (DownloadToast, DownloadControls) over core's
@@ -746,6 +747,68 @@ func testDownloadToastFailedStart(t *testing.T) {
 	}
 	if len(h.toastList()) != 0 {
 		t.Errorf("a failed download toasted %q", h.toastList())
+	}
+}
+
+// If a download fails before the first UI frame ever draws (no folder-chooser
+// delay), the toast must still render "Canceled" with Retry and the file's
+// name, rather than silently dropping the item; retrying another fast failure
+// must also return to Canceled instead of sticking at 0%.
+func testDownloadToastFastFailureBeforeFirstFrame(t *testing.T) {
+	fs, err := fakeslack.Start(fakeslack.Small)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { fs.Close() })
+	a := core.New(slack.New(fs.Creds()), store.New(""))
+	t.Cleanup(func() { a.Downloads().CancelAll() })
+	dir := t.TempDir()
+	DownloadDir = func() string { return dir }
+	t.Cleanup(func() { DownloadDir = nil })
+	th := theme.New(false)
+	h := &tzHost{a: a, th: th, im: imgcache.New(noFetch, "", nil)}
+	f := richtext.File{ID: "F0FASTFAIL", Name: "fastfail.exe", Type: "exe", Mode: "hosted",
+		Download: fs.URL + "files-pri/" + fakeslack.TeamID + "-F0FASTFAIL/download/fastfail.exe"}
+	StartDownload(h, &f)
+	// Wait for the 404 to remove the download BEFORE frame 1 ever runs.
+	waitGone := func() {
+		t.Helper()
+		end := time.Now().Add(10 * time.Second)
+		for {
+			if _, ok := a.Downloads().Get(f.ID); !ok {
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal("the failed download is still listed")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	waitGone()
+
+	var toast DownloadToast
+	var r input.Router
+	frame := func() {
+		gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Exact(image.Pt(1200, 800)), Now: time.Now(), Source: r.Source()}
+		toast.Layout(gtx, h)
+		r.Frame(gtx.Ops)
+	}
+	frame()
+	it := toast.items[f.ID]
+	if it == nil || !it.canceled || it.file.Name != "fastfail.exe" {
+		t.Fatalf("fast failure before frame 1: item %+v, want Canceled with file name", it)
+	}
+	if toast.Rect().Empty() {
+		t.Fatal("fast failure before frame 1 rendered no toast")
+	}
+
+	// Retry also failing before the next frame must return to Canceled, not hang retrying.
+	it.retry.Click()
+	frame()
+	waitGone()
+	frame()
+	if !it.canceled || it.retrying {
+		t.Fatalf("fast-failing retry: canceled=%v retrying=%v, want canceled=true retrying=false", it.canceled, it.retrying)
 	}
 }
 

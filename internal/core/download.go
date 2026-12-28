@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"net/url"
@@ -128,8 +129,11 @@ type dlItem struct {
 	done   chan struct{}      // closed when the running attempt ends
 	// why is what the running attempt is stopped for: "pause" or "cancel"
 	why string
-	// partial is the intermediate file; etag and modified the answer's
-	// validators (a resume must get the same version of the file)
+	// partial is the intermediate file; dir is the resolved save folder so
+	// transient retries before the body starts don't reopen the chooser;
+	// etag and modified are the answer's validators (a resume must get the
+	// same version of the file)
+	dir            string
 	partial        string
 	etag, modified string
 	tries          int // auto-resumes since the last start or Resume
@@ -526,6 +530,15 @@ func (ds *Downloads) run(it *dlItem, off int64) {
 			ds.mu.Unlock()
 			continue
 		}
+		if err != nil && !errors.Is(err, ErrDownloadCanceled) && !errors.Is(err, context.Canceled) {
+			log.Printf("download %s: %v", it.d.ID, err)
+		}
+		ds.mu.Lock()
+		notStarted := it.partial == ""
+		ds.mu.Unlock()
+		if notStarted {
+			ds.remove(it)
+		}
 		return
 	}
 }
@@ -538,9 +551,9 @@ func (ds *Downloads) attempt(ctx context.Context, it *dlItem, off int64) (again 
 	req := it.req
 	ds.mu.Lock()
 	started := it.partial != ""
+	dir := it.dir
 	ds.mu.Unlock()
-	dir := ""
-	if !started {
+	if !started && dir == "" {
 		if !a.C.CredentialsOK(req.URL) {
 			ds.remove(it) // "Blocked download URL"
 			return false, errors.New("core: download URL refused")
@@ -561,10 +574,45 @@ func (ds *Downloads) attempt(ctx context.Context, it *dlItem, off int64) (again 
 			ds.remove(it)
 			return false, err
 		}
+		ds.mu.Lock()
+		it.dir = dir
+		ds.mu.Unlock()
 	}
 	resp, info, err := a.C.DownloadRange(ctx, req.URL, off, -1)
 	if err != nil {
+		// A 0-byte file answers "Range: bytes=0-" with 416 and total 0:
+		// create an empty file instead of treating it as a failure.
+		var he *slack.HTTPError
+		if !started && off == 0 && errors.As(err, &he) && he.Status == http.StatusRequestedRangeNotSatisfiable && info.Total == 0 {
+			name := responseFileName(nil, req)
+			p, partial, rerr := ds.reserve(dir, name)
+			if rerr == nil {
+				var ef *os.File
+				ef, rerr = os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+				if rerr == nil {
+					rerr = ef.Close()
+				}
+			}
+			if rerr != nil {
+				ds.remove(it)
+				return false, rerr
+			}
+			final, ferr := finishDownload(partial, p)
+			if ferr != nil {
+				os.Remove(partial)
+				ds.remove(it)
+				return false, ferr
+			}
+			MarkDownloaded(final, req.URL)
+			ds.set(it, true, func(d *Download) {
+				d.Path, d.State, d.Received, d.Total, d.End = final, DownloadCompleted, 0, 0, time.Now()
+			})
+			return false, nil
+		}
 		if !started {
+			if ctx.Err() == nil && isTransient(err) {
+				return true, err // retry transient initial errors before removing
+			}
 			ds.remove(it) // "Loaded a page instead of a file", "loadURL failed"
 			return false, err
 		}
@@ -679,7 +727,7 @@ func sameVersion(it *dlItem, info slack.RangeInfo) bool {
 func isTransient(err error) bool {
 	var he *slack.HTTPError
 	if errors.As(err, &he) {
-		return he.Status >= 500
+		return he.Status >= 500 || he.Status == http.StatusRequestTimeout || he.Status == http.StatusTooManyRequests
 	}
 	return !errors.Is(err, slack.ErrNotAFile) && !errors.Is(err, slack.ErrUntrustedHost) && !errors.Is(err, slack.ErrSignedOut)
 }
@@ -801,8 +849,10 @@ func finishDownload(partial, savePath string) (string, error) {
 // last segment, made one plain file name (CleanFileName).
 func responseFileName(resp *http.Response, req DownloadRequest) string {
 	name := ""
-	if _, ps, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
-		name = ps["filename"]
+	if resp != nil {
+		if _, ps, err := mime.ParseMediaType(resp.Header.Get("Content-Disposition")); err == nil {
+			name = ps["filename"]
+		}
 	}
 	if name == "" {
 		name = req.File.Name

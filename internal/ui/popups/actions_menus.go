@@ -13,6 +13,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -35,6 +36,8 @@ var (
 	MoveChannel func(convID string, anchor image.Point)
 	// OpenPreferences opens the preferences view.
 	OpenPreferences func()
+	// OpenDownloads opens the Downloads modal (⌘⇧J).
+	OpenDownloads func()
 	// SignOut signs out (forgets credentials).
 	SignOut func()
 	// OpenOwnProfile opens the viewer's full profile.
@@ -948,9 +951,17 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 			// the same full profile, through the host's pane
 			pfOpenFull(h, actSelfID(h))
 		}}.In(nsClassicNav),
-		MenuItem{Label: "Preferences", Do: actPreferences(h)}.In(nsClassicNav),
+		MenuItem{Label: "Preferences", Hint: shortcut.Format("Mod+,"), Do: actPreferences(h)}.In(nsClassicNav),
 		// account-settings: openAuthenticatedUrlInBrowser(team, "/account/settings")
 		{Key: "account-settings", Label: nsClassicNav.T("Account settings"), External: true, Do: func() { menuOpenTeamPage(h, "account/settings") }},
+		Sep(),
+		{Key: "downloads", Label: nsPageClient.T("Downloads"), Hint: shortcut.Format("Mod+Shift+J"), Do: func() {
+			if OpenDownloads != nil {
+				OpenDownloads()
+				return
+			}
+			h.ShowOverlay(NewDownloadsModal(h))
+		}},
 		Sep(),
 		{Key: "sign-out", Label: nsClassicNav.T("Sign out of {teamDisplayName}", "teamDisplayName", teamName), Do: actSignOut(h)},
 	}

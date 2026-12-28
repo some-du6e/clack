@@ -183,6 +183,7 @@ func init() {
 		}
 		popups.OpenFullProfile = func(uid string) { a.OpenUserProfile(uid) }
 		popups.OpenOwnProfile = func() { a.OpenUserProfile(a.model().SelfID) }
+		popups.OpenDownloads = func() { a.openDownloadsModal() }
 		popups.OpenChannelDetails = func(ch string) { a.OpenDetails(ch) }
 		popups.OpenChannelMembers = func(ch, filter string) {
 			d := views.NewChannelDetails(a, ch)

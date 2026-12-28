@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -419,4 +420,63 @@ func TestDownload(t *testing.T) {
 			t.Errorf("wait.exe exists (%v)", err)
 		}
 	})
+
+	// A transient error on the initial request (e.g. 503 or stale pooled EOF)
+	// retries automatically without re-invoking Dir, then completes byte-exact.
+	t.Run("RetriesTransientBeforeBody", func(t *testing.T) {
+		defer func(d time.Duration) { downloadResumeDelay = d }(downloadResumeDelay)
+		downloadResumeDelay = 0
+		fs, a := dlFake(t)
+		dir := t.TempDir()
+		sf := fs.AddBigFile("F0BIGEXE09", fakeslack.BigFile{Name: "flaky.bin", Size: 128 << 10})
+		base := a.C.HTTP.Transport
+		if base == nil {
+			base = http.DefaultTransport
+		}
+		var fails atomic.Int32
+		a.C.HTTP.Transport = rtFunc(func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Path, sf.ID) && fails.Add(1) <= 2 {
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+			}
+			return base.RoundTrip(req)
+		})
+		var dirCalls atomic.Int32
+		a.Downloads().Start(DownloadRequest{
+			ID: sf.ID, URL: a.FileDownloadURL(sf.URLPrivateDownload),
+			File: richtext.File{ID: sf.ID, Name: sf.Name, Title: sf.Title, Size: sf.Size},
+			Dir: func(context.Context) (string, error) {
+				dirCalls.Add(1)
+				return dir, nil
+			},
+		})
+		d := dlWait(t, a, sf.ID, 30*time.Second, settled(a, sf.ID))
+		if d.State != DownloadCompleted {
+			t.Fatalf("transient initial errors ended %s", d.State)
+		}
+		if got := dirCalls.Load(); got != 1 {
+			t.Errorf("Dir called %d times across retries, want 1", got)
+		}
+		sameAsBigFile(t, d.Path, sf.ID, 128<<10)
+	})
+
+	// A 0-byte file answers "Range: bytes=0-" with HTTP 416 and bytes */0;
+	// Clack writes an empty file and marks it completed instead of failing.
+	t.Run("ZeroByteFile", func(t *testing.T) {
+		fs, a := dlFake(t)
+		dir := t.TempDir()
+		sf := fs.AddBigFile("F0ZERO0001", fakeslack.BigFile{Name: "empty.txt", Size: 0})
+		dlStart(a, sf, dir)
+		d := dlWait(t, a, sf.ID, 10*time.Second, settled(a, sf.ID))
+		if d.State != DownloadCompleted {
+			t.Fatalf("0-byte file ended %s", d.State)
+		}
+		st, err := os.Stat(d.Path)
+		if err != nil || st.Size() != 0 {
+			t.Fatalf("0-byte file stat = %v (%v), want 0 bytes", st, err)
+		}
+	})
 }
+
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }

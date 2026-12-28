@@ -85,6 +85,17 @@ func downloadDir(context.Context) (string, error) {
 // to the download folder, the file joins the toast's list and the toast
 // shows. false when f has no download URL (Slack's "No download URL":
 // nothing happens).
+type dlActiveSeed struct {
+	file richtext.File
+	url  string
+}
+
+var dlActiveSeeds sync.Map // file id -> dlActiveSeed, for failures that finish before frame 1
+
+func rememberDownloadSeed(id string, f richtext.File, src string) {
+	dlActiveSeeds.Store(id, dlActiveSeed{file: f, url: src})
+}
+
 func StartDownload(h Host, f *richtext.File) bool {
 	c := h.Core()
 	if c == nil || f == nil || f.ID == "" {
@@ -94,9 +105,10 @@ func StartDownload(h Host, f *richtext.File) bool {
 	if src == "" || strings.HasPrefix(src, "blob:") {
 		return false
 	}
+	rememberDownloadSeed(f.ID, *f, src)
 	ds := c.Downloads()
-	ds.Start(core.DownloadRequest{ID: f.ID, URL: src, File: *f, Dir: downloadDir})
 	ds.AddActive(f.ID)
+	ds.Start(core.DownloadRequest{ID: f.ID, URL: src, File: *f, Dir: downloadDir})
 	if DownloadsChanged != nil {
 		DownloadsChanged(h)
 	}
@@ -184,6 +196,7 @@ func (t *DownloadToast) Layout(gtx layout.Context, h Host) layout.Dimensions {
 	for id := range t.items {
 		if !containsStr(ids, id) {
 			delete(t.items, id)
+			dlActiveSeeds.Delete(id)
 		}
 	}
 	if len(ids) == 0 {
@@ -216,20 +229,28 @@ func (t *DownloadToast) Layout(gtx layout.Context, h Host) layout.Dimensions {
 		cur, ok := ds.Get(id)
 		if ok {
 			it.file, it.url = cur.File, cur.URL
+		} else if it.file.ID == "" {
+			if raw, has := dlActiveSeeds.Load(id); has {
+				seed := raw.(dlActiveSeed)
+				it.file, it.url = seed.file, seed.url
+			}
 		}
-		changed := !it.init || ok != it.hadPrev || cur.State != it.prev.State || cur.Received != it.prev.Received
+		changed := !it.init || ok != it.hadPrev || cur.State != it.prev.State || cur.Received != it.prev.Received || !cur.Start.Equal(it.prev.Start)
 		if changed {
 			prevState := it.prev.State
 			if !it.hadPrev {
 				prevState = ""
 			}
-			if ok || prevState != core.DownloadNotStarted {
-				if !ok || cur.State == core.DownloadCompleted {
-					it.removeAt = now.Add(10 * time.Second)
-				}
-			} else if !it.canceled {
-				// gone before it started: "Canceled", with Retry
+			if ok && (!it.hadPrev || !cur.Start.Equal(it.prev.Start)) {
+				it.canceled = false
+				it.removeAt = time.Time{}
+			}
+			if !ok && !it.canceled && (prevState == core.DownloadNotStarted || !it.init) {
+				// gone before it started (including fast failures before frame 1): "Canceled", with Retry
 				it.canceled = true
+				it.retrying = false
+				it.removeAt = now.Add(10 * time.Second)
+			} else if !ok || cur.State == core.DownloadCompleted {
 				it.removeAt = now.Add(10 * time.Second)
 			}
 			if ok {
@@ -415,11 +436,13 @@ func (t *DownloadToast) item(gtx layout.Context, h Host, it *dlToastItem, id str
 	if it.retry.Clicked(gtx) {
 		// retryDesktopDownload: the same file from the same URL (a list's
 		// export has no url_private_download of its own)
+		it.init = false
 		it.removeAt = time.Time{}
 		it.canceled, it.retrying = false, true
 		if it.url != "" {
-			ds.Start(core.DownloadRequest{ID: id, URL: it.url, File: it.file, Dir: downloadDir})
+			rememberDownloadSeed(id, it.file, it.url)
 			ds.AddActive(id)
+			ds.Start(core.DownloadRequest{ID: id, URL: it.url, File: it.file, Dir: downloadDir})
 		} else {
 			f := it.file
 			StartDownload(h, &f)

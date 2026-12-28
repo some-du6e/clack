@@ -316,6 +316,18 @@ func testUserMenuAccountSettings(t *testing.T) {
 	if len(h.toasts) != 0 {
 		t.Errorf("toasts %q", h.toasts)
 	}
+	dl, ok := toolsFind(m.items, "downloads")
+	if !ok || dl.Label != "Downloads" || dl.Hint == "" || dl.Do == nil {
+		t.Fatalf("Downloads %+v (found %v)", dl, ok)
+	}
+	called := false
+	prev := OpenDownloads
+	OpenDownloads = func() { called = true }
+	t.Cleanup(func() { OpenDownloads = prev })
+	dl.Do()
+	if !called {
+		t.Error("Downloads item did not invoke OpenDownloads")
+	}
 }
 
 // parity-actions-fix's review blockers, each against Slack's code (build

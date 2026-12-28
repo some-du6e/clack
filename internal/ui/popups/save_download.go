@@ -19,9 +19,10 @@ func SaveDownload(h Host, f *richtext.File, src string) bool {
 	if c == nil || f == nil || f.ID == "" || src == "" || strings.HasPrefix(src, "blob:") || !c.C.CredentialsOK(src) {
 		return false
 	}
+	rememberDownloadSeed(f.ID, *f, src)
 	ds := c.Downloads()
-	ds.Start(core.DownloadRequest{ID: f.ID, URL: src, File: *f, Dir: downloadDir})
 	ds.AddActive(f.ID)
+	ds.Start(core.DownloadRequest{ID: f.ID, URL: src, File: *f, Dir: downloadDir})
 	if DownloadsChanged != nil {
 		DownloadsChanged(h)
 	}
