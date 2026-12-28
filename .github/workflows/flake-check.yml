@@ -412,14 +412,17 @@ jobs:
       - name: gio deps
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
       - name: media and videoplayer under -race
+        # checkptr=0, as in huddle.yml: the backends decode Opus with the
+        # transpiled libopus (huddle.NewOpusDecoder), which checkptr (on
+        # under -race) kills with a fatal error
         run: |
           n=$COUNT; [ "$n" -gt 3 ] && n=3
-          go test -race -count=$n -timeout 30m ./internal/media/ ./internal/ui/videoplayer/
+          go test -race -gcflags=all=-d=checkptr=0 -count=$n -timeout 30m ./internal/media/ ./internal/ui/videoplayer/
       - name: ui's video tests under -race (the fake backend)
         if: ${{ !cancelled() }}
         run: |
           n=$COUNT; [ "$n" -gt 3 ] && n=3
-          go test -race -count=$n -timeout 40m -run '^TestVideo' ./internal/ui/
+          go test -race -gcflags=all=-d=checkptr=0 -count=$n -timeout 40m -run '^TestVideo' ./internal/ui/
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
