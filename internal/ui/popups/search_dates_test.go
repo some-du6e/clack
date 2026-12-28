@@ -50,6 +50,14 @@ func TestSearchQuery(t *testing.T) {
 	t.Run("searchMpdmNames", testSearchMpdmNames)
 	t.Run("searchRankLimitAndKeepAll", testSearchRankLimitAndKeepAll)
 	t.Run("searchMerge", testSearchMerge)
+	t.Run("searchMergeTiers", testSearchMergeTiers)
+	t.Run("searchNoScatteredMatches", testSearchNoScatteredMatches)
+	t.Run("searchBoldRanges", testSearchBoldRanges)
+	t.Run("searchFileRowIcon", testSearchFileRowIcon)
+	t.Run("searchPopoverBox", testSearchPopoverBox)
+	t.Run("searchPopColors", testSearchPopColors)
+	t.Run("searchRunStyles", testSearchRunStyles)
+	t.Run("searchMsgBadge", testSearchMsgBadge)
 	t.Run("searchParse", testSearchParse)
 	t.Run("searchParseEdgeCases", testSearchParseEdgeCases)
 	t.Run("searchSetToggle", testSearchSetToggle)
@@ -396,7 +404,7 @@ func testSearchDatePicker(t *testing.T) {
 	d.frame()
 	srType(d, p, "zephyr before:")
 	d.until(t, "the date picker", func() bool { return p.dpk.open && p.dpk.cal != nil && !p.dpk.rect.Empty() })
-	if p.rect.Dy() != dp(d.gtx(), 48)+1 {
+	if p.rect.Dy() != dp(d.gtx(), srInputRowH)+1 {
 		t.Errorf("card %v: the list didn't hide under the picker", p.rect)
 	}
 	x := d.scan()
@@ -406,7 +414,7 @@ func testSearchDatePicker(t *testing.T) {
 	if w := p.dpk.rect.Dx(); w != 333 {
 		t.Errorf("surface %d wide, want 333", w)
 	}
-	if p.dpk.rect.Min.Y != p.rect.Min.Y+49 {
+	if p.dpk.rect.Min.Y != p.rect.Min.Y+srInputRowH+1 {
 		t.Errorf("surface top %d, card %v", p.dpk.rect.Min.Y, p.rect)
 	}
 	d.press(key.NameDownArrow)

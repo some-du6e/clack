@@ -50,7 +50,7 @@ type Colors struct {
 	Tooltip, TooltipText color.NRGBA
 	Kbd, KbdText         color.NRGBA // tooltip shortcut chip (KeyboardKey tooltip: constants.black, inverse.primary)
 	KbdLight             color.NRGBA // light chips (search footer) #eaeaea
-	MatchBg              color.NRGBA // search highlight rgba(255,198,0,.18)
+	MatchBg              color.NRGBA // search highlight (.c-mrkdwn__highlight: --dt_color-surf-hgl-3)
 	EmojiHover           color.NRGBA // rgba(247,233,34,.7)
 	EmojiSelect          color.NRGBA // rgba(155,223,88,.7)
 	Focus, FocusRing     color.NRGBA // input focus #1264a3 + rgba(18,100,163,.3)
@@ -100,7 +100,7 @@ var lightColors = Colors{
 	Tab:      rgb(0xdddddd),
 	Tooltip:  theme.LightPalette.Tooltip, TooltipText: theme.LightPalette.TooltipText, // theme/tooltip.go
 	Kbd: rgb(0x000000), KbdText: theme.LightPalette.TooltipText, KbdLight: rgb(0xeaeaea),
-	MatchBg:     rgba(0xffc600, .18),
+	MatchBg:     rgba8(0xffc600, 0x2e),
 	EmojiHover:  rgba(0xf7e922, .7),
 	EmojiSelect: rgba(0x9bdf58, .7),
 	Focus:       rgb(0x1264a3), FocusRing: rgba(0x1264a3, .3),
@@ -133,7 +133,7 @@ var darkColors = Colors{
 	Tab:      rgb(0x35373b),
 	Tooltip:  theme.DarkPalette.Tooltip, TooltipText: theme.DarkPalette.TooltipText, // theme/tooltip.go
 	Kbd: rgb(0x000000), KbdText: theme.DarkPalette.TooltipText, KbdLight: rgb(0x35373b),
-	MatchBg:     rgba(0xffc600, .25),
+	MatchBg:     rgba8(0xa07300, 0x2e),
 	EmojiHover:  rgba(0xf7e922, .5),
 	EmojiSelect: rgba(0x9bdf58, .5),
 	Focus:       rgb(0x1d9bd1), FocusRing: rgba(0x1d9bd1, .3),
@@ -256,6 +256,7 @@ var popupTokens = []struct {
 	{func(c *Colors) *color.NRGBA { return &c.Focus }, theme.Both("var(--dt_color-otl-hgl-1)")},
 	{func(c *Colors) *color.NRGBA { return &c.FocusRing }, theme.Both("var(--dt_color-otl-hgl-1-sec)")},
 	{func(c *Colors) *color.NRGBA { return &c.InputBorder }, theme.Both("var(--dt_color-otl-pry)")},
+	{func(c *Colors) *color.NRGBA { return &c.MatchBg }, theme.Both("var(--dt_color-surf-hgl-3)")},
 	{func(c *Colors) *color.NRGBA { return &c.Placeholder }, theme.Both("var(--dt_color-content-ter)")},
 	{func(c *Colors) *color.NRGBA { return &c.Aubergine }, theme.Both("var(--dt_color-theme-base-pry)")},
 	{func(c *Colors) *color.NRGBA { return &c.TabFg }, theme.Both("var(--dt_color-content-pry)")},
@@ -337,7 +338,7 @@ func ApplyTokens(c *Colors, th *theme.Theme) {
 			*p = theme.Over(*p, th.C.Bg)
 		case &c.Backdrop: // the scrim covers the app: its alpha holds over the pane
 			*p = linearAlpha(*p, th.C.Bg)
-		case &c.Divider, &c.BtnBorder, &c.FocusRing, &c.InputBorder:
+		case &c.Divider, &c.BtnBorder, &c.FocusRing, &c.InputBorder, &c.MatchBg:
 			*p = linearAlpha(*p, c.Bg)
 		case &c.BtnHover:
 			*p = theme.Over(*p, c.BtnBg)

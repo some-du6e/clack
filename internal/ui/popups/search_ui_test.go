@@ -344,7 +344,7 @@ func testSearchPopoverRecentsGroups(t *testing.T) {
 
 // Typing: users/channels from the edge search, Recent messages from
 // search.inline (count 3, extract_len 110), files and canvases from
-// search.autocomplete.files, "Show results for:" after the top hit, and
+// search.autocomplete.files, "Show results for:" after the places, and
 // "— Open" next to the query for a place.
 func testSearchPopoverTyping(t *testing.T) {
 	e := srNewEnv(t, false)
@@ -390,10 +390,16 @@ func testSearchPopoverTyping(t *testing.T) {
 	if !srHas(x, "Show results for: ") || !srHas(x, fakeslack.SearchWord) {
 		t.Errorf("no Show results row: %q", x)
 	}
-	if p.rows[0].kind == srRShow {
-		// no suggestion matched: Show results is first
-	} else if p.rows[1].kind != srRShow {
-		t.Errorf("Show results isn't right after the top hit: %v", srTitles(p.rows, p.rows[1].kind))
+	// enableEchoQueryDemotion: the last row above Recent messages
+	div := slices.IndexFunc(p.rows, func(r srRow) bool { return r.kind == srRDivider })
+	if div < 2 || p.rows[div-1].kind != srRShow || len(srTitles(p.rows, srRShow)) != 1 {
+		t.Errorf("Show results isn't the last row above the divider (%d): %+v", div, p.rows)
+	}
+	if file.art != "fileicon-file-pdf" || file.boxed || len(file.bolds) != 1 {
+		t.Errorf("file row's icon %q boxed %v bolds %v", file.art, file.boxed, file.bolds)
+	}
+	if !p.historyRect.Empty() {
+		t.Error("the history button shows while typing")
 	}
 }
 
@@ -450,7 +456,7 @@ func testSearchPopoverQuickMessages(t *testing.T) {
 		t.Errorf("on: search.inline %v", last)
 	}
 	for _, r := range p.rows {
-		if r.kind == srRMsg && (r.plain || r.heightDp() != 76) {
+		if r.kind == srRMsg && (r.plain || r.heightDp() != 78) {
 			t.Errorf("on: a plain quick message row %+v", r.title)
 		}
 	}
@@ -614,8 +620,11 @@ func testSearchPopoverKeys(t *testing.T) {
 		t.Errorf("footer with a pick: %q", x)
 	}
 	d.press(key.NameDownArrow)
-	if p.sel != 1 || p.rows[1].kind != srRShow || !p.picked {
+	if p.sel != 1 || !p.picked {
 		t.Fatalf("↓ selected %d (%v)", p.sel, p.rows[p.sel].kind)
+	}
+	if p.rows[p.lastRow()].kind != srRShow {
+		t.Fatalf("the last row is %v, want Show results for:", p.rows[p.lastRow()].kind)
 	}
 	wrapped := false
 	for i := 0; i < len(p.rows)+2; i++ {

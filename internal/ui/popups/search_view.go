@@ -31,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
@@ -55,8 +56,22 @@ type srTok struct {
 	s       string
 	hit     bool
 	mention uint8 // a mention slug's (srSeg.Mention)
-	x, y    int   // y is the line index
+	style   richtext.Style
+	x, y    int // y is the line index
 	w       int
+}
+
+// srStyleFont is a run's font: bold and italic (the extracts' BaseMrkdwn
+// has noCode, so inline code reads as text).
+func srStyleFont(st richtext.Style) font.Font {
+	w := theme.Regular
+	if st&richtext.Bold != 0 {
+		w = theme.Bold
+	}
+	if st&richtext.Italic != 0 {
+		return theme.ItalicFont(w)
+	}
+	return theme.Font(w)
 }
 
 // srSplitWords splits s into word runs, space runs and "\n" tokens,
@@ -88,7 +103,7 @@ func srSplitWords(s string, out []string) []string {
 	return out
 }
 
-// srWrap places segs (15px regular text) greedily in lines of width px.
+// srWrap places segs (15px text) greedily in lines of width px.
 // On the last allowed line it keeps reserve px free. It reports the line
 // count and whether text was cut off by maxLines (0 = unlimited).
 func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, reserve int) ([]srTok, int, bool) {
@@ -123,7 +138,7 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 			if space && x == 0 {
 				continue
 			}
-			pw := textW(gtx, th, 15, theme.Regular, wd)
+			pw := th.MeasureFont(gtx, 15, srStyleFont(sg.Style), wd)
 			lim := limit()
 			if x+pw > lim {
 				if space {
@@ -139,7 +154,7 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 				}
 				if pw > lim {
 					// a word wider than the line: clip it (ellipsized)
-					toks = append(toks, srTok{s: wd, hit: sg.Hit, mention: sg.Mention, y: line, w: lim})
+					toks = append(toks, srTok{s: wd, hit: sg.Hit, mention: sg.Mention, style: sg.Style, y: line, w: lim})
 					x = lim
 					if maxLines > 0 && line == maxLines-1 {
 						return toks, maxLines, true
@@ -147,7 +162,7 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 					continue
 				}
 			}
-			toks = append(toks, srTok{s: wd, hit: sg.Hit, mention: sg.Mention, x: x, y: line, w: pw})
+			toks = append(toks, srTok{s: wd, hit: sg.Hit, mention: sg.Mention, style: sg.Style, x: x, y: line, w: pw})
 			x += pw
 		}
 	}
@@ -176,7 +191,8 @@ func srEndX(toks []srTok, line int) int {
 }
 
 // srDrawToks draws placed tokens at the origin, lines lh px apart, with
-// the search highlight behind hits and mentions as Slack's mention slug
+// the search highlight behind hits (.c-mrkdwn__highlight: an 18px box, and
+// in the dark theme content-hgl-3 text) and mentions as Slack's mention slug
 // (c-member_slug--mention: the mention colours on a radius 3 background;
 // the viewer's own and broadcasts in the self-mention yellow).
 func srDrawToks(gtx layout.Context, th *theme.Theme, cl *Colors, toks []srTok, lh int, fg color.NRGBA) {
@@ -200,12 +216,24 @@ func srDrawToks(gtx layout.Context, th *theme.Theme, cl *Colors, toks []srTok, l
 			rrect(gtx, image.Rect(t.x, y+dp(gtx, 1), t.x+t.w, y+lh-dp(gtx, 1)), dp(gtx, 3), bg)
 			col = tc
 		} else if t.hit {
-			fill(gtx, image.Rect(t.x, y+dp(gtx, 1), t.x+t.w, y+lh-dp(gtx, 1)), cl.MatchBg)
+			hh := dp(gtx, 18)
+			top := y + (lh-hh)/2
+			fill(gtx, image.Rect(t.x, top, t.x+t.w, top+hh), cl.MatchBg)
+			if th != nil && th.Dark {
+				col = tokContentHgl3.of(th)
+			}
 		}
 		at(gtx, image.Pt(t.x, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(t.w+dp(gtx, 2), lh)}
 			return vcenter(gtx, lh, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, col, t.s)
+				gtx.Constraints.Min = image.Point{}
+				f := srStyleFont(t.style)
+				d := th.Layout(gtx, theme.TextStyle{Size: 15, Weight: f.Weight, Italic: f.Style == font.Italic, Color: col, MaxLines: 1}, t.s)
+				if t.style&richtext.Strike != 0 {
+					sy := d.Size.Y - d.Baseline - dp(gtx, 4)
+					fill(gtx, image.Rect(0, sy, t.w, sy+border1(gtx)), col)
+				}
+				return d
 			})
 		})
 	}

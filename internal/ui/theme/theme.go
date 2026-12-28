@@ -379,10 +379,15 @@ func (t *Theme) Para(gtx layout.Context, size, lineHeight unit.Sp, weight font.W
 
 // Measure returns the pixel width of single-line txt without drawing it.
 func (t *Theme) Measure(gtx layout.Context, size unit.Sp, weight font.Weight, txt string) int {
+	return t.MeasureFont(gtx, size, Font(weight), txt)
+}
+
+// MeasureFont is Measure in font f (ItalicFont's advances aren't Font's).
+func (t *Theme) MeasureFont(gtx layout.Context, size unit.Sp, f font.Font, txt string) int {
 	m := op.Record(gtx.Ops)
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(1<<20, 1<<20)}
-	d := t.text(g, LabelOpts{Font: Font(weight), Size: size, MaxLines: 1}, txt, false) // = Label, unrecorded
+	d := t.text(g, LabelOpts{Font: f, Size: size, MaxLines: 1}, txt, false) // = Label, unrecorded
 	m.Stop()
 	return d.Size.X
 }

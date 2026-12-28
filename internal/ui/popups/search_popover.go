@@ -1,21 +1,22 @@
 package popups
 
 // Search popover / conversation jumper (the top-nav search pill and the
-// jumper open the same component in the 2026 client). Measured from app.slack.com
-// (2026-11): 649 wide (pill x-8, pill width+16) at y=4 so it covers the
-// pill, radius 8, popover shadow. Input row 48 tall + 1px #dddddd border:
-// search icon 20 at x+20, text at x+56 15px, placeholder "Search across
-// people, channels, files, workflows, and more"; right side "Clear" 13px,
-// a 1px divider, filter icon (24 box) at right-68 and history icon at
-// right-36. List margin-top 8; section headers 13px #5e5d60 at x+16;
-// rows 40 tall, selected bg #eaeaea, 24px icon/avatar at x+16, text at
-// x+52 (primary 15px with the match bold, "· secondary" 13px #5e5d60),
-// unread badge pill #7c3085 and an "Enter" chip on the selected row.
-// Dividers 1px rgba(29,28,29,.13) inset 16. Message cards: 1px border,
-// radius 8, avatar 36, name 15/900, "# channel" 13px, time right, text 15px
-// with rgba(255,198,0,.18) term highlights. Footer 45 tall: ▲▼ light key
-// chips + "Select", right "Give feedback" link; offline, the "No
-// connection." notice in their place (srOfflineNotice).
+// jumper open the same component in the 2026 client). Slack's CDN build
+// gantry-1797917259 (2026-12-22) and a 1200x800 window of its dark client:
+// the pill's width + 16 and at least 640, centred on it, at y=4; radius 8,
+// popover shadow, on sk_primary_background. Input row 49 + a 1px otl-ter
+// line: search icon 20 at x+20, text at x+56 15px, "Clear" 13px, a 1x16
+// divider and the filter icon (24 box) at right-36; with an empty box no
+// Clear, the filter at right-68 and the history icon at right-36
+// (isSearchHistoryButtonHidden). List margin-top 8; rows 40 tall, the
+// first one's bg base-ter, a 24px tile, file icon or avatar at x+16, text
+// at x+52 (15px, "· secondary" 13px content-ter), "Show results for:"
+// last, an "Enter" key on the selected row. A full-width 1px divider,
+// section headers 13px content-ter at x+16. Message cards: 66 tall 78
+// apart, 1px otl-ter, radius 12, avatar 36, name 15/900, the app badge,
+// "# channel" 13px, time right, text 15px with surf-hgl-3 highlights.
+// Footer 45 tall: the up and down keys + "Select", right "Give feedback";
+// offline, the "No connection." notice in their place (srOfflineNotice).
 
 import (
 	"context"
@@ -43,6 +44,8 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
@@ -76,11 +79,13 @@ type srRow struct {
 	alt      string // "· secondary"
 	icon     string
 	avatar   string
-	b0, b1   int // bold byte range in title
+	b0, b1   int      // bold byte range in title
+	bolds    [][2]int // a file's: every match (srBoldRanges)
 	boldAll  bool
 	badge    int
 	presence string
-	boxed    bool // icon in a bordered tile
+	boxed    bool   // icon in a tile (.c-base_entity__avatar-container)
+	art      string // a file's colored svgicon (icons.Art)
 	isAvatar bool
 	mpim     bool     // group DM: draws the member tile
 	members  []string // group DM members (tile)
@@ -174,12 +179,12 @@ func (r *srRow) heightDp() float32 {
 	case srRHeader:
 		return 36
 	case srRDivider:
-		return 17
+		return 16 // hr: margin-top 7, 1px, margin-bottom 8
 	case srRMsg:
 		if r.plain {
 			return 54 // --multiline: padding 4, two 1.5 lines
 		}
-		return 76
+		return 78 // padding 6, the 66px card
 	case srRMore:
 		return 32
 	}
@@ -506,19 +511,18 @@ func (p *SearchPopover) candRow(c srCand, typing bool) srRow {
 			}
 		}
 	case srKChan:
-		r.kind, r.icon = srRChan, convIcon(c.ConvK)
+		r.kind, r.icon, r.boxed = srRChan, convIcon(c.ConvK), true
 		r.alt = c.Note
 	case srKFile:
-		r.kind, r.icon, r.boxed = srRFile, "files", true
-		if c.ConvK == "canvas" {
-			r.icon = "canvas"
-		}
+		r.kind, r.bolds = srRFile, c.Bolds
+		r.icon, r.art = srFileRowIcon(c.File)
+		r.boxed = r.art == ""
 	default:
 		r.kind = srRConv
 		if c.ConvK == "mpim" {
 			r.mpim, r.members = true, c.Members
 		} else {
-			r.icon = convIcon(c.ConvK)
+			r.icon, r.boxed = convIcon(c.ConvK), true
 		}
 	}
 	if !typing {
@@ -532,6 +536,26 @@ func (p *SearchPopover) candRow(c srCand, typing bool) srRow {
 		r.badge = cnt.Mentions
 	}
 	return r
+}
+
+// srFileRowIcon is a file row's icon (SmallFileEntity with useIconOutline):
+// an outline glyph in the row's tile for a canvas, a list or a folder,
+// else the file type's colored svgicon.
+func srFileRowIcon(f *core.File) (glyph, art string) {
+	switch {
+	case f == nil:
+		return "file", ""
+	case f.IsCanvas:
+		return "canvas-content", ""
+	case f.IsList:
+		return "lists", ""
+	case f.Filetype == "folder_skill_set":
+		return "book", ""
+	case f.Filetype == "folder":
+		return "folder", ""
+	}
+	return "", richview.FileIconArt(&richtext.File{Type: f.Filetype, Mode: f.Mode, Mime: f.Mime,
+		IsImage: f.IsImage, IsVideo: f.IsVideo, IsAudio: f.IsAudio})
 }
 
 // rebuild recomputes the rows for the current query and results.
@@ -803,7 +827,7 @@ func (p *SearchPopover) recentPlaces(seen map[string]bool, limit int) []srRow {
 			ref := c.ConvRef(id)
 			if ref.Name != "" && ref.Kind != "im" && ref.Kind != "mpim" {
 				seen[id] = true
-				out = append(out, srRow{kind: srRConv, id: id, title: ref.Name, icon: convIcon(ref.Kind)})
+				out = append(out, srRow{kind: srRConv, id: id, title: ref.Name, icon: convIcon(ref.Kind), boxed: true})
 			}
 		}
 	}
@@ -958,7 +982,8 @@ func (p *SearchPopover) typingRows(rows []srRow, q string, now time.Time) []srRo
 	}
 	if len(p.files) > 0 {
 		fc := make([]srCand, 0, len(p.files))
-		for _, f := range p.files {
+		for i := range p.files {
+			f := &p.files[i]
 			title := f.Title
 			if title == "" {
 				title = f.Name
@@ -967,14 +992,11 @@ func (p *SearchPopover) typingRows(rows []srRow, q string, now time.Time) []srRo
 			if f.IsCanvas {
 				k = "canvas"
 			}
-			fc = append(fc, srCand{Kind: srKFile, ID: f.ID, Name: title, ConvK: k, Remote: true})
+			fc = append(fc, srCand{Kind: srKFile, ID: f.ID, Name: title, ConvK: k, Remote: true, File: f, Bolds: srBoldRanges(title, q)})
 		}
-		remote = append(remote, srRank(fc, q, 4, p.fileQ == q)...)
+		remote = append(remote, srRank(fc, q, total, p.fileQ == q)...)
 	}
-	if len(remote) > 0 {
-		sort.SliceStable(remote, func(i, j int) bool { return remote[i].Tier > remote[j].Tier })
-	}
-	sug := srMerge(local, remote, total, 2) // Slack: top hit, "Show results", then the rest
+	sug := srMerge(local, remote, total, 2)
 	if g := p.srExactGroup(); g != "" {
 		// search_autocomplete_promote_exact_name_matches: exact name
 		// matches kept past the cut, then lifted among the people
@@ -982,16 +1004,12 @@ func (p *SearchPopover) typingRows(rows []srRow, q string, now time.Time) []srRo
 		pool := append(append([]srCand(nil), all...), remote...)
 		sug = srApplyExactNameRules(srRetainExactNames(sug, pool, g, total, facts), g, facts)
 	}
-	show := srRow{kind: srRShow, id: q, title: q, icon: "search"}
-	if len(sug) == 0 {
-		rows = append(rows, show)
-	}
-	for i, c := range sug {
+	for _, c := range sug {
 		rows = append(rows, p.candRow(c, true))
-		if i == 0 {
-			rows = append(rows, show)
-		}
 	}
+	// enableEchoQueryDemotion (reorderSuggestionsForActiveQuery): the query
+	// echo comes after every place
+	rows = append(rows, srRow{kind: srRShow, id: q, title: q, icon: "search"})
 	if len(p.msgs) > 0 {
 		rows = append(rows, srRow{kind: srRDivider}, srRow{kind: srRHeader, title: nsSearch.T("Recent messages")})
 		terms := srParse(q).Highlights()
@@ -1546,7 +1564,7 @@ func (p *SearchPopover) Layout(gtx layout.Context) layout.Dimensions {
 	}
 	stacked(gtx, p)
 	th := p.h.Theme()
-	cl := colorsOf(th)
+	cl := srPopColors(th)
 	win := gtx.Constraints.Max
 	gtx.Constraints.Min = image.Point{}
 	p.loadSnap(gtx.Now)
@@ -1688,28 +1706,13 @@ func (p *SearchPopover) Layout(gtx layout.Context) layout.Dimensions {
 	}
 
 	// geometry
-	var x, y, w int
-	if !p.pill.Empty() {
-		x, y, w = p.pill.Min.X-dp(gtx, 8), p.pill.Min.Y-dp(gtx, 16), p.pill.Dx()+dp(gtx, 16)
-	} else {
-		w = minInt(dp(gtx, 649), win.X-dp(gtx, 32))
-		x, y = (win.X-w)/2, dp(gtx, 4)
-	}
-	if y < dp(gtx, 4) {
-		y = dp(gtx, 4)
-	}
-	if w > win.X-dp(gtx, 8) {
-		w = win.X - dp(gtx, 8)
-	}
-	if x+w > win.X-dp(gtx, 4) {
-		x = win.X - dp(gtx, 4) - w
-	}
-	if x < dp(gtx, 4) {
-		x = dp(gtx, 4)
-	}
+	x, y, w := srPopoverBox(gtx, win, p.pill)
 	// the input row, the quick filter row while it shows, the 1px line
-	inputH := dp(gtx, 48) + p.qfRowH(gtx) + 1
-	padT, padB := dp(gtx, 8), dp(gtx, 8)
+	inputH := dp(gtx, srInputRowH) + p.qfRowH(gtx) + 1
+	padT, padB := dp(gtx, 8), dp(gtx, 12) // the last row's margin-bottom
+	if n := len(p.rows); n > 0 && p.rows[n-1].kind == srRMsg {
+		padB = dp(gtx, 10) // --quick-message-last
+	}
 	footH := p.footerH(gtx, th, w)
 	content := 0
 	for i := range p.rows {
@@ -1740,7 +1743,7 @@ func (p *SearchPopover) Layout(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 	if p.ac.open {
-		p.acLayout(gtx, th, cl, win, inputH)
+		p.acLayout(gtx, th, colorsOf(th), win, inputH)
 	}
 	if p.dpShown() {
 		p.dpLayout(gtx, inputH)
@@ -1757,7 +1760,7 @@ func (p *SearchPopover) layoutCard(gtx layout.Context, th *theme.Theme, cl *Colo
 
 	p.layoutInput(gtx, th, cl, w, inputH)
 	if p.qfVisible() {
-		p.qfLayout(gtx, th, cl, dp(gtx, 48), w)
+		p.qfLayout(gtx, th, cl, dp(gtx, srInputRowH), w)
 	}
 	if acOpen {
 		return
@@ -1784,19 +1787,58 @@ func (p *SearchPopover) layoutCard(gtx layout.Context, th *theme.Theme, cl *Colo
 
 	// footer
 	fy := h - footH
-	fill(gtx, image.Rect(0, fy, w, fy+1), srLineColor(th, cl))
+	fill(gtx, image.Rect(0, fy, w, fy+1), cl.Divider)
 	at(gtx, image.Pt(0, fy), func(gtx layout.Context) layout.Dimensions {
 		return p.footer(gtx, th, cl, image.Pt(w, footH))
 	})
 }
 
-// srLineColor is the input row's bottom border (#dddddd in light mode).
-func srLineColor(th *theme.Theme, cl *Colors) color.NRGBA {
-	if th != nil && th.Dark {
-		return cl.Divider
+// srInputRowH is the input row's height without its line.
+const srInputRowH = 49
+
+// srPopMinW is the popover's min-width.
+const srPopMinW = 640
+
+// srPopoverBox places the popover in a window win big: over pill, 8 wider
+// a side but at least 640, centred on it; at the top middle without one.
+func srPopoverBox(gtx layout.Context, win image.Point, pill image.Rectangle) (x, y, w int) {
+	edge := dp(gtx, 4)
+	w = dp(gtx, srPopMinW)
+	mid := win.X / 2
+	if !pill.Empty() {
+		if pw := pill.Dx() + 2*dp(gtx, 8); pw >= w {
+			w, mid = pw, pill.Min.X-dp(gtx, 8)+pw/2
+		} else {
+			mid = (pill.Min.X + pill.Max.X) / 2
+		}
+		y = pill.Min.Y - dp(gtx, 16)
 	}
-	return cl.Tab
+	w = min(w, win.X-2*edge)
+	x = max(edge, min(mid-w/2, win.X-edge-w))
+	return x, max(y, edge), w
 }
+
+// srPopColors are colorsOf on the popover's own surface
+// (.c-search_modal: sk_primary_background, darker than the menus' in the
+// dark theme), as a copy.
+func srPopColors(th *theme.Theme) *Colors {
+	c := *colorsOf(th)
+	c.Bg = tokBasePry.of(th)
+	if th != nil {
+		c.Bg = theme.Over(c.Bg, th.C.Bg)
+	}
+	c.Selected = theme.Over(tokBaseTer.of(th), c.Bg)
+	c.KbdLight = c.Selected
+	c.Divider = theme.Over(tokOtlTer.of(th), c.Bg)
+	c.Fg, c.Fg2, c.Fg3 = tokContentPry.of(th), tokContentSec.of(th), tokContentTer.of(th)
+	c.Placeholder, c.Link = c.Fg3, tokContentHgl1.of(th)
+	c.MatchBg = linearAlpha(tokSurfHgl3.of(th), c.Bg)
+	return &c
+}
+
+// historyHidden is isSearchHistoryButtonHidden: the clock shows only while
+// the user's query is blank.
+func (p *SearchPopover) historyHidden() bool { return strings.TrimSpace(p.userQuery()) != "" }
 
 func (p *SearchPopover) scrollToSel(gtx layout.Context, viewH int) {
 	if p.sel < 0 || p.sel >= len(p.rows) {
@@ -1831,26 +1873,32 @@ func (p *SearchPopover) scrollToSel(gtx layout.Context, viewH int) {
 }
 
 func (p *SearchPopover) inputRow(gtx layout.Context, th *theme.Theme, cl *Colors, w int) {
-	rh := dp(gtx, 48)
+	rh := dp(gtx, srInputRowH)
 	// .c-search__input_wrapper's border-bottom, under the quick filter row
 	ly := rh + p.qfRowH(gtx)
-	fill(gtx, image.Rect(0, ly, w, ly+1), srLineColor(th, cl))
+	fill(gtx, image.Rect(0, ly, w, ly+1), cl.Divider)
 	at(gtx, image.Pt(dp(gtx, 20), (rh-dp(gtx, 20))/2), func(gtx layout.Context) layout.Dimensions {
 		return icon(gtx, "search", 20, cl.Fg2)
 	})
 	// right side, from the edge inwards
 	hb := dp(gtx, 24)
 	hx := w - dp(gtx, 36)
-	at(gtx, image.Pt(hx, (rh-hb)/2), func(gtx layout.Context) layout.Dimensions {
-		return iconButton(gtx, &p.history, "clock", 24, 18, cl.Fg2, cl.BgHover, 4)
-	})
-	p.historyRect = image.Rect(hx, (rh-hb)/2, hx+hb, (rh+hb)/2).Add(p.rect.Min)
-	p.filterButton(gtx, th, w-dp(gtx, 68), (rh-hb)/2)
-	right := w - dp(gtx, 80)
+	fx := hx
+	p.historyRect = image.Rectangle{}
+	if !p.historyHidden() {
+		at(gtx, image.Pt(hx, (rh-hb)/2), func(gtx layout.Context) layout.Dimensions {
+			return iconButton(gtx, &p.history, "clock", 24, 18, cl.Fg2, cl.BgHover, 4)
+		})
+		p.historyRect = image.Rect(hx, (rh-hb)/2, hx+hb, (rh+hb)/2).Add(p.rect.Min)
+		fx = w - dp(gtx, 68)
+	}
+	p.filterButton(gtx, th, fx, (rh-hb)/2)
+	right := fx - dp(gtx, 9)
 	if p.ed.Len() > 0 {
-		fill(gtx, image.Rect(right, (rh-dp(gtx, 20))/2, right+1, (rh+dp(gtx, 20))/2), cl.Divider)
+		sh := dp(gtx, 16) // .c-search__input_box__clear's border-right
+		fill(gtx, image.Rect(right, (rh-sh)/2, right+1, (rh+sh)/2), cl.Tab)
 		cw := textW(gtx, th, 13, theme.Regular, nsSearch.T("Clear"))
-		cx := right - dp(gtx, 17) - cw
+		cx := right - dp(gtx, 16) - cw
 		at(gtx, image.Pt(cx, 0), func(gtx layout.Context) layout.Dimensions {
 			return clickBox(gtx, &p.clear, nil, func(gtx layout.Context) layout.Dimensions {
 				return vcenter(gtx, rh, func(gtx layout.Context) layout.Dimensions {
@@ -1883,7 +1931,7 @@ func (p *SearchPopover) inputRow(gtx layout.Context, th *theme.Theme, cl *Colors
 				if gw := textW(gtx, th, 15, theme.Regular, ghost); qw+gw <= tw {
 					call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
 						gtx.Constraints.Min = image.Point{}
-						return text(gtx, th, 15, theme.Regular, cl.Fg3, ghost)
+						return text(gtx, th, 15, theme.Regular, cl.Placeholder, ghost)
 					})
 					t := op.Offset(image.Pt(qw, 0)).Push(gtx.Ops)
 					call.Add(gtx.Ops)
@@ -1936,7 +1984,7 @@ func (p *SearchPopover) layoutEditor(gtx layout.Context, th *theme.Theme, cl *Co
 	sel := theme.WithAlpha(cl.Focus, 0x55)
 	p.pillPointer(gtx)
 	p.ed.SetSpans(p.tokenSpans(gtx)) // the pills' space and bold values
-	d := th.Editor(gtx, &p.ed, unit.Sp(15), cl.Fg, sel)
+	d := th.Editor(gtx, &p.ed, unit.Sp(15), tokPrimaryFg.of(th), sel)
 	if len(p.tokens) > 0 {
 		p.drawPills(gtx, th, cl) // after the layout: this frame's regions
 	}
@@ -2085,9 +2133,9 @@ func (p *SearchPopover) footer(gtx layout.Context, th *theme.Theme, cl *Colors, 
 		// Enter chip is the prefs I18n's (ev.t("Enter", {ns: "prefs"}):
 		// "Intro" in es-ES); the Tab chip is a literal "Tab".
 		group := func(chip, hint string) {
-			ew := textW(gtx, th, 13, theme.Regular, chip) + dp(gtx, 12)
-			rrect(gtx, image.Rect(x, cy, x+ew, cy+ch), dp(gtx, 4), cl.KbdLight)
-			at(gtx, image.Pt(x+dp(gtx, 6), cy), func(gtx layout.Context) layout.Dimensions {
+			ew := textW(gtx, th, 13, theme.Regular, chip) + dp(gtx, 8)
+			srKeyCap(gtx, cl, image.Rect(x, cy, x+ew, cy+ch))
+			at(gtx, image.Pt(x+dp(gtx, 4), cy), func(gtx layout.Context) layout.Dimensions {
 				return vcenter(gtx, ch, func(gtx layout.Context) layout.Dimensions {
 					return text(gtx, th, 13, theme.Regular, cl.Fg, chip)
 				})
@@ -2106,13 +2154,14 @@ func (p *SearchPopover) footer(gtx layout.Context, th *theme.Theme, cl *Colors, 
 		return layout.Dimensions{Size: sz}
 	}
 	for _, name := range [...]string{"caret-up", "caret-down"} {
-		rrect(gtx, image.Rect(x, cy, x+ch, cy+ch), dp(gtx, 4), cl.KbdLight)
+		cw := dp(gtx, 21)
+		srKeyCap(gtx, cl, image.Rect(x, cy, x+cw, cy+ch))
 		is := dp(gtx, 12)
 		n := name
-		at(gtx, image.Pt(x+(ch-is)/2, cy+(ch-is)/2), func(gtx layout.Context) layout.Dimensions {
+		at(gtx, image.Pt(x+(cw-is)/2, cy+(ch-is)/2), func(gtx layout.Context) layout.Dimensions {
 			return icon(gtx, n, 12, cl.Fg)
 		})
-		x += ch + dp(gtx, 5)
+		x += cw + dp(gtx, 4)
 	}
 	at(gtx, image.Pt(x+dp(gtx, 1), 0), func(gtx layout.Context) layout.Dimensions {
 		return vcenter(gtx, sz.Y, func(gtx layout.Context) layout.Dimensions {
@@ -2150,8 +2199,8 @@ func (p *SearchPopover) row(gtx layout.Context, th *theme.Theme, cl *Colors, i, 
 		})
 		return layout.Dimensions{Size: sz}
 	case srRDivider:
-		y := sz.Y / 2
-		fill(gtx, image.Rect(dp(gtx, 16), y, w-dp(gtx, 16), y+1), cl.Ring)
+		y := dp(gtx, 7) // the popover's full width
+		fill(gtx, image.Rect(0, y, w, y+border1(gtx)), theme.Over(tokHr15.of(th), cl.Bg))
 		return layout.Dimensions{Size: sz}
 	case srRMsg:
 		return slackc.Component(gtx, "SearchResult", srMsgArgs{p: p, th: th, cl: cl, i: i, sz: sz},
@@ -2261,11 +2310,11 @@ func (p *SearchPopover) suggestionLeft(gtx layout.Context, th *theme.Theme, cl *
 	box := dp(gtx, 24)
 	lx, ly := dp(gtx, 16), (sz.Y-box)/2
 	rowBg := cl.Bg
-	fg, fg2, fg3 := cl.Fg, cl.Fg2, cl.Fg3
+	fg, fg3 := cl.Fg, cl.Fg3
 	switch {
 	case picked:
 		rowBg = cl.Highlight
-		fg, fg2, fg3 = cl.HighText, cl.HighText, cl.HighText
+		fg, fg3 = cl.HighText, cl.HighText
 	case pseudo:
 		rowBg = cl.Selected
 	}
@@ -2292,17 +2341,21 @@ func (p *SearchPopover) suggestionLeft(gtx layout.Context, th *theme.Theme, cl *
 				return presenceDot(gtx, th, r.presence == "active", 7)
 			})
 		}
+	case r.art != "":
+		at(gtx, image.Pt(lx, ly), func(gtx layout.Context) layout.Dimensions {
+			return icons.Art(gtx, r.art, box)
+		})
 	case r.boxed:
 		rb := image.Rect(lx, ly, lx+box, ly+box)
-		stroke(gtx, rb, dp(gtx, 6), border1(gtx), cl.BtnBorder)
+		srRowTile(gtx, th, rb, rowBg, picked)
 		is := dp(gtx, 16)
 		at(gtx, image.Pt(lx+(box-is)/2, ly+(box-is)/2), func(gtx layout.Context) layout.Dimensions {
 			return icon(gtx, r.icon, 16, fg)
 		})
-	case r.icon != "":
-		is := dp(gtx, 20)
-		at(gtx, image.Pt(lx+(box-is)/2, ly+(box-is)/2), func(gtx layout.Context) layout.Dimensions {
-			return icon(gtx, r.icon, 20, fg2)
+	case r.icon != "": // --icon-standalone: 18px, margin 0 15px 0 3px
+		is := dp(gtx, 18)
+		at(gtx, image.Pt(lx+dp(gtx, 3), (sz.Y-is)/2), func(gtx layout.Context) layout.Dimensions {
+			return icon(gtx, r.icon, 18, fg)
 		})
 	}
 	x := dp(gtx, 52)
@@ -2326,33 +2379,37 @@ func (p *SearchPopover) drawTitle(gtx layout.Context, th *theme.Theme, fg color.
 		s  string
 		wt font.Weight
 	}
-	var ps [3]piece
-	n := 0
+	var ps []piece
+	hit := theme.Bold
+	if th != nil && th.Dark {
+		hit = theme.Black // .sk-client-theme--dark …__match-highlight .c-mrkdwn__highlight
+	}
+	bolds := r.bolds
+	if bolds == nil && r.b1 > r.b0 && r.b1 <= len(r.title) {
+		bolds = [][2]int{{r.b0, r.b1}}
+	}
 	switch {
 	case r.kind == srRShow:
-		ps[0] = piece{srShowResultsFor(), theme.Regular}
-		ps[1] = piece{r.title, theme.Bold}
-		n = 2
+		ps = append(ps, piece{srShowResultsFor(), theme.Regular}, piece{r.title, theme.Bold})
 	case r.boldAll:
-		ps[0] = piece{r.title, theme.Bold}
-		n = 1
-	case r.b1 > r.b0 && r.b1 <= len(r.title):
-		if r.b0 > 0 {
-			ps[n] = piece{r.title[:r.b0], theme.Regular}
-			n++
-		}
-		ps[n] = piece{r.title[r.b0:r.b1], theme.Bold}
-		n++
-		if r.b1 < len(r.title) {
-			ps[n] = piece{r.title[r.b1:], theme.Regular}
-			n++
-		}
+		ps = append(ps, piece{r.title, theme.Bold})
 	default:
-		ps[0] = piece{r.title, theme.Regular}
-		n = 1
+		at := 0
+		for _, b := range bolds {
+			if b[0] > at {
+				ps = append(ps, piece{r.title[at:b[0]], theme.Regular})
+			}
+			ps = append(ps, piece{r.title[b[0]:b[1]], hit})
+			at = b[1]
+		}
+		if at < len(r.title) {
+			ps = append(ps, piece{r.title[at:], theme.Regular})
+		}
 	}
-	for k := 0; k < n && x < maxX; k++ {
-		pc := ps[k]
+	for _, pc := range ps {
+		if x >= maxX {
+			break
+		}
 		d := at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(maxX-x, h)}
 			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
@@ -2364,16 +2421,59 @@ func (p *SearchPopover) drawTitle(gtx layout.Context, th *theme.Theme, fg color.
 	return x
 }
 
+// srKeyCap draws a slim KeyboardKey's cap: base-ter over a 1px otl-ter
+// bottom border.
+func srKeyCap(gtx layout.Context, cl *Colors, r image.Rectangle) {
+	rad := dp(gtx, 4)
+	rrect(gtx, r, rad, cl.Divider)
+	r.Max.Y -= border1(gtx)
+	rrect(gtx, r, rad, cl.KbdLight)
+}
+
+// srRowTile is a row icon's .c-base_entity__avatar-container on bg:
+// surf-pry, radius 4, with a 1px otl-ter border in the light theme only;
+// surf-inv on the picked row.
+func srRowTile(gtx layout.Context, th *theme.Theme, r image.Rectangle, bg color.NRGBA, picked bool) {
+	rad, tok := dp(gtx, 4), tokSurfPry
+	if picked {
+		tok = tokSurfInv
+	}
+	in := theme.Over(tok.of(th), bg)
+	if th == nil || !th.Dark {
+		rrect(gtx, r, rad, theme.Over(tokOtlTer.of(th), in))
+		r, rad = r.Inset(border1(gtx)), rad-border1(gtx)
+	}
+	rrect(gtx, r, max(0, rad), in)
+}
+
+// srSenderBadge draws a sender's app badge (.c-app_badge: 14 tall, 10px
+// bold content-sec on surf-pry, radius 2) at x in a band h tall from y,
+// over bg; white on a picked row. It returns its width.
+func srSenderBadge(gtx layout.Context, th *theme.Theme, cl *Colors, s string, x, y, h int, bg color.NRGBA, picked bool) int {
+	fg := cl.Fg2
+	if picked {
+		fg = cl.HighText
+	}
+	w, bh := textW(gtx, th, 10, theme.Bold, s)+dp(gtx, 6), dp(gtx, 14)
+	top := y + (h-bh)/2
+	rrect(gtx, image.Rect(x, top, x+w, top+bh), dp(gtx, 2), theme.Over(tokSurfPry.of(th), bg))
+	at(gtx, image.Pt(x+dp(gtx, 3), top), func(gtx layout.Context) layout.Dimensions {
+		return vcenter(gtx, bh, func(gtx layout.Context) layout.Dimensions {
+			return text(gtx, th, 10, theme.Bold, fg, s)
+		})
+	})
+	return w
+}
+
 // srEnterChip draws the "Enter" hint ending at right; returns its width.
 // Its label is the prefs I18n's, as the row's KeyboardKey has it
 // (t("Enter", {ns: "prefs"}): "Intro" in es-ES).
 func srEnterChip(gtx layout.Context, th *theme.Theme, cl *Colors, right, h int) int {
 	tw := textW(gtx, th, 13, theme.Regular, nsPrefs.T("Enter"))
-	w, ch := tw+dp(gtx, 12), dp(gtx, 20)
+	w, ch := tw+dp(gtx, 8), dp(gtx, 20)
 	r := image.Rect(right-w, (h-ch)/2, right, (h+ch)/2)
-	rrect(gtx, r, dp(gtx, 4), cl.Ring)
-	rrect(gtx, r.Inset(border1(gtx)), dp(gtx, 4)-border1(gtx), cl.BgAlt)
-	at(gtx, image.Pt(r.Min.X+dp(gtx, 6), r.Min.Y), func(gtx layout.Context) layout.Dimensions {
+	srKeyCap(gtx, cl, r)
+	at(gtx, image.Pt(r.Min.X+dp(gtx, 4), r.Min.Y), func(gtx layout.Context) layout.Dimensions {
 		return vcenter(gtx, ch, func(gtx layout.Context) layout.Dimensions {
 			return text(gtx, th, 13, theme.Regular, cl.Fg, nsPrefs.T("Enter"))
 		})
@@ -2397,10 +2497,10 @@ func srBadge(gtx layout.Context, th *theme.Theme, cl *Colors, n, right, h int) i
 	return w
 }
 
-func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz image.Point, name, av string, rp slackc.Props) layout.Dimensions {
+func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz image.Point, name, av, badge string, rp slackc.Props) layout.Dimensions {
 	r := &p.rows[i]
 	if r.plain {
-		return p.msgRowPlain(gtx, th, cl, i, sz, name, av, rp)
+		return p.msgRowPlain(gtx, th, cl, i, sz, name, av, badge, rp)
 	}
 	// the card (--quick_message_item--card: 1px otl-ter, radius 12,
 	// padding 12/14/12/12) turns --selected when picked (#1264a3, white
@@ -2420,16 +2520,20 @@ func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, 
 			fill(gtx, image.Rectangle{Max: sz}, cl.Selected)
 			bg = cl.Selected
 		}
-		rrect(gtx, cr, rad, cl.Ring)
+		edge := cl.Divider
+		if sel {
+			edge = theme.Over(tokOtlTer.of(th), bg)
+		}
+		rrect(gtx, cr, rad, edge)
 		rrect(gtx, cr.Inset(border1(gtx)), rad-border1(gtx), bg)
 		ax := cr.Min.X + dp(gtx, 13)
 		at(gtx, image.Pt(ax, cr.Min.Y+(cr.Dy()-dp(gtx, 36))/2), func(gtx layout.Context) layout.Dimensions {
 			return srAvatar(gtx, p.h, r.msg, av, 36, rp)
 		})
-		tx := ax + dp(gtx, 36) + dp(gtx, 11)
-		right := cr.Max.X - dp(gtx, 16)
+		tx := ax + dp(gtx, 36) + dp(gtx, 12)
+		right := cr.Max.X - dp(gtx, 15)
 		lh := dp(gtx, 20)
-		ly := cr.Min.Y + dp(gtx, 11)
+		ly := cr.Min.Y + dp(gtx, 12)
 		if r.when != "" {
 			ww := textW(gtx, th, 13, theme.Regular, r.when)
 			at(gtx, image.Pt(right-ww, ly), func(gtx layout.Context) layout.Dimensions {
@@ -2446,9 +2550,14 @@ func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, 
 				return text(gtx, th, 15, theme.Black, fg, name)
 			})
 		})
-		x += d.Size.X + dp(gtx, 6)
+		x += d.Size.X
+		if badge != "" && x < right {
+			x += dp(gtx, 4)
+			x += srSenderBadge(gtx, th, cl, badge, x, ly, lh, bg, sel)
+		}
+		x += dp(gtx, 6)
 		srDrawWhereFg(gtx, p.h, r.where, x, ly, right, lh, bg, fg3)
-		bw := cr.Max.X - dp(gtx, 16) - tx
+		bw := cr.Max.X - dp(gtx, 15) - tx
 		if r.tokW != bw {
 			ell := textW(gtx, th, 15, theme.Regular, " …")
 			toks, _, over := srWrapFit(gtx, th, r.segs, bw, 1, ell)
@@ -2457,7 +2566,7 @@ func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, 
 			}
 			r.toks, r.tokW = toks, bw
 		}
-		at(gtx, image.Pt(tx, ly+lh), func(gtx layout.Context) layout.Dimensions {
+		at(gtx, image.Pt(tx, cr.Min.Y+dp(gtx, 30)), func(gtx layout.Context) layout.Dimensions {
 			srDrawToks(gtx, th, cl, r.toks, dp(gtx, 22), fg)
 			return layout.Dimensions{}
 		})
@@ -2472,7 +2581,7 @@ func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, 
 // where Slack cut it) and the metadata under it (13px at 70%: the
 // sender, "• " or "⟳ Reply in a thread • ", the date). The picked row is
 // --selected (#1264a3, white).
-func (p *SearchPopover) msgRowPlain(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz image.Point, name, av string, rp slackc.Props) layout.Dimensions {
+func (p *SearchPopover) msgRowPlain(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz image.Point, name, av, badge string, rp slackc.Props) layout.Dimensions {
 	r := &p.rows[i]
 	picked := i == p.sel && p.picked
 	pseudo := i == p.sel && !p.picked && gtx.Focused(&p.ed)
@@ -2528,6 +2637,17 @@ func (p *SearchPopover) msgRowPlain(gtx layout.Context, th *theme.Theme, cl *Col
 			x += dp(gtx, 6)
 		}
 		put(name)
+		if badge != "" && x < right {
+			x += dp(gtx, 4)
+			bg := cl.Bg
+			switch {
+			case picked:
+				bg = cl.Highlight
+			case pseudo:
+				bg = cl.Selected
+			}
+			x += srSenderBadge(gtx, th, cl, badge, x, y2, lh, bg, picked)
+		}
 		if r.msg != nil && r.msg.ThreadTS != "" && r.msg.ThreadTS != r.msg.TS {
 			x += dp(gtx, 6)
 			if is := dp(gtx, 13); x+is < right {
@@ -2569,7 +2689,7 @@ func srDataType(r *srRow) string {
 		return "recent_search"
 	case r.kind == srRShow:
 		return "queryUser" // app.slack.com's "Show results for:" row
-	case r.kind == srRFile && r.icon == "canvas":
+	case r.kind == srRFile && r.icon == "canvas-content":
 		return "quip"
 	case r.kind == srRFile:
 		return "file"
@@ -2597,7 +2717,25 @@ func (a srMsgArgs) layout(gtx layout.Context, p slackc.Props) layout.Dimensions 
 	if n, u, ok := srAuthorOver(a.p.h, r.msg, p); ok {
 		name, av = n, u
 	}
-	return a.p.msgRow(gtx, a.th, a.cl, a.i, a.sz, name, av, p)
+	return a.p.msgRow(gtx, a.th, a.cl, a.i, a.sz, name, av, srMsgBadge(a.p.h, r.msg, p), p)
+}
+
+// srMsgBadge is the app badge after m's sender (core.SenderBadge: APP,
+// AGENT, WORKFLOW…, "" for people), or after the sender a plugin's src
+// puts in its place.
+func srMsgBadge(h Host, m *core.Message, src slackc.Props) string {
+	c := h.Core()
+	if c == nil || m == nil {
+		return ""
+	}
+	user, bot := m.User, m.BotID
+	if src != nil {
+		user, bot = src.StrOr("user", ""), src.StrOr("bot_id", "")
+	}
+	if user == "" && bot == "" && m.BotProfile == nil {
+		return ""
+	}
+	return c.SenderBadgeBP(user, bot, m.BotProfile)
 }
 
 // srResultProps are SearchResult's props: the message's fields at the top
@@ -2724,7 +2862,11 @@ func srBodyBlocks(bs []richtext.Block) []richtext.Block {
 type srRun struct {
 	text    string
 	mention uint8
+	style   richtext.Style // srRunStyles
 }
+
+// srRunStyles are the text styles the rows draw.
+const srRunStyles = richtext.Bold | richtext.Italic | richtext.Strike
 
 const (
 	srMentionNone uint8 = iota
@@ -2796,16 +2938,20 @@ func srNewRunWriter(h Host, cards bool) *srRunWriter {
 	return w
 }
 
-// srAddText appends s to runs as text.
-func srAddText(runs []srRun, s string) []srRun {
+// srAddText appends s to runs as plain text.
+func srAddText(runs []srRun, s string) []srRun { return srAddStyled(runs, s, 0) }
+
+// srAddStyled appends s to runs as text in style st.
+func srAddStyled(runs []srRun, s string, st richtext.Style) []srRun {
+	st &= srRunStyles
 	if s == "" {
 		return runs
 	}
-	if n := len(runs); n > 0 && runs[n-1].mention == srMentionNone {
+	if n := len(runs); n > 0 && runs[n-1].mention == srMentionNone && runs[n-1].style == st {
 		runs[n-1].text += s
 		return runs
 	}
-	return append(runs, srRun{text: s})
+	return append(runs, srRun{text: s, style: st})
 }
 
 // spans are ss as runs, as spansText writes them: a line break "\n",
@@ -2824,7 +2970,7 @@ func (w *srRunWriter) spans(ss []richtext.Span) []srRun {
 			}
 			out = append(out, srRun{text: sp.Text, mention: k})
 		default:
-			out = srAddText(out, sp.Text)
+			out = srAddStyled(out, sp.Text, sp.Style)
 		}
 	}
 	return out
@@ -2835,7 +2981,7 @@ func (w *srRunWriter) add(rs []srRun) {
 		if r.mention != srMentionNone {
 			w.out = append(w.out, r)
 		} else {
-			w.out = srAddText(w.out, r.text)
+			w.out = srAddStyled(w.out, r.text, r.style)
 		}
 	}
 }
@@ -2861,7 +3007,7 @@ func srRunLines(rs []srRun) [][]srRun {
 			if j > 0 {
 				lines = append(lines, nil)
 			}
-			lines[len(lines)-1] = srAddText(lines[len(lines)-1], part)
+			lines[len(lines)-1] = srAddStyled(lines[len(lines)-1], part, r.style)
 		}
 	}
 	return lines
@@ -2904,7 +3050,7 @@ func (w *srRunWriter) block(b *richtext.Block) {
 				}
 				for _, r := range w.spans(cell) {
 					if r.mention == srMentionNone {
-						cells = srAddText(cells, strings.ReplaceAll(r.text, "\n", " "))
+						cells = srAddStyled(cells, strings.ReplaceAll(r.text, "\n", " "), r.style)
 					} else {
 						cells = append(cells, r)
 					}
@@ -3001,9 +3147,10 @@ func (w *srRunWriter) done(h Host, m *core.Message) []srRun {
 // trimmed at both ends.
 func srRunSegs(runs []srRun, terms []string, flat bool) []srSeg {
 	var out []srSeg
-	text := func(s string) {
-		if s != "" {
-			out = append(out, srHighlight(s, terms)...)
+	text := func(s string, st richtext.Style) {
+		for _, sg := range srHighlight(s, terms) {
+			sg.Style = st
+			out = append(out, sg)
 		}
 	}
 	if !flat {
@@ -3019,7 +3166,7 @@ func srRunSegs(runs []srRun, terms []string, flat bool) []srSeg {
 				out = append(out, srSeg{Text: s, Mention: r.mention})
 				continue
 			}
-			text(s)
+			text(s, r.style)
 		}
 		return out
 	}
@@ -3027,12 +3174,13 @@ func srRunSegs(runs []srRun, terms []string, flat bool) []srSeg {
 	type piece struct {
 		s       string
 		mention uint8
+		style   richtext.Style
 	}
 	var lines [][]piece
 	cur := []piece{}
 	for _, r := range runs {
 		if r.mention != srMentionNone {
-			cur = append(cur, piece{r.text, r.mention})
+			cur = append(cur, piece{r.text, r.mention, 0})
 			continue
 		}
 		parts := strings.Split(r.text, "\n")
@@ -3042,7 +3190,7 @@ func srRunSegs(runs []srRun, terms []string, flat bool) []srSeg {
 				cur = []piece{}
 			}
 			if p != "" {
-				cur = append(cur, piece{p, srMentionNone})
+				cur = append(cur, piece{p, srMentionNone, r.style})
 			}
 		}
 	}
@@ -3074,7 +3222,7 @@ func srRunSegs(runs []srRun, terms []string, flat bool) []srSeg {
 				out = append(out, srSeg{Text: p.s, Mention: p.mention})
 				continue
 			}
-			text(p.s)
+			text(p.s, p.style)
 		}
 	}
 	return out
@@ -3177,13 +3325,11 @@ func srDrawWhere(gtx layout.Context, hst Host, w srWhere, x, y, right, h int, bg
 // srDrawWhereFg is srDrawWhere in fg (a picked card's white).
 func srDrawWhereFg(gtx layout.Context, hst Host, w srWhere, x, y, right, h int, bg, fg color.NRGBA) {
 	th := hst.Theme()
-	cl := colorsOf(th)
-	cl.Fg3 = fg
 	if w.pre != "" && x < right {
 		d := at(gtx, image.Pt(x, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(right-x, h)}
 			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 13, theme.Regular, cl.Fg3, w.pre)
+				return text(gtx, th, 13, theme.Regular, fg, w.pre)
 			})
 		})
 		x += d.Size.X
@@ -3191,7 +3337,7 @@ func srDrawWhereFg(gtx layout.Context, hst Host, w srWhere, x, y, right, h int, 
 	if w.icon != "" && x+dp(gtx, 13) < right {
 		is := dp(gtx, 12)
 		at(gtx, image.Pt(x, y+(h-is)/2), func(gtx layout.Context) layout.Dimensions {
-			return icon(gtx, w.icon, 12, cl.Fg3)
+			return icon(gtx, w.icon, 12, fg)
 		})
 		x += is + dp(gtx, 2)
 	}
@@ -3206,7 +3352,7 @@ func srDrawWhereFg(gtx layout.Context, hst Host, w srWhere, x, y, right, h int, 
 		at(gtx, image.Pt(x, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(right-x, h)}
 			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 13, theme.Regular, cl.Fg3, w.name)
+				return text(gtx, th, 13, theme.Regular, fg, w.name)
 			})
 		})
 	}

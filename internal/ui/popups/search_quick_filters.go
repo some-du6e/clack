@@ -53,7 +53,13 @@ var (
 	tokBasePry     = chipTok{"var(--dt_color-base-pry)", rgb(0xffffff), rgb(0x1a1d21)}
 	tokSurfHgl3    = chipTok{"var(--dt_color-surf-hgl-3)", rgba8(0xffc600, 0x2e), rgba8(0xa07300, 0x2e)}
 	tokContentHgl3 = chipTok{"var(--dt_color-content-hgl-3)", rgb(0x6b5000), rgb(0xdea700)}
-	tokSurfInv     = chipTok{"var(--dt_color-surf-inv)", rgba8(0xffffff, 0x2e), rgba8(0xffffff, 0x2e)}
+	tokBaseTer     = chipTok{"var(--dt_color-base-ter)", rgb(0xeaeaea), rgb(0x212428)}
+	tokContentTer  = chipTok{"var(--dt_color-content-ter)", rgb(0x5e5d60), rgb(0x9a9b9e)}
+	tokSurfPry     = chipTok{"var(--dt_color-surf-pry)", rgba8(0x1d1c1d, 0x0f), rgba8(0xf8f8f8, 0x0f)}
+	tokPrimaryFg   = chipTok{"rgb(var(--sk_primary_foreground))", rgb(0x1d1c1d), rgb(0xd1d2d3)}
+	// the suggestion list's hr: foreground_high_solid at opacity .15
+	tokHr15    = chipTok{"rgba(var(--sk_foreground_high_solid), .15)", rgba8(0x868686, 0x26), rgba8(0x818385, 0x26)}
+	tokSurfInv = chipTok{"var(--dt_color-surf-inv)", rgba8(0xffffff, 0x2e), rgba8(0xffffff, 0x2e)}
 )
 
 // srQF is one of the row's buttons (QuickFilterRow's $ and Last 7 days).
@@ -417,8 +423,9 @@ func (p *SearchPopover) qfPill(gtx layout.Context, th *theme.Theme, btn *widget.
 			}
 		}
 		// the border paints over the card (border-box)
-		rrect(gtx, box, rad, theme.Over(edge, colorsOf(th).Bg))
-		rrect(gtx, box.Inset(bw), rad-bw, theme.Over(bg, colorsOf(th).Bg))
+		cardBg := srPopColors(th).Bg
+		rrect(gtx, box, rad, theme.Over(edge, cardBg))
+		rrect(gtx, box.Inset(bw), rad-bw, theme.Over(bg, cardBg))
 		if label == "" {
 			is := dp(gtx, 16)
 			at(gtx, image.Pt((sz.X-is)/2, (sz.Y-is)/2), func(gtx layout.Context) layout.Dimensions {

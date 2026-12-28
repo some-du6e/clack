@@ -274,7 +274,7 @@ func TestActivityGlobalShortcutsLikeSlack(t *testing.T) {
 	if !ok {
 		t.Fatalf("⌘K opened %T, want the main search popover", e.a.overlays[len(e.a.overlays)-1])
 	}
-	if pill := e.a.searchPill; sp.Rect().Min.X != pill.Min.X-8 || sp.Rect().Max.X != pill.Max.X+8 {
+	if pill, r := e.a.searchPill, sp.Rect(); r.Dx() != max(640, pill.Dx()+16) || max(r.Min.X-(pill.Min.X-8), pill.Min.X-8-r.Min.X) > (r.Dx()-pill.Dx()-16+1)/2 {
 		t.Errorf("⌘K popover rect %v, want top-nav search pill %v", sp.Rect(), pill)
 	}
 	e.key("K", key.ModShortcut)
