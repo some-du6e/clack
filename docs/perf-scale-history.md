@@ -793,3 +793,5 @@ One row per platform per run of perf.yml's scale jobs (fakeslackd -scale: 65,846
 | 2026-12-19 | `09241b8` | main | windows | 254 MB | 225 MB | 793 MB | 746 MB | 602 MB | 462 MB | 2 MB |
 | 2026-12-28 | `3f57ccf` | perf-gc-limit | linux | 233 MB | 462 MB | 979 MB | 925 MB | 752 MB | 404 MB | 2 MB |
 | 2026-12-28 | `3f57ccf` | perf-gc-limit | windows | 213 MB | 252 MB | 828 MB | 740 MB | 676 MB | 448 MB | 2 MB |
+| 2026-12-28 | `56c0cf6` | t3/find-the-10x-perf-bottleneck-in-clack | linux | 237 MB | 467 MB | 1046 MB | 871 MB | 694 MB | 372 MB | 2 MB |
+| 2026-12-28 | `56c0cf6` | t3/find-the-10x-perf-bottleneck-in-clack | windows | 216 MB | 234 MB | 877 MB | 719 MB | 651 MB | 371 MB | 2 MB |
