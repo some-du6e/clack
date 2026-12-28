@@ -231,7 +231,12 @@ func activityEditLatency(t *testing.T, mode string) {
 			t.Fatal("timed out waiting for the Activity row of the mention")
 		}
 	}
-	e.settle(500 * time.Millisecond)
+	// the start-up watch is start-up too: until it settles it wakes a frame
+	// every settleQuiet, and here it can't settle before its 60 s timeout
+	// (Activity opened before any channel drew its messages, which "images"
+	// waits for). Its timer already under way fires within the settle
+	e.a.sw.done = true
+	e.settle(settleQuiet + 500*time.Millisecond)
 	// core's deferred boot loads (5 s after boot, an id-less "names") are
 	// start-up, not edits
 	if d := 8*time.Second - time.Since(e.a.data.booted); d > 0 {
