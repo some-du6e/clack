@@ -174,6 +174,20 @@ func testPluginList(t *testing.T) {
 	if it := by["CustomSounds"]; it.blocked() || !it.limited() {
 		t.Errorf("a plugin that partly works: %+v", it)
 	}
+	// A paired plugin only shows the Hack Club badge when the active version is Hack Club-only.
+	tautHC := testEntry(pluginlib.Taut, "BringBackSlackbot", "Bring Back Slackbot", "Taut version", "messages")
+	tautHC.HackClubOnly = true
+	slickAny := testEntry(pluginlib.Slick, "CustomSlackbot", "Custom Slackbot", "Slick version", "messages")
+	pairLib := testLibrary(t, &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{tautHC, slickAny}}, nil)
+	pairItems := pairLib.pluginItems(&taut.Settings{}, &slick.Settings{}, true, creditResolver{hc: true})
+	if len(pairItems) != 1 || pairItems[0].act.ID != "CustomSlackbot" || pairItems[0].hackClub {
+		t.Errorf("Slick CustomSlackbot inherited HackClubOnly from Taut BringBackSlackbot: %+v", pairItems)
+	}
+	tautInstLib := testLibrary(t, &pluginlib.Index{Schema: 1, Plugins: []pluginlib.Entry{tautHC, slickAny}}, map[string]bool{"taut/BringBackSlackbot": true})
+	tautPairItems := tautInstLib.pluginItems(&taut.Settings{Categories: []taut.SettingsCategory{{Plugins: []taut.PluginInfo{{ID: "BringBackSlackbot", Name: "Bring Back Slackbot", Enabled: true, HackClubOnly: true}}}}}, &slick.Settings{}, true, creditResolver{hc: true})
+	if len(tautPairItems) != 1 || tautPairItems[0].act.ID != "BringBackSlackbot" || !tautPairItems[0].hackClub {
+		t.Errorf("Taut BringBackSlackbot lost HackClubOnly when active: %+v", tautPairItems)
+	}
 
 	// the chips and their counts
 	var chips []string

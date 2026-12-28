@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"image/color"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,33 @@ import (
 func TestChromeUpdate(t *testing.T) {
 	t.Run("ParseUpdateNotes", testParseUpdateNotes)
 	t.Run("TopNavUpdatePopoverHoverScroll", testTopNavUpdatePopoverHoverScroll)
+	t.Run("TopNavUpdateIconSize", testTopNavUpdateIconSize)
+}
+
+func testTopNavUpdateIconSize(t *testing.T) {
+	col := color.NRGBA{R: 0x3b, G: 0x9e, B: 0xe8, A: 0xff}
+	for _, c := range []struct {
+		name  string
+		phase updatePhase
+		frac  float32
+	}{
+		{"available", updAvailable, 0},
+		{"downloading-indeterminate", updDownloading, -1},
+		{"downloading-half", updDownloading, 0.5},
+		{"downloading-full", updDownloading, 1},
+		{"ready", updReady, 1},
+		{"failed", updFailed, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var ops op.Ops
+			gtx := ttContext(&ops, image.Pt(40, 40))
+			gtx.Now = time.Unix(1700000000, 0)
+			d := layoutTopNavUpdateIcon(gtx, col, c.phase, c.frac)
+			if d.Size != image.Pt(20, 20) {
+				t.Fatalf("size = %v, want 20x20", d.Size)
+			}
+		})
+	}
 }
 
 func testParseUpdateNotes(t *testing.T) {

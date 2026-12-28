@@ -356,7 +356,7 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 		gtx.Constraints.Min = gtx.Constraints.Max
 		return clickArea(gtx, btn, nil, func(gtx layout.Context) layout.Dimensions {
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return icons.Get("download")(gtx, 16, ring)
+				return layoutTopNavUpdateIcon(gtx, ring, u.phase, u.prog.frac())
 			})
 		})
 	})
@@ -377,6 +377,63 @@ func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
 			a.openPrefsSection("clack")
 		}
 	}
+}
+
+// layoutTopNavUpdateIcon draws a 20dp circular update icon matching the
+// neighbouring Help (?) button's 16.5dp circle and 1.5dp stroke. While
+// downloading, the ring tracks progress (or spins while indeterminate).
+func layoutTopNavUpdateIcon(gtx layout.Context, col color.NRGBA, phase updatePhase, frac float32) layout.Dimensions {
+	d := gtx.Dp(20)
+	sc := float32(d) / 20
+	ctr := f32.Pt(float32(d)/2, float32(d)/2)
+	r := 8.25 * sc
+	sw := 1.5 * sc
+
+	if phase == updDownloading {
+		paint.FillShape(gtx.Ops, theme.WithAlpha(col, 0x48), clip.Stroke{Path: theme.RingPath(gtx.Ops, ctr, r), Width: sw}.Op())
+		if frac >= 0.995 {
+			paint.FillShape(gtx.Ops, col, clip.Stroke{Path: theme.RingPath(gtx.Ops, ctr, r), Width: sw}.Op())
+		} else {
+			a0 := float32(-math.Pi / 2)
+			var sweep float32
+			if frac < 0 {
+				const period = 1200 // ms
+				t := float64(gtx.Now.UnixMilli()%period) / period
+				a0 = float32(t*2*math.Pi - math.Pi/2)
+				sweep = float32(0.65 * math.Pi)
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+			} else if frac > 0 {
+				sweep = max(float32(0.15), float32(2*math.Pi)*frac)
+			}
+			if sweep > 0 {
+				var ap clip.Path
+				ap.Begin(gtx.Ops)
+				ap.MoveTo(f32.Pt(ctr.X+r*float32(math.Cos(float64(a0))), ctr.Y+r*float32(math.Sin(float64(a0)))))
+				ap.ArcTo(ctr, ctr, sweep)
+				paint.FillShape(gtx.Ops, col, clip.Stroke{Path: ap.End(), Width: sw}.Op())
+			}
+		}
+	} else {
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: theme.RingPath(gtx.Ops, ctr, r), Width: sw}.Op())
+	}
+
+	// Centered downward arrow inside the circle.
+	pt := func(x, y float32) f32.Point { return f32.Pt(x*sc, y*sc) }
+	aw := 1.6 * sc
+	var stem clip.Path
+	stem.Begin(gtx.Ops)
+	stem.MoveTo(pt(10, 5.75))
+	stem.LineTo(pt(10, 13.4))
+	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: stem.End(), Width: aw}.Op())
+
+	var head clip.Path
+	head.Begin(gtx.Ops)
+	head.MoveTo(pt(6.75, 10.45))
+	head.LineTo(pt(10, 13.7))
+	head.LineTo(pt(13.25, 10.45))
+	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: head.End(), Width: aw}.Op())
+
+	return layout.Dimensions{Size: image.Pt(d, d)}
 }
 
 // updatePopoverGrace is how long the update popover outlives the pointer,

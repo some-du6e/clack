@@ -163,11 +163,11 @@ func (v *libraryPage) pluginItems(ts *taut.Settings, ss *slick.Settings, hackClu
 		it.title = orStr(it.act.Name, it.act.ID)
 		it.desc = plainMrkdwn(rowDescription(g, it.act))
 		it.cat = sharedCategory(it.home.System, it.home.ID, it.home.Category)
+		it.hackClub = it.act.HackClubOnly
 		for _, e := range g.Entries {
 			if it.act.ID == "PrivateChannel" && e.ID == "PrivateChannelMapper" { // the name that says what it does
 				it.title = orStr(e.Name, it.title)
 			}
-			it.hackClub = it.hackClub || e.HackClubOnly
 			it.offUpstream = it.offUpstream || e.UpstreamDisabled
 			k := libKey(e)
 			it.busy = it.busy || v.busy[k]
