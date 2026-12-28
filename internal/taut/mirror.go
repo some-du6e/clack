@@ -85,6 +85,7 @@ type mirror struct {
 	actLoading bool
 	toasts     []any
 	watched    map[string]map[string]uint64 // slice → key → fingerprint JS last saw
+	swept      []sweepItem                  // sweep's list, kept between sweeps (start's goroutine only)
 
 	pending []change
 	flush   *time.Timer
@@ -538,6 +539,12 @@ func (m *mirror) checkGroups() {
 	}
 }
 
+// sweepItem is a watched key as a sweep found it.
+type sweepItem struct {
+	slice, key string
+	fp         uint64
+}
+
 func (m *mirror) sweep() {
 	m.checkGroups()
 	m.mu.Lock()
@@ -549,17 +556,17 @@ func (m *mirror) sweep() {
 			typingGone = true
 		}
 	}
-	type item struct {
-		slice, key string
-		fp         uint64
-	}
-	var items []item
+	items := m.swept[:0]
 	for s, w := range m.watched {
 		for k, fp := range w {
-			items = append(items, item{s, k, fp})
+			items = append(items, sweepItem{s, k, fp})
 		}
 	}
 	m.mu.Unlock()
+	defer func() { // the array for the next sweep, holding no key meanwhile
+		clear(items)
+		m.swept = items
+	}()
 	if typingGone {
 		m.invalidate("typing")
 	}
