@@ -464,6 +464,29 @@ func refsMsg(a *App) slack.Message {
 		Files: []slack.File{{ID: "F0PLAN001", Name: "plan.pdf", Title: "Plan", Mimetype: "application/pdf", Filetype: "pdf", PrettyType: "PDF", Mode: "hosted", User: "U0CARA001"}}}
 }
 
+// A mention of a member the store doesn't hold is converted again once
+// users/info names them: until then the Doc's text has the raw id, which
+// Copy message copies. Known by then, it's recorded no more.
+func TestUnknownMentionIsConvertedAgain(t *testing.T) {
+	a, _ := testApp(t)
+	m := slack.Message{Type: "message", TS: "1700000000.000200", User: "USELF", Text: "ask <@U0LATE001> today"}
+	v := a.MessageFromSlack("C0GEN0001", &m)
+	if got := richtext.PlainText(v.Doc); got != "ask @U0LATE001 today" {
+		t.Fatalf("control: the unknown mention reads %q", got)
+	}
+	if !v.Refs.Reads(RefsChanged(Event{Type: "names", Users: []string{"U0LATE001"}})) {
+		t.Errorf("members read %v; the fetch of U0LATE001 converts nothing", v.Refs.Members)
+	}
+	a.S.PutUsers([]slack.User{{ID: "U0LATE001", Name: "late", Profile: slack.Profile{DisplayName: "late"}}})
+	v = a.MessageFromSlack("C0GEN0001", &m)
+	if got := richtext.PlainText(v.Doc); got != "ask @late today" {
+		t.Errorf("named, the mention reads %q", got)
+	}
+	if slices.Contains(v.Refs.Members, "U0LATE001") {
+		t.Errorf("members read %v; a known mention is read as it draws", v.Refs.Members)
+	}
+}
+
 // A conversion records the members, conversations and files its Doc read
 // (a file's owner, a DM's partner, a tab slug's channel and the canvas
 // that titles it, a channel mention), not the sender or a user mention

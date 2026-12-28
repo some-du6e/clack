@@ -24,9 +24,9 @@ import (
 // message models, taut's view cache), so each conversion records what it
 // read, and a change to a member, a conversation, a file or a message a
 // slug links to is converted again only in the messages that read it
-// (RefsChanged). User mentions aren't recorded: richview draws their
-// names from the store as it lays them out (MemberRead), the Doc's text
-// is only its fallback. A message slug is both: richview reads its label
+// (RefsChanged). User mentions aren't recorded once their member is known:
+// richview draws their names from the store as it lays them out
+// (MemberRead), the Doc's text is only its fallback. A message slug is both: richview reads its label
 // as it draws it (SlugRead, msg_slug.go), and the Doc's label, read from
 // the store at conversion, follows the linked message's answer.
 
@@ -256,6 +256,18 @@ func (r *refNames) UserName(id string) string {
 		return store.Peek{Store: r.Store}.UserName(id)
 	}
 	return r.msgNames.UserName(id)
+}
+
+// MentionName is richtext.MentionNamer. A mention of a member the store
+// holds isn't recorded (richview reads its name as it draws it). One it
+// doesn't hold yet leaves the raw id in the Doc's text, which Copy message
+// and the previews read, so the fetch's "names" converts the message again.
+func (r *refNames) MentionName(id string) string {
+	n := r.msgNames.MentionName(id)
+	if n == "" {
+		r.member(id)
+	}
+	return n
 }
 
 func (r *refNames) MemberName(id string) (string, bool) {
