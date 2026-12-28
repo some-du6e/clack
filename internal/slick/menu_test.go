@@ -515,7 +515,7 @@ func TestMessageActions(t *testing.T) {
 	if info := h.plugin("ActsSlick"); !info.Running || info.StartError != "" {
 		t.Fatalf("didn't start: %q", info.StartError)
 	}
-	if keys := h.jsString(`return globalThis.__actsMenuKeys.join(",")`); keys != "Menu,addMessageActions,getMessageActions" {
+	if keys := h.jsString(`return globalThis.__actsMenuKeys.join(",")`); keys != "Menu,addMessageActions,addToolbarActions,getMessageActions,withToolbarActions" {
 		t.Errorf("api.menu has %s", keys)
 	}
 	if !h.patched("MAMenu") || !h.state().MessageMenu {
