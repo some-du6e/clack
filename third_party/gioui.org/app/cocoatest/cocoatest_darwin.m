@@ -635,6 +635,19 @@ int cocoatest_drawable_timeout(uintptr_t viewRef) {
 	}
 }
 
+int cocoatest_drawable_count(uintptr_t viewRef) {
+	@autoreleasepool {
+		NSView *view = (__bridge NSView *)(void *)viewRef;
+		if (![view.layer isKindOfClass:[CAMetalLayer class]]) {
+			return -1;
+		}
+		if (@available(macOS 10.13.2, *)) {
+			return (int)((CAMetalLayer *)view.layer).maximumDrawableCount;
+		}
+		return 3;
+	}
+}
+
 // A layer whose drawables the compositor keeps: while held, every
 // CAMetalLayer's nextDrawable answers as CAMetalLayer documents for a pool
 // with none free, waiting a second and giving nil with

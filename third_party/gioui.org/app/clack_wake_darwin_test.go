@@ -197,6 +197,13 @@ func TestNoDrawableSkipsFrameMac(t *testing.T) {
 	if !timeout {
 		t.Error("allowsNextDrawableTimeout is NO: nextDrawable waits on the main thread for as long as the compositor keeps the drawables")
 	}
+	// with 2, every frame of a scroll waited for the display in
+	// nextDrawable, on the main thread
+	var drawables int
+	cocoatest.OnMain(func() { drawables = cocoatest.DrawableCount(h.view) })
+	if drawables != 3 {
+		t.Errorf("the layer has %d drawables, want 3", drawables)
+	}
 	cocoatest.OnMain(cocoatest.HoldDrawables)
 	// from this goroutine: without the timeout the main thread waits in
 	// nextDrawable until the drawables come back

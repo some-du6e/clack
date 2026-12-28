@@ -1567,6 +1567,10 @@ Now:
   "gio: Metal drawables again after N frames skipped in …". A
   `nextDrawable` or a present (its `waitUntilScheduled`) of 250 ms or more
   logs how long it held the main thread, at most a line a minute for each.
+- The layer keeps CAMetalLayer's default 3 drawables. From 2026-11-30 it
+  had 2, to save a drawable's memory (about 56 MB on a 5K display): a
+  scroll's frames then waited for the display in `nextDrawable`, on the
+  main thread.
 - A window draws nothing while it's occluded. The delegate reports every
   occlusion change (`gio_onOcclusionChanged`); a window whose last change
   lacked `NSWindowOcclusionStateVisible`, and whose `occlusionState` still

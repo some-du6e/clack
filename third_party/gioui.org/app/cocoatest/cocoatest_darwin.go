@@ -58,6 +58,7 @@ void cocoatest_cover(void);
 void cocoatest_uncover(void);
 void cocoatest_post_workspace(int note);
 int cocoatest_drawable_timeout(uintptr_t view);
+int cocoatest_drawable_count(uintptr_t view);
 void cocoatest_hold_drawables(void);
 void cocoatest_release_drawables(void);
 int cocoatest_held_calls(void);
@@ -390,6 +391,12 @@ func PostWorkspace(n WorkspaceNote) { C.cocoatest_post_workspace(C.int(n)) }
 func DrawableTimeout(view uintptr) (timeout, metal bool) {
 	r := C.cocoatest_drawable_timeout(C.uintptr_t(view))
 	return r == 1, r >= 0
+}
+
+// DrawableCount is the view's CAMetalLayer's maximumDrawableCount (-1: the
+// layer isn't a CAMetalLayer). Main thread.
+func DrawableCount(view uintptr) int {
+	return int(C.cocoatest_drawable_count(C.uintptr_t(view)))
 }
 
 // HoldDrawables makes every CAMetalLayer answer nextDrawable as it does
