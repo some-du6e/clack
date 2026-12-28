@@ -11,6 +11,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/core"
@@ -226,20 +227,18 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 	}
 
 	if hudBtn {
-		// Huddle split button (94×28 in en-US: 74 + 20); Slack 2026's
-		// --polish variant has no outline, only hover fills. The start
-		// button is width auto with its label unclipped
-		// (.p-huddle_channel_header_button__start_button: width auto;
-		// __label: 13px/18px bold), so it fits the locale's label: ja-JP's
-		// ハドルミーティング widens it, es-ES's Junta narrows it. While a
-		// huddle is on, huddleui draws Slack's live button: mint with
-		// faces, headphones and a bare count, or solid jade with the leave
-		// headphones when you're in it.
+		// Huddle split button, 48×28: the start button (4px, the 20px
+		// headphones, 4px) and the 20px caret; Slack 2026's --polish variant
+		// has no outline, only hover fills. Slack puts the word "Huddle"
+		// after the headphones only for people new to huddles
+		// (isSelfUserNewToHuddles: first_login at most 5 days ago), at any
+		// width. Clack doesn't fetch first_login, so it draws what every
+		// older account sees. While a huddle is on, huddleui draws Slack's
+		// live button: mint with faces, headphones and a bare count, or
+		// solid jade with the leave headphones when you're in it.
 		hud := a.huddles()
 		hud.Seed()
-		label := i18n.T("huddles", "Huddle")
-		lw := a.th.Measure(gtx, 13, theme.Bold, label)
-		sw := gtx.Dp(74) - a.th.Measure(gtx, 13, theme.Bold, "Huddle") + lw // the start button
+		sw := gtx.Dp(28) // the start button
 		hw := sw + gtx.Dp(20)
 		live := hud.HeaderLive(ch)
 		if live {
@@ -247,6 +246,7 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 		}
 		right -= hw
 		hudAt := image.Pt(right, y)
+		hdrHuddleRect = image.Rectangle{Min: hudAt, Max: hudAt.Add(image.Pt(hw, btn))}
 		hudOrg := a.hudOrigin[ch]
 		if hudOrg == nil {
 			if a.hudOrigin == nil {
@@ -272,13 +272,8 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 							theme.RRect(gtx, image.Rectangle{Max: s}, gtx.Dp(8), c.BgHover)
 						}
 					}, func(gtx layout.Context) layout.Dimensions {
-						at(gtx, image.Pt(gtx.Dp(8), (btn-gtx.Dp(18))/2), image.Pt(gtx.Dp(18), gtx.Dp(18)), func(gtx layout.Context) layout.Dimensions {
-							return icons.Get("huddle")(gtx, 18, c.FgMuted)
-						})
-						at(gtx, image.Pt(gtx.Dp(30), 0), image.Pt(lw+gtx.Dp(2), btn), func(gtx layout.Context) layout.Dimensions {
-							return vcenter(gtx, btn, func(gtx layout.Context) layout.Dimensions {
-								return a.th.Label(gtx, 13, theme.Bold, c.FgMuted, label)
-							})
+						at(gtx, image.Pt(gtx.Dp(4), (btn-gtx.Dp(20))/2), image.Pt(gtx.Dp(20), gtx.Dp(20)), func(gtx layout.Context) layout.Dimensions {
+							return icons.Get("huddle")(gtx, 20, c.FgMuted)
 						})
 						return layout.Dimensions{Size: image.Pt(sw, btn)}
 					})
@@ -286,8 +281,8 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 				hud.StartTip(gtx, a.th, ch, a.clicks.get("hdr.huddle").Hovered(), image.Pt(sw, btn))
 				at(gtx, image.Pt(sw, 0), image.Pt(gtx.Dp(20), btn), func(gtx layout.Context) layout.Dimensions {
 					return clickArea(gtx, a.clicks.get("hdr.huddlemore"), nil, func(gtx layout.Context) layout.Dimensions {
-						at(gtx, image.Pt(gtx.Dp(1), (btn-gtx.Dp(14))/2), image.Pt(gtx.Dp(14), gtx.Dp(14)), func(gtx layout.Context) layout.Dimensions {
-							return icons.Get("chevron-down")(gtx, 14, c.FgMuted)
+						at(gtx, image.Pt(0, (btn-gtx.Dp(20))/2), image.Pt(gtx.Dp(20), gtx.Dp(20)), func(gtx layout.Context) layout.Dimensions {
+							return icons.Get("chevron-down")(gtx, 20, c.FgMuted) // Slack's caret-down glyph
 						})
 						return layout.Dimensions{Size: image.Pt(gtx.Dp(20), btn)}
 					})
@@ -536,7 +531,7 @@ func (a *App) layoutHeaderTopic(gtx layout.Context, ch string, conv *convInfo, r
 					spans := a.topicSpans(conv)
 					if len(spans) == 0 {
 						return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-							return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: c.FgMuted, MaxLines: 1}, oneLine(conv.Topic))
+							return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: c.FgMuted, MaxLines: 1, Wrap: text.WrapGraphemes}, oneLine(conv.Topic))
 						})
 					}
 					return a.inlineSpansEmoji(gtx, spans, 13, topicEmojiSize(gtx), c.FgMuted, h)
@@ -577,6 +572,10 @@ func (a *App) layoutHeaderTopic(gtx layout.Context, ch string, conv *convInfo, r
 		a.openTopicDialog(ch, conv)
 	}
 }
+
+// hdrHuddleRect is the last header Huddle button, in the pane's
+// coordinates (tests).
+var hdrHuddleRect image.Rectangle
 
 // hdrTopicRect is the last header topic box, in the pane's coordinates
 // (tests hover it); hdrTopicTruncated whether that topic was --truncated
@@ -691,7 +690,7 @@ func (a *App) inlineSpansEmoji(gtx layout.Context, spans []richtext.Span, size u
 		}
 		at(gtx, image.Pt(x, 0), image.Pt(tw+ell, h), func(gtx layout.Context) layout.Dimensions {
 			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-				return a.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Italic: s.Style&richtext.Italic != 0, Color: fg, MaxLines: 1}, txt)
+				return a.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Italic: s.Style&richtext.Italic != 0, Color: fg, MaxLines: 1, Wrap: text.WrapGraphemes}, txt)
 			})
 		})
 		x += tw
@@ -1053,10 +1052,12 @@ func (a *App) tabContent(gtx layout.Context, t chTab, lw, h int, active bool) {
 	at(gtx, image.Pt(gtx.Dp(8+tabIconBox(t)+4), 0), image.Pt(lw+2, h), func(gtx layout.Context) layout.Dimensions {
 		defer insTabLabel.Inspect(0).End(gtx, image.Pt(lw+2, h)) // the tab's title, for the inspect tool
 		if t.spans != nil {
-			return a.inlineSpansEmoji(gtx, t.spans, 13, tabLabelEmoji(gtx, t), col, h)
+			es := tabLabelEmoji(gtx, t)
+			return a.inlineSpansEmoji(gtx, a.fitTabSpans(gtx, t.spans, es, lw+2), 13, es, col, h)
 		}
 		return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-			return a.th.Label(gtx, 13, theme.Bold, col, t.label)
+			// cut at a character, not a word (text-overflow: ellipsis)
+			return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: col, MaxLines: 1, Wrap: text.WrapGraphemes}, t.label)
 		})
 	})
 }
@@ -1080,16 +1081,62 @@ func tabLabelEmoji(gtx layout.Context, t chTab) int {
 	return gtx.Sp(18)
 }
 
-// tabLabelWidth is a tab's label width (its spans when it has some).
+// channelTabMaxW is the widest a channel tab gets, padding and icon
+// included (.channel_tab_label, .channel_tab_document_label: max-width
+// 200px); a longer label ends in "…".
+const channelTabMaxW = unit.Dp(200)
+
+// tabLabelWidth is the width a tab's label is drawn in: its own (its spans
+// when it has some), up to what channelTabMaxW leaves it.
 func (a *App) tabLabelWidth(gtx layout.Context, t chTab) int {
+	var w int
 	if t.spans != nil {
-		return a.spansWidthEmoji(gtx, t.spans, 13, tabLabelEmoji(gtx, t))
+		w = a.spansWidthEmoji(gtx, t.spans, 13, tabLabelEmoji(gtx, t))
+	} else {
+		w = a.th.Measure(gtx, 13, theme.Bold, t.label)
 	}
-	return a.th.Measure(gtx, 13, theme.Bold, t.label)
+	return min(w, gtx.Dp(channelTabMaxW)-tabWidth(gtx, t, 0))
 }
 
-// tabWidth is a tab's width for a label lw wide: padding 8, the icon box,
-// a 4px gap, the label, padding 8.
+// fitTabSpans readies a label too wide for maxW for inlineSpansEmoji, which
+// ellipsizes a text span it can cut but not a label that runs out on an
+// emoji or with no room left for the "…": there the "…" takes the place of
+// what doesn't fit.
+func (a *App) fitTabSpans(gtx layout.Context, spans []richtext.Span, es, maxW int) []richtext.Span {
+	if a.spansWidthEmoji(gtx, spans, 13, es) <= maxW {
+		return spans
+	}
+	ell := a.th.Measure(gtx, 13, theme.Bold, "…")
+	x := 0
+	for i, s := range spans {
+		w := a.spansWidthEmoji(gtx, spans[i:i+1], 13, es)
+		if x+w <= maxW-ell {
+			x += w
+			continue
+		}
+		emoji := s.Kind == richtext.Emoji && a.spanEmojiURL(&s) != ""
+		if !emoji && x+w > maxW && x < maxW-ell {
+			return spans[:i+1] // inlineSpansEmoji cuts this one
+		}
+		out := append([]richtext.Span(nil), spans[:i]...)
+		if !emoji {
+			r := []rune(s.Text)
+			for len(r) > 0 {
+				s.Text = string(r)
+				if x+a.spansWidthEmoji(gtx, []richtext.Span{s}, 13, es) <= maxW-ell {
+					out = append(out, s)
+					break
+				}
+				r = r[:len(r)-1]
+			}
+		}
+		return append(out, richtext.Span{Kind: richtext.Text, Text: "…", Style: richtext.Bold})
+	}
+	return spans
+}
+
+// tabWidth is a tab's width for a label lw wide (tabLabelWidth): padding 8,
+// the icon box, a 4px gap, the label, padding 8.
 func tabWidth(gtx layout.Context, t chTab, lw int) int {
 	return gtx.Dp(8) + gtx.Dp(tabIconBox(t)) + gtx.Dp(4) + lw + gtx.Dp(8)
 }

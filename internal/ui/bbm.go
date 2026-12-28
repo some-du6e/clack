@@ -522,7 +522,7 @@ func (a *App) layoutSearchPill(gtx layout.Context, sorg image.Point, sw, sh int)
 		}, func(gtx layout.Context) layout.Dimensions {
 			sz := image.Pt(sw, sh)
 			if a.searchBoxIcon() {
-				at(gtx, image.Pt(gtx.Dp(10), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
+				at(gtx, image.Pt(gtx.Dp(12), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
 					return icons.Search(gtx, 16, c.SearchText)
 				})
 			}

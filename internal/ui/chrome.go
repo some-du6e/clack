@@ -257,7 +257,8 @@ func (a *App) layoutTopNav(gtx layout.Context, width int) {
 		}, func(gtx layout.Context) layout.Dimensions {
 			sz := image.Pt(sw, sh)
 			if a.searchBoxIcon() {
-				at(gtx, image.Pt(gtx.Dp(10), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
+				// .p-top_nav__search: padding-left 12px
+				at(gtx, image.Pt(gtx.Dp(12), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
 					return icons.Search(gtx, 16, c.SearchText)
 				})
 			}
@@ -291,6 +292,10 @@ func (a *App) layoutTopNav(gtx layout.Context, width int) {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(max(width-gtx.Dp(8)-wco-(sorg.X+sw+gtx.Dp(8)), b), h)}
 		return slackc.Component(gtx, "HelpButton", navHelp{a: a, org: horg, b: b}, nil, navHelp.layout)
 	})
+	if a.navRightContent(gtx) != d.Size.X {
+		gtx.Execute(op.InvalidateCmd{}) // the search was sized for the old width
+	}
+	a.navRightW = d.Size.X + 1
 	slackc.InspectArea(gtx, image.Rect(width-gtx.Dp(8)-wco-d.Size.X, 0, width, h))
 	rs.Leave()
 	place(gtx, call, image.Pt(width-gtx.Dp(8)-wco-d.Size.X, (h-d.Size.Y)/2))
@@ -591,12 +596,24 @@ func layoutUpdateScrollbar(gtx layout.Context, l *widget.List, track image.Recta
 	paint.FillShape(gtx.Ops, col, clip.UniformRRect(thumb, thumb.Dx()/2).Op(gtx.Ops))
 }
 
+// navRightContent is the width of the nav's right container: the help
+// button and any a plugin put before it, as drawn last frame; the help
+// button alone before the first.
+func (a *App) navRightContent(gtx layout.Context) int {
+	if a.navRightW > 0 {
+		return a.navRightW - 1
+	}
+	return gtx.Dp(26)
+}
+
 // topNavSearch is the search box's x and width (px), and whether the
 // left container grows. Slack's middle container is flex 2 1 0 (min 40px,
-// max 1000px) beside a right container of flex 1 0 auto (~88px of
-// buttons, and on Windows the 138px windows controls, wco px): ⅔ of
-// what's left after the nav's 4px right padding, the left container and
-// the right container's own width. The left container (flex none,
+// max 1000px) beside a right container of flex 1 0 auto (its buttons, its
+// 4px right margin, and on Windows the 138px windows controls, wco px): ⅔
+// of what's left after the nav's 4px right padding, the left container and
+// the right container's own width. In a 1200px window with the box at 340
+// that is 550px beside the help button alone, and 528px with Taut's What's
+// new button 8px before it. The left container (flex none,
 // flexBasis leftContainerWidth: topNavLeftEnd) follows
 // .p-ia4_top_nav__native_ui_spacer, except in a window narrower than
 // 668px (668 + 138/zoom with the windows controls: TopNav's
@@ -604,7 +621,7 @@ func layoutUpdateScrollbar(gtx layout.Context, l *widget.List, track image.Recta
 // (flex 1 0 0, never under its min-content of 104px: the history
 // buttons' 92, margin_right_25's 4 and the :after's 8).
 func (a *App) topNavSearch(gtx layout.Context, width, wco int) (x, w int, grown bool) {
-	right := gtx.Dp(88) + wco
+	right := gtx.Dp(4) + a.navRightContent(gtx) + wco
 	css := float32(width) / gtx.Metric.PxPerDp
 	narrowAt := float32(wcoNarrowW)
 	if wco > 0 {

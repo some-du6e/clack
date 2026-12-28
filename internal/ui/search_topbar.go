@@ -53,11 +53,11 @@ func (a *App) searchBoxIcon() bool {
 	return a.searchQuery == "" || runtime.GOOS == "darwin"
 }
 
-// searchBoxTextX is where the text starts: after the icon (34), or at the
-// box's padding + the text's when the icon hides (20).
+// searchBoxTextX is where the text starts: after the box's 12px padding,
+// the 16px icon and the text's 8px (36), or without the icon (20).
 func (a *App) searchBoxTextX(gtx layout.Context) int {
 	if a.searchBoxIcon() {
-		return gtx.Dp(34)
+		return gtx.Dp(36)
 	}
 	return gtx.Dp(20)
 }
