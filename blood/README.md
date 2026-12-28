@@ -26,10 +26,13 @@ Clack first. On Linux keep `libwgpu_native.so` beside the binary.
 - A thread opens beside the channel, from the reply bar or the Reply button on a hovered message.
   Escape closes it. Replies can't also be sent to the channel, and there's no Threads view or
   unread marks. A thread over 1,000 replies loads the rest as it polls.
-- Reactions: clicking a pill adds or removes yours. There's no emoji picker, so you can't add an
-  emoji the message doesn't have. Common emoji draw as emoji on macOS; the rest, workspace emoji
-  among them, read `:name:`. On Linux every pill does, because Blood's Linux renderer has no
-  colour fonts. Reactions other people change show up on the 30 s reload.
+- Reactions: clicking a pill adds or removes yours, and the hover `+` button next to Reply opens a
+  quick reaction picker with common Slack shortcodes and a filter box for any custom shortcode.
+  Common emoji draw as emoji on macOS; the rest, workspace emoji among them, read `:name:`. On Linux
+  every pill does, because Blood's Linux renderer has no colour fonts. Reactions other people change
+  show up on the 30 s reload.
+- Channel quick-switcher: press ⌘K / Ctrl+K (or click **Jump to…** in the sidebar) to filter
+  channels and DMs by name (`#` for channels, `@` for DMs) and jump with Enter.
 - Messages load 40 at a time, with **Load older messages** at the top for the page before. They're
   decoded: Slack mrkdwn (links, mentions, entities), attachments
   and Block Kit blocks (headers, sections, context, dividers, rich text and lists) become

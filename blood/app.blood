@@ -29,6 +29,21 @@ pub enum Msg {
     SendReply
     /// Add or remove your `name` reaction on the message at `ts`.
     React { ts: str, name: str }
+    /// Open the quick reaction picker for the message at `ts`.
+    OpenReactPicker { ts: str }
+    CloseReactPicker
+    ReactPickerQuery { text: str }
+    ReactPickerMove { down: bool }
+    ReactPickerSubmit
+    PickReaction { name: str }
+    /// Open or close the `⌘K` / `Ctrl+K` channel quick-switcher.
+    ToggleSwitcher
+    OpenSwitcher
+    CloseSwitcher
+    SwitcherQuery { text: str }
+    SwitcherMove { down: bool }
+    SwitcherConfirm
+    SwitcherPick(u64)
     /// Check `blood-latest/SHA256SUMS.txt` for a newer Blood build.
     CheckUpdate
     /// Download, verify and switch to the newer Blood build.
@@ -75,6 +90,10 @@ pub struct State {
     /// The message whose last reaction click failed, and why.
     pub react_ts: str
     pub react_why: str
+    /// Quick reaction picker popover state.
+    pub react_picker: ReactPickerState = ReactPickerState {}
+    /// `⌘K` / `Ctrl+K` channel quick-switcher overlay state.
+    pub switcher: SwitcherState = SwitcherState {}
     /// Config directory (for `ui.json` and the `blood/` updater cache).
     pub config_dir: str = ""
     /// Release base URL for Blood updates.
@@ -214,27 +233,36 @@ pub fn keep_scroll(back: u64, added: u64) -> u64 {
     back + added
 }
 
+priv fn select_channel(mut s: State, i: u64) {
+    if i < s.channels.len() && i != s.selected {
+        s.selected = i
+        s.messages = []
+        s.back = 0
+        s.travel = 0.0
+        s.latest_ts = ""
+        s.polling = false
+        s.pending.clear()
+        s.has_more = false
+        s.loading_older = false
+        s.older_why = ""
+        s.thread = ThreadState {}
+        s.react_ts = ""
+        s.react_why = ""
+        s.react_picker = ReactPickerState {}
+        s.switcher = SwitcherState {}
+        s.composer.retarget(composer_placeholder_of(s))
+        request_history(mut s)
+    }
+}
+
 pub fn update(mut s: State, move msg: Msg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update_cmds(mut s, move msg, mut cmds)
+}
+
+pub fn update_cmds(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
-        .Select(i) => {
-            if i < s.channels.len() && i != s.selected {
-                s.selected = i
-                s.messages = []
-                s.back = 0
-                s.travel = 0.0
-                s.latest_ts = ""
-                s.polling = false
-                s.pending.clear()
-                s.has_more = false
-                s.loading_older = false
-                s.older_why = ""
-                s.thread = ThreadState {}
-                s.react_ts = ""
-                s.react_why = ""
-                s.composer.retarget(composer_placeholder_of(s))
-                request_history(mut s)
-            }
-        }
+        .Select(i) => select_channel(mut s, i)
         .Refresh => {
             if s.busy { return }
             if s.connected {
@@ -285,6 +313,35 @@ pub fn update(mut s: State, move msg: Msg) {
             s.outbox.push(Request.Post { channel: open_channel(s), thread: s.thread.ts.clone(), text })
         }
         .React { ts, name } => toggle_reaction(mut s, ts, name)
+        .OpenReactPicker { ts } => open_react_picker(mut s, ts, mut cmds)
+        .CloseReactPicker => close_react_picker(mut s)
+        .ReactPickerQuery { text } => {
+            if !s.react_picker.is_open() { return }
+            s.react_picker.query = text.clone()
+            s.react_picker.selected = 0u64
+        }
+        .ReactPickerMove { down } => move_react_picker(mut s, down)
+        .ReactPickerSubmit => submit_react_picker(mut s)
+        .PickReaction { name } => pick_reaction_from_picker(mut s, name)
+        .ToggleSwitcher => toggle_switcher(mut s, mut cmds)
+        .OpenSwitcher => open_switcher(mut s, mut cmds)
+        .CloseSwitcher => close_switcher(mut s)
+        .SwitcherQuery { text } => {
+            if !s.switcher.open { return }
+            s.switcher.query = text.clone()
+            s.switcher.cursor = 0u64
+        }
+        .SwitcherMove { down } => move_switcher_cursor(mut s, down)
+        .SwitcherConfirm => {
+            if switcher_target(s) is .Some(idx) {
+                close_switcher(mut s)
+                select_channel(mut s, idx)
+            }
+        }
+        .SwitcherPick(idx) => {
+            close_switcher(mut s)
+            select_channel(mut s, idx)
+        }
         .CheckUpdate => {
             if !s.updating && !s.config_dir.is_empty() {
                 s.outbox.push(Request.CheckUpdate { config_dir: s.config_dir.clone(), base_url: s.update_url.clone() })
@@ -406,6 +463,8 @@ pub fn receive(mut s: State, move reply: Reply) {
             s.team = team
             s.me = me
             s.thread = ThreadState {}
+            s.react_picker = ReactPickerState {}
+            s.switcher = SwitcherState {}
             s.channels = channels
             s.selected = 0
             s.connected = true
@@ -655,12 +714,26 @@ priv fn draw_sidebar(s: State, mut v: ui.View<Msg>) {
     let rule = v.style(ui.Style { bg: .Some(rgb(th.sidebar_rule)) })
     let nav = v.style(ui.Style { bg: .Some(rgb(th.sidebar)) })
     let hint = ink(mut v, th.sidebar_muted, 13.0, ui.FACE_REGULAR)
+    let jump_pill = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 0.0), radius: ROW_RADIUS
+        bg: .Some(rgb(th.sidebar_hover)), hover_bg: .Some(rgb(th.bar_hover))
+        border_w: 1.0, border: .Some(rgb(th.sidebar_rule))
+    })
+    let jump_text = one_line_ink(mut v, th.sidebar_muted, 12.0, ui.FACE_REGULAR)
+    let jump_key = one_line_ink(mut v, th.sidebar_muted, 11.0, ui.FACE_SEMIBOLD)
 
     v.col("side", ui.Box { w: .Fixed { pt: SIDEBAR_W }, h: .Fill, style: side }) { mut v =>
         v.row("team", ui.Box { w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, style: team_row }) { mut v =>
             v.text_box("name", single_line(s.team), .Fill, .Hug, team_ink)
         }
         v.rect("team-rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+        v.col("jump-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, top: 8.0, right: 8.0, bottom: 2.0 } }) { mut v =>
+            v.row("jump", ui.Box { w: .Fill, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, style: jump_pill }) { mut v =>
+                v.on_click(Msg.OpenSwitcher)
+                v.text_box("label", "Jump to…", .Fill, .Hug, jump_text)
+                v.text("shortcut", switcher_shortcut_label(), jump_key)
+            }
+        }
         v.scroll("nav", ui.Box { w: .Fill, h: .Fill, style: nav }) { mut v =>
             v.col("sections", ui.Box { w: .Fill, h: .Hug, gap: 2.0, pad: ui.Insets { left: 0.0, top: 8.0, right: 0.0, bottom: 8.0 } }) { mut v =>
                 let channels = 0u64
@@ -829,8 +902,9 @@ priv fn message_content(mut v: ui.View<Msg>, s: State, m: Message, room: f32, in
     if !in_thread && m.reply_count > 0u64 { reply_bar(mut v, th, m) }
 }
 
-/// The Reply button at a row's right edge, which shows while the pointer is over the row.
-priv fn row_actions(mut v: ui.View<Msg>, th: Palette, m: Message) {
+/// The hover action buttons at a row's right edge (`+` to react, and `Reply` in the main pane),
+/// which show while the pointer is over the row.
+priv fn row_actions(mut v: ui.View<Msg>, th: Palette, m: Message, in_thread: bool) {
     let show = v.style(ui.Style { opacity: 0.0, hover_opacity: .Some(1.0), inherit_hover: true })
     let button = v.style(ui.Style {
         pad: ui.Insets.xy(8.0, 0.0), radius: 5.0, border_w: 1.0, border: .Some(rgb(th.border))
@@ -838,8 +912,11 @@ priv fn row_actions(mut v: ui.View<Msg>, th: Palette, m: Message) {
         color: .Some(rgb(th.text)), hover_color: .Some(rgb(th.heading))
         font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD)
     })
-    v.row("actions", ui.Box { w: .Fill, h: .Hug, justify: .End, style: show }) { mut v =>
-        v.button_box("reply", "Reply", .Hug, .Fixed { pt: 18.0 }, button, Msg.OpenThread { ts: thread_root(m) })
+    v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 4.0, justify: .End, style: show }) { mut v =>
+        v.button_box("react", "+", .Hug, .Fixed { pt: 18.0 }, button, Msg.OpenReactPicker { ts: m.ts.clone() })
+        if !in_thread {
+            v.button_box("reply", "Reply", .Hug, .Fixed { pt: 18.0 }, button, Msg.OpenThread { ts: thread_root(m) })
+        }
     }
 }
 
@@ -879,7 +956,7 @@ priv fn message_row(mut v: ui.View<Msg>, s: State, i: u64, m: Message, grouped: 
                 }
             }
         }
-        if !in_thread { row_actions(mut v, th, m) }
+        row_actions(mut v, th, m, in_thread)
     }
     v.on_click(Msg.Nop)
 }
@@ -960,10 +1037,18 @@ pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
     let (main_w, thread_w) = pane_widths(v.width(), threaded)
 
     v.key(ui.KeyIn.Char { ch: 'r' }, ui.Mods { cmd: true }, Msg.Refresh)
-    if threaded { v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseThread) }
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.ToggleSwitcher)
+    v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { ctrl: true }, Msg.ToggleSwitcher)
+    if s.switcher.open {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseSwitcher)
+    } else if s.react_picker.is_open() {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseReactPicker)
+    } else if threaded {
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseThread)
+    }
     v.col("root", ui.Box { w: .Fill, h: .Fill, style: root }) { mut v =>
         draw_titlebar(s, mut v)
-        v.row("body", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
+        v.stack("body", ui.Box { w: .Fill, h: .Fill, style: frame }) { mut v =>
             v.row("shell", ui.Box { w: .Fill, h: .Fill, style: shell }) { mut v =>
                 draw_sidebar(s, mut v)
                 v.rect("divider", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: divider })
@@ -1003,6 +1088,8 @@ pub fn draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
                     draw_thread(s, mut v, thread_w)
                 }
             }
+            draw_react_picker(s, mut v)
+            draw_switcher(s, mut v)
         }
     }
 }

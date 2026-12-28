@@ -124,7 +124,7 @@ priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Chann
         mut s,
         { _, mut sh => sh.window(ui.app.MAIN, "Clack Blood", 1000.0, 680.0) },
         { _, st, mut v => draw(st, mut v) },
-        { mut st, move msg, mut _cmds => update(mut st, move msg) },
+        { mut st, move msg, mut cmds => update_cmds(mut st, move msg, mut cmds) },
     ) {
         if !opened {
             if !r.is_open(ui.app.MAIN) { return 2u8 }

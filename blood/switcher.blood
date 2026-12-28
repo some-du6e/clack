@@ -1,0 +1,282 @@
+/// Channel quick-switcher (`⌘K` / `Ctrl+K`): fast keyboard-driven filter overlay to jump
+/// between channels and DMs without scrolling.
+namespace clack_blood
+
+/// Maximum number of conversation rows displayed at once inside the switcher modal.
+pub const SWITCHER_MAX_ROWS: u64 = 8
+
+/// Open/closed state, search query, and highlighted match index for the quick-switcher.
+pub struct SwitcherState {
+    pub open: bool = false
+    pub query: str = ""
+    /// Highlighted position inside `filter_channels(s.channels, s.query)`.
+    pub cursor: u64 = 0
+}
+
+/// Stable UI id of the quick-switcher search input field, for programmatic focus.
+pub fn switcher_query_id() -> ui.Id {
+    ui.key("root").child("body").child("switcher").child("center").child("middle").child("panel").child("search").child("query")
+}
+
+priv fn is_word_sep(b: u8) -> bool {
+    b == '-' || b == '_' || b == ' ' || b == '.'
+}
+
+/// Whether `needle` starts a word inside `haystack` (after `-`, `_`, space, or `.`).
+priv fn matches_word_boundary(haystack: str, needle: str) -> bool {
+    if needle.is_empty() || needle.len() > haystack.len() { return false }
+    let limit = haystack.len() - needle.len()
+    for i in 1..limit + 1u64 {
+        if !is_word_sep(haystack.byte(i - 1u64)) { continue }
+        if haystack[i..i + needle.len()] == needle { return true }
+    }
+    false
+}
+
+/// Whether every byte of `needle` appears in `haystack` in order (fuzzy subsequence match).
+priv fn matches_subsequence(haystack: str, needle: str) -> bool {
+    if needle.is_empty() { return true }
+    let ni: u64 = 0u64
+    for i in 0..haystack.len() {
+        if haystack.byte(i) == needle.byte(ni) {
+            ni += 1u64
+            if ni == needle.len() { return true }
+        }
+    }
+    false
+}
+
+/// Match tier for `name` against lowercase `needle`: 0 exact, 1 prefix, 2 word-boundary,
+/// 3 substring, 4 subsequence, or 99 when it doesn't match.
+priv fn channel_match_tier(name: str, needle: str) -> u64 {
+    if needle.is_empty() { return 0u64 }
+    if name == needle { return 0u64 }
+    if name.starts_with(needle) { return 1u64 }
+    if matches_word_boundary(name, needle) { return 2u64 }
+    if name.contains(needle) { return 3u64 }
+    if matches_subsequence(name, needle) { return 4u64 }
+    99u64
+}
+
+/// Indices into `channels` matching `query`, ranked from strongest match to weakest:
+/// exact, prefix, word boundary, substring, then fuzzy subsequence. Leading `#` narrows
+/// to channels and leading `@` narrows to direct messages.
+pub fn filter_channels(channels: Vec<Channel>, query: str) -> Vec<u64> {
+    let raw = query.trim()
+    let only_channels = raw.starts_with("#")
+    let only_dms = raw.starts_with("@")
+    let stripped = if only_channels || only_dms { raw[1..].trim().clone() } else { raw.clone() }
+    let needle = ascii_lower(stripped)
+
+    let t0: Vec<u64> = []
+    let t1: Vec<u64> = []
+    let t2: Vec<u64> = []
+    let t3: Vec<u64> = []
+    let t4: Vec<u64> = []
+    for i in 0..channels.len() {
+        let ch = channels[i]
+        if only_channels && ch.is_dm() { continue }
+        if only_dms && !ch.is_dm() { continue }
+        let name = ascii_lower(single_line(ch.display_name()))
+        let tier = channel_match_tier(name, needle)
+        if tier == 0u64 { t0.push(i) }
+        else if tier == 1u64 { t1.push(i) }
+        else if tier == 2u64 { t2.push(i) }
+        else if tier == 3u64 { t3.push(i) }
+        else if tier == 4u64 { t4.push(i) }
+    }
+    let out: Vec<u64> = []
+    for i in t0 { out.push(i) }
+    for i in t1 { out.push(i) }
+    for i in t2 { out.push(i) }
+    for i in t3 { out.push(i) }
+    for i in t4 { out.push(i) }
+    out
+}
+
+/// Half-open `[start, end)` slice of `total` items keeping `cursor` visible within `limit` rows.
+pub fn visible_window(total: u64, cursor: u64, limit: u64) -> (u64, u64) {
+    if total == 0u64 || limit == 0u64 { return (0u64, 0u64) }
+    if total <= limit { return (0u64, total) }
+    let c = if cursor < total { cursor } else { total - 1u64 }
+    let start = if c >= limit { c + 1u64 - limit } else { 0u64 }
+    let end = start + limit
+    if end > total { (total - limit, total) } else { (start, end) }
+}
+
+/// Advances a cursor over `count` items by one step (wrapping at the ends).
+pub fn step_cursor(cursor: u64, count: u64, down: bool) -> u64 {
+    if count == 0u64 { return 0u64 }
+    let cur = if cursor < count { cursor } else { 0u64 }
+    if down {
+        if cur + 1u64 < count { cur + 1u64 } else { 0u64 }
+    } else {
+        if cur > 0u64 { cur - 1u64 } else { count - 1u64 }
+    }
+}
+
+/// Shortcut hint matching the current platform (`⌘K` on macOS, `Ctrl+K` elsewhere).
+pub fn switcher_shortcut_label() -> str {
+    if mac_chrome() { "⌘K" } else { "Ctrl+K" }
+}
+
+// ---- state transitions -----------------------------------------------------------------
+
+pub fn open_switcher(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    s.react_picker = ReactPickerState {}
+    s.switcher = SwitcherState { open: true, query: "", cursor: 0u64 }
+    cmds.focus(switcher_query_id())
+}
+
+pub fn close_switcher(mut s: State) {
+    s.switcher = SwitcherState {}
+}
+
+pub fn toggle_switcher(mut s: State, mut cmds: ui.Cmds<Msg>) {
+    if s.switcher.open {
+        close_switcher(mut s)
+    } else {
+        open_switcher(mut s, mut cmds)
+    }
+}
+
+pub fn move_switcher_cursor(mut s: State, down: bool) {
+    if !s.switcher.open { return }
+    let hits = filter_channels(s.channels, s.switcher.query)
+    s.switcher.cursor = step_cursor(s.switcher.cursor, hits.len(), down)
+}
+
+/// Returns the selected channel index for the current switcher highlight, or `.None`.
+pub fn switcher_target(s: State) -> Option<u64> {
+    if !s.switcher.open { return .None }
+    let hits = filter_channels(s.channels, s.switcher.query)
+    if hits.is_empty() { return .None }
+    let ix = if s.switcher.cursor < hits.len() { s.switcher.cursor } else { 0u64 }
+    .Some(hits[ix])
+}
+
+// ---- drawing ---------------------------------------------------------------------------
+
+/// The centered `⌘K` / `Ctrl+K` channel switcher overlay.
+pub fn draw_switcher(s: State, mut v: ui.View<Msg>) {
+    if !s.switcher.open { return }
+    let th = s.theme
+    let scrim = tint(0x000000, if th.dark { 0.52 } else { 0.32 })
+    let stack_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(scrim)
+    })
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rgb(th.bg))
+        border_w: 1.0
+        border: .Some(rgb(th.border))
+        radius: 10.0
+        pad: ui.Insets.all(12.0)
+        shadow_blur: 20.0
+        shadow_dy: 8.0
+        shadow_alpha: if th.dark { 0.45 } else { 0.22 }
+        clip_children: true
+    })
+    let field_id = switcher_query_id()
+    let search_box = v.style(ui.Style {
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(rgb(th.composer_border))
+        bg: .Some(rgb(th.composer_bg))
+        focus_for: field_id
+        pad: ui.Insets.xy(10.0, 6.0)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(rgb(th.composer_bg))
+        color: .Some(rgb(th.text))
+        font: ui.Font.sized(15.0, ui.FACE_REGULAR)
+    })
+    let title_ink = one_line_ink(mut v, th.heading, 13.0, ui.FACE_SEMIBOLD)
+    let hint_ink = one_line_ink(mut v, th.muted, 12.0, ui.FACE_REGULAR)
+    let rule = v.style(ui.Style { bg: .Some(rgb(th.border)) })
+
+    let hits = filter_channels(s.channels, s.switcher.query)
+    let cursor = if hits.is_empty() { 0u64 } else if s.switcher.cursor < hits.len() { s.switcher.cursor } else { 0u64 }
+    let (start, end) = visible_window(hits.len(), cursor, SWITCHER_MAX_ROWS)
+
+    v.stack("switcher", ui.Box { w: .Fill, h: .Fill, style: stack_st }) { mut v =>
+        v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { cmd: true }, Msg.CloseSwitcher)
+        v.key(ui.KeyIn.Char { ch: 'k' }, ui.Mods { ctrl: true }, Msg.CloseSwitcher)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseSwitcher)
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.SwitcherMove { down: true })
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.SwitcherMove { down: false })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.SwitcherConfirm)
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(Msg.CloseSwitcher)
+        v.decorative()
+        v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fixed { pt: 48.0 })
+            v.row("middle", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+                v.col("panel", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 8.0, style: panel_st }) { mut v =>
+                    v.describe_dialog()
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("title", "Jump to channel or DM", title_ink)
+                        v.space()
+                        v.text("hint", "↑↓ move · Enter jump · Esc close", hint_ink)
+                    }
+                    v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 38.0 }, align: .Center, style: search_box }) { mut v =>
+                        v.field("query", "Search channels (#) or DMs (@)…", s.switcher.query, ui.FieldSpec { style: field_st }, |move text| Msg.SwitcherQuery { text: move text })
+                        v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.SwitcherMove { down: true })
+                        v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.SwitcherMove { down: false })
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.SwitcherConfirm)
+                        v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseSwitcher)
+                    }
+                    v.rect("rule", ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: rule })
+                    v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                        if hits.is_empty() {
+                            v.row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 36.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                v.text("text", "No matching channels or direct messages.", hint_ink)
+                            }
+                        }
+                        for pos in start..end {
+                            let idx = hits[pos]
+                            let ch = s.channels[idx]
+                            let active = pos == cursor
+                            let current = idx == s.selected
+                            let fill = if active { rgb(th.selected) } else { rgb(th.bg) }
+                            let hover = if active { rgb(th.selected_hover) } else { rgb(th.raised) }
+                            let row_st = v.style(ui.Style {
+                                pad: ui.Insets.xy(10.0, 0.0), radius: 6.0
+                                bg: .Some(fill), hover_bg: .Some(hover)
+                            })
+                            let name_color = if active { th.selected_ink } else { th.text }
+                            let mark_color = if active { th.selected_ink } else { th.muted }
+                            let face = if active || current { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR }
+                            let name_st = one_line_ink(mut v, name_color, 14.0, face)
+                            let mark_st = one_line_ink(mut v, mark_color, 14.0, ui.FACE_MEDIUM, .Center)
+                            let badge_st = one_line_ink(mut v, mark_color, 11.0, ui.FACE_REGULAR)
+                            let dm = ch.is_dm()
+                            let is_private = !dm && (ch.private || ch.kind == "private" || ch.kind == "group")
+                            v.row_at("item", pos, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                                v.on_click(Msg.SwitcherPick(idx))
+                                if is_private {
+                                    v.col("mark", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } }) { mut v =>
+                                        lock_glyph(mut v, mark_color)
+                                    }
+                                } else {
+                                    v.text_box("mark", if dm { "@" } else { "#" }, .Fixed { pt: 14.0 }, .Hug, mark_st)
+                                }
+                                v.text_box("name", channel_label(ch, 42u64), .Fill, .Hug, name_st)
+                                if current {
+                                    v.text("current", "current", badge_st)
+                                }
+                            }
+                        }
+                    }
+                }
+                v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
+        }
+    }
+}

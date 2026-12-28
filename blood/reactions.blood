@@ -91,6 +91,7 @@ pub fn emoji_glyph(name: str) -> str {
     if base == "-1" || base == "thumbsdown" { return "👎" }
     if base == "heart" { return "❤️" }
     if base == "joy" { return "😂" }
+    if base == "laughing" || base == "satisfied" { return "😆" }
     if base == "fire" { return "🔥" }
     if base == "tada" { return "🎉" }
     if base == "eyes" { return "👀" }
@@ -230,6 +231,184 @@ pub fn toggle_reaction(mut s: State, ts: str, name: str) {
     s.outbox.push(Request.React { channel, ts: ts.clone(), name: name.clone(), add })
 }
 
+/// Adds `name` on the message at `ts` if you haven't already reacted with it. Used by the quick
+/// reaction picker so picking an emoji always adds via `reactions.add` (never silently removes).
+pub fn add_reaction(mut s: State, ts: str, name: str) {
+    let clean = normalize_shortcode(name)
+    if clean.is_empty() { return }
+    let channel = open_channel(s)
+    if channel.is_empty() || s.me.is_empty() { return }
+    for t in s.toggles {
+        if t.channel == channel && t.ts == ts && t.name == clean { return }
+    }
+    let me = s.me.clone()
+    let mine = false
+    let found = false
+    for m in s.messages {
+        if m.ts != ts { continue }
+        found = true
+        mine = has_reacted(m.reactions, clean, me)
+    }
+    if !found {
+        for m in s.thread.messages {
+            if m.ts != ts { continue }
+            found = true
+            mine = has_reacted(m.reactions, clean, me)
+        }
+    }
+    if !found || mine { return }
+    let _ = react_in(mut s.messages, ts, clean, me, true)
+    let _ = react_in(mut s.thread.messages, ts, clean, me, true)
+    s.react_ts = ""
+    s.react_why = ""
+    s.toggles.push(Toggle { channel: channel.clone(), ts: ts.clone(), name: clean.clone(), add: true })
+    s.outbox.push(Request.React { channel, ts: ts.clone(), name: clean, add: true })
+}
+
+// ---- quick reaction picker -------------------------------------------------------------
+
+/// The 8 default one-click reactions shown when the picker opens with an empty filter.
+pub const QUICK_REACTIONS: [str; 8] = [
+    "thumbsup", "heart", "eyes", "tada", "rocket", "fire", "laughing", "100"
+]
+
+/// Additional common Slack shortcodes searchable from the picker input.
+pub const EXTRA_REACTIONS: [str; 13] = [
+    "white_check_mark", "sparkles", "thinking_face", "wave", "clap",
+    "pray", "joy", "smile", "sob", "raised_hands",
+    "thumbsdown", "x", "heavy_check_mark"
+]
+
+/// Maximum filtered items shown in the quick reaction picker list.
+pub const PICKER_MAX_ITEMS: u64 = 8
+
+/// Open state for the quick reaction picker popover. `ts` is "" when closed.
+pub struct ReactPickerState {
+    pub ts: str = ""
+    pub query: str = ""
+    pub selected: u64 = 0
+}
+
+pub fn ReactPickerState.is_open(p: ReactPickerState) -> bool { !p.ts.is_empty() }
+
+/// Stable UI id of the quick reaction picker's shortcode filter field.
+pub fn react_picker_query_id() -> ui.Id {
+    ui.key("root").child("body").child("react-picker").child("center").child("middle").child("panel").child("search").child("query")
+}
+
+priv fn valid_shortcode_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '+' || b == ':'
+}
+
+/// Cleans user input into a Slack shortcode without outer colons (`:Party_Parrot:` -> `party_parrot`),
+/// or "" when empty or containing characters Slack rejects.
+pub fn normalize_shortcode(raw: str) -> str {
+    let s = ascii_lower(raw.trim())
+    let start: u64 = 0u64
+    let end: u64 = s.len()
+    while start < end && s.byte(start) == ':' { start += 1u64 }
+    while end > start && s.byte(end - 1u64) == ':' { end -= 1u64 }
+    if start >= end { return "" }
+    let core = s[start..end].clone()
+    if core.len() > 100u64 { return "" }
+    for i in 0..core.len() {
+        if !valid_shortcode_byte(core.byte(i)) { return "" }
+    }
+    core
+}
+
+/// Filters built-in Slack shortcodes by `query`. Empty query returns the 8 quick presets;
+/// non-empty query returns exact/prefix matches first, then substring matches across the
+/// full built-in catalog.
+pub fn filter_reactions(query: str) -> Vec<str> {
+    let needle = normalize_shortcode(query)
+    if needle.is_empty() {
+        let defaults: Vec<str> = []
+        for name in QUICK_REACTIONS { defaults.push(name.clone()) }
+        return defaults
+    }
+    let exact: Vec<str> = []
+    let prefix: Vec<str> = []
+    let substr: Vec<str> = []
+    for name in QUICK_REACTIONS {
+        if name == needle { exact.push(name.clone()) }
+        else if name.starts_with(needle) { prefix.push(name.clone()) }
+        else if name.contains(needle) { substr.push(name.clone()) }
+    }
+    for name in EXTRA_REACTIONS {
+        if name == needle { exact.push(name.clone()) }
+        else if name.starts_with(needle) { prefix.push(name.clone()) }
+        else if name.contains(needle) { substr.push(name.clone()) }
+    }
+    let out: Vec<str> = []
+    for name in exact { out.push(name) }
+    for name in prefix { out.push(name) }
+    for name in substr { out.push(name) }
+    out
+}
+
+/// A custom shortcode candidate for `query` when it is valid and not already an exact match
+/// in `matches` (so users can react with any workspace custom emoji).
+pub fn custom_reaction_candidate(query: str, matches: Vec<str>) -> str {
+    let clean = normalize_shortcode(query)
+    if clean.is_empty() { return "" }
+    for m in matches {
+        if m == clean { return "" }
+    }
+    clean
+}
+
+/// The complete selectable list for `query`: built-in matches (capped to `PICKER_MAX_ITEMS`
+/// when filtered) followed by any custom shortcode candidate.
+pub fn react_picker_items(query: str) -> Vec<str> {
+    let matches = filter_reactions(query)
+    let out: Vec<str> = []
+    let cap = if query.trim().is_empty() { matches.len() } else if matches.len() < PICKER_MAX_ITEMS { matches.len() } else { PICKER_MAX_ITEMS }
+    for i in 0..cap {
+        out.push(matches[i].clone())
+    }
+    let custom = custom_reaction_candidate(query, matches)
+    if !custom.is_empty() {
+        out.push(custom)
+    }
+    out
+}
+
+pub fn open_react_picker(mut s: State, ts: str, mut cmds: ui.Cmds<Msg>) {
+    if ts.is_empty() || open_channel(s).is_empty() { return }
+    s.switcher = SwitcherState {}
+    s.react_picker = ReactPickerState { ts: ts.clone(), query: "", selected: 0u64 }
+    cmds.focus(react_picker_query_id())
+}
+
+pub fn close_react_picker(mut s: State) {
+    s.react_picker = ReactPickerState {}
+}
+
+pub fn move_react_picker(mut s: State, down: bool) {
+    if !s.react_picker.is_open() { return }
+    let items = react_picker_items(s.react_picker.query)
+    s.react_picker.selected = step_cursor(s.react_picker.selected, items.len(), down)
+}
+
+pub fn submit_react_picker(mut s: State) {
+    if !s.react_picker.is_open() { return }
+    let items = react_picker_items(s.react_picker.query)
+    if items.is_empty() { return }
+    let ix = if s.react_picker.selected < items.len() { s.react_picker.selected } else { 0u64 }
+    let ts = s.react_picker.ts.clone()
+    let name = items[ix].clone()
+    s.react_picker = ReactPickerState {}
+    add_reaction(mut s, ts, name)
+}
+
+pub fn pick_reaction_from_picker(mut s: State, name: str) {
+    if !s.react_picker.is_open() { return }
+    let ts = s.react_picker.ts.clone()
+    s.react_picker = ReactPickerState {}
+    add_reaction(mut s, ts, name)
+}
+
 /// Slack answered a click. `why` is "" when it worked; otherwise the pill goes back to how it
 /// was and the message says why.
 pub fn settle_reaction(mut s: State, done: Toggle, why: str) {
@@ -282,6 +461,165 @@ pub fn reaction_bar(mut v: ui.View<Msg>, th: Palette, m: Message, me: str, room:
                     reaction_pill(mut v, th, i, m.ts, m.reactions[i], m.reactions[i].mine(me))
                 }
             }
+        }
+    }
+}
+
+/// One chip inside the quick-reaction grid (default empty-filter state).
+priv fn quick_reaction_chip(mut v: ui.View<Msg>, th: Palette, ix: u64, name: str, active: bool) {
+    let fill = if active { rgb(th.selected) } else { tint(th.pill, th.pill_alpha) }
+    let hover = if active { rgb(th.selected_hover) } else { tint(th.pill, th.pill_hover_alpha) }
+    let edge = if active { rgb(th.selected) } else { rgb(th.border) }
+    let chip = v.style(ui.Style {
+        pad: ui.Insets.xy(8.0, 0.0), radius: 6.0
+        bg: .Some(fill), hover_bg: .Some(hover)
+        border_w: 1.0, border: .Some(edge)
+    })
+    let ink_color = if active { th.selected_ink } else { th.text }
+    let text = one_line_ink(mut v, ink_color, 12.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+    let glyph = if draws_emoji() { emoji_glyph(name) } else { "" }
+    v.row_at("chip", ix, ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, gap: 5.0, align: .Center, justify: .Center, style: chip }) { mut v =>
+        v.on_click(Msg.PickReaction { name: name.clone() })
+        if !glyph.is_empty() {
+            v.icon("emoji", glyph, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { kind: ui.IconKind.Emoji, tint: ui.IconTint.Native { alpha: 1.0 } })
+        }
+        v.text("label", if glyph.is_empty() { reaction_name(name) } else { name.clone() }, text)
+    }
+}
+
+/// Lightweight quick-reaction popover: 8 one-click common Slack reactions plus a filter input
+/// for searching built-in shortcodes or adding any custom workspace shortcode.
+pub fn draw_react_picker(s: State, mut v: ui.View<Msg>) {
+    if !s.react_picker.is_open() { return }
+    let th = s.theme
+    let scrim = tint(0x000000, if th.dark { 0.36 } else { 0.22 })
+    let stack_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(scrim)
+    })
+    let backdrop_st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    let panel_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(rgb(th.bg))
+        border_w: 1.0
+        border: .Some(rgb(th.border))
+        radius: 10.0
+        pad: ui.Insets.all(12.0)
+        shadow_blur: 18.0
+        shadow_dy: 6.0
+        shadow_alpha: if th.dark { 0.42 } else { 0.20 }
+        clip_children: true
+    })
+    let field_id = react_picker_query_id()
+    let search_box = v.style(ui.Style {
+        radius: 8.0
+        border_w: 1.0
+        border: .Some(rgb(th.composer_border))
+        bg: .Some(rgb(th.composer_bg))
+        focus_for: field_id
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    let field_st = v.style(ui.Style {
+        bg: .Some(rgb(th.composer_bg))
+        color: .Some(rgb(th.text))
+        font: ui.Font.sized(14.0, ui.FACE_REGULAR)
+    })
+    let close_st = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 0.0), radius: 5.0
+        bg: .Some(rgb(th.bg)), hover_bg: .Some(rgb(th.raised)), pressed_bg: .Some(rgb(th.border))
+        color: .Some(rgb(th.muted)), hover_color: .Some(rgb(th.heading))
+        font: ui.Font.sized(16.0, ui.FACE_REGULAR)
+    })
+    let title_ink = one_line_ink(mut v, th.heading, 13.0, ui.FACE_SEMIBOLD)
+    let hint_ink = one_line_ink(mut v, th.muted, 12.0, ui.FACE_REGULAR)
+
+    let filtered = !s.react_picker.query.trim().is_empty()
+    let matches = filter_reactions(s.react_picker.query)
+    let custom = custom_reaction_candidate(s.react_picker.query, matches)
+    let items = react_picker_items(s.react_picker.query)
+    let sel = if items.is_empty() { 0u64 } else if s.react_picker.selected < items.len() { s.react_picker.selected } else { 0u64 }
+
+    v.stack("react-picker", ui.Box { w: .Fill, h: .Fill, style: stack_st }) { mut v =>
+        v.key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseReactPicker)
+        v.key(ui.KeyIn.Down, ui.Mods {}, Msg.ReactPickerMove { down: true })
+        v.key(ui.KeyIn.Up, ui.Mods {}, Msg.ReactPickerMove { down: false })
+        v.key(ui.KeyIn.Enter, ui.Mods {}, Msg.ReactPickerSubmit)
+        v.rect("backdrop", ui.Box { w: .Fill, h: .Fill, style: backdrop_st })
+        v.on_click(Msg.CloseReactPicker)
+        v.decorative()
+        v.col("center", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            v.spacer("top", .Fixed { pt: 0.0 }, .Fill)
+            v.row("middle", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+                v.spacer("left", .Fill, .Fixed { pt: 0.0 })
+                v.col("panel", ui.Box { w: .Fixed { pt: 380.0 }, h: .Hug, gap: 8.0, style: panel_st }) { mut v =>
+                    v.describe_dialog()
+                    v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                        v.text("title", "Add reaction", title_ink)
+                        v.space()
+                        v.button_styled("close", "×", close_st, Msg.CloseReactPicker)
+                    }
+                    v.row("search", ui.Box { w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, style: search_box }) { mut v =>
+                        v.field("query", "Filter or type :shortcode:…", s.react_picker.query, ui.FieldSpec { style: field_st }, |move text| Msg.ReactPickerQuery { text: move text })
+                        v.on_key(ui.KeyIn.Down, ui.Mods {}, Msg.ReactPickerMove { down: true })
+                        v.on_key(ui.KeyIn.Up, ui.Mods {}, Msg.ReactPickerMove { down: false })
+                        v.on_key(ui.KeyIn.Enter, ui.Mods {}, Msg.ReactPickerSubmit)
+                        v.on_key(ui.KeyIn.Escape, ui.Mods {}, Msg.CloseReactPicker)
+                    }
+                    if !filtered {
+                        v.col("quick", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                            v.row("row-0", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                                for i in 0..4u64 {
+                                    if i < items.len() { quick_reaction_chip(mut v, th, i, items[i], i == sel) }
+                                }
+                            }
+                            v.row("row-1", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { mut v =>
+                                for i in 4..8u64 {
+                                    if i < items.len() { quick_reaction_chip(mut v, th, i, items[i], i == sel) }
+                                }
+                            }
+                        }
+                    } else {
+                        v.col("results", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+                            if items.is_empty() {
+                                v.row("empty", ui.Box { w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+                                    v.text("text", "Type a Slack shortcode (letters, digits, _, -).", hint_ink)
+                                }
+                            }
+                            for i in 0..items.len() {
+                                let name = items[i]
+                                let is_custom = !custom.is_empty() && i + 1u64 == items.len() && name == custom
+                                let active = i == sel
+                                let fill = if active { rgb(th.selected) } else { rgb(th.bg) }
+                                let hover = if active { rgb(th.selected_hover) } else { rgb(th.raised) }
+                                let row_st = v.style(ui.Style {
+                                    pad: ui.Insets.xy(10.0, 0.0), radius: 6.0
+                                    bg: .Some(fill), hover_bg: .Some(hover)
+                                })
+                                let ink_color = if active { th.selected_ink } else { th.text }
+                                let sub_color = if active { th.selected_ink } else { th.muted }
+                                let label_st = one_line_ink(mut v, ink_color, 13.0, if active { ui.FACE_SEMIBOLD } else { ui.FACE_REGULAR })
+                                let tag_st = one_line_ink(mut v, sub_color, 11.0, ui.FACE_REGULAR)
+                                let glyph = if draws_emoji() { emoji_glyph(name) } else { "" }
+                                v.row_at("item", i, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, gap: 8.0, align: .Center, style: row_st }) { mut v =>
+                                    v.on_click(Msg.PickReaction { name: name.clone() })
+                                    if !glyph.is_empty() {
+                                        v.icon("emoji", glyph, ui.Size { w: 16.0, h: 16.0 }, ui.IconSpec { kind: ui.IconKind.Emoji, tint: ui.IconTint.Native { alpha: 1.0 } })
+                                    }
+                                    let shown = if is_custom { "Add :$name:" } else { ":$name:" }
+                                    v.text_box("name", shown, .Fill, .Hug, label_st)
+                                    if is_custom {
+                                        v.text("tag", "custom", tag_st)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                v.spacer("right", .Fill, .Fixed { pt: 0.0 })
+            }
+            v.spacer("bottom", .Fixed { pt: 0.0 }, .Fill)
         }
     }
 }

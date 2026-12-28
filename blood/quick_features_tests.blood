@@ -1,0 +1,283 @@
+/// Synthetic unit and UI interaction tests for the quick reaction picker and the `⌘K` / `Ctrl+K`
+/// channel quick-switcher.
+namespace clack_blood
+
+priv fn qf_apply(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update_cmds(mut s, move msg, mut cmds)
+    move cmds
+}
+
+priv fn qf_draw(s: State, mut v: ui.View<Msg>) needs { std.sys.Clock } {
+    draw(s, mut v)
+}
+
+priv fn qf_click(mut w: ui.Scene<Msg>, mut s: State, mut sh: ui.FakeShell, x: f32, y: f32) needs { std.sys.Clock } {
+    w.input_with(mut s, ui.Input.Move { x, y }, qf_draw, qf_apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+    w.input_with(mut s, ui.Input.Down { x, y }, qf_draw, qf_apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+    w.input_with(mut s, ui.Input.Up { x, y }, qf_draw, qf_apply)
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+}
+
+priv fn synthetic_channels() -> Vec<Channel> {
+    [
+        Channel { id: "C001", name: "announcements", private: false }
+        Channel { id: "C002", name: "general", private: false }
+        Channel { id: "C003", name: "random", private: false }
+        Channel { id: "C004", name: "secret-plans", private: true, kind: "private" }
+        Channel { id: "C005", name: "design-review", private: false }
+        Channel { id: "C006", name: "ops-alerts", private: false }
+        Channel { id: "D001", name: "Ada", private: false, kind: "im", user: "U001" }
+        Channel { id: "D002", name: "Grace Hopper", private: false, kind: "im", user: "U002" }
+        Channel { id: "D003", name: "Alan", private: false, kind: "im", user: "U004" }
+    ]
+}
+
+// ---- quick reaction picker unit tests --------------------------------------------------
+
+test "normalize_shortcode strips colons, lowercases ASCII, and rejects invalid input" {
+    assert normalize_shortcode("thumbsup") == "thumbsup"
+    assert normalize_shortcode("  :Rocket:  ") == "rocket"
+    assert normalize_shortcode("::SYNTHETIC_STAR::") == "synthetic_star"
+    assert normalize_shortcode("wave::skin-tone-2") == "wave::skin-tone-2"
+    assert normalize_shortcode("+1") == "+1"
+    assert normalize_shortcode("") == ""
+    assert normalize_shortcode(":::") == ""
+    assert normalize_shortcode("bad space") == ""
+    assert normalize_shortcode("bad=param&x=1") == ""
+}
+
+test "filter_reactions returns defaults when empty and ranks built-in shortcodes" {
+    let defaults = filter_reactions("")
+    assert defaults.len() == 8
+    assert defaults[0] == "thumbsup" && defaults[1] == "heart" && defaults[2] == "eyes"
+    assert defaults[3] == "tada" && defaults[4] == "rocket" && defaults[5] == "fire"
+    assert defaults[6] == "laughing" && defaults[7] == "100"
+    assert !emoji_glyph("laughing").is_empty()
+
+    let by_prefix = filter_reactions("roc")
+    assert by_prefix.len() == 1 && by_prefix[0] == "rocket"
+
+    let exact_first = filter_reactions(":heart:")
+    assert exact_first.len() >= 1 && exact_first[0] == "heart"
+
+    let sub = filter_reactions("check")
+    assert sub.len() == 2 && sub.contains("white_check_mark") && sub.contains("heavy_check_mark")
+
+    let none = filter_reactions("synthetic_badge")
+    assert none.is_empty()
+}
+
+test "react_picker_items includes custom shortcodes unless already an exact built-in match" {
+    let exact = react_picker_items("tada")
+    assert exact.len() == 1 && exact[0] == "tada"
+
+    let partial = react_picker_items("roc")
+    assert partial.len() == 2 && partial[0] == "rocket" && partial[1] == "roc"
+
+    let custom = react_picker_items(":synthetic_star:")
+    assert custom.len() == 1 && custom[0] == "synthetic_star"
+
+    let invalid = react_picker_items("not valid!")
+    assert invalid.is_empty()
+}
+
+test "add_reaction adds a brand-new reaction via form-encoded reactions.add and never removes an existing one" {
+    let s = State.demo()
+    s.outbox.clear()
+    let target_ts = s.messages[1].ts.clone()
+    assert s.messages[1].reactions.is_empty()
+
+    add_reaction(mut s, target_ts, ":synthetic_star:")
+    assert s.messages[1].reactions.len() == 1
+    assert s.messages[1].reactions[0].name == "synthetic_star"
+    assert s.messages[1].reactions[0].count == 1 && s.messages[1].reactions[0].mine("U003")
+    assert s.outbox.len() == 1
+    match s.outbox[0] {
+        .React { channel, ts, name, add } => {
+            assert channel == "C002" && ts == target_ts && name == "synthetic_star" && add
+        }
+        _ => fail std.NotFound {}
+    }
+
+    // Confirm form-encoding matches Slack's reactions.add contract.
+    let creds = parse_creds("creds.json", r#"{"token":"xoxc-synthetic","cookie":"xoxd-synthetic","team_url":"https://example.slack.com/","user_id":"U003"}"#)?
+    let cfg = api_form_config(creds, reaction_method(true), reaction_params("C002", target_ts, "synthetic_star"), true)
+    assert cfg.contains("url = \"https://example.slack.com/api/reactions.add\"\n")
+    assert cfg.contains("data-urlencode = \"channel=C002\"\n")
+    assert cfg.contains("data-urlencode = \"timestamp=$target_ts\"\n")
+    assert cfg.contains("data-urlencode = \"name=synthetic_star\"\n")
+
+    // Once settled, picking the same emoji again does not remove it.
+    receive(mut s, Reply.Reacted { done: Toggle { channel: "C002", ts: target_ts.clone(), name: "synthetic_star", add: true }, why: "" })
+    s.outbox.clear()
+    add_reaction(mut s, target_ts, "synthetic_star")
+    assert s.outbox.is_empty() && s.messages[1].reactions.len() == 1 && s.messages[1].reactions[0].count == 1
+}
+
+test "quick reaction picker opens from hover + button, filters, and adds reactions" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        s.outbox.clear()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+
+        // Message 1 has no reactions yet; hover its row and click the `+` button next to Reply.
+        let row = ui.key("root").child("body").child("shell").child("main").child("messages").index(1)
+        let .Some(react_btn) = w.rect_of(row.child("actions").child("react")) else { fail std.NotFound {} }
+        let .Some(reply_btn) = w.rect_of(row.child("actions").child("reply")) else { fail std.NotFound {} }
+        assert react_btn.x + react_btn.w <= reply_btn.x + 0.5
+        qf_click(mut w, mut s, mut sh, react_btn.x + react_btn.w * 0.5, react_btn.y + react_btn.h * 0.5)
+        assert s.react_picker.is_open() && s.react_picker.ts == s.messages[1].ts
+
+        // Picker overlay mounts with the search field focused and 8 quick chips.
+        let panel = ui.key("root").child("body").child("react-picker").child("center").child("middle").child("panel")
+        assert w.rect_of(panel) is .Some(_)
+        assert w.eph.focus == react_picker_query_id()
+        let chip_fire = panel.child("quick").child("row-1").child("chip").index(5)
+        let .Some(fire_rect) = w.rect_of(chip_fire) else { fail std.NotFound {} }
+        qf_click(mut w, mut s, mut sh, fire_rect.x + fire_rect.w * 0.5, fire_rect.y + fire_rect.h * 0.5)
+        assert !s.react_picker.is_open()
+        assert s.messages[1].reactions.len() == 1 && s.messages[1].reactions[0].name == "fire"
+        assert s.outbox.len() == 1
+
+        // Re-open on message 1, type a custom shortcode, and press Enter.
+        s.outbox.clear()
+        qf_click(mut w, mut s, mut sh, react_btn.x + react_btn.w * 0.5, react_btn.y + react_btn.h * 0.5)
+        assert s.react_picker.is_open() && w.eph.focus == react_picker_query_id()
+        w.input_with(mut s, ui.Input.Commit { text: ":demo_badge:" }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.react_picker.query == ":demo_badge:"
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.react_picker.is_open()
+        assert s.messages[1].reactions.len() == 2 && s.messages[1].reactions[1].name == "demo_badge"
+        assert s.outbox.len() == 1
+        match s.outbox[0] {
+            .React { name, add, .. } => assert name == "demo_badge" && add
+            _ => fail std.NotFound {}
+        }
+    }
+}
+
+// ---- channel quick-switcher unit tests -------------------------------------------------
+
+test "filter_channels ranks exact, prefix, word-boundary, substring, and subsequence matches" {
+    let chs = synthetic_channels()
+
+    // Empty query returns every conversation in order.
+    let all = filter_channels(chs, "")
+    assert all.len() == chs.len() && all[0] == 0u64 && all[8] == 8u64
+
+    // Exact/prefix match ranks first, case-insensitively.
+    let gen = filter_channels(chs, "GEN")
+    assert gen.len() == 1 && chs[gen[0]].name == "general"
+
+    // Word boundary match finds `secret-plans` and `Grace Hopper`.
+    let plans = filter_channels(chs, "plans")
+    assert plans.len() == 1 && chs[plans[0]].name == "secret-plans"
+    let hopper = filter_channels(chs, "hopper")
+    assert hopper.len() == 1 && chs[hopper[0]].name == "Grace Hopper"
+
+    // Fuzzy subsequence match (`dr` -> `design-review`, `sp` -> `secret-plans`).
+    let dr = filter_channels(chs, "dr")
+    assert !dr.is_empty() && chs[dr[0]].name == "design-review"
+    let sp = filter_channels(chs, "sp")
+    assert !sp.is_empty() && chs[sp[0]].name == "secret-plans"
+
+    // `#` restricts to channels and `@` restricts to direct messages.
+    let only_ch = filter_channels(chs, "#a")
+    for idx in only_ch { assert !chs[idx].is_dm() }
+    assert !only_ch.is_empty() && chs[only_ch[0]].name == "announcements"
+
+    let only_dm = filter_channels(chs, "@a")
+    for idx in only_dm { assert chs[idx].is_dm() }
+    assert only_dm.len() == 3 && chs[only_dm[0]].name == "Ada"
+
+    assert filter_channels(chs, "zzzz-no-match").is_empty()
+}
+
+test "visible_window and step_cursor keep keyboard navigation bounded" {
+    assert visible_window(0u64, 0u64, 8u64) == (0u64, 0u64)
+    assert visible_window(5u64, 3u64, 8u64) == (0u64, 5u64)
+    assert visible_window(12u64, 0u64, 8u64) == (0u64, 8u64)
+    assert visible_window(12u64, 9u64, 8u64) == (2u64, 10u64)
+    assert visible_window(12u64, 11u64, 8u64) == (4u64, 12u64)
+
+    assert step_cursor(0u64, 3u64, true) == 1u64
+    assert step_cursor(2u64, 3u64, true) == 0u64
+    assert step_cursor(0u64, 3u64, false) == 2u64
+    assert step_cursor(0u64, 0u64, true) == 0u64
+}
+
+test "Cmd+K / Ctrl+K opens the quick-switcher, focuses search, filters, and jumps on Enter" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo()
+        s.outbox.clear()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+
+        // Cmd+K opens the overlay and focuses its search field.
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.switcher.open
+        assert w.eph.focus == switcher_query_id()
+
+        // Type `secret` to filter to `#secret-plans` (index 3) and press Enter.
+        w.input_with(mut s, ui.Input.Commit { text: "secret" }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.switcher.query == "secret"
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.switcher.open && s.selected == 3u64 && s.outbox.len() == 1
+
+        // Ctrl+K opens it too; Down moves selection and Enter jumps to the second hit.
+        s.outbox.clear()
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods { ctrl: true } }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.switcher.open && s.switcher.query.is_empty() && s.switcher.cursor == 0u64
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Down }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.switcher.cursor == 1u64
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Enter }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.switcher.open && s.selected == 1u64
+    }
+}
+
+test "Escape closes overlays before closing an open thread" {
+    provide { std.sys.Clock.Fixed } {
+        let s = State.demo_thread()
+        let w = ui.Scene.open<Msg>(1024, 1000.0, 680.0)
+        w.prefer(.Instant)
+        let sh = ui.FakeShell {}
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+
+        // Open quick-switcher over an open thread; first Escape closes only the switcher.
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Char { ch: 'k' }, mods: ui.Mods { cmd: true } }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.switcher.open && s.thread.is_open()
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.switcher.open && s.thread.is_open()
+
+        // Open reaction picker over the open thread; first Escape closes only the picker.
+        let cmds = ui.Cmds.new<Msg>()
+        update_cmds(mut s, Msg.OpenReactPicker { ts: s.messages[0].ts.clone() }, mut cmds)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert s.react_picker.is_open() && s.thread.is_open()
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.react_picker.is_open() && s.thread.is_open()
+
+        // Next Escape closes the thread itself.
+        w.input_with(mut s, ui.Input.Key { key: ui.KeyIn.Escape }, qf_draw, qf_apply)
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, qf_draw)
+        assert !s.thread.is_open()
+    }
+}
