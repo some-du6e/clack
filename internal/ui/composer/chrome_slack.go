@@ -278,11 +278,20 @@ func (c *chrome) layoutTextyAC(gtx layout.Context, p slackc.Props) layout.Dimens
 // 04_react.js): a memo of a class with getNumCharsOverLimit, whose ref
 // exposes a Quill-like editor fed from $texty (plugins.js;
 // CharacterCounter counts with it).
+//
+// $texty changes with every letter and caret move, and these props travel
+// inside those of every boundary around them: with it in, a letter typed
+// under any patch of the composer (Better Typing Indicator's, OwlMode's)
+// sent the whole pane's props to JS and rendered the pane again there, 5 to
+// 10 ms a letter. Only a TextyInput patch can put a ref on the editor and
+// see what it feeds, so it goes in only then.
 func (c *chrome) textyInputProps() slackc.Props {
 	p := c.props()
 	p["maxLength"] = composerMaxLength // MessagePaneInput / InputContainer: maxLength 12e3
 	p["placeholder"] = c.cur.Placeholder
-	p["$texty"] = slackc.Props{"length": c.cur.Count, "index": c.cur.SelLo, "selected": c.cur.SelN}
+	if slackc.Patched("TextyInput") {
+		p["$texty"] = slackc.Props{"length": c.cur.Count, "index": c.cur.SelLo, "selected": c.cur.SelN}
+	}
 	return p
 }
 
@@ -862,8 +871,14 @@ func (c *chrome) layoutShortcuts(gtx layout.Context, p slackc.Props) layout.Dime
 
 // ---- CharacterCount (row 42): empty, left of the send group ----
 
+// charCountProps has currentCount only for a CharacterCount patch: it
+// changes with every letter, as $texty does (textyInputProps).
 func (c *chrome) charCountProps() slackc.Props {
-	return slackc.Props{"$key": c.cur.Key, "maxCharacterLimit": MaxMessageLength, "currentCount": c.cur.Count, "type": "multiline"}
+	p := slackc.Props{"$key": c.cur.Key, "maxCharacterLimit": MaxMessageLength, "type": "multiline"}
+	if slackc.Patched("CharacterCount") {
+		p["currentCount"] = c.cur.Count
+	}
+	return p
 }
 
 func (c *chrome) layoutCharCount(gtx layout.Context, p slackc.Props) layout.Dimensions {

@@ -209,6 +209,57 @@ func TestComposerBoxGuard(t *testing.T) {
 	t.Run("ComposerGoodPluginTree", subComposerGoodPluginTree)
 	t.Run("ComposerHiddenByCSS", subComposerHiddenByCSS)
 	t.Run("ComposerRoadblockNoGuard", subComposerRoadblockNoGuard)
+	t.Run("TypingRendersNoPane", subTypingRendersNoPane)
+}
+
+// rendersOf counts the renders of component name so far.
+func (b *vanishBridge) rendersOf(name string) (n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, r := range b.renders {
+		if r.name == name {
+			n++
+		}
+	}
+	return n
+}
+
+// A letter typed changes nothing a patch of the pane is given, so JS
+// doesn't render the pane again for it (5 to 10 ms a letter with the
+// default plugins); a TextyInput patch still hears the length and the caret
+// each time.
+func subTypingRendersNoPane(t *testing.T) {
+	for _, texty := range []bool{false, true} {
+		patched := []string{"MessagePaneInput"}
+		if texty {
+			patched = append(patched, "TextyInput")
+		}
+		e := newVanishEnv(t, patched)
+		e.frame(0)
+		r := e.render("MessagePaneInput")
+		e.deliver(r.root, pluginTree(t, "MessagePaneInput", r.props))
+		edType(e.c.ed, "a") // the first letter turns the send button on
+		for i := 0; i < 4; i++ {
+			e.frame(16 * time.Millisecond)
+		}
+		before := e.b.rendersOf("MessagePaneInput")
+		for _, l := range "bcdef" {
+			edType(e.c.ed, string(l))
+			e.frame(16 * time.Millisecond)
+		}
+		got := e.b.rendersOf("MessagePaneInput") - before
+		if !texty && got != 0 {
+			t.Errorf("5 letters rendered the pane %d times in JS, want none", got)
+		}
+		if texty {
+			if got != 5 {
+				t.Errorf("with TextyInput patched 5 letters rendered the pane %d times, want 5", got)
+			}
+			if p := string(e.render("MessagePaneInput").props); !strings.Contains(p, `"$texty":{"index":6,"length":6,"selected":0}`) {
+				t.Errorf("the patched TextyInput isn't given the editor's state: %s", p)
+			}
+		}
+	}
 }
 
 // The plugin root's tree comes back empty (an uncaught JS error): the box
