@@ -25,12 +25,12 @@ func testSearchNoScatteredMatches(t *testing.T) {
 		{Kind: srKUser, ID: "U1", Name: "Mango Printer Relay"},
 		{Kind: srKConv, ID: "G1", ConvK: "mpim", Name: "maria, anton, noel, gina, omar"},
 		{Kind: srKConv, ID: "C1", ConvK: "channel", Name: "mango"},
-		{Kind: srKConv, ID: "C2", ConvK: "channel", Name: "my-animal-notes-go"},
+		{Kind: srKConv, ID: "C2", ConvK: "channel", Name: "summit-canning-log"},
 	}
 	if got := srTestNames(srRank(cands[1:], "mango", 0, false)); !reflect.DeepEqual(got, []string{"mango"}) {
 		t.Errorf("mango finds %q", got)
 	}
-	if got := srRank(cands[:1], "mprr", 0, false); len(got) != 0 {
+	if got := srRank(cands[:1], "mnry", 0, false); len(got) != 0 {
 		t.Errorf("scattered letters matched %q", srTestNames(got))
 	}
 	if got := srRank(cands[:1], "mpr", 0, false); len(got) != 1 || got[0].Tier != srSubseq {
@@ -127,6 +127,12 @@ func testSearchPopColors(t *testing.T) {
 	cl := srPopColors(theme.New(true))
 	if cl.Bg != rgb(0x1a1d21) || cl.Selected != rgb(0x212428) || cl.Placeholder != rgb(0x9a9b9e) || cl.Fg3 != rgb(0x9a9b9e) {
 		t.Errorf("dark: bg %v selected %v placeholder %v fg3 %v", cl.Bg, cl.Selected, cl.Placeholder, cl.Fg3)
+	}
+	if got := srMatchOver(theme.New(false), cl, rgb(0xffffff)).MatchBg; got != rgb(0xfff5d1) {
+		t.Errorf("light highlight %v", got)
+	}
+	if got := srMatchOver(theme.New(true), cl, cl.Bg).MatchBg; got != rgb(0x322d1b) { // the client's own pixel
+		t.Errorf("dark highlight %v", got)
 	}
 	if cl == colorsOf(theme.New(true)) || darkColors.Bg == cl.Bg {
 		t.Error("the popover's surface leaked into the shared palette")

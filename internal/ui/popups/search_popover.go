@@ -1836,6 +1836,14 @@ func srPopColors(th *theme.Theme) *Colors {
 	return &c
 }
 
+// srMatchOver is cl with the match highlight as CSS composites it over bg
+// (one linear-light alpha can't hit all three channels of a yellow).
+func srMatchOver(th *theme.Theme, cl *Colors, bg color.NRGBA) *Colors {
+	c := *cl
+	c.MatchBg = theme.Over(tokSurfHgl3.of(th), bg)
+	return &c
+}
+
 // historyHidden is isSearchHistoryButtonHidden: the clock shows only while
 // the user's query is blank.
 func (p *SearchPopover) historyHidden() bool { return strings.TrimSpace(p.userQuery()) != "" }
@@ -2567,7 +2575,7 @@ func (p *SearchPopover) msgRow(gtx layout.Context, th *theme.Theme, cl *Colors, 
 			r.toks, r.tokW = toks, bw
 		}
 		at(gtx, image.Pt(tx, cr.Min.Y+dp(gtx, 30)), func(gtx layout.Context) layout.Dimensions {
-			srDrawToks(gtx, th, cl, r.toks, dp(gtx, 22), fg)
+			srDrawToks(gtx, th, srMatchOver(th, cl, bg), r.toks, dp(gtx, 22), fg)
 			return layout.Dimensions{}
 		})
 		pointerCursor(gtx, sz)
@@ -2588,13 +2596,14 @@ func (p *SearchPopover) msgRowPlain(gtx layout.Context, th *theme.Theme, cl *Col
 	gtx.Constraints = layout.Exact(sz)
 	return p.click(i).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min = image.Point{}
-		fg, meta := cl.Fg, cl.Fg2
+		bg, fg, meta := cl.Bg, cl.Fg, cl.Fg2
 		switch {
 		case picked:
 			fill(gtx, image.Rectangle{Max: sz}, cl.Highlight)
-			fg, meta = cl.HighText, cl.HighText
+			bg, fg, meta = cl.Highlight, cl.HighText, cl.HighText
 		case pseudo:
 			fill(gtx, image.Rectangle{Max: sz}, cl.Selected)
+			bg = cl.Selected
 		}
 		ax := dp(gtx, 16)
 		at(gtx, image.Pt(ax, (sz.Y-dp(gtx, 36))/2), func(gtx layout.Context) layout.Dimensions {
@@ -2614,7 +2623,7 @@ func (p *SearchPopover) msgRowPlain(gtx layout.Context, th *theme.Theme, cl *Col
 			r.toks, r.tokW = toks, bw
 		}
 		at(gtx, image.Pt(tx, y1), func(gtx layout.Context) layout.Dimensions {
-			srDrawToks(gtx, th, cl, r.toks, lh, fg)
+			srDrawToks(gtx, th, srMatchOver(th, cl, bg), r.toks, lh, fg)
 			return layout.Dimensions{}
 		})
 		y2 := y1 + lh + dp(gtx, 2)
@@ -2639,13 +2648,6 @@ func (p *SearchPopover) msgRowPlain(gtx layout.Context, th *theme.Theme, cl *Col
 		put(name)
 		if badge != "" && x < right {
 			x += dp(gtx, 4)
-			bg := cl.Bg
-			switch {
-			case picked:
-				bg = cl.Highlight
-			case pseudo:
-				bg = cl.Selected
-			}
 			x += srSenderBadge(gtx, th, cl, badge, x, y2, lh, bg, picked)
 		}
 		if r.msg != nil && r.msg.ThreadTS != "" && r.msg.ThreadTS != r.msg.TS {
