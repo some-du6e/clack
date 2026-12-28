@@ -34,7 +34,7 @@
   ],
   "regressions": [
     {"area": "sidebar", "package": "internal/ui", "test": "TestSidebarKeyboard"},
-    {"area": "search", "package": "internal/core", "test": "TestSearchSuggestionsMergeLikeSlack"},
+    {"area": "search", "package": "internal/core", "test": "TestSearch"},
     {"area": "huddles", "package": "internal/core", "test": "TestHuddleHistoryParamsLikeSlack"},
     {"area": "prefs", "package": "internal/ui", "test": "TestPrefsAuditAppliedRoundTripMessages"},
     {"area": "profiles", "package": "internal/core", "test": "TestProfileGrantsLikeSlack"},

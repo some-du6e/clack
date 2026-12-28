@@ -1011,7 +1011,7 @@ alone (under 415px). Clear everything and Mark selected as unread show
 their labels. CustomAddTabItem's "+" says "Add new view", or "You can only
 save up to 15 tabs. Delete one to save a new tab." at the limit, on top.
 
-**Tests and screenshots.** Core: `TestSearchSuggestionsMergeLikeSlack`,
+**Tests and screenshots.** Core: `TestSearch/SuggestionsMergeLikeSlack`,
 `TestSearchSuggestionsAgainstFake`. Views: `TestActivityLeadInLikeSlack`,
 `TestActivityVIPHeaderNotStuckAtTopLikeSlack`,
 `TestActivityImportanceIconLikeSlack`, `TestActivityAgentActionsRulesLikeSlack`,
