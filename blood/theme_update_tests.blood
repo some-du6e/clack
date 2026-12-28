@@ -15,7 +15,8 @@ test "ui.json picks dark, light, named palettes, and custom hex themes" {
     let light_non_inv = parse_ui_theme(r#"{"dark":false,"acct_theme":"{\"primary\":{\"palette\":\"jade\"},\"highlight1\":{\"palette\":\"jade\"},\"sidebarInverted\":false}"}"#)
     assert !light_non_inv.dark && is_light_rgb(light_non_inv.sidebar) && light_non_inv.sidebar_heading == 0x1D1C1D
 
-    let custom = parse_ui_theme(r#"{"dark":true,"acct_theme":"{\"primary\":{\"palette\":\"tangerine\",\"custom\":\"#FED4BE\"},\"highlight1\":{\"palette\":\"ocean\",\"custom\":\"#1264A3\"},\"useCustomHex\":true,\"sidebarInverted\":true}"}"#)
+    let custom_acct = "{\"primary\":{\"palette\":\"tangerine\",\"custom\":\"#FED4BE\"},\"highlight1\":{\"palette\":\"ocean\",\"custom\":\"#1264A3\"},\"useCustomHex\":true,\"sidebarInverted\":true}"
+    let custom = parse_ui_theme("{\"dark\":true,\"acct_theme\":${json_string(custom_acct)}}")
     assert custom.dark && !is_light_rgb(custom.chrome) && custom.selected == 0x1264A3 && custom.selected_ink == 0xFFFFFF
 }
 
