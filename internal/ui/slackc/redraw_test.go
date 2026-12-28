@@ -5,7 +5,9 @@ import (
 	"testing"
 	"time"
 
+	"gioui.org/f32"
 	"gioui.org/io/input"
+	"gioui.org/io/pointer"
 	"gioui.org/op"
 )
 
@@ -54,6 +56,74 @@ func (e *redrawEnv) settle() {
 		}
 	}
 	e.t.Fatal("the tree asks for a frame after every frame")
+}
+
+func (e *redrawEnv) move(x, y float32) {
+	e.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(x, y), Source: pointer.Mouse})
+}
+
+// Three boxes 100px tall under each other; the pointer goes from the first
+// to the second. The tree is restyled, laid out again and the window drawn
+// again only when something about those boxes shows a hover.
+func TestHoverRedrawsOnlyWhatShowsIt(t *testing.T) {
+	const box = "height:100px;"
+	for _, c := range []struct {
+		name, css, a, b string // the sheet, and the two boxes' props
+		redraw          bool
+	}{
+		{"no rule about a hover", `.one{` + box + `color:red}`, `"className":"one"`, `"className":"one"`, false},
+		{"a rule about another element's", `.one{` + box + `}.other:hover{color:red}`, `"className":"one"`, `"className":"one"`, false},
+		{"the box entered", `.one,.two{` + box + `}.two:hover{color:red}`, `"className":"one"`, `"className":"two"`, true},
+		{"the box left", `.one,.two{` + box + `}.one:hover{color:red}`, `"className":"one"`, `"className":"two"`, true},
+		{"what is inside it", `.one,.two{` + box + `}.two:hover span{color:red}`, `"className":"one"`, `"className":"two"`, true},
+		{"a scroll container's bar", `.one,.two{` + box + `}.two{overflow-y:auto}.two span{display:block;height:300px}`,
+			`"className":"one"`, `"className":"two"`, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			SetStyle("test:redraw", c.css)
+			defer RemoveStyle("test:redraw")
+			e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{`+c.a+`},"c":[{"t":"span","k":2,"c":["a"]}]},
+				{"t":"div","k":3,"p":{`+c.b+`},"c":[{"t":"span","k":4,"c":["b"]}]}]`)
+			e.settle()
+			e.move(300, 50)
+			e.settle()
+			if len(e.v.hover) == 0 || e.v.hover[0].k() != 1 {
+				t.Fatalf("the pointer isn't on the first box: %v", e.v.hover)
+			}
+			e.move(300, 150)
+			gen := e.v.styleGen
+			at, asked := e.frame()
+			if len(e.v.hover) == 0 || e.v.hover[0].k() != 3 {
+				t.Fatalf("the pointer isn't on the second box: %v", e.v.hover)
+			}
+			if now := asked && !at.After(e.now); now != c.redraw {
+				t.Errorf("the hover asked for a frame: %v, want %v", now, c.redraw)
+			}
+			e.settle()
+			if c.name != "a scroll container's bar" && (e.v.styleGen != gen) != c.redraw {
+				t.Errorf("the tree was styled again: %v, want %v", e.v.styleGen != gen, c.redraw)
+			}
+		})
+	}
+}
+
+// A title's tooltip still comes: the hover asks for the frame it is due in,
+// not for one before.
+func TestTitleTipAsksForItsFrame(t *testing.T) {
+	SetStyle("test:redraw", `.one{height:100px}`)
+	defer RemoveStyle("test:redraw")
+	e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{"className":"one"}},{"t":"div","k":2,"p":{"className":"one","title":"what it does"}}]`)
+	e.settle()
+	e.move(300, 50)
+	e.settle()
+	e.move(300, 150)
+	at, asked := e.frame()
+	if want := e.now.Add(500 * time.Millisecond); !asked || !at.Equal(want) {
+		if CurrentEnv().Theme == nil {
+			t.Skip("no theme to draw a tooltip with")
+		}
+		t.Errorf("the title asked for a frame %v at %v, want one at %v", asked, at, want)
+	}
 }
 
 // rectsBridge keeps the last rect JS was told for each node.

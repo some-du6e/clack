@@ -30,9 +30,7 @@ type Page struct {
 type pageEnv struct {
 	styles *css.Engine
 	open   func(url string)
-	// stateful: its sheet has rules a hover or focus can change
-	stateful bool
-	width    int // the width the media queries were last answered for, px
+	width  int // the width the media queries were last answered for, px
 }
 
 // pageFg and pageLink are a light page's text and link colours.
@@ -67,8 +65,7 @@ func NewPage(src string, open func(url string)) *Page {
 	e := css.NewEngine()
 	e.Set("page:ua", pageUA+d.ua)
 	e.Set("page:doc", d.sheet)
-	stateful := strings.Contains(d.sheet, ":hover") || strings.Contains(d.sheet, ":focus") || strings.Contains(d.sheet, ":active")
-	p.v.page = &pageEnv{styles: e, open: open, stateful: stateful}
+	p.v.page = &pageEnv{styles: e, open: open}
 	return p
 }
 

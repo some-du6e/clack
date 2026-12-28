@@ -18,6 +18,7 @@ func TestCSSEngine(t *testing.T) {
 	t.Run("Layers", testLayers)
 	t.Run("Selectors", testSelectors)
 	t.Run("DynamicPseudo", testDynamicPseudo)
+	t.Run("StateMatters", testStateMatters)
 	t.Run("StructuralUnknownIndex", testStructuralUnknownIndex)
 	t.Run("HasNeverOnNatives", testHasNeverOnNatives)
 	t.Run("InvalidSelectorDropsRule", testInvalidSelectorDropsRule)
@@ -1980,5 +1981,59 @@ func testTransitionInheritance(t *testing.T) {
 	st = styleOf(e, kid, testEnv)
 	if d, _, ok := st.TransitionFor("opacity"); !ok || !nearSec(d, .3) {
 		t.Errorf("transition: inherit gave %v %v", d, ok)
+	}
+}
+
+// StateMatters says whether a state on an element can change what a rule
+// matches, on it or around it: false for the elements no rule with that
+// state is about, whatever other rules there are.
+func testStateMatters(t *testing.T) {
+	e := NewEngine()
+	if e.StateMatters(n("div.row"), StateHover) {
+		t.Error("an engine with no sheets restyles for a hover")
+	}
+	e.SetHostBase(`.host-btn:hover { color: red }`)
+	e.Set("plugin:a", `
+.plain { color: red }
+.row:hover .tools { opacity: 1 }
+.pill:is(:hover, :focus-visible) { color: red }
+.tab:not(:hover) { opacity: .5 }
+.card { &:active { color: red } .x &:hover { color: red } }
+.box:has(> .kid:hover) { color: red }
+button[data-on]:hover { color: red }
+.gone:hover:visited { color: red }`)
+	on := n("button")
+	on.with("data-on", "1")
+	for _, c := range []struct {
+		name string
+		el   *fakeEl
+		bit  State
+		want bool
+	}{
+		{"a rule with no state", n("div.plain"), StateHover, false},
+		{"an ancestor's :hover", n("div.row"), StateHover, true},
+		{"what that rule styles", n("div.tools"), StateHover, false},
+		{"another state of the ancestor", n("div.row"), StateActive, false},
+		{":is(:hover)", n("div.pill"), StateHover, true},
+		{":is(:focus-visible)", n("div.pill"), StateFocusVisible, true},
+		{":is(:hover) on another class", n("div.other"), StateHover, false},
+		{":not(:hover)", n("div.tab"), StateHover, true},
+		{"nested &:active", n("div.card"), StateActive, true},
+		{"nested .x &:hover", n("div.card"), StateHover, true},
+		{"the element around a nested &", n("div.x"), StateHover, false},
+		{"a kid in :has()", n("div.kid"), StateHover, true},
+		{"the :has() subject", n("div.box"), StateHover, false},
+		{"tag and attribute", on, StateHover, true},
+		{"the tag without the attribute", n("button"), StateHover, false},
+		{"a rule that never matches", n("div.gone"), StateHover, false},
+		{"the host sheet's", n("button.host-btn"), StateHover, true},
+	} {
+		if got := e.StateMatters(c.el, c.bit); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+	e.Set("plugin:b", `:focus-within { color: red }`)
+	if !e.StateMatters(n("div.plain"), StateFocusWithin) || e.StateMatters(n("div.plain"), StateHover) {
+		t.Error("a bare :focus-within is about every element, and about no hover")
 	}
 }

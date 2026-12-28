@@ -395,10 +395,8 @@ func (p *painter) input(b *box, r rectF, visible bool) {
 		}
 	}
 	v.focusEvents(s, b)
-	if ed.Len() == 0 {
-		v.setState(b, css.StatePlaceholderShown, true)
-	} else {
-		v.setState(b, css.StatePlaceholderShown, false)
+	if v.setState(b, css.StatePlaceholderShown, ed.Len() == 0) {
+		v.invalidate(s)
 	}
 	if !visible {
 		return

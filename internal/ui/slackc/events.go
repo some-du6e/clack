@@ -169,7 +169,7 @@ func (s *scope) events() {
 		case pointer.Cancel:
 			flushMove()
 			v.pressK = 0
-			v.setActive(nil)
+			v.setActive(s, nil)
 		}
 	}
 	flushMove()
@@ -250,11 +250,12 @@ func (v *View) setHover(t *box, s *scope, pe *pointer.Event) {
 	if len(chain) > 0 {
 		newT = chain[0]
 	}
+	redraw := false
 	for _, o := range v.hover {
 		if !inChain(chain, o) {
 			v.dispatchPointer(o.scope, o, "mouseleave", pe, 0)
 			v.dispatchPointer(o.scope, o, "pointerleave", pe, 0)
-			v.setState(o, css.StateHover, false)
+			redraw = v.setState(o, css.StateHover, false) || o.hoverDraws() || redraw
 		}
 	}
 	if oldT != newT {
@@ -269,7 +270,7 @@ func (v *View) setHover(t *box, s *scope, pe *pointer.Event) {
 		if !inChain(v.hover, chain[i]) {
 			v.dispatchPointer(s, chain[i], "mouseenter", pe, 0)
 			v.dispatchPointer(s, chain[i], "pointerenter", pe, 0)
-			v.setState(chain[i], css.StateHover, true)
+			redraw = v.setState(chain[i], css.StateHover, true) || chain[i].hoverDraws() || redraw
 		}
 	}
 	v.hover = append(v.hover[:0], chain...)
@@ -277,9 +278,16 @@ func (v *View) setHover(t *box, s *scope, pe *pointer.Event) {
 	if newT != nil {
 		v.hoverK = newT.k()
 	}
-	v.tipUpdate(s)
-	v.invalidate(s)
+	v.tipUpdate(s) // drawn, or hidden, later in this frame (drawTip)
+	if redraw {
+		v.invalidate(s)
+	}
 }
+
+// hoverDraws reports whether b looks or acts differently under the pointer
+// with no rule saying so: a scroll container shows its scrollbar, and it
+// and a wheel listener take the wheel from what is around them (events).
+func (b *box) hoverDraws() bool { return b.listens&lWheel != 0 || b.isScroller() }
 
 func inChain(c []*box, b *box) bool {
 	for _, x := range c {
@@ -290,8 +298,11 @@ func inChain(c []*box, b *box) bool {
 	return false
 }
 
-// setState flips a dynamic pseudo-class bit on b.
-func (v *View) setState(b *box, bit css.State, on bool) {
+// setState flips a dynamic pseudo-class bit on b, and reports whether the
+// tree has to be styled, laid out and drawn again for it: a rule looks at
+// that state on an element like b. The frame in progress is already
+// painted, so the caller asks for the next one.
+func (v *View) setState(b *box, bit css.State, on bool) bool {
 	ns := v.state(b)
 	old := ns.st
 	if on {
@@ -303,13 +314,13 @@ func (v *View) setState(b *box, bit css.State, on bool) {
 		ns.hover = on
 	}
 	b.state = ns.st
-	if ns.st != old {
-		v.stateGen++ // withTopKids: a FlexItems parent's :has() sees its children's state
+	if ns.st == old || styleHook == nil && !v.engine().StateMatters(b, bit) {
+		return false
 	}
-	if ns.st != old && (v.page == nil && !Styles.Empty() || v.page != nil && v.page.stateful || styleHook != nil || Styles.HostStyled(b)) {
-		v.needStyle = true
-		v.dirtyGen++
-	}
+	v.stateGen++ // withTopKids: a FlexItems parent's :has() sees its children's state
+	v.needStyle = true
+	v.dirtyGen++
+	return true
 }
 
 func (v *View) invalidate(s *scope) {
@@ -320,18 +331,22 @@ func (v *View) invalidate(s *scope) {
 	invalidate()
 }
 
-func (v *View) setActive(t *box) {
+func (v *View) setActive(s *scope, t *box) {
+	redraw := false
 	for _, k := range v.activeK {
 		if b := v.byK[k]; b != nil {
-			v.setState(b, css.StateActive, false)
+			redraw = v.setState(b, css.StateActive, false) || redraw
 		}
 	}
 	v.activeK = v.activeK[:0]
 	for x := t; x != nil; x = x.parent {
 		if x.isElem() && x.k() != 0 {
 			v.activeK = append(v.activeK, x.k())
-			v.setState(x, css.StateActive, true)
+			redraw = v.setState(x, css.StateActive, true) || redraw
 		}
+	}
+	if redraw {
+		v.invalidate(s)
 	}
 }
 
@@ -388,7 +403,7 @@ func (s *scope) press(pe *pointer.Event) {
 			v.rangeSet(s, t, pos.X, false)
 		}
 	}
-	v.setActive(t)
+	v.setActive(s, t)
 	btn := buttonIndex(pe.Buttons)
 	v.dispatchPointer(s, t, "pointerdown", pe, btn)
 	v.dispatchPointer(s, t, "mousedown", pe, btn)
@@ -421,7 +436,7 @@ func (s *scope) release(pe *pointer.Event) {
 	}
 	pb := v.byK[v.pressK]
 	v.pressK = 0
-	v.setActive(nil)
+	v.setActive(s, nil)
 	if t == nil || pb == nil {
 		return
 	}

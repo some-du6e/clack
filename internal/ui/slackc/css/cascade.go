@@ -59,6 +59,8 @@ type snapshot struct {
 	// subject isn't keyed by a class, so any host node may match
 	hostClasses map[string]bool
 	hostAll     bool
+	// the compounds that look at an element's state (StateMatters)
+	states []stateCompound
 }
 
 // NewEngine returns an empty engine.
@@ -302,6 +304,7 @@ func (e *Engine) rebuild() {
 				if sel.never || sel.pseudo == pseudoNever {
 					continue
 				}
+				s.addStates(sel)
 				ord := min(order, 1<<24-1)
 				en := &entry{sel: sel, r: r, imp: hasImp, norm: hasNorm, host: ks.sh == im.hostBase, hostElem: ks.sh == im.hostElem,
 					key:  lr<<48 | uint64(sel.spec)<<24 | ord,
