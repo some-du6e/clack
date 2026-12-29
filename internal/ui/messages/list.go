@@ -1092,9 +1092,12 @@ func (s *listState) build(h Host, now time.Time) {
 			header = true
 		}
 		// Consecutive joins (or leaves) collapse into one summary row.
+		// Slack's compute_rollups (boot-shared) folds across day boundaries
+		// onto the first message's timestamp, so no empty day dividers appear
+		// between consecutive joins.
 		if jk := joinKind(m); jk != 0 && !s.thread {
 			k := i + 1
-			for k < len(msgs) && joinKind(&msgs[k].m) == jk && sameDay(tsTime(msgs[k].m.TS), t) &&
+			for k < len(msgs) && joinKind(&msgs[k].m) == jk &&
 				(s.openLastRead == "" || tsLess(s.openLastRead, m.TS) == tsLess(s.openLastRead, msgs[k].m.TS)) {
 				k++
 			}
@@ -1105,7 +1108,7 @@ func (s *listState) build(h Host, now time.Time) {
 				}
 				s.items = append(s.items, item{kind: itMsg, idx: k - 1, header: true, key: "g" + m.TS, group: g})
 				i = k - 1
-				prev, prevT = &msgs[i].m, tsTime(msgs[i].m.TS)
+				prev, prevT = &msgs[i].m, t
 				continue
 			}
 		}

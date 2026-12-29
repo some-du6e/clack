@@ -50,13 +50,16 @@ func (a *App) layoutChannel(gtx layout.Context, ch string) layout.Dimensions {
 		return a.layoutChannelHeader(gtx, ch, conv)
 	})
 	dm := a.appDM(ch) // app DMs: Home / Messages / About (blockkit)
+	// Draw the 1dp tab-bar divider before the tabs so the 2dp active tab
+	// underline (.c-tabs__tab--active box-shadow: inset 0 -2px 0 0) sits
+	// flush on top of it instead of being clipped down to 1dp.
+	theme.Fill(gtx, image.Rect(0, hh+th-gtx.Dp(1), sz.X, hh+th), c.Border)
 	atExact(gtx, image.Pt(0, hh), image.Pt(sz.X, th), func(gtx layout.Context) layout.Dimensions {
 		if dm != nil {
 			return dm.LayoutTabs(gtx)
 		}
 		return a.layoutChannelTabs(gtx, ch)
 	})
-	theme.Fill(gtx, image.Rect(0, hh+th-gtx.Dp(1), sz.X, hh+th), c.Border)
 
 	body := image.Rect(0, hh+th, sz.X, sz.Y)
 	if a.chBodyW > 0 && a.chBodyW < sz.X {
@@ -361,13 +364,15 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 		return layout.Dimensions{Size: sz}
 	}
 
-	// title: icon + name 18px/900 + chevron, clickable → details.
+	// title: icon + name 18px/900, clickable → details.
+	// Slack's InlineChannelIcon (client-boot IVwK → jbvY) draws bold
+	// channel-filled for public channel headers and lock-filled for private.
 	name := a.convTitle(conv, ch)
-	icon := "hash"
+	icon := "hash-filled"
 	if conv != nil {
 		switch conv.Kind {
 		case "private":
-			icon = "lock"
+			icon = "lock-filled"
 		case "im", "app":
 			icon = ""
 		}
@@ -907,7 +912,43 @@ func (a *App) channelTabs(ch string) []chTab {
 	if a.data != nil {
 		tabs = append(tabs, a.data.tabs(ch)...)
 	}
+	if a.shouldShowAddCanvasTab(ch, tabs) {
+		add := chTab{key: "tab:channel_canvas", label: "Add canvas", icon: "add-channel-canvas", typ: "channel_canvas"}
+		tabs = append(tabs[:1], append([]chTab{add}, tabs[1:]...)...)
+	}
 	return tabs
+}
+
+// shouldShowAddCanvasTab mirrors Slack's makeChannelTabsSelector
+// (client-boot): a regular non-preview, non-archived, non-code channel
+// without an existing canvas tab shows the default "Add canvas" tab right
+// after Messages unless properties.tabs/tabz explicitly disabled
+// channel_canvas (or hide_add_canvas_tab_after_tab_creation is treatment
+// and another tab already exists).
+func (a *App) shouldShowAddCanvasTab(ch string, tabs []chTab) bool {
+	if a.data == nil || !a.data.tabsDone[ch] {
+		return false
+	}
+	conv := a.model().conv(ch)
+	if conv == nil || conv.Preview || conv.Archived || conv.Code != nil || conv.Kind == "app" {
+		return false
+	}
+	c := a.Core()
+	if c == nil || c.Experiment("canvas_read_only_role") == "on" {
+		return false
+	}
+	if c.AddCanvasTabDisabled(ch) {
+		return false
+	}
+	for _, t := range tabs {
+		if t.typ == "canvas" || t.typ == "channel_canvas" {
+			return false
+		}
+	}
+	if c.Experiment("hide_add_canvas_tab_after_tab_creation") == "treatment" && len(tabs) > 1 {
+		return false
+	}
+	return true
 }
 
 func (a *App) layoutChannelTabs(gtx layout.Context, ch string) layout.Dimensions {
@@ -1153,6 +1194,9 @@ func (a *App) selectChannelTab(ch string, i int, t chTab) {
 	a.chTabPicked[ch] = true // Slack's view is now the tab's (slackTabView)
 	if t.key == "messages" {
 		a.chTab[ch] = 0
+	} else if t.typ == "channel_canvas" && t.fileID == "" {
+		a.chTab[ch] = 0
+		a.newChannelCanvas(ch)
 	} else if bodyTab(t) {
 		a.chTab[ch] = i // the canvas, list, Workflows, Files & links, Pins or folder tab opens in the channel's body
 	} else {

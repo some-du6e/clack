@@ -368,28 +368,29 @@ type App struct {
 	wakeups          chan struct{}              // postQuiet's requests to it (cap 1 too)
 	invalDone        chan struct{}              // closed by release: invalidator returns
 	invalStop        sync.Once
-	unhooks          unhooks                   // the process-wide listeners New and Run registered: release removes them
-	update           updateState               // "Update available" banner
-	updatesOff       atomic.Bool               // prefs.NoUpdateCheck, for updateLoop
-	updNow           chan struct{}             // Check now → updateLoop (cap 1)
-	updWake          chan struct{}             // focus came back: is a check due? (cap 1)
-	updProgressEvery time.Duration             // tests: the progress throttle (default updateProgressEvery)
-	hud              *huddleui.Controller      // the native huddle (huddle_wire.go)
-	hudOrigin        map[string]*originTracker // headers' huddle buttons by channel (caret menus)
-	ccStopping       map[string]bool           // code channels whose agent is being stopped (codechannel.go)
-	ccPending        map[string]bool           // context bar actions in flight, "channel:key"
-	starOrigin       map[string]*originTracker // headers' star buttons by channel (the Move to… menu)
-	skipBody         int                       // tests: frames drawViewBody leaves the body out
-	skipAt           time.Time                 // tests: the frame being skipped
-	noKeepBody       bool                      // tests: no keepBody (KeepFocus alone)
-	body             bodyDraw                  // the primary body's last live draw (keepBody)
-	standIn          bool                      // keepBody's draw is running
-	standIns         int                       // keepBody draws so far
-	missedFrameLog   focusLog                  // the missed-frame log line (focus_log.go)
-	shownConvos      shownConvos               // the conversations the last frame showed (composer_release.go)
-	sw               startupWatch              // the startup timeline (startup.go)
-	rv               revealState               // the cover until the window is ready (reveal.go)
-	panelOrigin      image.Point               // the primary panel's window origin this frame
+	unhooks          unhooks                       // the process-wide listeners New and Run registered: release removes them
+	update           updateState                   // "Update available" banner
+	updatesOff       atomic.Bool                   // prefs.NoUpdateCheck, for updateLoop
+	updNow           chan struct{}                 // Check now → updateLoop (cap 1)
+	updWake          chan struct{}                 // focus came back: is a check due? (cap 1)
+	updProgressEvery time.Duration                 // tests: the progress throttle (default updateProgressEvery)
+	hud              *huddleui.Controller          // the native huddle (huddle_wire.go)
+	hudOrigin        map[string]*originTracker     // headers' huddle buttons by channel (caret menus)
+	ccStopping       map[string]bool               // code channels whose agent is being stopped (codechannel.go)
+	ccPending        map[string]bool               // context bar actions in flight, "channel:key"
+	starOrigin       map[string]*originTracker     // headers' star buttons by channel (the Move to… menu)
+	starTiles        map[starTileKey]paint.ImageOp // cached blurred/tinted backdrops for section emoji header buttons
+	skipBody         int                           // tests: frames drawViewBody leaves the body out
+	skipAt           time.Time                     // tests: the frame being skipped
+	noKeepBody       bool                          // tests: no keepBody (KeepFocus alone)
+	body             bodyDraw                      // the primary body's last live draw (keepBody)
+	standIn          bool                          // keepBody's draw is running
+	standIns         int                           // keepBody draws so far
+	missedFrameLog   focusLog                      // the missed-frame log line (focus_log.go)
+	shownConvos      shownConvos                   // the conversations the last frame showed (composer_release.go)
+	sw               startupWatch                  // the startup timeline (startup.go)
+	rv               revealState                   // the cover until the window is ready (reveal.go)
+	panelOrigin      image.Point                   // the primary panel's window origin this frame
 
 	// quiet frames (quiet.go): an Invalidate since the last frame (layout
 	// to do), an animation repaint since then, what the last full frame

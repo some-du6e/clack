@@ -30,6 +30,7 @@ import (
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // searchBoxState is the box's input state.
@@ -118,8 +119,9 @@ func (a *App) searchBoxClear(gtx layout.Context, sw, sh int) int {
 	at(gtx, image.Pt(sw-bw, (sh-bw)/2), image.Pt(bw, bw), func(gtx layout.Context) layout.Dimensions {
 		d := clickArea(gtx, btn, nil, func(gtx layout.Context) layout.Dimensions {
 			is := gtx.Dp(16)
+			pillBg := theme.Over(c.ChromeHoverTint, theme.Over(c.SearchBg, a.chromeBase(a.searchPill.Min.Add(image.Pt(sw-bw/2, sh/2)))))
 			at(gtx, image.Pt((bw-is)/2, (bw-is)/2), image.Pt(is, is), func(gtx layout.Context) layout.Dimensions {
-				return icons.Get("close")(gtx, 16, c.SearchText)
+				return icons.DrawOn("close", gtx, 16, c.SearchText, pillBg)
 			})
 			return layout.Dimensions{Size: image.Pt(bw, bw)}
 		})

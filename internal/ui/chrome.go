@@ -258,8 +258,9 @@ func (a *App) layoutTopNav(gtx layout.Context, width int) {
 			sz := image.Pt(sw, sh)
 			if a.searchBoxIcon() {
 				// .p-top_nav__search: padding-left 12px
+				pillBg := theme.Over(c.ChromeHoverTint, theme.Over(c.SearchBg, a.chromeBase(sorg.Add(image.Pt(gtx.Dp(20), sh/2)))))
 				at(gtx, image.Pt(gtx.Dp(12), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
-					return icons.Search(gtx, 16, c.SearchText)
+					return icons.DrawOn("search", gtx, 16, c.SearchText, pillBg)
 				})
 			}
 			tx, tw := a.searchBoxTextX(gtx), sw-gtx.Dp(44)
@@ -927,8 +928,12 @@ func (a *App) layoutRail(gtx layout.Context, top, height int) {
 					isz = 23
 				}
 				io := (tile.Dx() - gtx.Dp(isz) + 1) / 2
+				tileBg := a.chromeBase(org.Add(image.Pt(gtx.Dp(26), gtx.Dp(26))))
+				if sel || btn.Hovered() || peek {
+					tileBg = theme.Over(c.ChromeActive, tileBg)
+				}
 				at(gtx, tile.Min.Add(image.Pt(io, io)), image.Pt(gtx.Dp(isz), gtx.Dp(isz)), func(gtx layout.Context) layout.Dimensions {
-					return icons.Get(name)(gtx, isz, c.ChromeText)
+					return icons.DrawOn(name, gtx, isz, c.ChromeText, tileBg)
 				})
 				// unread badge / dot on the tile's top-right corner. The
 				// badge's right edge is fixed (.p-tab_rail__button .c-badge
@@ -1057,8 +1062,16 @@ func (a *App) chromeButtonHover(gtx layout.Context, org image.Point, c *widget.C
 		s := gtx.Dp(box)
 		is := gtx.Dp(iconSz)
 		off := (s - is) / 2
+		bg := a.chromeBase(org.Add(image.Pt(s/2, s/2)))
+		switch {
+		case !hoverable:
+		case c.Pressed():
+			bg = theme.Over(a.th.C.ChromePressed, bg)
+		case c.Hovered():
+			bg = theme.Over(a.th.C.ChromeHover, bg)
+		}
 		t := op.Offset(image.Pt(off, off)).Push(gtx.Ops)
-		icons.Get(name)(gtx, iconSz, col)
+		icons.DrawOn(name, gtx, iconSz, col, bg)
 		t.Pop()
 		return layout.Dimensions{Size: image.Pt(s, s)}
 	})

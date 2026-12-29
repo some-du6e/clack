@@ -156,28 +156,29 @@ type App struct {
 	// starEdits/savedEdits, non-nil while loadStars/loadSaved is in
 	// flight, record the stars and saves made meanwhile (Star, star_added,
 	// Save), so the list read before them doesn't undo them.
-	starEdits  map[string]bool
-	savedEdits map[string]bool
-	memberN    map[string]int       // conversation -> people count (edge users/counts)
-	memberG    map[string]int       // conversation -> guests among them (edge users/counts)
-	memberA    map[string]int       // conversation -> apps among its members (edge users/counts)
-	dms        dmState              // which DMs Slack's sidebar shows (dmsidebar.go)
-	exp        *sidebarExp          // experiments the sidebar rules read (nil: defaults)
-	expGroups  map[string]string    // the groups every check reads (experiments.go)
-	icon       teamIconState        // the rail's workspace icon (team_icon.go)
-	expd       expandablesState     // Slack's expandables store: previews collapsed or expanded (expandables.go)
-	rxn        reactState           // the viewer's reactions in flight (reactions.go)
-	frec       frecencyState        // the frecency pref's save throttle and Frequently Used cache (frecency.go)
-	rec        recentsState         // recent searches and places: the recents pref, visits (search_recents.go)
-	secCol     sectionCollapseState // the channel_sections collapse write's debounce (section_collapse.go)
-	drafts     draftCache           // the viewer's server drafts (drafts.go), memory only
-	dnd        dndState             // the viewer's Do Not Disturb (dnd.go)
-	mdnd       memberDNDState       // other members' Do Not Disturb (dnd_members.go)
-	mega       megaphoneState       // megaphone spaces, global and per channel (megaphone.go)
-	bbm        atomic.Bool          // the simplified layout mode is on (SetBBMMode)
-	ssugg      searchSuggState      // the window's last search's filter suggestions (search_suggest.go)
-	selected   string               // the open conversation (SetSelected, preview.go)
-	temp       map[string]int64     // temporary memberships: channel -> expiration_ts (preview.go)
+	starEdits    map[string]bool
+	savedEdits   map[string]bool
+	memberN      map[string]int       // conversation -> people count (edge users/counts)
+	memberG      map[string]int       // conversation -> guests among them (edge users/counts)
+	memberA      map[string]int       // conversation -> apps among its members (edge users/counts)
+	dms          dmState              // which DMs Slack's sidebar shows (dmsidebar.go)
+	exp          *sidebarExp          // experiments the sidebar rules read (nil: defaults)
+	expGroups    map[string]string    // the groups every check reads (experiments.go)
+	icon         teamIconState        // the rail's workspace icon (team_icon.go)
+	expd         expandablesState     // Slack's expandables store: previews collapsed or expanded (expandables.go)
+	rxn          reactState           // the viewer's reactions in flight (reactions.go)
+	frec         frecencyState        // the frecency pref's save throttle and Frequently Used cache (frecency.go)
+	rec          recentsState         // recent searches and places: the recents pref, visits (search_recents.go)
+	secCol       sectionCollapseState // the channel_sections collapse write's debounce (section_collapse.go)
+	drafts       draftCache           // the viewer's server drafts (drafts.go), memory only
+	dnd          dndState             // the viewer's Do Not Disturb (dnd.go)
+	mdnd         memberDNDState       // other members' Do Not Disturb (dnd_members.go)
+	mega         megaphoneState       // megaphone spaces, global and per channel (megaphone.go)
+	bbm          atomic.Bool          // the simplified layout mode is on (SetBBMMode)
+	ssugg        searchSuggState      // the window's last search's filter suggestions (search_suggest.go)
+	selected     string               // the open conversation (SetSelected, preview.go)
+	temp         map[string]int64     // temporary memberships: channel -> expiration_ts (preview.go)
+	addCanvasOff map[string]bool      // channels whose properties.tabs disabled channel_canvas (browse.go)
 
 	// huddleChans is the huddle UI's huddleChannelIds (SetHuddleChannels,
 	// sidebar_rules.go); nil until the UI sets it

@@ -275,7 +275,7 @@ func (a *App) focusButton(gtx layout.Context, org image.Point, cs int) {
 			}
 			off := (cs - gtx.Dp(20)) / 2
 			at(gtx, image.Pt(off, off), image.Pt(cs, cs), func(gtx layout.Context) layout.Dimensions {
-				return icons.Get(icon)(gtx, 20, fg)
+				return icons.DrawOn(icon, gtx, 20, fg, bg)
 			})
 			if stars > 0.001 {
 				// starOne: a 20px box at top 1 right 4, scale .1 → .2;
@@ -287,7 +287,7 @@ func (a *App) focusButton(gtx layout.Context, org image.Point, cs int) {
 					cy := float32(gtx.Dp(top)) + h
 					k := float32(s0 + .1*stars)
 					st := op.Affine(f32.Affine2D{}.Scale(f32.Pt(cx, cy), f32.Pt(k, k)).Mul(f32.Affine2D{}.Offset(f32.Pt(cx-h, cy-h)))).Push(gtx.Ops)
-					icons.Get("ai-sparkle-alt-filled")(gtx, 20, fg)
+					icons.DrawOn("ai-sparkle-alt-filled", gtx, 20, fg, bg)
 					st.Pop()
 				}
 				ost := paint.PushOpacity(gtx.Ops, float32(stars))

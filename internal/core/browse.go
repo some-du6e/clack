@@ -1067,7 +1067,7 @@ func (r usergroupRaw) over(g *slack.Usergroup) {
 // builtinTabTitles names built-in tabs that have no label, by type.
 var builtinTabTitles = map[string]string{
 	"folder": "Bookmarks", "bookmarks": "Pins", "files": "Files & links", "workflows": "Workflows",
-	"channel_canvas": "Canvas", "canvas": "Untitled", "list": "Untitled list",
+	"channel_canvas": "Add canvas", "canvas": "Untitled", "list": "Untitled list",
 }
 
 // builtinTabIDTitles is Slack's channel tab label switch on the tab id
@@ -1095,6 +1095,39 @@ type tabRaw struct {
 	} `json:"data"`
 }
 
+// AddCanvasTabDisabled reports whether ch explicitly disabled the built-in
+// channel_canvas ("Add canvas") tab in properties.tabs or properties.tabz.
+func (a *App) AddCanvasTabDisabled(ch string) bool {
+	a.mu.Lock()
+	off := a.addCanvasOff[ch]
+	a.mu.Unlock()
+	if off {
+		return true
+	}
+	c, ok := a.S.Conv(ch)
+	if !ok || len(c.Properties) == 0 {
+		return false
+	}
+	var p struct {
+		Tabs []tabRaw `json:"tabs"`
+		Tabz []tabRaw `json:"tabz"`
+	}
+	if json.Unmarshal(c.Properties, &p) != nil {
+		return false
+	}
+	for _, r := range p.Tabs {
+		if (r.Type == "channel_canvas" || r.ID == "channel_canvas") && r.IsDisabled {
+			return true
+		}
+	}
+	for _, r := range p.Tabz {
+		if (r.Type == "channel_canvas" || r.ID == "channel_canvas") && r.IsDisabled {
+			return true
+		}
+	}
+	return false
+}
+
 // Tabs lists a channel's tab bar (conversations.info properties.tabs),
 // in server order, without disabled built-ins. Canvas and list tabs are
 // titled from files.info; folder tabs carry the channel's bookmarks.
@@ -1112,8 +1145,12 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 	}
 	var out []Tab
 	var fileTabs, folderTabs []int
+	addCanvasDisabled := false
 	for _, r := range res.Channel.Properties.Tabs {
 		if r.IsDisabled {
+			if r.Type == "channel_canvas" || r.ID == "channel_canvas" {
+				addCanvasDisabled = true
+			}
 			continue
 		}
 		t := Tab{ID: r.ID, Type: r.Type, Label: r.Label, Title: r.Label, FileID: r.Data.FileID, DefaultView: r.Data.DefaultView,
@@ -1132,6 +1169,16 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 		}
 		out = append(out, t)
 	}
+	a.mu.Lock()
+	if addCanvasDisabled {
+		if a.addCanvasOff == nil {
+			a.addCanvasOff = map[string]bool{}
+		}
+		a.addCanvasOff[ch] = true
+	} else if a.addCanvasOff != nil {
+		delete(a.addCanvasOff, ch)
+	}
+	a.mu.Unlock()
 	var wg sync.WaitGroup
 	if len(folderTabs) > 0 {
 		wg.Add(1)

@@ -212,8 +212,8 @@ func tbSlack(tc tbCase, w int) (eq int, fold bool, slash, more int) {
 	m := tc.margin()
 	left := m + 1 // the box's border
 	// the box's content less the footer's padding (6 + 4), the + (28),
-	// the suffix's padding (4 + 2) and the send group (60)
-	eq = w - 2*m - 2 - 104
+	// the suffix's padding (4 + 2) and the send group (64)
+	eq = w - 2*m - 2 - 108
 	moved := 0
 	for _, at := range []int{160, 105, 65} { // mention, emoji, Aa
 		if eq < at {

@@ -2057,8 +2057,10 @@ func (b *backend) forgetExt(ch string) {
 
 func tabIcon(typ string) string {
 	switch typ {
-	case "canvas", "channel_canvas":
+	case "canvas":
 		return "canvas"
+	case "channel_canvas":
+		return "add-channel-canvas"
 	case "list":
 		return "list-tab" // Slack's list tab: a card with checklist rows
 	case "bookmarks": // the Pins tab (Slack 2026: pin icon)

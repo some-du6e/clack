@@ -22,14 +22,23 @@ package ui
 
 import (
 	"image"
+	"image/color"
+	"math"
 
 	"gioui.org/layout"
+	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
+
+type starTileKey struct {
+	url  string
+	dark bool
+}
 
 // chSectionState is where a conversation sits in the sidebar: the
 // Starred section and/or the custom section that holds it.
@@ -121,12 +130,28 @@ func (a *App) layoutHeaderStar(gtx layout.Context, ch string, conv *convInfo, po
 	at(gtx, pos, image.Pt(box, box), func(gtx layout.Context) layout.Dimensions {
 		var d layout.Dimensions
 		if emoji != "" {
+			es := gtx.Dp(16)
+			rad := gtx.Dp(8)
 			d = clickArea(gtx, a.clicks.get("hdr.star"), func(gtx layout.Context, s image.Point, hov bool) {
-				if hov {
-					theme.RRect(gtx, image.Rectangle{Max: s}, gtx.Dp(8), c.BgHover)
+				r := image.Rectangle{Max: s}
+				// Slack's .p-view_header_star_action_button__emoji_wrapper:
+				// a 28×28 8px-rounded bordered tile backed by a blurred,
+				// saturated copy of the emoji under a translucent overlay.
+				if tile, ok := a.headerEmojiTile(emoji, es); ok {
+					theme.Image(gtx, tile, s, rad)
+				} else {
+					fallback := theme.Over(theme.WithAlpha(c.Fg, 0x0d), c.Bg)
+					theme.RRect(gtx, r, rad, fallback)
 				}
+				if hov {
+					al := uint8(0x0f) // opacity .06 in light
+					if a.th.Dark {
+						al = 0x1a // opacity .10 in dark
+					}
+					theme.RRect(gtx, r, rad, theme.WithAlpha(c.Fg, al))
+				}
+				theme.BorderRRect(gtx, clip.UniformRRect(r, rad), max(gtx.Dp(1), 1), c.Border)
 			}, func(gtx layout.Context) layout.Dimensions {
-				es := gtx.Dp(16)
 				at(gtx, image.Pt((box-es)/2, (box-es)/2), image.Pt(es, es), func(gtx layout.Context) layout.Dimensions {
 					if img, ok := a.images.Get(emoji, es); ok {
 						return theme.Image(gtx, img, image.Pt(es, es), 0)
@@ -149,6 +174,147 @@ func (a *App) layoutHeaderStar(gtx layout.Context, ch string, conv *convInfo, po
 		o := org.get(image.Pt(a.paneRight()-gtx.Constraints.Max.X+pos.X, gtx.Dp(theme.TopNavH)+pos.Y))
 		a.openMoveToMenu(ch, image.Rectangle{Min: o, Max: o.Add(image.Pt(box, box))}, false)
 	}
+}
+
+// headerEmojiTile returns the cached 28×28 blurred+tinted backdrop for a
+// header section emoji button, matching Slack's .p-view_header_emoji_blurred
+// (blur(10px) saturate(6) brightness(.6) contrast(4)) plus
+// .p-view_header_emoji_overlay (opacity .2 light / .13 dark).
+func (a *App) headerEmojiTile(url string, es int) (paint.ImageOp, bool) {
+	k := starTileKey{url: url, dark: a.th.Dark}
+	if op, ok := a.starTiles[k]; ok {
+		return op, true
+	}
+	src, ok := a.images.Pixels(url, es)
+	if !ok {
+		return paint.ImageOp{}, false
+	}
+	img := renderHeaderEmojiTile(src, a.th.C.Bg, a.th.Dark)
+	op := paint.NewImageOp(img)
+	op.Filter = paint.FilterLinear
+	if a.starTiles == nil {
+		a.starTiles = map[starTileKey]paint.ImageOp{}
+	}
+	if len(a.starTiles) >= 64 {
+		clear(a.starTiles)
+	}
+	a.starTiles[k] = op
+	return op, true
+}
+
+func renderHeaderEmojiTile(src *image.RGBA, bg color.NRGBA, dark bool) *image.RGBA {
+	const N = 28
+	const pad = 6 // 16×16 emoji centered inside 28×28
+	const em = 16
+	var buf [N][N][4]float64
+	sb := src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw > 0 && sh > 0 {
+		for y := 0; y < em; y++ {
+			sy := sb.Min.Y + y*sh/em
+			for x := 0; x < em; x++ {
+				sx := sb.Min.X + x*sw/em
+				i := src.PixOffset(sx, sy)
+				// image.RGBA is already premultiplied in [0, 255]
+				buf[pad+y][pad+x] = [4]float64{
+					float64(src.Pix[i+0]) / 255,
+					float64(src.Pix[i+1]) / 255,
+					float64(src.Pix[i+2]) / 255,
+					float64(src.Pix[i+3]) / 255,
+				}
+			}
+		}
+	}
+	// Separable Gaussian blur (sigma = 8 over 28×28 approximates CSS blur(10px)).
+	const rad = 14
+	const sigma = 8.0
+	var kern [2*rad + 1]float64
+	var ksum float64
+	for d := -rad; d <= rad; d++ {
+		w := math.Exp(-float64(d*d) / (2 * sigma * sigma))
+		kern[d+rad] = w
+		ksum += w
+	}
+	for i := range kern {
+		kern[i] /= ksum
+	}
+	var tmp [N][N][4]float64
+	for y := 0; y < N; y++ {
+		for x := 0; x < N; x++ {
+			var acc [4]float64
+			for d := -rad; d <= rad; d++ {
+				xx := x + d
+				if xx >= 0 && xx < N {
+					w := kern[d+rad]
+					p := buf[y][xx]
+					acc[0] += p[0] * w
+					acc[1] += p[1] * w
+					acc[2] += p[2] * w
+					acc[3] += p[3] * w
+				}
+			}
+			tmp[y][x] = acc
+		}
+	}
+	clamp01 := func(v float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > 1 {
+			return 1
+		}
+		return v
+	}
+	br, bgc, bb := float64(bg.R)/255, float64(bg.G)/255, float64(bg.B)/255
+	ovVal, ovAlpha := 1.0, 0.20
+	if dark {
+		ovVal, ovAlpha = 248.0/255.0, 0.13
+	}
+	out := image.NewRGBA(image.Rect(0, 0, N, N))
+	for y := 0; y < N; y++ {
+		for x := 0; x < N; x++ {
+			var acc [4]float64
+			for d := -rad; d <= rad; d++ {
+				yy := y + d
+				if yy >= 0 && yy < N {
+					w := kern[d+rad]
+					p := tmp[yy][x]
+					acc[0] += p[0] * w
+					acc[1] += p[1] * w
+					acc[2] += p[2] * w
+					acc[3] += p[3] * w
+				}
+			}
+			a := clamp01(acc[3])
+			r, g, b := br, bgc, bb
+			if a > 1e-4 {
+				// Unpremultiply, then CSS saturate(6) brightness(0.6) contrast(4).
+				fr, fg, fb := clamp01(acc[0]/a), clamp01(acc[1]/a), clamp01(acc[2]/a)
+				lum := 0.2126*fr + 0.7152*fg + 0.0722*fb
+				fr = clamp01(lum + 6*(fr-lum))
+				fg = clamp01(lum + 6*(fg-lum))
+				fb = clamp01(lum + 6*(fb-lum))
+				fr, fg, fb = clamp01(fr*0.6), clamp01(fg*0.6), clamp01(fb*0.6)
+				fr = clamp01((fr-0.5)*4 + 0.5)
+				fg = clamp01((fg-0.5)*4 + 0.5)
+				fb = clamp01((fb-0.5)*4 + 0.5)
+				// Composite blurred emoji over surface bg in sRGB.
+				r = fr*a + br*(1-a)
+				g = fg*a + bgc*(1-a)
+				b = fb*a + bb*(1-a)
+			}
+			// Composite .p-view_header_emoji_overlay on top.
+			r = ovVal*ovAlpha + r*(1-ovAlpha)
+			g = ovVal*ovAlpha + g*(1-ovAlpha)
+			b = ovVal*ovAlpha + b*(1-ovAlpha)
+			i := out.PixOffset(x, y)
+			out.Pix[i+0] = uint8(clamp01(r)*255 + 0.5)
+			out.Pix[i+1] = uint8(clamp01(g)*255 + 0.5)
+			out.Pix[i+2] = uint8(clamp01(b)*255 + 0.5)
+			out.Pix[i+3] = 0xff
+		}
+	}
+	return out
 }
 
 // moveToItems is ChannelSectionMoveToMenu for ch (the header's star,

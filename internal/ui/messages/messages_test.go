@@ -85,6 +85,46 @@ func TestJoinRollup(t *testing.T) {
 	}
 }
 
+func TestJoinRollupAcrossDays(t *testing.T) {
+	day := func(d int) string {
+		tm := time.Date(2026, 6, d, 14, 0, 0, 0, time.Local).Unix()
+		return itoa(int(tm)) + ".000100"
+	}
+	dayMsg := func(d int, sec int64) string {
+		tm := time.Date(2026, 6, d, 14, 0, 0, 0, time.Local).Unix() + sec
+		return itoa(int(tm)) + ".000100"
+	}
+	s := &listState{rows: map[string]*row{}}
+	s.snap.loaded = true
+	s.snap.msgs = []entry{
+		msg(day(1), "U1", "channel_join"),
+		msg(day(4), "U2", "channel_join"),
+		msg(day(9), "U3", "channel_join"),
+		msg(day(12), "U4", "channel_join"),
+		msg(dayMsg(12, 300), "U4", ""),
+	}
+	s.build(nilHost{}, time.Date(2026, 6, 20, 12, 0, 0, 0, time.Local))
+	var days, groups, plain int
+	for _, it := range s.items {
+		switch {
+		case it.kind == itDay:
+			days++
+		case it.kind == itMsg && len(it.group) > 0:
+			groups++
+			if len(it.group) != 4 {
+				t.Errorf("group len = %d, want 4", len(it.group))
+			}
+		case it.kind == itMsg:
+			plain++
+		}
+	}
+	// Day 1 (for the rolled-up joins) and Day 12 (for the regular message);
+	// no intermediate day dividers for days 4 and 9.
+	if days != 2 || groups != 1 || plain != 1 {
+		t.Fatalf("got days=%d groups=%d plain=%d, want 2 1 1", days, groups, plain)
+	}
+}
+
 // The reply bar under a thread's root.
 func TestReplyBar(t *testing.T) {
 	for _, c := range []struct {

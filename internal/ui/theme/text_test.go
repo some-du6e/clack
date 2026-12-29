@@ -675,6 +675,29 @@ func TestStrokeGamma(t *testing.T) {
 	}
 }
 
+func TestStrokeGammaOn(t *testing.T) {
+	white := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	dark := color.NRGBA{R: 0x1a, G: 0x1d, B: 0x21, A: 0xff}
+	peach := color.NRGBA{R: 0xf5, G: 0xc0, B: 0xcb, A: 0xff}
+	ink := color.NRGBA{R: 0x1d, G: 0x1c, B: 0x1d, A: 0xff}
+
+	if got := StrokeGammaOn(white, dark); math.Abs(float64(got-(-0.32))) > 0.04 {
+		t.Errorf("white on dark = %.3f, want ~-0.32", got)
+	}
+	if got := StrokeGammaOn(white, peach); math.Abs(float64(got-(-0.04))) > 0.04 {
+		t.Errorf("white on light peach = %.3f, want ~-0.04", got)
+	}
+	if got := StrokeGammaOn(ink, white); math.Abs(float64(got-0.32)) > 0.04 {
+		t.Errorf("dark ink on white = %.3f, want ~+0.32", got)
+	}
+	if got := StrokeGammaOn(white, color.NRGBA{}); got != StrokeGamma(white) {
+		t.Errorf("transparent bg fallback = %.3f, want %.3f", got, StrokeGamma(white))
+	}
+	if n := testing.AllocsPerRun(100, func() { _ = StrokeGammaOn(white, peach) }); n != 0 {
+		t.Errorf("StrokeGammaOn allocates: %v", n)
+	}
+}
+
 func BenchmarkDrawTextCached(b *testing.B) {
 	sh := text.NewShaper(text.NoSystemFonts(), text.WithCollection(gofont.Collection()))
 	var ops op.Ops

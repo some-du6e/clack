@@ -606,6 +606,25 @@ func (c *Cache) Get(url string, sizePx int) (paint.ImageOp, bool) {
 	return c.get(url, sizePx, false)
 }
 
+// Pixels returns the decoded RGBA pixels of the first frame for (url, sizePx)
+// if already loaded (non-blocking, caller must not mutate).
+func (c *Cache) Pixels(url string, sizePx int) (*image.RGBA, bool) {
+	if c == nil || url == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[key{url, sizePx}]
+	if !ok {
+		return nil, false
+	}
+	e := el.Value.(*entry)
+	if len(e.px) == 0 || e.px[0] == nil {
+		return nil, false
+	}
+	return e.px[0], true
+}
+
 func (c *Cache) get(url string, sizePx int, forced bool) (paint.ImageOp, bool) {
 	if c == nil || url == "" {
 		return paint.ImageOp{}, false

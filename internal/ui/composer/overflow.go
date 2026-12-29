@@ -110,7 +110,7 @@ func (c *chrome) toolbarWidth(gtx layout.Context, inner int) int {
 	}
 	suf := c.sufW
 	if suf <= 0 {
-		suf = gtx.Dp(32) + gtx.Dp(28)
+		suf = gtx.Dp(36) + gtx.Dp(28)
 	}
 	// footer 6 + 4, prefix 28, suffix 4 + group + 2
 	return max(inner-gtx.Dp(6+4)-gtx.Dp(28)-gtx.Dp(4+2)-suf, 0)

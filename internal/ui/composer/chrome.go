@@ -1539,12 +1539,14 @@ func (t *crTurn) value(now time.Time) (float64, bool) {
 	return t.from + (t.to-t.from)*crTurnEase(max(p, 0)), true
 }
 
-// layoutSend draws the 60×28 split button (send 32 + chevron 28; 32×28
-// when a plugin turns scheduling off) at the gtx origin. Disabled:
-// transparent at .3; enabled #007a5a (--TextyTheme-send-bg) with the
-// hovered half #148567 and a small shadow.
+// layoutSend draws the 64×28 split button (send 36 + chevron 28; 36×28
+// when a plugin turns scheduling off) at the gtx origin, matching Slack's
+// .c-wysiwyg_container__button--send (8px side padding around the 20px
+// send-filled glyph) and --send_options (4px side padding around the 20px
+// caret slot). Disabled: transparent at .3; enabled #007a5a
+// (--TextyTheme-send-bg) with the hovered half #148567 and a small shadow.
 func (c *chrome) layoutSend(gtx layout.Context, p *crPal, st *chromeState) layout.Dimensions {
-	h, sw, cw := gtx.Dp(28), gtx.Dp(32), gtx.Dp(28)
+	h, sw, cw := gtx.Dp(28), gtx.Dp(36), gtx.Dp(28)
 	sched := !c.hidden(crSchedule)
 	if !sched {
 		cw = 0
@@ -1585,18 +1587,17 @@ func (c *chrome) layoutSend(gtx layout.Context, p *crPal, st *chromeState) layou
 		}
 		icol, div = s.Color(p.sendText), p.sendDiv
 	}
-	is := gtx.Dp(16)
+	sendSz := gtx.Dp(20)
+	chevSz := gtx.Dp(16)
 	if sched {
-		dx := rs.Min.X + gtx.Dp(31)
+		dx := rs.Min.X + gtx.Dp(35)
 		fillRect(gtx, image.Rect(dx, gtx.Dp(4), dx+max(gtx.Dp(1), 1), gtx.Dp(24)), div)
 	}
-	t := op.Offset(image.Pt(rs.Min.X+gtx.Dp(8), (h-is)/2)).Push(gtx.Ops)
-	// SendButton (boot-shared ABuu): the IconButton's send-filled (Clack's
-	// send) at size small's 16
-	icons.Get("send")(gtx, 16, icol)
+	t := op.Offset(image.Pt(rs.Min.X+gtx.Dp(8), (h-sendSz)/2)).Push(gtx.Ops)
+	icons.Get("send")(gtx, 20, icol)
 	t.Pop()
 	if sched {
-		t = op.Offset(image.Pt(rc.Min.X+(cw-is)/2, (h-is)/2)).Push(gtx.Ops)
+		t = op.Offset(image.Pt(rc.Min.X+(cw-chevSz)/2, (h-chevSz)/2)).Push(gtx.Ops)
 		crIcChevron(gtx, 16, icol)
 		t.Pop()
 	}

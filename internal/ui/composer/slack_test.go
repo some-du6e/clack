@@ -97,9 +97,9 @@ func TestFoldFooter(t *testing.T) {
 
 // TestToolbarWidth is the footer's flex layout measured in Chrome with
 // Slack's rules (overflow.go): the toolbar is the box's content width less
-// 106px with the 60px send group; a 686px box (684 inside its border)
+// 110px with the 64px send group; a 690px box (688 inside its border)
 // gives 580, so before its buttons are measured the footer folds below
-// 686. A wider submit group (the character count) narrows it; no +
+// 690. A wider submit group (the character count) narrows it; no +
 // prefix leaves it 0.
 func TestToolbarWidth(t *testing.T) {
 	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
@@ -107,22 +107,22 @@ func TestToolbarWidth(t *testing.T) {
 	c.pxPerDp = 1
 	c.cur.Mode = modeChannel
 	c.f.minOverflow = crOverflowDefault
-	for _, tc := range []struct{ box, eq int }{{998, 892}, {700, 594}, {686, 580}, {685, 579}, {582, 476}, {300, 194}} {
+	for _, tc := range []struct{ box, eq int }{{998, 888}, {700, 590}, {690, 580}, {689, 579}, {582, 472}, {300, 190}} {
 		if got := c.toolbarWidth(gtx, tc.box-2); got != tc.eq {
 			t.Errorf("box %d: toolbar %d, want %d (Chrome)", tc.box, got, tc.eq)
 		}
 	}
-	c.f.eq = c.toolbarWidth(gtx, 686-2)
+	c.f.eq = c.toolbarWidth(gtx, 690-2)
 	if c.foldFooter() {
-		t.Error("686px box folded")
+		t.Error("690px box folded")
 	}
-	c.f.eq = c.toolbarWidth(gtx, 685-2)
+	c.f.eq = c.toolbarWidth(gtx, 689-2)
 	if !c.foldFooter() {
-		t.Error("685px box didn't fold")
+		t.Error("689px box didn't fold")
 	}
-	c.sufW = 60 + 4 + 40 // a 40px count beside the send group
-	if got := c.toolbarWidth(gtx, 998-2); got != 892-44 {
-		t.Errorf("with the count: toolbar %d, want %d", got, 892-44)
+	c.sufW = 64 + 4 + 40 // a 40px count beside the send group
+	if got := c.toolbarWidth(gtx, 998-2); got != 888-44 {
+		t.Errorf("with the count: toolbar %d, want %d", got, 888-44)
 	}
 	c.cur.Hide = 1 << crAttach
 	if got := c.toolbarWidth(gtx, 998-2); got != 0 {
