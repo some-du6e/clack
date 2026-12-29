@@ -1034,15 +1034,18 @@ func (r *row) replyProps() slackc.Props {
 // props hash the same each frame.
 var replyNoop = func(...any) {}
 
+// backgroundProps are MessageBackground's. None says whether the pointer is
+// over the row: Slack's Message passes hover={true} (the row may show a
+// hover) and its hovered class is MessageBackground's own state, which a
+// patch never sees. The native adds the class itself (msgClass's mods).
+// Sent as props, it rendered the row's plugins again for each row the
+// pointer crossed.
 func (r *row) backgroundProps() slackc.Props {
 	cls := "c-message_kit__background c-message_kit__message"
 	if r.rc.thread && !r.rc.parent {
 		cls += " c-message_kit__thread_message" // ThreadReplyGeneric's className
 	}
-	if r.rc.hovered {
-		cls += " c-message_kit__background--hovered"
-	}
-	return r.pane(slackc.Props{"$key": r.ts, "msg": r.message(), "className": cls, "hover": r.rc.hovered,
+	return r.pane(slackc.Props{"$key": r.ts, "msg": r.message(), "className": cls, "hover": true,
 		"highlight": r.rc.highlight > 0, "isEditing": r.edit != nil, "viewContext": r.viewContext(), "windowId": "main"})
 }
 
@@ -1080,8 +1083,10 @@ func (r *row) baseAvatarProps() slackc.Props {
 	return r.pane(p)
 }
 
+// compactProps are the compact gutter time's. It is always rendered, as in
+// Slack, whose CSS hides it until the row is hovered (compactVisible).
 func (r *row) compactProps(cls string) slackc.Props {
-	return r.pane(slackc.Props{"$key": r.ts, "className": cls, "timestamp": r.m.TS, "clickable": true, "visible": r.compactVisible(), "msg": r.message()})
+	return r.pane(slackc.Props{"$key": r.ts, "className": cls, "timestamp": r.m.TS, "clickable": true, "visible": true, "msg": r.message()})
 }
 
 // compactVisible: the gutter's time shows on a grouped row while it's
@@ -1806,11 +1811,7 @@ func (r *row) layoutCompactTS(gtx layout.Context, p slackc.Props) layout.Dimensi
 	if rc.denseChan() {
 		box.X = dp(gtx, mt.denseTS)
 	}
-	visible := r.compactVisible()
-	if p.Has("visible") {
-		visible = p.Bool("visible")
-	}
-	if !visible {
+	if !r.compactVisible() || p.Has("visible") && !p.Bool("visible") {
 		r.compactTip.skip()
 		return layout.Dimensions{Size: box}
 	}
