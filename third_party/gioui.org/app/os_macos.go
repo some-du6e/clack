@@ -462,9 +462,9 @@ type window struct {
 	// redraw is a single entry channel for making sure only one
 	// display link redraw request is in flight.
 	redraw chan struct{}
-	// drawing is set while draw runs, drawnAt is when it last began (Clack
-	// patch 71). Main thread.
-	drawing     bool
+	// input is set while the person's input is queued, drawnAt is when draw
+	// last began (Clack patch 71). Main thread.
+	input       bool
 	drawnAt     time.Time
 	cursor      pointer.Cursor
 	pointerBtns pointer.Buttons
@@ -974,10 +974,10 @@ func (w *window) SetAnimating(anim bool) {
 	// §32: nor while it's occluded or the screens are asleep.
 	if w.anim && window != 0 && C.isMiniaturized(window) == 0 && (!w.hidden || C.isWindowVisible(window) != 0) && !w.drawPaused() {
 		w.displayLink.Start()
-		// Clack patch (CLACK_PATCHES.md §71): the first frame asked for
-		// after a pause doesn't wait for the link's next tick. One asked for
-		// by a frame, or sooner than the display refreshes, does.
-		if first && !w.drawing && time.Since(w.drawnAt) >= w.displayLink.Period()*4/5 {
+		// Clack patch (CLACK_PATCHES.md §71): the frame input asks for after
+		// a pause doesn't wait for the link's next tick. One asked for by a
+		// frame or an Invalidate, or sooner than the display refreshes, does.
+		if first && w.input && time.Since(w.drawnAt) >= w.displayLink.Period()*4/5 {
 			C.setNeedsDisplay(w.view)
 		}
 	} else {
@@ -1441,8 +1441,7 @@ func (w *window) draw() {
 	if sz.X == 0 || sz.Y == 0 {
 		return
 	}
-	w.drawing, w.drawnAt = true, time.Now() // Clack patch (CLACK_PATCHES.md §71)
-	defer func() { w.drawing = false }()
+	w.drawnAt = time.Now() // Clack patch (CLACK_PATCHES.md §71)
 	cfg := configFor(w.scale)
 	w.ProcessEvent(frameEvent{
 		FrameEvent: FrameEvent{
@@ -1459,7 +1458,14 @@ func (w *window) ProcessEvent(e event.Event) {
 }
 
 func (w *window) processEvent(e event.Event) bool {
+	// Clack patch (CLACK_PATCHES.md §71): only while the router takes it,
+	// not while the program handles what FlushEvents delivers
+	switch e.(type) {
+	case pointer.Event, key.Event, key.EditEvent:
+		w.input = true
+	}
 	handled := w.w.ProcessEvent(e)
+	w.input = false
 	w.loop.FlushEvents()
 	return handled
 }

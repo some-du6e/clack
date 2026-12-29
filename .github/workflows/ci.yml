@@ -2028,7 +2028,7 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           CLACK_MACOS_WINDOW_TESTS: "1"
-        run: go test -count=1 -v -timeout 10m -run '^(TestOccludedWindowPausesMac|TestNoDrawableSkipsFrameMac|TestScreensSleepWakeMac|TestFirstFrameAtOnceMac)$' gioui.org/app
+        run: go test -count=1 -v -timeout 10m -run '^(TestOccludedWindowPausesMac|TestNoDrawableSkipsFrameMac|TestScreensSleepWakeMac|TestInputFrameAtOnceMac)$' gioui.org/app
       # A notification's click (Karim, α.89: "the thing to hop to the
       # desired message when clicking a notif doesn't work"): App.Run's
       # window comes forward (shown after a close hid it, restored from the
