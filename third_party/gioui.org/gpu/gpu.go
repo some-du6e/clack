@@ -54,6 +54,7 @@ type gpu struct {
 	frameStart                             time.Time
 	stencilTimer, coverTimer, cleanupTimer *timer
 	drawOps                                drawOps
+	sameOps                                bool // ClackSameOps (Clack patch 77)
 	ctx                                    driver.Device
 	renderer                               *renderer
 	// stats are the last frame's (Clack patch 36)
@@ -587,6 +588,20 @@ func (g *gpu) Release() {
 }
 
 func (g *gpu) Frame(frameOps *op.Ops, target RenderTarget, viewport image.Point) error {
+	// Clack patch 77: the last frame's ops again
+	same := g.sameOps
+	g.sameOps = false
+	if same && g.canAgain(target, viewport) {
+		g.statsBegin()
+		defer g.statsEnd()
+		defFBO := g.ctx.BeginFrame(target, true, viewport)
+		defer g.ctx.EndFrame()
+		if g.drawAgain(defFBO, target, viewport) {
+			return nil
+		}
+		g.collect(viewport, frameOps)
+		return g.frameIn(defFBO, target)
+	}
 	g.collect(viewport, frameOps)
 	return g.frame(target)
 }
@@ -611,6 +626,12 @@ func (g *gpu) frame(target RenderTarget) error {
 	defer g.statsEnd()
 	defFBO := g.ctx.BeginFrame(target, g.drawOps.clear, viewport)
 	defer g.ctx.EndFrame()
+	return g.frameIn(defFBO, target)
+}
+
+// frameIn draws the collected ops into the frame begun with defFBO.
+func (g *gpu) frameIn(defFBO driver.Texture, target RenderTarget) error {
+	viewport := g.renderer.blitter.viewport
 	r := g.renderer
 	for _, img := range g.drawOps.imageOps {
 		expandPathOp(img.path, img.clip)
@@ -655,6 +676,7 @@ func (g *gpu) frame(target RenderTarget) error {
 	g.stencilTimer.end()
 	g.coverTimer.begin()
 	r.prepareDrawOps(g.drawOps.imageOps)
+	g.keepLayerOps()
 	r.drawLayers(g.drawOps.layers, g.drawOps.imageOps, dmg)
 	g.partialClear(out, dmg, viewport)
 	d := driver.LoadDesc{
@@ -678,6 +700,9 @@ func (g *gpu) frame(target RenderTarget) error {
 	}
 	g.coverTimer.end()
 	g.partialEnd(defFBO, out, viewport)
+	g.restoreLayerOps()
+	g.partial.again = on && !g.partial.external && r.stats.Externals == 0 // Clack patch 77
+	g.partial.againFrom, g.partial.againBytes = g.cache.nextID, 0
 	g.cleanupTimer.begin()
 	g.cache.frame()
 	g.drawOps.pathCache.frame()

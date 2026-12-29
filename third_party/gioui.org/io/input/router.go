@@ -438,6 +438,10 @@ func (q *Router) Frame(frame *op.Ops) {
 	// while a Source reads it every frame, and a replayed frame reads none)
 	replay := q.replay
 	q.replay = false
+	if replay && q.idleReplay() { // Clack patch 77
+		q.woke, q.waking = q.waking, wakeUp{}
+		return
+	}
 	if !replay {
 		q.frameKeyLog() // Clack patch 28
 	}

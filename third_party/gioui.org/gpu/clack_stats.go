@@ -42,6 +42,9 @@ type FrameStats struct {
 	// GPUWaits is 1 when the frame stood still for the GPU to be through
 	// with an earlier one (Clack patch 75; Metal counts them).
 	GPUWaits int64
+	// Again: the frame was drawn from what the last one left of the same ops
+	// (Clack patch 77).
+	Again bool
 	// Pixels: StencilPx the stencil fragments (from the quads of each path,
 	// in its stencil region; with ClackStatsDetail only, else -1), CoverPx
 	// the pixels covered through a path, BlitPx the pixels blitted,

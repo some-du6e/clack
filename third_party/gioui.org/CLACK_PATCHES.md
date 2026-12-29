@@ -3743,3 +3743,38 @@ program that reads the hover after the events draws no frame more than before.
 
 Tests: `gesture/clack_hover_read_test.go` `TestClackHoverReadEarly`; Clack's
 `TestListKeptWhileMouseIsInSidebar` for the rows. Not in `UPSTREAM.patch`.
+
+## 77. gpu, app, io/input: a frame of the last frame's ops reads none of them
+
+`gpu/clack_again.go` (new: `ClackAgain`, `drawAgain`), `gpu/gpu.go` (`Frame`,
+`frameIn`), `gpu/clack_partial.go` (`sigOps` notes the live images),
+`gpu/clack_stats.go` (`FrameStats.Again`), `io/input/router.go` (`Frame`),
+`io/input/clack_replay.go` (`Replaying`, `idleReplay`),
+`internal/ops/clack_states.go` (`Version`), `app/window.go` (`processFrame`,
+`frame`).
+
+A quiet frame (`Source.Replay`, patch 35) submits the last frame's ops, and
+patch 46 draws it only where a live image moved on: 22×22 px for an animated
+emoji. Finding that out still read every op of the window twice, in the GPU
+and in the router, looked up and packed every path, hashed every op and
+compared the hashes, some twenty times a second for as long as one emoji was
+on screen.
+
+The window knows when they are the same ops: the client's `op.Ops`, not reset
+(`ops.Version`) nor added to (`PCFor`) since the GPU drew them, in a replayed
+frame. It tells the GPU (`ClackSameOps`), which asks the last frame's live
+images for their textures and draws the ones that moved on from the ops,
+paths, places and layers it still has. The router returns at once when no
+event or command waits for the frame.
+
+The ops are read as before when the GPU has no last frame to go by (another
+size or target, partial frames off, the frame texture let go of), when a path
+in the damage was never uploaded, when the damage is most of the window, when
+an external image (patch 51) is on screen, and after 64 new textures or 8 MB
+of them: the caches let go only of what a frame that read its ops didn't use.
+
+A drawn live image's signature is poisoned, so the next frame that reads its
+ops finds it changed even if it is back where it was.
+
+Tests: `TestClackSameOps` and `TestClackSameOpsTextures` (`gpu/headless`, on
+all three GPUs), `TestReplayReadsNoOps` (`io/input`). Not in `UPSTREAM.patch`.

@@ -163,6 +163,19 @@ type partialFrames struct {
 	buf   []byte
 	chain []byte
 	diff  diffScratch
+	// a frame of the last one's ops again (Clack patch 77): whether what is
+	// left of it can draw one, its live images, whether it had an external
+	// one, the ops its layers' composites replaced, the last texture id and
+	// the bytes made since its ops were read, and what makes a signature
+	// match none
+	again      bool
+	live       []liveOp
+	now        []liveNow
+	external   bool
+	layerOps   []layerOp
+	againFrom  uint64
+	againBytes int64
+	poison     uint64
 }
 
 // opSig is what an op draws (Clack patch 46): h hashes all that decides
@@ -256,6 +269,7 @@ func (g *gpu) sigOps(out []opSig) []opSig {
 	var stackArr [16]open
 	stack := stackArr[:0]
 	p.chain = p.chain[:0]
+	p.live, p.external = p.live[:0], false
 	li := 0
 	for i := range ops {
 		for len(stack) > 0 && stack[len(stack)-1].end <= i {
@@ -316,6 +330,7 @@ func (g *gpu) sigOps(out []opSig) []opSig {
 			b = appendInts(b, sz.X, sz.Y)
 		}
 		b = append(b, p.chain...)
+		p.noteLive(m, i, len(out))
 		out = append(out, hashSig(b, img.clip))
 		p.buf = b
 	}

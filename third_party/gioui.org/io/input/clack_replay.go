@@ -22,3 +22,13 @@ func (s Source) Replay() {
 		s.r.replay = true
 	}
 }
+
+// Replaying reports whether the frame in progress is one of those.
+func (q *Router) Replaying() bool { return q.replay }
+
+// idleReplay reports whether a replayed frame leaves the router as it is
+// (Clack patch 77): its ops are the last frame's, and nothing came since that
+// they would be read for.
+func (q *Router) idleReplay() bool {
+	return len(q.changes) <= 1 && q.onlyKept() && len(q.commands) == 0 && !q.deferring && len(q.transfers) == 0
+}

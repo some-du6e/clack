@@ -110,6 +110,10 @@ type Window struct {
 	// driver's wake-up alone may be a Wake's, which wants none (Clack
 	// patch, CLACK_PATCHES.md §74). invMu protects it.
 	frameOwed bool
+	// drawn is the client's ops the GPU drew last, drawing the ones it is
+	// given now, same that they are those, unchanged (Clack patch 77)
+	drawn, drawing clientOps
+	same           bool
 
 	// coalesced tracks the most recent events waiting to be delivered
 	// to the client.
@@ -254,12 +258,30 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 	if err != nil {
 		return err
 	}
-	return w.gpu.Frame(frame, target, viewport)
+	if a, ok := w.gpu.(gpu.ClackAgain); ok && w.same { // Clack patch 77
+		a.ClackSameOps()
+	}
+	w.drawn = clientOps{}
+	if err := w.gpu.Frame(frame, target, viewport); err != nil {
+		return err
+	}
+	w.drawn = w.drawing
+	return nil
+}
+
+// clientOps are a frame's ops as the client gave them.
+type clientOps struct {
+	ops     *op.Ops
+	version uint32
+	end     ops.PC
 }
 
 func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
 	w.coalesced.framePending = false
 	wrapper := &w.decorations.Ops
+	// Clack patch 77
+	w.drawing = clientOps{frame, ops.Version(&frame.Internal), ops.PCFor(&frame.Internal)}
+	w.same = w.queue.Replaying() && w.drawing == w.drawn && !w.fallbackDecorate()
 	off := op.Offset(w.lastFrame.off).Push(wrapper)
 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
 	off.Pop()
