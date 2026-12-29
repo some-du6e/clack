@@ -186,6 +186,10 @@ func TestScrolledTreeAsksForNoFrameOfItsOwn(t *testing.T) {
 	SetBridge(b)
 	t.Cleanup(func() { SetBridge(nil) })
 	e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{"style":{"height":"100px"}}}]`)
+	// its first frame, as a row a scroll brings in
+	if at, asked := e.frame(); !asked || !at.After(e.now) {
+		t.Errorf("a new tree asked for a frame %v at %v, want one later: nothing of it is drawn by where it is", asked, at)
+	}
 	e.settle()
 	for i := 1; i <= 8; i++ {
 		e.at.Y = i * 10

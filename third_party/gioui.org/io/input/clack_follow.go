@@ -23,9 +23,9 @@ func (q *Router) FollowArea(tag event.Tag) (full, shown image.Rectangle, ok bool
 }
 
 // FollowAreaBy is FollowArea for a reader that can wait until by to learn
-// where a move put the area: a scroll that moves it every frame asks for no
-// frame of its own then, only for one once it is over. An area new to its
-// reader (or gone from it) still asks at once.
+// where the area is: a scroll that moves it every frame, or brings a new one
+// into view in every frame, asks for no frame of its own then, only for one
+// once it is over.
 func (q *Router) FollowAreaBy(tag event.Tag, by time.Time) (full, shown image.Rectangle, ok bool) {
 	full, shown, ok = q.AreaBounds(tag)
 	if q.follow == nil {
@@ -72,15 +72,11 @@ func (q *Router) followFrame() {
 		if ok == f.ok && (!ok || full == f.full) {
 			continue
 		}
-		var at time.Time
-		if ok && f.ok {
-			at = f.by
-		}
 		if h := ExecuteHook; h != nil {
-			h(op.InvalidateCmd{At: at}) // patch 10: the idle probe names this frame's asker (followFrame)
+			h(op.InvalidateCmd{At: f.by}) // patch 10: the idle probe names this frame's asker (followFrame)
 		}
-		if !q.wakeup || at.Before(q.wakeupTime) {
-			q.wakeup, q.wakeupTime = true, at
+		if !q.wakeup || f.by.Before(q.wakeupTime) {
+			q.wakeup, q.wakeupTime = true, f.by
 		}
 	}
 	clear(q.follow)

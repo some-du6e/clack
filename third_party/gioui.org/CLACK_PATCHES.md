@@ -3058,11 +3058,11 @@ card would stay where the mention was until the pointer moved.
   `ExecuteHook` as an `op.InvalidateCmd{}`, so the idle probe names
   `followFrame` as that frame's asker.
 - `FollowAreaBy(tag, by)` is `FollowArea` for a reader that draws nothing
-  by the area: a move asks for a frame at `by`, not at once. slackc reads
+  by the area: a change asks for a frame at `by`, not at once. slackc reads
   where every plugin tree is this way, to tell JS its rects: read with
   `FollowArea`, a scrolled list, which moves every patched row in every
-  frame, laid the window out once more for each. An area that came or went
-  still asks at once, and two readers of one area get the earlier time.
+  frame and brings new ones in, laid the window out once more for each. Two
+  readers of one area get the earlier time.
 
 Like `AreaBounds`, `FollowArea` answers in the router's coordinates:
 those of the ops the window hands the router, which wrap the client's
