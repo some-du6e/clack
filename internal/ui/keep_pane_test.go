@@ -208,7 +208,9 @@ func TestListKeptWhileMouseIsInSidebar(t *testing.T) {
 		kept := shot()
 		e.a.Invalidate()
 		laid := pane.again
-		e.frame() // the same state, everything laid out
+		// the same state, everything laid out, at the same time: a row's
+		// tooltip or card comes up a moment after the pointer does
+		e.frameAt(e.now.Add(time.Microsecond))
 		if pane.again != laid {
 			t.Fatal("a frame after an Invalidate kept the list")
 		}
