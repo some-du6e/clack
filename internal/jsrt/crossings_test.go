@@ -53,7 +53,7 @@ React.createElement('div', { className: 'outer', onMouseOver: hear('react'), onP
 		{"the node", `__jr.byK(K).addEventListener('pointerleave', f)`, `__jr.byK(K).removeEventListener('pointerleave', f)`, "l pointerleave"},
 	} {
 		js := func(s string) {
-			evalString(t, r, `globalThis.f ??= hear('l'); `+strings.ReplaceAll(s, "K", itoa(inner))+`; ''`)
+			evalString(t, r, `globalThis.f ??= hear('l'); `+strings.ReplaceAll(s, "(K)", "("+itoa(inner)+")")+`; ''`)
 		}
 		types := []string{"mouseleave", "pointerleave", "mouseout", "pointerout"}
 		js(c.on)
