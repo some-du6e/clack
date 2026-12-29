@@ -216,6 +216,17 @@ func (r *Runtime) Post(f func(js *Ctx)) {
 	r.enqueue(task{kind: "Post", pc: callerPC(1), f: func() { f(r.js) }})
 }
 
+// PostNumbered is Post returning the task's number. While it is the
+// NewestTask, nothing JS could notice was queued after it: work of the same
+// kind may still join it without running ahead of anything.
+func (r *Runtime) PostNumbered(f func(js *Ctx)) uint64 {
+	return r.enqueue(task{kind: "Post", pc: callerPC(1), f: func() { f(r.js) }})
+}
+
+// NewestTask is the number of the newest task queued that JS can see run
+// (PostNumbered). Any goroutine.
+func (r *Runtime) NewestTask() uint64 { return r.seenN.Load() }
+
 // PostUserBlocking is Post for the user's input (a click, a key, a
 // control's callback): it runs ahead of the tasks queued before it, in
 // order with the other user-blocking tasks (UserBlocking).

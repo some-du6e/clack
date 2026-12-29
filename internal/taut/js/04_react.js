@@ -542,6 +542,21 @@ T.componentElement = (name, props) => {
   if (p && p.$pane) el = React.createElement(PaneContext().Provider, { value: paneFrom(p.$pane) }, el)
   return el
 }
+/**
+ * Go → JS: the elements of several roots, for __clack.renderMany: [[root, host k, 'componentElement' or 'fnElement', its arguments…], …]
+ * One that throws is logged and left out.
+ */
+T.mountElements = (list) => {
+  const out = []
+  for (const [root, k, fn, ...args] of list) {
+    try {
+      out.push([root, k, T[fn](...args)])
+    } catch (err) {
+      error(`${fn} ${args[0]} failed:`, err)
+    }
+  }
+  return out
+}
 /** Go → JS: a render-prop root (MenuTrigger.renderMenu, Tooltip tip fns): fn called with args */
 T.fnElement = (fnId, args) => {
   const fn = fnId >= FN_BASE ? jsFns.get(fnId) : typeof host.fnById === 'function' ? host.fnById(fnId) : null

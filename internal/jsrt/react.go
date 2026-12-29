@@ -22,11 +22,7 @@ var rootSeq atomic.Uint64
 // NewRoot creates a React root. Any goroutine. The JS side of the root is
 // created lazily on the first Render.
 func (r *Runtime) NewRoot(onUpdate func(tree []byte)) *Root {
-	rt := &Root{r: r, id: rootSeq.Add(1), onUpdate: onUpdate}
-	r.Post(func(js *Ctx) {
-		r.roots[rt.id] = rt
-	})
-	return rt
+	return &Root{r: r, id: rootSeq.Add(1), onUpdate: onUpdate}
 }
 
 // ID identifies the root (also to JS: __clack.render(id, el)).
@@ -61,6 +57,22 @@ func (rt *Root) RenderPortal(js *Ctx, k int64, element Value) error {
 	_, err := fn.Call(float64(k), float64(rt.id), element)
 	return err
 }
+
+// RenderMany renders several roots in one React pass: list is a JS array of
+// [root ID, host k, element], one for each of roots; k > 0 makes it a
+// portal (RenderPortal), 0 a root of its own (Render). JS thread.
+func (r *Runtime) RenderMany(js *Ctx, roots []*Root, list Value) error {
+	for _, rt := range roots {
+		if !rt.closed {
+			r.roots[rt.id] = rt
+		}
+	}
+	_, err := js.Global().Get("__clack").Get("renderMany").Call(list)
+	return err
+}
+
+// Closed reports whether the root is unmounted. JS thread.
+func (rt *Root) Closed() bool { return rt.closed }
 
 // Unmount unmounts the tree and forgets the root. Any goroutine.
 func (rt *Root) Unmount() {

@@ -364,38 +364,169 @@ func (b *Bridge) mountAt(id uint64, k int64, fn string, args ...any) {
 	b.with(func(r *runtime) { b.mountIn(r, id, k, fn, args...) })
 }
 
+// mount1 is one root to render: the element __taut.<fn>(args…) returns.
+type mount1 struct {
+	root *jsrt.Root
+	k    int64 // > 0: a portal under this host node
+	fn   string
+	args []any // strings, numbers and JSON ([]byte)
+}
+
+func (m *mount1) size() int {
+	n := 0
+	for _, a := range m.args {
+		if x, ok := a.([]byte); ok {
+			n += len(x)
+		}
+	}
+	return n
+}
+
+// mountBatch is the renders one JS task does together.
+type mountBatch struct {
+	ms    []mount1
+	bytes int
+	seq   uint64 // its task's number, 0 until it has one
+}
+
+// A frame renders many roots (a message row scrolled into view up to nine).
+// As a task and a React pass each, a fifth of the plugins' time in a scroll
+// went to the passes. The bounds keep a task about as short as one big
+// component's render, so the user's input waits no longer behind it.
+const (
+	mountsPerTask     = 8
+	mountBytesPerTask = 32 << 10
+)
+
+// mountIn queues a render. It joins the renders queued just before it while
+// theirs is the newest task: nothing queued in between runs after it. A
+// root rendered again before its first render ran is rendered once, with
+// the newest props.
 func (b *Bridge) mountIn(r *runtime, id uint64, k int64, fn string, args ...any) {
-	jr := b.root(r, id)
-	r.rt.Post(func(js *jsrt.Ctx) {
-		f := js.Global().Get("__taut").Get(fn)
-		vals := make([]any, len(args))
-		for i, a := range args {
-			switch x := a.(type) {
-			case []byte:
-				v, err := js.ParseJSON(x)
-				if err != nil {
-					b.t.logf("taut: %s: bad JSON", fn)
-					return
-				}
-				vals[i] = v
-			default:
-				vals[i] = x
+	m := mount1{root: b.root(r, id), k: k, fn: fn, args: args}
+	n := m.size()
+	r.mountMu.Lock()
+	if q := r.mounts; q != nil && q.seq != 0 && q.seq == r.rt.NewestTask() {
+		for i := range q.ms {
+			if q.ms[i].root == m.root {
+				q.bytes += n - q.ms[i].size()
+				q.ms[i] = m
+				r.mountMu.Unlock()
+				return
 			}
 		}
-		el, err := f.CallThis(js.Global().Get("__taut"), vals...)
-		if err != nil {
-			b.t.logf("taut: %s %v: %s", fn, logArg(args), errWithStack(err))
+		if len(q.ms) < mountsPerTask && q.bytes+n <= mountBytesPerTask {
+			q.ms, q.bytes = append(q.ms, m), q.bytes+n
+			r.mountMu.Unlock()
 			return
 		}
-		if k > 0 {
-			err = jr.RenderPortal(js, k, el)
-		} else {
-			err = jr.Render(js, el)
+	}
+	q := &mountBatch{ms: []mount1{m}, bytes: n}
+	r.mounts = q
+	r.mountMu.Unlock()
+	seq := r.rt.PostNumbered(func(js *jsrt.Ctx) {
+		r.mountMu.Lock()
+		ms := q.ms
+		if r.mounts == q {
+			r.mounts = nil // too late to join
 		}
-		if err != nil {
-			b.t.logf("taut: render %s %v: %s", fn, logArg(args), errWithStack(err))
-		}
+		r.mountMu.Unlock()
+		b.renderMounts(r, js, ms)
 	})
+	r.mountMu.Lock()
+	q.seq = seq
+	r.mountMu.Unlock()
+}
+
+// renderMounts renders ms in one React pass (JS thread).
+func (b *Bridge) renderMounts(r *runtime, js *jsrt.Ctx, ms []mount1) {
+	if len(ms) == 1 {
+		b.renderMount(js, ms[0])
+		return
+	}
+	taut := js.Global().Get("__taut")
+	list, err := js.ParseJSON(mountsJSON(ms))
+	if err == nil {
+		list, err = taut.Get("mountElements").CallThis(taut, list)
+	}
+	if err != nil {
+		// one with bad JSON, or a patch that hung as it was applied: each
+		// in a task of its own, so only that one goes without, and ahead of
+		// what is queued, which may hold newer props for the same roots
+		for _, m := range ms {
+			r.rt.PostUserBlocking(func(js *jsrt.Ctx) { b.renderMount(js, m) })
+		}
+		return
+	}
+	roots := make([]*jsrt.Root, len(ms))
+	for i, m := range ms {
+		roots[i] = m.root
+	}
+	if err := r.rt.RenderMany(js, roots, list); err != nil {
+		b.t.logf("taut: render %d components: %s", len(ms), errWithStack(err))
+	}
+}
+
+// mountsJSON is ms as __taut.mountElements takes them: [[root, k, fn, args…], …].
+func mountsJSON(ms []mount1) []byte {
+	n := 64 * len(ms)
+	for i := range ms {
+		n += ms[i].size()
+	}
+	out := append(make([]byte, 0, n), '[')
+	for _, m := range ms {
+		if m.root.Closed() {
+			continue
+		}
+		if len(out) > 1 {
+			out = append(out, ',')
+		}
+		out = strconv.AppendUint(append(out, '['), m.root.ID(), 10)
+		out = strconv.AppendInt(append(out, ','), m.k, 10)
+		for _, a := range append([]any{m.fn}, m.args...) {
+			out = append(out, ',')
+			if x, ok := a.([]byte); ok {
+				out = append(out, x...)
+				continue
+			}
+			x, _ := json.Marshal(a)
+			out = append(out, x...)
+		}
+		out = append(out, ']')
+	}
+	return append(out, ']')
+}
+
+// renderMount renders one root (JS thread).
+func (b *Bridge) renderMount(js *jsrt.Ctx, m mount1) {
+	taut := js.Global().Get("__taut")
+	vals := make([]any, len(m.args))
+	for i, a := range m.args {
+		switch x := a.(type) {
+		case []byte:
+			v, err := js.ParseJSON(x)
+			if err != nil {
+				b.t.logf("taut: %s: bad JSON", m.fn)
+				return
+			}
+			vals[i] = v
+		default:
+			vals[i] = x
+		}
+	}
+	el, err := taut.Get(m.fn).CallThis(taut, vals...)
+	if err != nil {
+		b.t.logf("taut: %s %v: %s", m.fn, logArg(m.args), errWithStack(err))
+		return
+	}
+	if m.k > 0 {
+		err = m.root.RenderPortal(js, m.k, el)
+	} else {
+		err = m.root.Render(js, el)
+	}
+	if err != nil {
+		b.t.logf("taut: render %s %v: %s", m.fn, logArg(m.args), errWithStack(err))
+	}
 }
 
 // Render mounts or updates root with the (patched) Slack component name.

@@ -387,8 +387,7 @@
     portalBoxes.delete(id);
     jr.dropContainer(id);
   };
-  __clack.portalInto = (k, id, element) => {
-    k = Number(k);
+  const placePortal = (k, id, element) => {
     const was = portalRootK.get(id);
     if (was !== undefined && was !== k) removePortal(id);
     if (!portalBoxes.has(id)) portalBoxes.set(id, jr.newContainer(id));
@@ -396,6 +395,10 @@
     if (!m) portalsByK.set(k, (m = new Map()));
     m.set(id, element === undefined ? null : element);
     portalRootK.set(id, k);
+  };
+  __clack.portalInto = (k, id, element) => {
+    k = Number(k);
+    placePortal(k, id, element);
     notifyPortal(k);
     withR(() => R.flushSyncWork());
     dropStale(id);
@@ -404,6 +407,27 @@
     if (portalSubs.has(k)) jr.markDirty(portalBoxes.get(id));
   };
   __clack.portalCount = () => portalRootK.size;
+  // Several roots at once, [[id, k, element], …]: k > 0 is portalInto's, else
+  // it is render's. One React pass renders them all. Go draws a message row
+  // from up to nine patched components, each a root of its own, and each used
+  // to pay for a pass that also rendered its parent's native again. Go's
+  // roots only: a JS root's element is kept for a recovery (render).
+  __clack.renderMany = (list) => {
+    const ks = new Set();
+    withR(() => {
+      for (const [id, k, element] of list) {
+        if (k > 0) { placePortal(k, id, element); ks.add(k); } else R.updateContainerSync(element === undefined ? null : element, ensureRoot(id).fiberRoot, null, null);
+      }
+      // the natives the portals go into; one this very pass mounts finds
+      // its portals itself (its layout effect)
+      flushSync(() => { for (const k of ks) { const subs = portalSubs.get(k); if (subs) for (const f of subs) f(); } });
+    });
+    for (const [id, k] of list) {
+      dropStale(id);
+      if (!(k > 0)) jr.markDirty(rootsById.get(id).container);
+      else if (portalSubs.has(k)) jr.markDirty(portalBoxes.get(id));
+    }
+  };
 
   // ---- native Slack components ----
   const natives = new Map();

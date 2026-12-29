@@ -47,6 +47,9 @@ type runtime struct {
 	t      *Taut
 	closed chan struct{}
 	once   sync.Once
+
+	mountMu sync.Mutex
+	mounts  *mountBatch // the renders waiting in a task that more may join (ui.go)
 }
 
 // startHook, when set, runs as a start begins (tests: a start held while
