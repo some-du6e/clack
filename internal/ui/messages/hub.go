@@ -123,6 +123,9 @@ type model struct {
 	// drawn is the frame (gtx.Now) a list last drew the model at; the
 	// hub's mu guards it (markDrawn, onScreen)
 	drawn time.Time
+	// keptFrom is the frame its rows were last laid out in while a list is
+	// drawn again from it (noteKept), zero once laid out; the hub's mu too
+	keptFrom time.Time
 
 	// dropped: the hub let the model go (evict) and its list kept it.
 	// Out of the hub it took none of core's events, its "evicted" ones
@@ -270,6 +273,15 @@ func (hb *hub) markDrawn(m *model, at time.Time) *model {
 	return cur
 }
 
+// noteKept says m's list was drawn again in the latest frame from the
+// layout at from (zero: it is being laid out): that layout is when its rows
+// read their members (drawsMember).
+func (hb *hub) noteKept(m *model, from time.Time) {
+	hb.mu.Lock()
+	m.keptFrom = from
+	hb.mu.Unlock()
+}
+
 // latestFrames is the latest frame a list drew at and the one before it.
 func (hb *hub) latestFrames() (latest, before time.Time) {
 	hb.mu.Lock()
@@ -327,6 +339,17 @@ func (hb *hub) drawsMember(ev core.Event) bool {
 	frame := hb.prevFrame
 	if frame.IsZero() {
 		frame = hb.frame
+	}
+	earlier := func(m *model) {
+		if m.drawn.Equal(hb.frame) && !m.keptFrom.IsZero() && m.keptFrom.Before(frame) {
+			frame = m.keptFrom
+		}
+	}
+	for _, m := range hb.chans {
+		earlier(m)
+	}
+	for m := range hb.wins {
+		earlier(m)
 	}
 	hb.mu.Unlock()
 	return frame.IsZero() || seen.UnixMilli() >= frame.UnixMilli()

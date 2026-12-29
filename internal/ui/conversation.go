@@ -195,6 +195,7 @@ type composerView interface {
 type convo struct {
 	ch, ts   string
 	list     View
+	pane     *keptPane[listKey] // what list drew last (keep_pane.go); nil once off the screen
 	comp     composerView
 	edit     composerView // Up-to-edit / "Edit message" composer, replaces comp
 	org      originTracker
@@ -522,7 +523,7 @@ func (a *App) layoutConvo(gtx layout.Context, c *convo, fallback image.Point) la
 	}
 	a.threadListFocusNow(c) // after the box's mount focus: keyboard mode's list focus wins a frame drawing both
 	lm := op.Record(gtx.Ops)
-	atExact(gtx, image.Point{}, image.Pt(sz.X, availH), c.list.Layout)
+	atExact(gtx, image.Point{}, image.Pt(sz.X, availH), func(gtx layout.Context) layout.Dimensions { return a.layoutKeptList(gtx, c, origin) })
 	lcall := lm.Stop()
 	if inList {
 		cl := clip.Rect{Max: image.Pt(sz.X, availH)}.Push(gtx.Ops)

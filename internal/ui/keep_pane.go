@@ -9,6 +9,7 @@ import (
 	"gioui.org/op"
 
 	"github.com/some-du6e/clack/internal/imgcache"
+	"github.com/some-du6e/clack/internal/ui/messages"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -38,12 +39,21 @@ type keptPane[K comparable] struct {
 	key   K
 	dims  layout.Dimensions
 	ok    bool
-	again uint64 // frames it was shown again in (tests)
+	at    time.Time     // the frame its ops went out in last
+	laid  time.Time     // the frame it was laid out in last
+	max   time.Duration // how long after that it may be shown again (0: any time)
+	again uint64        // frames it was shown again in (tests)
 }
 
 // The numbers a pane's deferred states start at (op.Ops.StatesFrom): the
-// window's own ops count from 0, and never near this many.
-const sidebarStates = 1024
+// window's own ops count from 0, and never near this many, nor do a pane's.
+// A frame may draw two lists (the channel's, the split view's), each with
+// numbers of its own.
+const (
+	sidebarStates = 1024
+	listStates    = 2048
+	paneStates    = 1024
+)
 
 // hoverOnlyFrame reports whether the mouse is all that brought the frame
 // quietFrame just refused. UI goroutine, before the frame's posted work and
@@ -63,11 +73,14 @@ func (p *keptPane[K]) layout(gtx layout.Context, a *App, states uint32, key K, w
 	if !gtx.Source.Enabled() { // a measure pass: the pane's own comes after
 		return w(gtx)
 	}
-	if a.inspActive() { // the tool records what lays out
+	if a.inspActive() || !gtx.Now.IsZero() && gtx.Now.Equal(p.at) {
+		// the tool records what lays out; or this frame has its ops already
+		// (two containers draw it, a click navigated mid-frame): they stay
 		p.ok = false
 		return w(gtx)
 	}
-	if p.ok && a.hoverOnly && !a.layoutDue.Load() && p.key == key && p.roots.Mounted() && gtx.Source.PartAgain(&p.part, gtx.Now) {
+	p.at = gtx.Now
+	if p.ok && a.hoverOnly && !a.layoutDue.Load() && p.key == key && (p.max == 0 || gtx.Now.Sub(p.laid) < p.max) && p.roots.Mounted() && gtx.Source.PartAgain(&p.part, gtx.Now) {
 		p.again++
 		a.images.PartRedrawn(&p.imgs)
 		p.roots.Redrawn(gtx)
@@ -86,7 +99,7 @@ func (p *keptPane[K]) layout(gtx layout.Context, a *App, states uint32, key K, w
 	slackc.EndPart()
 	a.images.EndPart()
 	gtx.Source.EndPart(&p.part)
-	p.key, p.ok = key, true
+	p.key, p.ok, p.laid = key, true, gtx.Now
 	p.ops.Whole().Add(gtx.Ops)
 	return p.dims
 }
@@ -113,4 +126,53 @@ func (a *App) sidebarPaneKey(gtx layout.Context) sidebarKey {
 // layoutKeptSidebar is layoutSidebar, kept while the mouse is elsewhere.
 func (a *App) layoutKeptSidebar(gtx layout.Context) layout.Dimensions {
 	return a.sidebar.pane.layout(gtx, a, sidebarStates, a.sidebarPaneKey(gtx), a.layoutSidebar)
+}
+
+// keptList is what a conversation needs to keep its list
+// (messages.ChannelView, through channelList). A thread's has the reply box
+// among its rows and is always laid out.
+type keptList interface {
+	Keepable(now time.Time) (messages.KeepKey, bool)
+	Redrawn(layout.Context)
+}
+
+// listKey is what a conversation's list draws from besides its own state.
+type listKey struct {
+	keep   messages.KeepKey
+	cons   layout.Constraints
+	origin image.Point
+	win    image.Point
+	states uint32
+	css    uint64
+	pal    theme.Palette
+	thGen  uint64
+	model  int
+}
+
+// layoutKeptList lays out c's list, whose window origin is origin, or shows
+// it again while the mouse is elsewhere: crossing the sidebar laid all its
+// rows out for each row of the sidebar passed.
+func (a *App) layoutKeptList(gtx layout.Context, c *convo, origin image.Point) layout.Dimensions {
+	l, _ := c.list.(keptList)
+	if l == nil || !gtx.Source.Enabled() {
+		return c.list.Layout(gtx)
+	}
+	if c.pane == nil {
+		c.pane = &keptPane[listKey]{max: messages.KeepMax}
+	}
+	keep, ok := l.Keepable(gtx.Now)
+	if !ok || len(a.overlays) > 0 || a.hover.ctl.OpenKey() != nil || a.hover.ctl.PendingKey() != nil {
+		c.pane.ok = false // a menu's or a card's row says in every frame that it is there
+	}
+	states := listStates + paneStates*a.listsLaid
+	a.listsLaid++
+	was := c.pane.again
+	d := c.pane.layout(gtx, a, states, listKey{keep: keep, cons: gtx.Constraints, origin: origin, win: a.winSize, states: states,
+		css: slackc.StackKey(), pal: a.th.C, thGen: a.th.Gen, model: a.model().version}, c.list.Layout)
+	if c.pane.again != was {
+		l.Redrawn(gtx)
+	} else if k, ok := l.Keepable(gtx.Now); ok {
+		c.pane.key.keep = k // what this layout left it at
+	}
+	return d
 }

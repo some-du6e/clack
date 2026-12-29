@@ -289,7 +289,8 @@ type listState struct {
 	laidOut   bool
 	laidPos   layout.Position
 	laidBuilt uint64
-	laidAt    time.Time      // the frame (gtx.Now) of that layout
+	laidAt    time.Time      // the frame (gtx.Now) of that layout, or of its ops drawn again since (keep.go)
+	keptFrom  time.Time      // the frame of that layout itself
 	laidH     int            // its height (setContainerHeight)
 	pageH     int            // a PageUp's or PageDown's scroll, px (pageKey)
 	tailH     map[string]int // the last tailItems items' heights as last laid out, by key (gapToEnd)
@@ -1253,6 +1254,8 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		s.ensure()
 		s.sync(h, now)
 	}
+	s.keptFrom = gtx.Now
+	s.hb.noteKept(s.m, time.Time{})
 	s.noteShown(gtx.Now) // open_hold.go
 	s.placeSendJump(gtx, now)
 	sweepRows(now)

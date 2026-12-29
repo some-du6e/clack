@@ -124,6 +124,9 @@ type MediaRect struct {
 	R    image.Rectangle
 }
 
+// HasMedia reports whether Options.Media draws any tile.
+func (v *View) HasMedia() bool { return len(v.d.media) > 0 }
+
 // MediaRects lists the tiles Options.Media draws, for the owner's
 // visibility (the share of a playing video still on screen).
 func (v *View) MediaRects() []MediaRect {

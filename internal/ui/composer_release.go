@@ -153,6 +153,7 @@ func (a *App) releaseConvo(c *convo) {
 	if c == nil {
 		return
 	}
+	c.pane = nil // its ops hold what they draw; the frame in progress may still use them
 	for _, cv := range []composerView{c.comp, c.edit} {
 		if r, ok := cv.(interface{ Release() }); ok {
 			r.Release()

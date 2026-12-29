@@ -399,6 +399,7 @@ type App struct {
 	// hoverFrame: the frame about to be laid out may keep panes; hoverOnly:
 	// the one in progress may (keep_pane.go)
 	hoverFrame, hoverOnly bool
+	listsLaid             uint32        // lists this frame drew so far (layoutKeptList)
 	quietFrames           atomic.Uint64 // QuietFrames
 	quietWhy              string        // why the last frame wasn't quiet ("" when it was; tests, the perf job)
 
@@ -1016,6 +1017,7 @@ func (a *App) newContext(ops *op.Ops, e app.FrameEvent) layout.Context {
 // frame lays out the whole window.
 func (a *App) frame(gtx layout.Context) {
 	a.hoverOnly, a.hoverFrame = a.hoverFrame, false // this one's (keep_pane.go)
+	a.listsLaid = 0
 	sz := gtx.Constraints.Max
 	a.pxPerDp = gtx.Metric.PxPerDp
 	a.winSize = sz
