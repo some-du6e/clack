@@ -657,6 +657,16 @@ void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
 	CVDisplayLinkSetCurrentCGDisplay((CVDisplayLinkRef)dl, (CGDirectDisplayID)did);
 }
 
+// Clack patch 71 (CLACK_PATCHES.md): the refresh period, in seconds, of the
+// display the link follows; 0 when CoreVideo doesn't know it.
+double gio_displayLinkPeriod(CFTypeRef dl) {
+	CVTime t = CVDisplayLinkGetNominalOutputVideoRefreshPeriod((CVDisplayLinkRef)dl);
+	if ((t.flags & kCVTimeIsIndefinite) != 0 || t.timeScale <= 0 || t.timeValue <= 0) {
+		return 0;
+	}
+	return (double)t.timeValue/(double)t.timeScale;
+}
+
 void gio_hideCursor() {
 	@autoreleasepool {
 		[NSCursor hide];

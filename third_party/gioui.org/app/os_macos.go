@@ -461,7 +461,11 @@ type window struct {
 	displayLink *displayLink
 	// redraw is a single entry channel for making sure only one
 	// display link redraw request is in flight.
-	redraw      chan struct{}
+	redraw chan struct{}
+	// drawing is set while draw runs, drawnAt is when it last began (Clack
+	// patch 71). Main thread.
+	drawing     bool
+	drawnAt     time.Time
 	cursor      pointer.Cursor
 	pointerBtns pointer.Buttons
 	loop        *eventLoop
@@ -963,12 +967,19 @@ func (w *window) ShowTextInput(show bool) {}
 func (w *window) SetInputHint(_ key.InputHint) {}
 
 func (w *window) SetAnimating(anim bool) {
+	first := anim && !w.anim
 	w.anim = anim
 	window := C.windowForView(w.view)
 	// Clack patch (CLACK_PATCHES.md §24): not while Hide has it off screen;
 	// §32: nor while it's occluded or the screens are asleep.
 	if w.anim && window != 0 && C.isMiniaturized(window) == 0 && (!w.hidden || C.isWindowVisible(window) != 0) && !w.drawPaused() {
 		w.displayLink.Start()
+		// Clack patch (CLACK_PATCHES.md §71): the first frame asked for
+		// after a pause doesn't wait for the link's next tick. One asked for
+		// by a frame, or sooner than the display refreshes, does.
+		if first && !w.drawing && time.Since(w.drawnAt) >= w.displayLink.Period()*4/5 {
+			C.setNeedsDisplay(w.view)
+		}
 	} else {
 		w.displayLink.Stop()
 	}
@@ -1430,6 +1441,8 @@ func (w *window) draw() {
 	if sz.X == 0 || sz.Y == 0 {
 		return
 	}
+	w.drawing, w.drawnAt = true, time.Now() // Clack patch (CLACK_PATCHES.md §71)
+	defer func() { w.drawing = false }()
 	cfg := configFor(w.scale)
 	w.ProcessEvent(frameEvent{
 		FrameEvent: FrameEvent{

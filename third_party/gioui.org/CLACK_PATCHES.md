@@ -3585,3 +3585,24 @@ Clack's answers are in `internal/ui/keepmove`'s callers. Tests:
 `TestClackKeepMoves`; `internal/ui`'s `TestKeptMovesChangeNoPixel` (all over
 a window, a kept move draws the same pixels) and slackc's
 `TestMoveOverHoveredBoxAsksForNoFrame`. Not in `UPSTREAM.patch`.
+
+## 71. app: the first frame after a pause comes at once (macOS)
+
+`app/os_macos.go` (`window.SetAnimating`, `draw`), `app/os_darwin.go`
+(`displayLink.Period`), `app/os_macos.m` (`gio_displayLinkPeriod`).
+
+Every frame waited for the display link: a key or a move asked for one, the
+link's next tick asked the main thread for `setNeedsDisplay`, and while
+AppKit was handling events it drew in its next display pass, half a refresh
+later. On a 60 Hz runner (52417210605) a frame began 15 to 17 ms after it was
+asked for, though it took 4 ms to draw. A pointer's moves come once a refresh,
+so each move's frame took the time of two and the window drew at 30 frames a
+second with the pointer over it.
+
+Now a window that isn't animating calls `setNeedsDisplay` as it is asked for
+a frame, if its last one began at least four fifths of a refresh ago. The
+link still starts, and paces every frame after that: one a frame asks for
+(an animation), or one asked for sooner. Key to frame 21 to 5 ms, a move's
+33 to 17 ms and 28 to 55 frames a second.
+
+Test: `TestFirstFrameAtOnceMac` (ci's macos job). Not in `UPSTREAM.patch`.
