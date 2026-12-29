@@ -240,8 +240,8 @@ func TestChannelAddCanvasTab(t *testing.T) {
 			e.openChannel(id)
 			e.until("tabs loaded", 10*time.Second, func() bool { return e.a.data.tabsDone[id] })
 			hasCanvas := false
-			for _, tab := range e.a.Core().ChannelTabs(id) {
-				if tab.Type == "canvas" || tab.Type == "channel_canvas" {
+			for _, tab := range e.a.data.tabs(id) {
+				if tab.typ == "canvas" || tab.typ == "channel_canvas" {
 					hasCanvas = true
 					break
 				}

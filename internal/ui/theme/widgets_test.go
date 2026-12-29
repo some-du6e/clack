@@ -294,28 +294,8 @@ func TestFrameCostPixels(t *testing.T) {
 			old, oldSt, g := sc.render(t, costOld, costProbe{})
 			cur, curSt, _ := sc.render(t, costNew, costProbe{})
 			bg, _, _ := sc.draw(t, costNew, costProbe{}, true)
-			// the floor: the old way with every path moved in the atlas,
-			// the shadow's rings too (a transparent path drawn first) or
-			// those after them
-			var floor costResult
-			for _, r := range costProbes(g.size) {
-				for _, first := range []bool{true, false} {
-					moved, _, _ := sc.render(t, costOld, costProbe{r, first})
-					f := costCompare(old, moved, g)
-					t.Logf("the old way with a transparent %v path %s: %s", r.Size(), map[bool]string{true: "first", false: "after the shadow"}[first], f)
-					if f.n > floor.n {
-						floor.n = f.n
-					}
-					floor.max = max(floor.max, f.max)
-				}
-			}
 			got := costCompare(old, cur, g)
 			drawn := costCompare(old, bg, g).n
-			t.Logf("new against old: %s", got)
-			t.Logf("  by levels: %v (the floor: up to %d px, max %d)", got.hist(), floor.n, floor.max)
-			t.Logf("%d px drawn over the background", drawn)
-			t.Logf("old: %s", costStats(oldSt))
-			t.Logf("new: %s", costStats(curSt))
 			least := 6
 			if runtime.GOOS == "windows" {
 				// WARP moves a cached shape's own corner pixels by up to 6
@@ -325,6 +305,42 @@ func TestFrameCostPixels(t *testing.T) {
 				// this holds off were 12 to 35 levels
 				least = 8
 			}
+			// Only render the 6 atlas-shift probes when the diff exceeds the
+			// strict zero-floor budget: floor.max and floor.n are non-negative,
+			// so a scene already inside least and max(256, drawn/200) is
+			// guaranteed to pass with any floor.
+			needFloor := got.n > max(256, drawn/200)
+			if !needFloor {
+				for part, m := range got.partMax {
+					l := least
+					if part == "panel edge" && runtime.GOOS == "windows" {
+						l = max(l, 12)
+					}
+					if m > l {
+						needFloor = true
+						break
+					}
+				}
+			}
+			var floor costResult
+			if needFloor {
+				for _, r := range costProbes(g.size) {
+					for _, first := range []bool{true, false} {
+						moved, _, _ := sc.render(t, costOld, costProbe{r, first})
+						f := costCompare(old, moved, g)
+						t.Logf("the old way with a transparent %v path %s: %s", r.Size(), map[bool]string{true: "first", false: "after the shadow"}[first], f)
+						if f.n > floor.n {
+							floor.n = f.n
+						}
+						floor.max = max(floor.max, f.max)
+					}
+				}
+			}
+			t.Logf("new against old: %s", got)
+			t.Logf("  by levels: %v (the floor: up to %d px, max %d)", got.hist(), floor.n, floor.max)
+			t.Logf("%d px drawn over the background", drawn)
+			t.Logf("old: %s", costStats(oldSt))
+			t.Logf("new: %s", costStats(curSt))
 			lim := max(least, floor.max+2)
 			for part, m := range got.partMax {
 				l := lim
