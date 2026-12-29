@@ -47,7 +47,7 @@ func TestDropRootReleasesRetainedState(t *testing.T) {
 		pbuf:     []byte(".x"),
 		draws:    []drawRec{{clock: &mainClock, frame: 1}},
 	}
-	nodes := []*Node{{Tag: "div"}}
+	nodes := []*Node{{T: "div"}}
 	in.tree.Store(&nodes)
 	rootsMu.Lock()
 	roots[in.root] = in

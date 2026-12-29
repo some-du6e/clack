@@ -314,8 +314,9 @@ func testFingerprintsInPlace(t *testing.T) {
 	}
 	// Mutating a synthetic channel field must change channelFP so sweep() invalidates it.
 	if c, ok := h.app.S.Conv(chGen); ok {
-		c.Topic = &slack.Purpose{Value: "synthetic updated topic", Creator: "UALICE", LastSet: 1700000001}
-		h.app.S.PutConv(c)
+		cp := *c
+		cp.Topic = &slack.Purpose{Value: "synthetic updated topic", Creator: "UALICE", LastSet: 1700000001}
+		h.app.S.PutConv(cp)
 		if m.channelFP(chGen) == fpCh {
 			t.Error("channelFP did not change after Topic update")
 		}

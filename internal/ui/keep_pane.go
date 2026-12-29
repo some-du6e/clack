@@ -91,12 +91,10 @@ func (a *App) releaseOffscreenPanes(now time.Time) {
 			c.pane = nil
 		}
 	}
-	if a.split.pane != nil {
-		for _, c := range a.split.pane.convos {
-			if c.pane != nil && c.pane.ok && !c.pane.at.Equal(now) {
-				c.pane.release()
-				c.pane = nil
-			}
+	for _, c := range a.split.pane.convos {
+		if c.pane != nil && c.pane.ok && !c.pane.at.Equal(now) {
+			c.pane.release()
+			c.pane = nil
 		}
 	}
 }
