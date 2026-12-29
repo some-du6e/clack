@@ -25,7 +25,7 @@ package imgcache
 // be made again later.
 
 import (
-	"compress/lzw"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/gif"
@@ -294,20 +294,6 @@ func (r *blockReader) ReadByte() (byte, error) {
 	return c, nil
 }
 
-func (r *blockReader) Read(p []byte) (int, error) {
-	for i := range p {
-		c, err := r.ReadByte()
-		if err != nil {
-			if i > 0 {
-				return i, nil
-			}
-			return 0, err
-		}
-		p[i] = c
-	}
-	return len(p), nil
-}
-
 // gifDecoder composes a GIF's frames in order on its canvas.
 type gifDecoder struct {
 	ix     *gifIndex
@@ -316,8 +302,7 @@ type gifDecoder struct {
 	canvas *image.RGBA
 	save   []byte // under a DisposalPrevious frame, before it was drawn
 	row    []byte
-	br     blockReader
-	lz     *lzw.Reader
+	lz     *gifLZW
 	next   int // the frame compose draws next
 	last   int // the frame on the canvas, -1 none
 	// an animated WebP's (webpanim.go): the frame's chunks as a still
@@ -339,9 +324,9 @@ func newGIFDecoder(ix *gifIndex, data []byte, b *budget.Budget) (*gifDecoder, er
 // its canvas's header.
 const decoderFixed = 1 << 10
 
-// lzwBytes is an lzw.Reader (its 4K suffix, 8K prefix and 8K output
-// tables).
-const lzwBytes = 24 << 10
+// lzwBytes is a gifLZW (its 4K suffix, 8K prefix and 8K length tables and
+// its 4K run), as the allocator rounds it up.
+const lzwBytes = 27 << 10
 
 // decoderBytes is what a decoder of ix holds besides the encoded data:
 // the canvas and the LZW tables, the rectangle under a DisposalPrevious
@@ -427,8 +412,7 @@ func (d *gifDecoder) gifBuffers(f *gifFrame) error {
 		if err := d.b.Charge(lzwBytes + int64(w)); err != nil {
 			return err
 		}
-		d.br = blockReader{b: d.data, off: f.data}
-		d.lz = lzw.NewReader(&d.br, lzw.LSB, f.lit).(*lzw.Reader)
+		d.lz = new(gifLZW)
 		d.row = make([]byte, w)
 	}
 	return nil
@@ -448,17 +432,16 @@ func copyRect(m *image.RGBA, r image.Rectangle, buf []byte, out bool) {
 }
 
 // draw decodes frame f's indices a row at a time onto the canvas (its
-// LZW reader and row made already: gifBuffers).
+// LZW tables and row made already: gifBuffers).
 func (d *gifDecoder) draw(f *gifFrame) {
-	d.br = blockReader{b: d.data, off: f.data}
-	d.lz.Reset(&d.br, lzw.LSB, f.lit)
+	d.lz.reset(d.data, f.data, f.lit)
 	fw, fh := f.r.Dx(), f.r.Dy()
 	row := d.row[:fw]
 	cr := d.canvas.Rect
 	x0, x1 := max(f.r.Min.X, cr.Min.X), min(f.r.Max.X, cr.Max.X)
 	pal, trans := f.pal, f.trans
 	for j := 0; j < fh; j++ {
-		if _, err := io.ReadFull(d.lz, row); err != nil {
+		if !d.lz.row(row) {
 			return // what decoded stays (browsers show a partial frame)
 		}
 		y := f.r.Min.Y + j
@@ -522,7 +505,13 @@ func maxInt(a, b int) int {
 // kernel scalers Scale uses for stills cost several times more a frame.
 // A GIF's still goes through it too, so the first frame of the
 // animation is the still exactly.
-type frameScaler struct{ tmp [2]*image.RGBA }
+type frameScaler struct {
+	tmp [2]*image.RGBA
+	// bilinear's: where each column's two source pixels are, and two source
+	// rows scaled across
+	cols []scaleCol
+	rows [2][]uint64
+}
 
 // scale draws src (the whole of it) into dst (the whole of it), the
 // halved canvases it makes charged to b first (it draws nothing when one
@@ -541,8 +530,7 @@ func (s *frameScaler) scale(dst, src *image.RGBA, b *budget.Budget) error {
 		copy(dst.Pix, cur.Pix)
 		return nil
 	}
-	xdraw.ApproxBiLinear.Scale(dst, dst.Rect, cur, cur.Rect, xdraw.Src, nil)
-	return nil
+	return s.bilinear(dst, cur, b)
 }
 
 // prepare makes the halved canvases scale needs to draw a canvas of size
@@ -555,6 +543,20 @@ func (s *frameScaler) prepare(src, dst image.Point, b *budget.Budget) error {
 			return err
 		}
 	}
+	return s.lines(dst.X, b)
+}
+
+// lines makes bilinear's columns and rows for a frame w pixels wide, charged
+// to b.
+func (s *frameScaler) lines(w int, b *budget.Budget) error {
+	if cap(s.cols) < w {
+		if err := b.Charge(int64(w) * lineBytes); err != nil {
+			return err
+		}
+		s.cols = make([]scaleCol, w)
+		s.rows = [2][]uint64{make([]uint64, w), make([]uint64, w)}
+	}
+	s.cols, s.rows[0], s.rows[1] = s.cols[:w], s.rows[0][:w], s.rows[1][:w]
 	return nil
 }
 
@@ -575,8 +577,109 @@ func (s *frameScaler) buf(i, w, h int, b *budget.Budget) (*image.RGBA, error) {
 }
 
 // bytes is what the scaler's buffers hold for a w×h canvas (at most a
-// half and a quarter of it).
-func scalerBytes(w, h int) int { return w * h * 5 / 4 }
+// half and a quarter of it, and bilinear's lines).
+func scalerBytes(w, h int) int { return w*h*5/4 + w*lineBytes }
+
+// scaleCol is a column's two source pixels, side by side from byte off of a
+// row, and the second one's weight in 256ths (0 to 256).
+type scaleCol struct{ off, f uint32 }
+
+// lineBytes is what bilinear keeps for each column.
+const lineBytes = 8 + 2*8
+
+// bilinear is x/image's ApproxBiLinear.Scale of the whole of src over the
+// whole of dst, which was the largest single cost of a channel of playing
+// GIFs: it works in float64, a channel at a time, and reads each source row
+// about twice. Here a pixel's four channels are weighed together, in
+// 256ths, and a row scaled across serves both frame rows it is between. The
+// weights being the same for each channel, premultiplied stays premultiplied
+// and opaque opaque.
+func (s *frameScaler) bilinear(dst, src *image.RGBA, b *budget.Budget) error {
+	dw, dh := dst.Rect.Dx(), dst.Rect.Dy()
+	sw, sh := src.Rect.Dx(), src.Rect.Dy()
+	if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 {
+		return nil
+	}
+	if sw == 1 { // no two pixels side by side
+		xdraw.ApproxBiLinear.Scale(dst, dst.Rect, src, src.Rect, xdraw.Src, nil)
+		return nil
+	}
+	if err := s.lines(dw, b); err != nil {
+		return err
+	}
+	for x := range s.cols {
+		at, f := bilinearAt(x, dw, sw)
+		if at == sw-1 { // the last pixel: all of the second of its pair
+			at, f = sw-2, 256
+		}
+		s.cols[x] = scaleCol{uint32(4 * at), uint32(f)}
+	}
+	have := [2]int{-1, -1} // the source rows in s.rows
+	line := func(y int) []uint64 {
+		i := y & 1 // neighbours never share one
+		if have[i] != y {
+			o := src.PixOffset(src.Rect.Min.X, src.Rect.Min.Y+y)
+			scaleAcross(s.rows[i], src.Pix[o:o+4*sw], s.cols)
+			have[i] = y
+		}
+		return s.rows[i]
+	}
+	for y := range dh {
+		at, f := bilinearAt(y, dh, sh)
+		top := line(at)
+		bot := top
+		if f != 0 {
+			bot = line(at + 1)
+		}
+		o := dst.PixOffset(dst.Rect.Min.X, dst.Rect.Min.Y+y)
+		blendRows(dst.Pix[o:o+4*dw], top, bot, f)
+	}
+	return nil
+}
+
+// bilinearAt is the first of the two source pixels (of n) around the centre
+// of pixel i of m, and the second one's weight in 256ths, 0 for the last
+// pixel, which has none after it.
+func bilinearAt(i, m, n int) (at int, f uint64) {
+	const half = 1 << 31
+	step := (n << 32) / m               // 32.32
+	p := i*step + step/2 - half + 1<<23 // to the nearest 256th
+	if p < 0 {
+		return 0, 0
+	}
+	if at = p >> 32; at >= n-1 {
+		return n - 1, 0
+	}
+	return at, uint64(p>>24) & 0xff
+}
+
+// scaleAcross sets out's pixels to row's at cols, in 256ths of a level, 16
+// bits a channel: red, blue, green, alpha.
+func scaleAcross(out []uint64, row []byte, cols []scaleCol) {
+	const lo, hi = 0x00ff00ff, 0x00ff00ff << 32
+	out = out[:len(cols)]
+	for x, c := range cols {
+		p := binary.LittleEndian.Uint64(row[c.off:])
+		a := p&lo | p<<24&hi
+		b := p>>32&lo | p>>8&hi
+		out[x] = a<<8 + (b-a)*uint64(c.f) // a*(256-f) + b*f, the lanes' borrows adding up to none
+	}
+}
+
+// blendRows sets pix to top and bot, f 256ths of bot, rounded to the nearest
+// level.
+func blendRows(pix []byte, top, bot []uint64, f uint64) {
+	const two, half = 0x0000ffff0000ffff, 0x0000800000008000 // two channels at a time, for the 24 bits each takes
+	bot = bot[:len(top)]
+	pix = pix[:4*len(top)]
+	for x, t := range top {
+		b := bot[x]
+		t0, t1 := t&two, t>>16&two
+		rg := t0<<8 + (b&two-t0)*f + half
+		ba := t1<<8 + (b>>16&two-t1)*f + half
+		binary.LittleEndian.PutUint32(pix[4*x:4*x+4], uint32(rg>>16&0xff|rg>>40&0xff00|ba&0xff0000|ba>>24&0xff000000))
+	}
+}
 
 // halve sets each of dst's pixels (premultiplied) to the average of the
 // 2×2 block of src under it.
