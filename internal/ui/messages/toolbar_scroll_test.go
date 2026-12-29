@@ -427,3 +427,52 @@ func TestToolbarReplyInBootedChannel(t *testing.T) {
 		t.Errorf("toolbar %q, want Reply in thread second (start_thread)", got)
 	}
 }
+
+// A scroll under a resting pointer leaves the hover, and its toolbar, on the
+// row that had it until the scroll is over, as in Chromium; then the row
+// under the pointer takes it, with no input. A move of the pointer takes it
+// at once.
+func TestHoverWaitsForScrollEnd(t *testing.T) {
+	t.Cleanup(uipref.Reset)
+	uipref.Reset()
+	e, tss := wheelEnv(t)
+	s := e.v.s
+	row := tss[len(tss)-2]
+	p := rowPoint(t, s, row)
+	now := e.now.Add(time.Second)
+	e.moveTo(p, now)
+	e.frameAt(now.Add(20 * time.Millisecond))
+	if s.tbKey != row {
+		t.Fatalf("the toolbar is over %q, want %q", s.tbKey, row)
+	}
+	hovered := func() string {
+		if s.hoverIdx < 0 {
+			return ""
+		}
+		return s.items[s.hoverIdx].key
+	}
+	for i := 0; i < 5; i++ {
+		e.wheel(p, -60, false, e.now.Add(16*time.Millisecond))
+		e.frameAt(e.now.Add(16 * time.Millisecond))
+		if got := hovered(); got != row {
+			t.Fatalf("scroll step %d: %q is hovered, want %q until the scroll ends", i, got, row)
+		}
+	}
+	if at, ok := e.r.WakeupTime(); !ok || at.After(e.now.Add(hoverScrollHold)) {
+		t.Errorf("nothing asks for the frame that ends the hold (%v, %v)", at, ok)
+	}
+	e.frameAt(e.now.Add(hoverScrollHold))
+	under := s.hoverKey(s.pointer)
+	if under == row || under == "" {
+		t.Fatalf("300px on, %q is under the pointer: the case tests nothing", under)
+	}
+	if got := hovered(); got != under || s.tbKey != under {
+		t.Errorf("after the scroll %q is hovered (toolbar over %q), want %q", got, s.tbKey, under)
+	}
+	// a move during a scroll
+	e.wheel(p, 60, false, e.now.Add(16*time.Millisecond))
+	e.moveTo(p.Add(f32.Pt(3, 0)), e.now.Add(4*time.Millisecond))
+	if got, want := hovered(), s.hoverKey(s.pointer); got != want && got != s.tbKey {
+		t.Errorf("a move in a scroll left %q hovered, want %q", got, want)
+	}
+}

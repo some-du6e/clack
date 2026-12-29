@@ -147,6 +147,11 @@ type listState struct {
 	pointerIn bool
 	ctx       ctxPress // this frame's context-menu press (context.go)
 	hoverIdx  int
+	// hovKey is the row the pointer hovers, as of hovAt; until hovHeld a
+	// scroll keeps it there (hoverScrollHold)
+	hovKey  string
+	hovAt   f32.Point
+	hovHeld time.Time
 	// laid is the message rows the last layout put on screen, by key:
 	// the hover is found in them (layoutList), so a rebuild that moved
 	// items to other indices since (older messages paged in above, a day
@@ -1343,10 +1348,18 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	// the row stays hovered over it), found by key in this frame's items
 	s.hoverIdx = -1
 	if s.pointerIn {
-		key := s.hoverKey(s.pointer)
-		if i, ok := s.sel.keyIdx[key]; ok && key != "" {
+		// under a pointer that rests, the hover waits for the scroll's end,
+		// as Chromium's does (ScrollableArea::OnScrollFinished marks it
+		// dirty): each row passing under it drew hovered, mounted a toolbar
+		// and rendered again in JS under a plugin's patch, only to be left
+		if s.pointer != s.hovAt || !gtx.Now.Before(s.hovHeld) {
+			s.hovKey, s.hovAt = s.hoverKey(s.pointer), s.pointer
+		}
+		if i, ok := s.sel.keyIdx[s.hovKey]; ok && s.hovKey != "" {
 			s.hoverIdx = i
 		}
+	} else {
+		s.hovKey, s.hovHeld = "", time.Time{}
 	}
 	if i, ok := s.tbHold.row(s); ok {
 		s.hoverIdx = i // a popover the row's toolbar opened holds its hover
@@ -1491,6 +1504,10 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	s.laidOut, s.laidPos, s.laidBuilt, s.laidAt, s.laidH = true, s.list.Position, s.built, gtx.Now, size.Y
 	if s.thread && s.snap.loaded {
 		s.thrOpening = false // the pane shows its thread: a jump now is a re-highlight
+	}
+	if s.pointerIn && (s.list.ScrollDelta() != 0 || actD != 0) {
+		s.hovHeld = gtx.Now.Add(hoverScrollHold)
+		gtx.Execute(op.InvalidateCmd{At: s.hovHeld})
 	}
 	s.releaseBigRows(gtx.Now)
 	defer s.pageSelect() // after the positions below (kbnav.go)
@@ -1691,6 +1708,10 @@ func (s *listState) releaseBigRows(now time.Time) {
 
 // laidRow is a message row as a layout put it on screen: its item's key,
 // its top and height in the list.
+// hoverScrollHold is how long after a scroll's last step the hover follows
+// what came under a resting pointer.
+const hoverScrollHold = 100 * time.Millisecond
+
 // hoverKey is the key of the message p hovers in the last frame ("": none):
 // the one whose toolbar p is on, else the one under it.
 func (s *listState) hoverKey(at f32.Point) string {
