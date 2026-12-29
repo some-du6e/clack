@@ -168,11 +168,12 @@ func TestMacIdleCPU(t *testing.T) {
 		time.Sleep(d)
 	}
 
+	const macIdleFor = 6 * time.Second // 12 caret blinks (~360 vsyncs) per surface
 	prefix := os.Getenv("CLACK_IDLE_CPUPROFILE")
 	n := 0
 	measure := func(name string, caret bool) idleprobe.Report {
 		t.Helper()
-		time.Sleep(2 * time.Second) // loads, opening animations
+		time.Sleep(time.Second) // loads, opening animations
 		n++
 		var prof *os.File
 		if prefix != "" {
@@ -186,7 +187,7 @@ func TestMacIdleCPU(t *testing.T) {
 			}
 		}
 		rec.Start(name)
-		time.Sleep(idleFor)
+		time.Sleep(macIdleFor)
 		rep := rec.Stop()
 		if prof != nil {
 			pprof.StopCPUProfile()
@@ -197,16 +198,16 @@ func TestMacIdleCPU(t *testing.T) {
 		other := rep.Count() - blinks
 		maxBlinks := 0
 		if blink := widget.CaretBlinkInterval(); caret && blink > 0 {
-			maxBlinks = int(idleFor/blink) + 1
+			maxBlinks = int(macIdleFor/blink) + 1
 		}
 		// on a failure, every frame of the pass: when it came and what asked
 		// for it (one failure, "channel again", 11-21, said only how many)
 		if blinks > maxBlinks {
 			t.Errorf("%s: %d caret frames in %v idle, want at most %d (the caret blinks every %v); the frames:\n%s",
-				name, blinks, idleFor, maxBlinks, widget.CaretBlinkInterval(), strings.Join(frameTimeline(rep.Result, 60), "\n"))
+				name, blinks, macIdleFor, maxBlinks, widget.CaretBlinkInterval(), strings.Join(frameTimeline(rep.Result, 60), "\n"))
 		}
 		if other > idleOtherFrames {
-			t.Errorf("%s: %d frames in %v idle besides the caret's %d, want at most %d:\n%s\nthe frames:\n%s", name, other, idleFor, blinks, idleOtherFrames,
+			t.Errorf("%s: %d frames in %v idle besides the caret's %d, want at most %d:\n%s\nthe frames:\n%s", name, other, macIdleFor, blinks, idleOtherFrames,
 				strings.Join(firstCauses(rep.Result, 8), "\n"), strings.Join(frameTimeline(rep.Result, 60), "\n"))
 		}
 		return rep

@@ -366,13 +366,13 @@ func memoryChild(t *testing.T) {
 	if d := 8*time.Second - time.Since(booted); d > 0 {
 		time.Sleep(d)
 	}
-	time.Sleep(5 * time.Second)
+	time.Sleep(3 * time.Second)
 
-	// five samples a second apart, each after a collection that gives the
+	// five samples half a second apart, each after a collection that gives the
 	// Go heap's free pages back: the medians
 	var samples []memSample
 	for range 5 {
-		time.Sleep(time.Second)
+		time.Sleep(500 * time.Millisecond)
 		runtime.GC()
 		debug.FreeOSMemory()
 		var ms runtime.MemStats
