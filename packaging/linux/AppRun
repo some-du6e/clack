@@ -2,4 +2,17 @@
 # AppImage entry point: run the bundled binary with every argument
 # (e.g. a slack:// URL) passed through.
 HERE="$(dirname "$(readlink -f "$0")")"
+LIBS="$HERE/usr/lib"
+if [ -d "$HERE/usr/lib/fallback" ]; then
+  ldcache="$(PATH="$PATH:/sbin:/usr/sbin" ldconfig -p 2>/dev/null || true)"
+  for d in "$HERE"/usr/lib/fallback/*; do
+    [ -d "$d" ] || continue
+    name="$(basename "$d")"
+    case "$ldcache" in
+      *"$name"*) ;;
+      *) LIBS="$LIBS:$d" ;;
+    esac
+  done
+fi
+export LD_LIBRARY_PATH="$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 exec "$HERE/usr/bin/clack" "$@"

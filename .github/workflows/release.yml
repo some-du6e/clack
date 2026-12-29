@@ -165,6 +165,7 @@ jobs:
           app=build/AppDir
           mkdir -p $app/usr/bin $app/usr/share/applications
           cp build/linux/clack $app/usr/bin/clack
+          sh packaging/linux/bundle-appimage-libs.sh build/linux/clack "$app"
           cp packaging/linux/AppRun $app/AppRun && chmod +x $app/AppRun
           cp packaging/linux/clack.desktop $app/clack.desktop
           cp packaging/linux/clack.desktop $app/usr/share/applications/clack.desktop
@@ -221,6 +222,20 @@ jobs:
             ) > "$RUNNER_TEMP/distro-${img//:/-}.log" 2>&1 &
             pids="$pids $!:$img"
           done
+          (
+            docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -c '
+              set -eu
+              export DEBIAN_FRONTEND=noninteractive
+              o="-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+              timeout 300 apt-get $o update -qq
+              timeout 600 apt-get $o install -y -qq --no-install-recommends libx11-6 libegl1 libxcb1 >/dev/null
+              ! ldconfig -p | grep -qF libxkbcommon-x11.so.0
+              cd "$(mktemp -d)"
+              /dist/Clack-*.AppImage --appimage-extract >/dev/null
+              squashfs-root/AppRun -version | grep -qF "'"$TAG"'"
+            '
+          ) > "$RUNNER_TEMP/distro-appimage-minimal.log" 2>&1 &
+          pids="$pids $!:appimage-minimal"
           rc=0
           for item in $pids; do
             pid="${item%%:*}"; img="${item#*:}"
