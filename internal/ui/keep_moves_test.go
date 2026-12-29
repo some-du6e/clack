@@ -70,6 +70,12 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 		}
 		return img.Pix
 	}
+	// same: two screenshots alike, the composer's caret aside, which blinks
+	// whatever the pointer does
+	same := func(a, b []byte) bool {
+		r := changedBox(a, b, e.size.X)
+		return r.Dx() <= 2 && r.Dy() <= 40
+	}
 	// at rest: two frames in a row the same (a tooltip or a card came and
 	// faded in, a picture loaded)
 	rest := func() ([]byte, bool) {
@@ -77,7 +83,7 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 			e.settle(60 * time.Millisecond)
 			a := shot()
 			e.frame()
-			if bytes.Equal(a, shot()) {
+			if same(a, shot()) {
 				return a, true
 			}
 		}
@@ -92,9 +98,13 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 			if !still {
 				continue // something plays here
 			}
-			n := 0
-			for k := 0; k < 6; k++ {
+			at, path := p, make([]image.Point, 6)
+			for k := range path {
 				p = p.Add(image.Pt(rng.Intn(9)-4, rng.Intn(5)-2))
+				path[k] = p
+			}
+			n := 0
+			for _, p := range path {
 				moves++
 				if e.moveMouse(p) {
 					break // the window draws a frame for it: nothing to check
@@ -102,16 +112,29 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 				kept++
 				n++
 			}
-			if n == 0 {
+			e.frame() // with the kept moves (and the one that asked, if any)
+			if n < len(path) || same(before, shot()) {
 				continue
 			}
-			e.r.WakeupTime()
-			e.frame() // with the kept moves (and the one that asked, if any)
-			if n == 6 && !bytes.Equal(before, shot()) {
-				// the time alone may have changed it (a minute, a fade)
-				if again, still := rest(); still && !bytes.Equal(before, again) {
-					t.Errorf("%s: %d moves to %v asked for no frame, and the frame with them draws something else", where, n, p)
+			// Something else is drawn. A tooltip or a card may have come by
+			// its own delay meanwhile: go there again, wait those out, and
+			// see whether the moves alone change it.
+			e.moveMouse(image.Pt(1, 1))
+			e.settle(300 * time.Millisecond)
+			e.moveMouse(at)
+			e.settle(2 * time.Second)
+			before, still = rest()
+			if !still {
+				continue
+			}
+			for _, p := range path {
+				if e.moveMouse(p) {
+					still = false
 				}
+			}
+			e.frame()
+			if after := shot(); still && !same(before, after) {
+				t.Errorf("%s: the moves from %v to %v asked for no frame, and the frame with them draws %v anew", where, at, p, changedBox(before, after, e.size.X))
 			}
 		}
 		t.Logf("%s: %d of %d moves asked for no frame", where, kept, moves)
@@ -127,4 +150,19 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 	e.a.Navigate("activity")
 	e.settle(time.Second)
 	visit("Activity", window, 30)
+}
+
+// changedBox is the smallest box round the pixels two screenshots w wide
+// differ in.
+func changedBox(a, b []byte, w int) (r image.Rectangle) {
+	if bytes.Equal(a, b) {
+		return r
+	}
+	for i := 0; i < len(a); i += 4 {
+		if !bytes.Equal(a[i:i+4], b[i:i+4]) {
+			at := image.Pt(i/4%w, i/4/w)
+			r = r.Union(image.Rectangle{Min: at, Max: at.Add(image.Pt(1, 1))})
+		}
+	}
+	return r
 }
