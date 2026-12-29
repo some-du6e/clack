@@ -34,6 +34,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
@@ -66,6 +67,7 @@ func statusUnescape(s string) string { return statusUnescapeR.Replace(s) }
 // huddle) icon at rect: it follows the pointer over the icon, letting it
 // through to the row and the name below.
 func (r *row) statusArea(gtx layout.Context, rect image.Rectangle) {
+	keepmove.Moves(gtx, &r.statusTag, (*statusKeep)(r))
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &r.statusTag, Kinds: pointer.Enter | pointer.Leave | pointer.Move | pointer.Cancel})
 		if !ok {
@@ -91,6 +93,12 @@ func (r *row) statusArea(gtx layout.Context, rect image.Rectangle) {
 	a.Pop()
 	t.Pop()
 }
+
+// statusKeep: a move over a hovered status changes only where on it the
+// pointer is, which places the tip the same (keepmove).
+type statusKeep row
+
+func (k *statusKeep) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && k.statusHov }
 
 // statusTip is a hovered status's tooltip content.
 type statusTip struct {

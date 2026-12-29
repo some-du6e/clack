@@ -13,6 +13,8 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
+
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 )
 
 // edHover is the pointer over the editor, viewport px.
@@ -23,6 +25,7 @@ type edHover struct {
 
 // hoverEvents reads the editor's pointer moves (Layout registers the tag).
 func (e *Editor) hoverEvents(gtx layout.Context) {
+	keepmove.Moves(gtx, &e.hover, e)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &e.hover, Kinds: pointer.Move | pointer.Enter | pointer.Leave | pointer.Cancel})
 		if !ok {
@@ -39,6 +42,20 @@ func (e *Editor) hoverEvents(gtx layout.Context) {
 			e.hover.in, e.hover.pt = true, pe.Position.Round()
 		}
 	}
+}
+
+// KeepMove: with no pill or emoji in the text, where in the editor the
+// pointer is shows nothing (keepmove).
+func (e *Editor) KeepMove(pe pointer.Event) bool {
+	if pe.Kind != pointer.Move || !e.hover.in {
+		return false
+	}
+	for i := range e.doc.Attrs {
+		if e.doc.Attrs[i].Atom != nil {
+			return false
+		}
+	}
+	return true
 }
 
 // HoverPoint is the pointer over the editor in viewport px (HoverAtom's

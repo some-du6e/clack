@@ -29,6 +29,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
@@ -1255,6 +1256,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 
 	// view-level pointer tracking (ancestor of every row)
 	area := clip.Rect(image.Rectangle{Max: size}).Push(gtx.Ops)
+	keepmove.Moves(gtx, s, s)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: s, Kinds: pointer.Move | pointer.Drag | pointer.Press | pointer.Release | pointer.Enter | pointer.Leave | pointer.Cancel})
 		if !ok {
@@ -1341,18 +1343,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	// the row stays hovered over it), found by key in this frame's items
 	s.hoverIdx = -1
 	if s.pointerIn {
-		p := image.Pt(int(s.pointer.X), int(s.pointer.Y))
-		key := ""
-		if s.tbKey != "" && p.In(s.tbRect) {
-			key = s.tbKey
-		} else {
-			for _, r := range s.laid {
-				if p.Y >= r.y && p.Y < r.y+r.h {
-					key = r.key
-					break
-				}
-			}
-		}
+		key := s.hoverKey(s.pointer)
 		if i, ok := s.sel.keyIdx[key]; ok && key != "" {
 			s.hoverIdx = i
 		}
@@ -1700,6 +1691,34 @@ func (s *listState) releaseBigRows(now time.Time) {
 
 // laidRow is a message row as a layout put it on screen: its item's key,
 // its top and height in the list.
+// hoverKey is the key of the message p hovers in the last frame ("": none):
+// the one whose toolbar p is on, else the one under it.
+func (s *listState) hoverKey(at f32.Point) string {
+	p := image.Pt(int(at.X), int(at.Y))
+	if s.tbKey != "" && p.In(s.tbRect) {
+		return s.tbKey
+	}
+	for _, r := range s.laid {
+		if p.Y >= r.y && p.Y < r.y+r.h {
+			return r.key
+		}
+	}
+	return ""
+}
+
+// KeepMove: a move over the message drawn hovered changes nothing for the
+// list (keepmove; what is in the row answers for itself).
+func (s *listState) KeepMove(e pointer.Event) bool {
+	if e.Kind != pointer.Move || !s.pointerIn || s.sel.dragging {
+		return false
+	}
+	drawn := ""
+	if s.hoverIdx >= 0 && s.hoverIdx < len(s.items) {
+		drawn = s.items[s.hoverIdx].key
+	}
+	return s.hoverKey(e.Position) == drawn
+}
+
 type laidRow struct {
 	key  string
 	y, h int

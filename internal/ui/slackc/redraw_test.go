@@ -2,6 +2,7 @@ package slackc
 
 import (
 	"image"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,6 +121,30 @@ func TestHoverRedrawsOnlyWhatShowsIt(t *testing.T) {
 				t.Errorf("the tree was styled again: %v, want %v", e.v.styleGen != gen, c.redraw)
 			}
 		})
+	}
+}
+
+// The pointer moving over the box it is on asks for no frame at all, unless
+// JS listens for the moves; the box's edge does (Gio patch 70, keepmove).
+func TestMoveOverHoveredBoxAsksForNoFrame(t *testing.T) {
+	SetStyle("test:redraw", `.one{height:100px}`)
+	defer RemoveStyle("test:redraw")
+	for _, on := range []string{"", `,"on":{"click":1}`, `,"on":{"mousemove":1}`} {
+		listens := strings.Contains(on, "mousemove")
+		e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{"className":"one"}`+on+`},{"t":"div","k":2,"p":{"className":"one"}}]`)
+		e.settle()
+		e.move(300, 50)
+		e.settle()
+		e.r.WakeupTime()
+		e.move(310, 60)
+		if _, asked := e.r.WakeupTime(); asked != listens {
+			t.Errorf("%q: a move over the hovered box asked for a frame: %v, want %v", on, asked, listens)
+		}
+		e.settle()
+		e.move(310, 150)
+		if _, asked := e.r.WakeupTime(); !asked {
+			t.Errorf("%q: a move onto the next box asked for no frame", on)
+		}
 	}
 }
 

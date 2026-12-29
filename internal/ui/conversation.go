@@ -14,6 +14,8 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/ui/composer"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
 // originTracker learns a widget's window position from pointer events:
@@ -26,7 +28,11 @@ type originTracker struct {
 	ok     bool
 }
 
+// KeepMove: a move teaches the same origin again (keepmove).
+func (t *originTracker) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && t.ok }
+
 func (t *originTracker) track(gtx layout.Context, a *App) {
+	keepmove.Moves(gtx, &t.tag, t)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &t.tag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag})
 		if !ok {
@@ -61,6 +67,7 @@ func (a *App) readRootPointer(gtx layout.Context) {
 	if full, _, ok := gtx.Source.AreaBounds(&a.ptrTag); ok {
 		a.frameOrg = full.Min
 	}
+	keepmove.Moves(gtx, &a.ptrTag, (*rootKeep)(a))
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &a.ptrTag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag | pointer.Release})
 		if !ok {
@@ -82,6 +89,48 @@ func (a *App) readRootPointer(gtx layout.Context) {
 			a.globalPointer(gtx, pe)
 		}
 	}
+}
+
+// rootKeep says which moves change nothing for readRootPointer's readers
+// (keepmove).
+type rootKeep App
+
+func (k *rootKeep) KeepMove(e pointer.Event) bool {
+	a := (*App)(k)
+	if e.Kind != pointer.Move || !a.ptrOK || e.Buttons != a.ptrBtns ||
+		a.login != nil || a.inspActive() || len(a.overlays) > 0 || slackc.HasOverlays() || // their menus follow the pointer
+		slackc.WantsGlobal("mousemove") { // globalPointer
+		return false
+	}
+	if _, _, open := a.hover.ctl.Open(); open {
+		return false
+	}
+	// the peeks: open, they watch every move (the safe triangle); closed
+	// by Escape, the next moves over their button arm them again
+	if p := &a.peek; p.menu != nil || p.dismissed || p.rearm {
+		return false
+	}
+	for _, p := range a.tpeeks.m {
+		if p.mounted && (p.dismissed || p.rearm || p.hasPending || a.tabPeekOpen(p.key)) {
+			return false
+		}
+	}
+	if f, ok := focusModes[a]; ok && f.peek.mounted {
+		if p := &f.peek; p.dismissed || p.rearm || p.hasPending || a.focusPeekOpen() {
+			return false
+		}
+	}
+	pt := image.Pt(int(e.Position.X+.5), int(e.Position.Y+.5))
+	for _, r := range [2]image.Rectangle{a.sidebar.hoverR, a.split.hoverR} { // hovered by where the pointer is
+		if pt.In(r) != a.ptrWin.In(r) {
+			return false
+		}
+	}
+	// what runs between frames asks where the pointer is (a menu opened
+	// there)
+	a.ptrWin = pt
+	composer.NotePointer(pt)
+	return true
 }
 
 // rootPointer registers the window-wide pass-through handler (last each

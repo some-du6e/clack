@@ -70,6 +70,7 @@ type sidebarState struct {
 	acctCollapsed map[string]bool
 	rowCount      int
 	hover         bool            // pointer over the sidebar (.p-channel_sidebar:hover)
+	hoverR        image.Rectangle // where that is, window px (rootKeep)
 	headTags      map[string]*int // section headings' right-click tags (create_channel.go)
 	headHovers    map[string]*gesture.Hover
 	headCtl       string // the heading whose ⋯ (and +) this frame drew, "" for none

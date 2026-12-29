@@ -377,6 +377,9 @@ jobs:
       - name: Gio key presses whoever takes them (vendored gioui.org/io/input)
         if: ${{ !cancelled() }}
         run: go test -count=1 -v -run 'KeyPresses|SinceInput' gioui.org/io/input
+      - name: Gio followed areas and kept moves (vendored gioui.org/io/input, patches 57 and 70)
+        if: ${{ !cancelled() }}
+        run: go test -count=1 -v -run '^(TestClackFollowArea|TestClackFollowAreaBy|TestClackKeepMoves)$' gioui.org/io/input
       # Gio patch 21: a hover-only Source (the inspect tool lays the window
       # out with one): hover, scroll and focus stay, clicks and keys don't
       - name: Gio hover-only input (vendored gioui.org/io/input)
@@ -570,6 +573,8 @@ jobs:
           xvfb-run -a go test -count=1 -v -run '^TestHoverCardPronounsLikeSlack$' ./internal/ui/popups
           # rings drawn whole: ringAt, the intro's check badge through its pop, the spinner through its turn (no line off the ring)
           xvfb-run -a go test -count=1 -v -run '^TestRingSeam' ./internal/ui
+          # Gio patch 70: a mouse move that asks for no frame leaves every pixel as it was
+          xvfb-run -a go test -count=1 -v -timeout 6m -run '^TestKeptMovesChangeNoPixel$' ./internal/ui
           # Gio patch 35 on a real GPU context: the same ops drawn twice show a live image as it is at each
           xvfb-run -a go test -count=1 -v -run '^TestLiveImageFrames$' gioui.org/gpu/headless
           # Gio patches 37-44 in pixels: the state caches change none, shared

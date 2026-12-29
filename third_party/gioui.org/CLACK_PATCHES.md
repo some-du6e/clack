@@ -3552,3 +3552,36 @@ whole-pixel offset, nearly all of them, keeps upstream's arithmetic.
 Tests: `internal/ui/theme/pixeltest` (`TestGradientFollowsTransform`) and
 `internal/ui/popups` (`TestSearchClippedBodyFades`, a card at 1x, at 2x,
 and laid out at 1x and drawn at 2x).
+
+## 70. io/input: a mouse move that changes nothing draws no frame
+
+`io/input/clack_keepmove.go` (new: `MoveKeeper`, `Source.KeepMoves`),
+`io/input/router.go` (`stateChange.kept`, `handler.keep`), `gesture/clack_autoscroll.go`
+(the autoscroller keeps its moves while no autoscroll is about). An
+addition: nothing changes for a program that doesn't call `KeepMoves`.
+
+Gio asks for a frame for every event a handler takes, and Clack has
+handlers that take every move: the window's own (where the pointer is), a
+list's (which message is it on), a message body's (which word). So a mouse
+crossing a paragraph laid the whole window out, built and drew it once a
+display refresh, with nothing new to show. Chromium hit-tests a move and
+draws only if some style or script it reaches changes something.
+
+- A handler says beforehand which moves change nothing for it:
+  `KeepMoves(tag, k)` each frame, `k.KeepMove(e)` before the event is
+  queued. It runs where `Queue` does, between frames, while the program
+  waits for its next event.
+- A mouse `Move` with no button down that every handler it goes to keeps,
+  and that leaves the cursor as it is, is queued with no wake-up. The next
+  frame, whatever asks for it, delivers it; until then a newer kept move
+  takes its place. Its `Enter`s and `Leave`s are asked about the same way.
+- Any other event is queued behind it and asks for a frame as ever. A
+  replayed frame (patch 35) keeps the waiting move waiting.
+
+A handler that takes moves and doesn't answer for them gets a frame for
+each, as in Gio, so a new widget is never stale, only as slow as before.
+
+Clack's answers are in `internal/ui/keepmove`'s callers. Tests:
+`TestClackKeepMoves`; `internal/ui`'s `TestKeptMovesChangeNoPixel` (all over
+a window, a kept move draws the same pixels) and slackc's
+`TestMoveOverHoveredBoxAsksForNoFrame`. Not in `UPSTREAM.patch`.

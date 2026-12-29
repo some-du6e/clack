@@ -9,6 +9,8 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
+
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 )
 
 // Where Slack puts a tooltip (client-boot, build 32bb3cc8205b, read from
@@ -246,6 +248,7 @@ type TipOrigin struct {
 // Track reads last frame's events and registers a pass-through handler
 // over r (local coordinates).
 func (o *TipOrigin) Track(gtx layout.Context, r image.Rectangle) {
+	keepmove.Moves(gtx, &o.tag, o)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &o.tag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag})
 		if !ok {
@@ -262,6 +265,9 @@ func (o *TipOrigin) Track(gtx layout.Context, r image.Rectangle) {
 	defer clip.Rect(r).Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &o.tag)
 }
+
+// KeepMove: a move teaches the same origin again (keepmove).
+func (o *TipOrigin) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && o.ok }
 
 // Learn pairs a pointer position in local coordinates with the window
 // pointer.

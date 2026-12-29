@@ -17,6 +17,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -128,6 +129,7 @@ func (s *scope) events() {
 			v.dispatchPointer(s, t, "pointermove", &last, 0)
 		}
 	}
+	keepmove.Moves(gtx, &s.ptag, s)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &s.ptag, Kinds: pointer.Move | pointer.Enter | pointer.Leave | pointer.Press | pointer.Release | pointer.Drag | pointer.Scroll | pointer.Cancel, ScrollX: sx, ScrollY: sy})
 		if !ok {
@@ -173,6 +175,42 @@ func (s *scope) events() {
 		}
 	}
 	flushMove()
+}
+
+// KeepMove: a move over the box already hovered, which nothing in JS
+// listens for, changes nothing (keepmove).
+func (s *scope) KeepMove(e pointer.Event) bool {
+	if e.Kind != pointer.Move || !frameMu.TryLock() { // another window may be drawing this view
+		return false
+	}
+	defer frameMu.Unlock()
+	v := s.v
+	if !s.ptrIn || s.rehover || s.dropdown.open || v.dragK != 0 || v.rangeK != 0 {
+		return false
+	}
+	var on *box
+	if len(v.hover) > 0 {
+		on = v.hover[0]
+	}
+	if on != nil && on.scope != s {
+		// a scope inside this one has the pointer: it is asked as well, and
+		// reads the move first (dup)
+		for x := on.scope; x != nil && x.host != nil; x = x.host.scope {
+			if x.host.scope == s {
+				return true
+			}
+		}
+		return false
+	}
+	t := s.hitTest(e.Position)
+	for t != nil && !t.isElem() {
+		t = t.parent
+	}
+	if t != on || chainListens(t, lMove) {
+		return false
+	}
+	s.ptr = e.Position
+	return true
 }
 
 func chainListens(t *box, bit uint32) bool {

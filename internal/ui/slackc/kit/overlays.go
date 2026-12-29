@@ -14,6 +14,7 @@ import (
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
@@ -26,7 +27,11 @@ type hoverTracker struct {
 	in  bool
 }
 
+// KeepMove: a move inside changes nothing (keepmove).
+func (t *hoverTracker) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && t.in }
+
 func (t *hoverTracker) layout(gtx layout.Context, sz image.Point) bool {
+	keepmove.Moves(gtx, &t.tag, t)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &t.tag, Kinds: pointer.Enter | pointer.Leave | pointer.Move | pointer.Cancel})
 		if !ok {

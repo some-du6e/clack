@@ -160,6 +160,9 @@ type handler struct {
 	nextFilter filter
 	// processedFilter is the filters that have exhausted available events.
 	processedFilter filter
+	// keep and nextKeep say which moves change nothing for the handler, as
+	// filter and nextFilter say which events it takes (Clack patch 70)
+	keep, nextKeep MoveKeeper
 }
 
 // filter is the union of a set of [io/event.Filters].
@@ -188,6 +191,9 @@ type stateChange struct {
 	// triggers alone dropped what the others did to the state (a pointer
 	// left down).
 	replay []replayItem
+	// kept: its events are moves that can wait for the next frame
+	// (Clack patch 70)
+	kept bool
 }
 
 // replayItem is an event to queue again, or events the window's
@@ -390,9 +396,14 @@ func (q *Router) collapseState(idx int) {
 	}
 	first := &q.changes[0]
 	first.state = q.changes[idx].state
-	for _, ch := range q.changes[1 : idx+1] {
-		first.events = append(first.events, ch.events...)
+	kept := true // Clack patch 70
+	for i, ch := range q.changes[:idx+1] {
+		kept = kept && (ch.kept || len(ch.events) == 0)
+		if i > 0 {
+			first.events = append(first.events, ch.events...)
+		}
 	}
+	first.kept = kept && len(first.events) > 0
 	n := len(q.changes)
 	q.changes = append(q.changes[:1], q.changes[idx+1:]...)
 	clear(q.changes[len(q.changes):n]) // Clack patch 18: the moved entries' old slots
@@ -425,9 +436,17 @@ func (q *Router) Frame(frame *op.Ops) {
 			q.changes = append(q.changes[:0], first)
 		} else {
 			// Collapse state.
-			state := q.changes[n-1].state
+			first := stateChange{state: q.changes[n-1].state}
+			if replay && q.onlyKept() {
+				// Clack patch 70: nothing read events in this frame, so the
+				// moves waiting for one wait on
+				for _, ch := range q.changes {
+					first.events = append(first.events, ch.events...)
+				}
+				first.kept = len(first.events) > 0
+			}
 			clear(q.changes) // Clack patch 18
-			q.changes = append(q.changes[:0], stateChange{state: state})
+			q.changes = append(q.changes[:0], first)
 		}
 	}
 	for _, rc := range q.transfers {
@@ -442,7 +461,9 @@ func (q *Router) Frame(frame *op.Ops) {
 	for _, h := range q.handlers {
 		if !replay {
 			h.filter, h.nextFilter = h.nextFilter, h.filter
+			h.keep = h.nextKeep // Clack patch 70
 		}
+		h.nextKeep = nil
 		h.nextFilter.Reset()
 		h.processedFilter.Reset()
 		h.pointer.Reset()
@@ -536,8 +557,13 @@ func (q *Router) processEvent(e event.Event, system bool) {
 	state := q.lastState()
 	switch e := e.(type) {
 	case pointer.Event:
+		cursor := state.cursor
 		pstate, evts := q.pointer.queue.Push(q.handlers, state.pointerState, e)
 		state.pointerState = pstate
+		if q.keepsMove(e, evts, cursor, state.cursor) { // Clack patch 70
+			q.keepMove(e, state, evts)
+			break
+		}
 		q.changeState(e, state, evts)
 	case key.Event:
 		var evts []taggedEvent
@@ -724,6 +750,7 @@ func (q *Router) changeState(e event.Event, state inputState, evts []taggedEvent
 		prev := &q.changes[len(q.changes)-1]
 		prev.state = state
 		prev.events = append(prev.events, evts...)
+		prev.kept = prev.kept && len(evts) == 0 // Clack patch 70
 		// Clack patch 66: an event merged into a change that is still
 		// queued is redone with it (the first change's state is already
 		// delivered, and never replayed)
@@ -1061,8 +1088,9 @@ func (q *Router) collect() {
 func (q *Router) WakeupTime() (time.Time, bool) {
 	t, w := q.wakeupTime, q.wakeup
 	q.wakeup = false
-	// Pending events always trigger wakeups.
-	if len(q.changes) > 1 || len(q.changes) == 1 && len(q.changes[0].events) > 0 {
+	// Pending events always trigger wakeups, but for moves that can wait
+	// (Clack patch 70).
+	if (len(q.changes) > 1 || len(q.changes) == 1 && len(q.changes[0].events) > 0) && !q.onlyKept() {
 		t, w = time.Time{}, true
 	}
 	return t, w

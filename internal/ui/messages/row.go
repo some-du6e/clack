@@ -6,6 +6,7 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
 	"gioui.org/op/clip"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"image"
 	"image/color"
@@ -3459,6 +3460,7 @@ func (pl *reactPill) layout(gtx layout.Context, p slackc.Props) layout.Dimension
 // offset), letting it through: where it is on the pill places the
 // pill's ReactionTip when the bar child it was drawn in held others too.
 func (pl *reactPill) pillPointer(gtx layout.Context, size image.Point) {
+	keepmove.Moves(gtx, &pl.ptTag, (*pillKeep)(pl))
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &pl.ptTag, Kinds: pointer.Enter | pointer.Move})
 		if !ok {
@@ -3475,6 +3477,12 @@ func (pl *reactPill) pillPointer(gtx layout.Context, size image.Point) {
 	pass.Pop()
 	a.Pop()
 }
+
+// pillKeep: a move over the pill changes only where on it the pointer is,
+// which places the tip the same (keepmove).
+type pillKeep reactPill
+
+func (*pillKeep) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move }
 
 // layoutButton is the pill: UnstyledButton data-qa="reactji", .c-reaction
 // (--reacted for the viewer's own). Its children are the emoji and the

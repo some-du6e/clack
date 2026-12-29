@@ -120,6 +120,8 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 )
 
 // Slack's constants (see the package comment).
@@ -770,6 +772,7 @@ func (t *Trigger) LayoutBotFn(gtx layout.Context, userID string, bot func() stri
 	if pos, ok := t.probe.Moved(gtx); ok && t.in {
 		t.pos = pos
 	}
+	keepmove.Moves(gtx, &t.tag, t)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &t.tag, Kinds: pointer.Enter | pointer.Leave | pointer.Move | pointer.Cancel | pointer.Press})
 		if !ok {
@@ -815,6 +818,9 @@ func (t *Trigger) LayoutBotFn(gtx layout.Context, userID string, bot func() stri
 		t.probe.Layout(gtx, t.pos)
 	}
 }
+
+// KeepMove: a move inside the trigger changes nothing (keepmove).
+func (t *Trigger) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && t.in }
 
 // Hovered reports whether the pointer is on the trigger.
 func (t *Trigger) Hovered() bool { return t.in }

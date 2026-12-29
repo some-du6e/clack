@@ -22,6 +22,7 @@ import (
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -51,7 +52,11 @@ type ctPointer struct {
 }
 
 // update reads last frame's events; call before register.
+// KeepMove: a move inside changes nothing (keepmove).
+func (p *ctPointer) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && p.hovered }
+
 func (p *ctPointer) update(gtx layout.Context, org *origin) {
+	keepmove.Moves(gtx, &p.tag, p)
 	p.clicked = false
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &p.tag, Kinds: pointer.Enter | pointer.Leave | pointer.Move | pointer.Press | pointer.Release | pointer.Cancel | pointer.Drag})

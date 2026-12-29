@@ -30,6 +30,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
@@ -568,7 +569,11 @@ func (o *origin) follow(gtx layout.Context, r image.Rectangle) {
 	o.trackBy(gtx, r, slackc.WindowPos)
 }
 
+// KeepMove: a move teaches the same origin again (keepmove).
+func (o *origin) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && o.ok }
+
 func (o *origin) trackBy(gtx layout.Context, r image.Rectangle, pos func(layout.Context, event.Tag) (image.Point, bool)) {
+	keepmove.Moves(gtx, &o.tag, o)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &o.tag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag | pointer.Release})
 		if !ok {

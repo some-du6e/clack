@@ -111,8 +111,9 @@ type splitState struct {
 
 	def, maxW float32 // this frame's default and largest widths (dp)
 
-	rz    colResizer // the column's resizer (resizer.go)
-	hover bool
+	rz     colResizer // the column's resizer (resizer.go)
+	hover  bool
+	hoverR image.Rectangle // the resizer hover is about, window px (rootKeep)
 
 	minW int      // the window minimum width last applied (dp), 0: Clack's own
 	data *backend // the session the pane's conversations belong to
@@ -611,6 +612,7 @@ func (a *App) layoutSplitResize(gtx layout.Context, col, card image.Rectangle) {
 	s := &a.split
 	hw := gtx.Dp(splitHandleW)
 	r := image.Rect(card.Min.X-hw/2, card.Min.Y, card.Min.X+hw-hw/2, card.Max.Y)
+	s.hover, s.hoverR = a.ptrOK && a.ptrWin.In(r) && !a.visibleOverlays(), r
 	if s.hover || s.rz.dragging() {
 		// .p-resizer:hover:after for --split: 2px, highlight accent, with a
 		// 1px ring
@@ -618,7 +620,6 @@ func (a *App) layoutSplitResize(gtx layout.Context, col, card image.Rectangle) {
 		theme.Fill(gtx, image.Rect(lx-gtx.Dp(1), card.Min.Y, lx+gtx.Dp(3), card.Max.Y), a.th.C.Link)
 	}
 	s.rz.area(gtx, r, col.Min.X)
-	s.hover = a.ptrOK && a.ptrWin.In(r) && !a.visibleOverlays()
 }
 
 // ---- the split view's channel header ----

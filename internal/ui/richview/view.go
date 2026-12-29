@@ -21,6 +21,7 @@ import (
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uipref"
@@ -1568,6 +1569,7 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 	if pos, ok := v.probe.Moved(gtx); ok && v.hovering && !v.dragging {
 		v.pointerAt(gtx, st, pos)
 	}
+	keepmove.Moves(gtx, v, v)
 	for {
 		ev, ok := gtx.Event(
 			pointer.Filter{Target: v, Kinds: pointer.Press | pointer.Release | pointer.Drag | pointer.Move | pointer.Enter | pointer.Leave | pointer.Cancel},
@@ -1798,6 +1800,35 @@ func (v *View) pointerAt(gtx layout.Context, st *Style, p f32.Point) {
 		v.tipFrag, v.tipAt = f, gtx.Now
 		v.tipGen = theme.TipGen()
 	}
+}
+
+// KeepMove: a move over the same link, emoji and box as the last changes
+// nothing (keepmove). What it doesn't know draws by where the pointer is
+// (charts, preview cards' buttons, animations' players) gets a frame.
+func (v *View) KeepMove(e pointer.Event) bool {
+	d, p := &v.d, e.Position
+	if e.Kind != pointer.Move || !v.hovering || v.dragging || v.dirty ||
+		len(d.fileSecs)+len(d.expands)+len(d.charts)+len(d.removes)+len(d.pendSpins)+len(d.pills)+len(d.plays) > 0 {
+		return false
+	}
+	if v.targetAt(p) != v.hover || v.emojiAt(p) != v.tipFrag || v.copyButtonAt(p)+1 != v.copyHot || v.popoverAt(p) != v.popoverAt(v.ptr) {
+		return false
+	}
+	if bar, btn, _ := v.barAt(p); barKey(bar, btn) != v.barHot {
+		return false
+	}
+	pt, was := image.Pt(int(p.X), int(p.Y)), image.Pt(int(v.ptr.X), int(v.ptr.Y))
+	for i := range d.codes {
+		if c := &d.codes[i]; c.block && pt.In(c.r) != was.In(c.r) {
+			return false
+		}
+	}
+	for i := range d.bars {
+		if r := d.bars[i].card; pt.In(r) != was.In(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // left is the pointer leaving the view (a Leave, or the view missing a

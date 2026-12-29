@@ -9,6 +9,8 @@ import (
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
+
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 )
 
 // A trigger learns where it is in the window from the pointer: its local
@@ -69,6 +71,7 @@ func (p *Probe) Missed() bool {
 // laid out again, so after several Moves between frames it carries the
 // first, and a Move after a layout move is newer than it.
 func (p *Probe) Moved(gtx layout.Context) (f32.Point, bool) {
+	keepmove.Moves(gtx, &p.tag, p)
 	var pos f32.Point
 	moved := false
 	for {
@@ -82,6 +85,11 @@ func (p *Probe) Moved(gtx layout.Context) (f32.Point, bool) {
 	}
 	return pos, moved
 }
+
+// KeepMove: the pointer moving off the probe is no news (keepmove): the
+// trigger hears that move too, and says whether it needs a frame. A layout
+// moving the probe away isn't a move, and gets one.
+func (p *Probe) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Leave }
 
 // Layout puts the probe at at (local): a 1px pass-through area. Lay it
 // out in the trigger's own coordinates, after its own input area.

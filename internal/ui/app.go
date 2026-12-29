@@ -1165,7 +1165,7 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 				rr.NW = 0 // the bar has the workspace's top corners
 			}
 			a.grad.draw(gtx, sz, image.Point{}, rr.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
-			a.sidebar.hover = a.ptrWin.In(sb)
+			a.sidebar.hover, a.sidebar.hoverR = a.ptrWin.In(sb), sb
 			sv := clsSidebarView.Enter(gtx, 0, 0)
 			a.th.Chrome = true
 			a.sidebar.origin = sb.Min

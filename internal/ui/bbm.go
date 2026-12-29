@@ -307,7 +307,7 @@ func (a *App) layoutBBM(gtx layout.Context) image.Rectangle {
 		}
 		switch {
 		case isBBMRoute(r):
-			a.sidebar.hover = a.ptrWin.In(panel)
+			a.sidebar.hover, a.sidebar.hoverR = a.ptrWin.In(panel), panel
 			sv := clsSidebarView.Enter(gtx, 0, 0)
 			a.th.Chrome = true
 			a.bbmListBase = a.bbmSurface(panel)
@@ -315,7 +315,7 @@ func (a *App) layoutBBM(gtx layout.Context) image.Rectangle {
 			a.th.Chrome = false
 			sv.Leave()
 		case list && a.routeTab(r) == "home":
-			a.sidebar.hover = a.ptrWin.In(panel)
+			a.sidebar.hover, a.sidebar.hoverR = a.ptrWin.In(panel), panel
 			sv := clsSidebarView.Enter(gtx, 0, 0)
 			a.th.Chrome = true
 			a.sidebar.origin = panel.Min
