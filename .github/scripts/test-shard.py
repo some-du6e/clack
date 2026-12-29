@@ -300,7 +300,10 @@ def run(args):
             if not 1 <= k <= n or m < 1:
                 raise SystemExit(f'bad --shard {args.shard} --split {m}')
             shares = []
-            for j in range((k - 1) * m + 1, k * m + 1):
+            # Stride across the N*M packed shares so the heaviest shares (1..N)
+            # spread one per runner instead of all M landing on shard 1/N.
+            for i in range(m):
+                j = k + i * n
                 meta, jobs = plan(pkgs, heavy, lists, times, f'{j}/{n * m}', [])
                 d = os.path.join(args.out, str(j))
                 write_meta(d, meta)

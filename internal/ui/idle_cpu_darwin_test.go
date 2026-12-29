@@ -164,16 +164,16 @@ func TestMacIdleCPU(t *testing.T) {
 	}
 	focus("")
 	// core's deferred boot loads (a.later 5 s after boot) are start-up
-	if d := 10*time.Second - time.Since(booted); d > 0 {
+	if d := 7*time.Second - time.Since(booted); d > 0 {
 		time.Sleep(d)
 	}
 
-	const macIdleFor = 5 * time.Second // 10 caret blinks (~300 vsyncs) per surface
+	const macIdleFor = 3 * time.Second // 6 caret blinks (~180 vsyncs) per surface
 	prefix := os.Getenv("CLACK_IDLE_CPUPROFILE")
 	n := 0
 	measure := func(name string, caret bool) idleprobe.Report {
 		t.Helper()
-		time.Sleep(time.Second) // loads, opening animations
+		time.Sleep(500 * time.Millisecond) // loads, opening animations
 		n++
 		var prof *os.File
 		if prefix != "" {

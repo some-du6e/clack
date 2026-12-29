@@ -181,7 +181,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1/10, 2/10, 3/10, 4/10, 5/10, 6/10, 7/10, 8/10, 9/10, 10/10, rest 1/3, rest 2/3, rest 3/3]
+        shard: [1/12, 2/12, 3/12, 4/12, 5/12, 6/12, 7/12, 8/12, 9/12, 10/12, 11/12, 12/12, rest 1/4, rest 2/4, rest 3/4, rest 4/4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -201,7 +201,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           HEAVY: github.com/some-du6e/clack/internal/ui,github.com/some-du6e/clack/internal/ui/messages,github.com/some-du6e/clack/internal/ui/popups,github.com/some-du6e/clack/internal/core
         run: |
-          case $SHARD in rest*) set -- --rest --part "${SHARD#rest }" ;; *) set -- --shard "$SHARD" --split 4 --times .github/test-times.json ;; esac
+          case $SHARD in rest*) set -- --rest --part "${SHARD#rest }" ;; *) set -- --shard "$SHARD" --split 3 --times .github/test-times.json ;; esac
           python3 .github/scripts/test-shard.py run --heavy "$HEAVY" "$@" --out "$RUNNER_TEMP/shard"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -595,11 +595,8 @@ jobs:
           rc=0
           (cd internal/taut && "$RUNNER_TEMP/taut.test" -test.count=1 -test.timeout 10m -test.run "^($run1)\$") & pid1=$!
           (cd internal/taut && "$RUNNER_TEMP/taut.test" -test.count=1 -test.timeout 10m -test.run "^($run2)\$") & pid2=$!
-          pid3=""
-          if [ "$PART" = 2 ]; then go test -race -count=1 -timeout 10m ./internal/slick & pid3=$!; fi
           wait "$pid1" || rc=1
           wait "$pid2" || rc=1
-          if [ -n "$pid3" ]; then wait "$pid3" || rc=1; fi
           exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
@@ -626,9 +623,11 @@ jobs:
         run: |
           go test -race -count=50 -run 'TestAuthFailedStopsCore$' ./internal/core & p1=$!
           go test -race -count=20 -run 'TestPluginsStartBeforeBoot$' ./internal/taut & p2=$!
+          go test -race -count=1 -timeout 8m ./internal/slick & p3=$!
           rc=0
           wait "$p1" || rc=1
           wait "$p2" || rc=1
+          wait "$p3" || rc=1
           exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
@@ -798,22 +797,24 @@ jobs:
           # Compile ui.test first to warm the shared Go build cache cleanly once.
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/ui.test.exe" ./internal/ui || exit 1
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/app.test.exe" gioui.org/app & p_app=$!
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/composer.test.exe" ./internal/ui/composer & p_comp=$!
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/popups.test.exe" ./internal/ui/popups & p_pop=$!
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/richclip.test.exe" ./internal/ui/richclip & p_rc=$!
           CLACK_WINDOWS_WER_TESTS=1 go test -count=1 -v -timeout 5m ./internal/applog ./internal/awake ./internal/ui/screenlock ./internal/ui/globalkey & p1=$!
           go test -count=1 -v -timeout 5m -run 'TestWasm|TestReserv' ./internal/jsrt & p2=$!
           CGO_ENABLED=0 go test -count=1 -v -timeout 5m -run '^(TestResetPointers|TestHoverResetPointers)$' gioui.org/io/input gioui.org/gesture & p3=$!
-          for p in $p_app $p1 $p2 $p3; do wait "$p" || rc=1; done
+          for p in $p_app $p_comp $p_pop $p_rc $p1 $p2 $p3; do wait "$p" || rc=1; done
           exit $rc
       - name: clipboard paste, copy image, rich copy (real clipboard)
         if: ${{ !cancelled() }}
         shell: bash
         env:
-          CGO_ENABLED: "0"
           CLACK_WINDOWS_CLIPBOARD_TESTS: "1"
         run: |
           rc=0
-          go test -count=1 -v -timeout 5m -run 'TestWinClipboard|TestDIBToPNG|TestParseHDROP|TestRichCopy|TestClipMalformed|TestPasteIntoQuote|TestTextyDocLines|TestThreadComposerTopMargin' ./internal/ui/composer || rc=1
-          go test -count=1 -v -timeout 5m -run '^TestWinCopyImageRoundTrip$' ./internal/ui/popups || rc=1
-          go test -count=1 -v -timeout 5m -run 'TestWinRichCopy|TestEncodeCustom|TestCFHTML|TestClipMalformed' ./internal/ui/richclip || rc=1
+          (cd internal/ui/composer && "$RUNNER_TEMP/composer.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run 'TestWinClipboard|TestDIBToPNG|TestParseHDROP|TestRichCopy|TestClipMalformed|TestPasteIntoQuote|TestTextyDocLines|TestThreadComposerTopMargin') || rc=1
+          (cd internal/ui/popups && "$RUNNER_TEMP/popups.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestWinCopyImageRoundTrip$') || rc=1
+          (cd internal/ui/richclip && "$RUNNER_TEMP/richclip.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run 'TestWinRichCopy|TestEncodeCustom|TestCFHTML|TestClipMalformed') || rc=1
           exit $rc
       - name: OS drops, keys, title bar, bounds, double clicks, Gio clipboard (precompiled app.test)
         if: ${{ !cancelled() }}
@@ -830,7 +831,7 @@ jobs:
           cd third_party/gioui.org/app
           "$RUNNER_TEMP/app.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestOLEFileDrop|TestWMDropFiles|FileDrop|URIList|TestWinKeyText|TestCaptionHit|TestHiddenTitleBar|TestDisplaysWindows|TestBoundsWindows|TestClackDoubleClickWindows|TestWinGioClipboard' || rc=1
           exit $rc
-      - name: inspect freeze, picker in popups, thread gap, title bar, window bounds, ring seams (precompiled ui.test)
+      - name: inspect freeze, picker in popups, thread gap, title bar, window bounds (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -841,7 +842,7 @@ jobs:
         run: |
           rc=0
           cd internal/ui
-          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestInspectFreezeResetsHover|TestInspectReviewTiming|TestInspectPicksBlockKitModal|TestInspectPicksMenu|TestInspectPicksPopover|TestInspectPicksProfileCard|TestInspectPicksPeek|TestInspectPicksSwitcher|TestInspectPicksSelectMenu|TestInspectPicksPickers|TestOverlayKindsBoxTheirLayer|TestInspectFreezeHoldsPopups|TestInspectRegionArming|TestInspectPicksToast|TestInspectSubWindowsGate|TestThreadsAuditReplyGap|TestTitleBarWindow|TestMainWindowOptions|TestWcoGeometry|TestWcoThemeText|TestPrefsWrite|TestRingSeam)' || rc=1
+          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestInspectFreezeResetsHover|TestInspectReviewTiming|TestInspectPicksBlockKitModal|TestInspectPicksMenu|TestInspectPicksPopover|TestInspectPicksProfileCard|TestInspectPicksPeek|TestInspectPicksSwitcher|TestInspectPicksSelectMenu|TestInspectPicksPickers|TestOverlayKindsBoxTheirLayer|TestInspectFreezeHoldsPopups|TestInspectRegionArming|TestInspectPicksToast|TestInspectSubWindowsGate|TestThreadsAuditReplyGap|TestTitleBarWindow|TestMainWindowOptions|TestWcoGeometry|TestWcoThemeText|TestPrefsWrite)' || rc=1
           for t in TestWindowBoundsWindow TestWindowBoundsOffScreenWindow TestWindowBoundsFullScreenWindow; do
             "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run "^$t\$" || rc=1
           done
@@ -895,7 +896,7 @@ jobs:
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test.exe") || rc=1
           (cd internal/ui/theme && "$RUNNER_TEMP/theme.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFrameCostSeams$') || rc=1
           exit $rc
-      - name: toasts and Focus Assist (desktop)
+      - name: toasts, Focus Assist (desktop), and external link hand-off
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -903,11 +904,14 @@ jobs:
           CLACK_WINDOWS_TOAST_TESTS: "1"
           CLACK_WINDOWS_TRAY_TESTS: "1"
           CLACK_WINDOWS_FOCUS_ASSIST_TESTS: "1"
+          CLACK_WINDOWS_ASSOC_TESTS: "1"
           CLACK_TOAST_SHOTS: ${{ runner.temp }}\toast-shots
         run: |
           rc=0
+          go test -count=1 -v -timeout 5m -run '^(TestOpenHandOffLatency|TestEscapeExternalHandlerValue|TestCheck|TestLinkClickHandsOffAtOnce)$' ./internal/ui/openurl ./internal/ui/messages & p_url=$!
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestToast') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFocusAssistModes$') || rc=1
+          wait "$p_url" || rc=1
           exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
@@ -945,8 +949,9 @@ jobs:
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/app.test.exe" gioui.org/app & p_app=$!
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/desktop.test.exe" ./internal/desktop & p_desk=$!
           CLACK_WINDOWS_ASSOC_TESTS=1 go test -count=1 -v -timeout 5m -run 'TestRegistryMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|TestMarkDownloadedWindows|TestZoneIdentifier|TestCleanFileNameLimits' ./internal/slack ./internal/core & p_u=$!
+          CGO_ENABLED=0 CLACK_PIXEL_TESTS=1 go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui & p_insp=$!
           rc=0
-          for p in $p_ui $p_app $p_desk $p_u; do wait "$p" || rc=1; done
+          for p in $p_ui $p_app $p_desk $p_u $p_insp; do wait "$p" || rc=1; done
           exit $rc
       - name: slack:// handler (HKCU registration, instance socket)
         if: ${{ !cancelled() }}
@@ -1081,6 +1086,7 @@ jobs:
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestTrayIconFromICO|TestTrayMenuItems|TestTrayShell|TestJumpList|TestFocusAssistRead|TestLaunchOnLoginRunValue|TestFitCenteredLikeSlack|TestFocusAssistOnLikeSlack|TestFocusAssistActiveCachesLikeSlack)$') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestTaskbar|TestSystemIdleTime|TestBadge|TestLanczos|TestSetAppIconWindows') || rc=1
           (cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 7m -test.run '^(TestCloseToTrayWindow|TestCloseToTray|TestRunFromTrayRow|TestDrainIdleRunsPosted|TestTrayWindow|TestTrayStateLikeSlack|TestTrayIconFollowsUnreads|TestTrayMenuLikeSlack|TestLaunchOnLoginTrayAndPrefs|TestJumpListLikeSlack|TestAppActions|TestResetWindow|TestStartHiddenLikeSlack|TestSoundPlaybackHoldsTheSound|TestTaskbarWindow|TestTaskbarOverlayFollowsCount|TestFlashOnNotification|TestCloseKeepsAppInTaskbar|TestWindowsAppearancePref|TestTitleDockTaskbarAgreeLikeSlack)$') || rc=1
+          (cd internal/ui && CLACK_REAL_WINDOW_TESTS=1 "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowQuietFrames$') || rc=1
           exit $rc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -1250,17 +1256,21 @@ jobs:
           CLACK_WHEEL_PROBE: "1"
           CLACK_BENCH_GPU: "1"
         run: cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 8m -test.run '^TestWheelFrameProbe$'
-      - name: middle-click autoscroll and Clack's toasts (precompiled ui.test)
+      - name: middle-click autoscroll, Clack's toasts, and ring seams (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
+          CLACK_PIXEL_TESTS: "1"
           CLACK_WINDOWS_AUTOSCROLL_TESTS: "1"
           CLACK_WINDOWS_TOAST_TESTS: "1"
         run: |
           rc=0
           cd internal/ui
+          # TestRingSeam is pure offscreen pixel work and runs in parallel with real-window autoscroll/toast tests.
+          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRingSeam' & p_ring=$!
           "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestAutoscrollWindow|TestAutoscrollInClack)$' || rc=1
           "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestWindowsToast' || rc=1
+          wait "$p_ring" || rc=1
           exit $rc
       - name: partial frames' memory on a 1918x1080 window (TestRealWindowMemory)
         if: ${{ !cancelled() }}
@@ -1329,14 +1339,12 @@ jobs:
         with:
           tests: ${{ inputs.expect_fail }}
           leg: ${{ github.job }}-${{ strategy.job-index }}
-      - name: video playback (Media Foundation), inspect/link units, and build ui.test
+      - name: video playback (Media Foundation) and build ui.test
         if: ${{ !cancelled() }}
         shell: bash
         env:
           CGO_ENABLED: "1"
           CLACK_MEDIA_TESTS: "1"
-          CLACK_PIXEL_TESTS: "1"
-          CLACK_WINDOWS_ASSOC_TESTS: "1"
         run: |
           set -u
           rc=0
@@ -1348,7 +1356,6 @@ jobs:
           (cd internal/media/mf && "$RUNNER_TEMP/mf.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestMFColdStart|TestMFLateFirstTransfer|TestMFRing300|TestMFFormatFallback)$') & p_mf1=$!
           (cd internal/media/mf && "$RUNNER_TEMP/mf.test.exe" -test.v -test.count=1 -test.timeout 6m -test.skip '^(TestMFColdStart|TestMFLateFirstTransfer|TestMFRing300|TestMFFormatFallback)$') & p_mf2=$!
           for p in $p_med $p_mf1 $p_mf2; do wait "$p" || rc=1; done
-          CGO_ENABLED=0 go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview|TestOpenHandOffLatency|TestEscapeExternalHandlerValue|TestCheck|TestLinkClickHandsOffAtOnce)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui ./internal/ui/openurl ./internal/ui/messages || rc=1
           exit $rc
       - name: inline video player and quote paste on the real window (precompiled ui.test)
         if: ${{ !cancelled() }}
@@ -1407,12 +1414,12 @@ jobs:
           name: fanout-logs-windows-idle
           path: ${{ runner.temp }}/fanout.*
           if-no-files-found: ignore
-      - name: quiet frames and caret partial frames on the real window (TestRealWindowQuietFrames, TestRealWindowCaretCost)
+      - name: caret partial frames on the real window (TestRealWindowCaretCost)
         if: ${{ !cancelled() }}
         shell: bash
         env:
           CLACK_REAL_WINDOW_TESTS: "1"
-        run: cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 7m -test.run '^(TestRealWindowQuietFrames|TestRealWindowCaretCost)$'
+        run: cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 7m -test.run '^TestRealWindowCaretCost$'
       - name: crashes Windows recorded (on failure)
         if: ${{ failure() }}
         shell: pwsh
@@ -1438,15 +1445,20 @@ jobs:
         with:
           tests: ${{ inputs.expect_fail }}
           leg: ${{ github.job }}-${{ strategy.job-index }}
-      - name: build clack and precompile ui test binary
+      - name: build clack and precompile test binaries
         if: ${{ !cancelled() }}
         run: |
           set -u
-          mkdir -p dist
+          mkdir -p dist build
           # Build without -trimpath so cmd/clack and go test -c share compiled packages.
           CGO_ENABLED=1 go build -ldflags="-s -w" -o dist/clack-darwin-arm64 ./cmd/clack || exit 1
-          go test -c -o "$RUNNER_TEMP/ui.test" ./internal/ui || exit 1
-      - name: macOS UI, intro-preview, quit Apple Event, and inline video (precompiled binaries)
+          rc=0
+          go test -c -o "$RUNNER_TEMP/ui.test" ./internal/ui & p_ui=$!
+          go test -c -o build/unprobe.test ./internal/desktop/usernotifyprobe & p_up1=$!
+          go test -c -o build/unprobe-rebuilt.test -ldflags "-X github.com/some-du6e/clack/internal/desktop/usernotifyprobe.build=2" ./internal/desktop/usernotifyprobe & p_up2=$!
+          for p in $p_ui $p_up1 $p_up2; do wait "$p" || rc=1; done
+          exit $rc
+      - name: macOS UI, intro-preview, quit Apple Event, inline video, and ad-hoc notifications (precompiled binaries)
         if: ${{ !cancelled() }}
         run: |
           set +e
@@ -1495,6 +1507,40 @@ jobs:
 
           # inline video player (AVFoundation) on the real window
           (cd internal/ui && CLACK_MACOS_WINDOW_TESTS=1 CLACK_MEDIA_TESTS=1 "$RUNNER_TEMP/ui.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowVideoFrames$') || rc=1
+
+          # notifications from ad-hoc signed bundles (UNUserNotificationCenter)
+          sw_vers
+          bundle() {
+            app=build/$1/Clack.app
+            mkdir -p $app/Contents/MacOS $app/Contents/Resources
+            cp ${4:-build/unprobe.test} $app/Contents/MacOS/clack
+            cp assets/icon/clack.icns $app/Contents/Resources/clack.icns
+            sed "s/@VERSION@/0.0.1/g" packaging/macos/Info.plist > $app/Contents/Info.plist
+            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $2" $app/Contents/Info.plist
+            printf 'APPL????' > $app/Contents/PkgInfo
+            if [ "$3" = adhoc ]; then
+              codesign --force --deep --sign - --entitlements packaging/macos/Clack.entitlements $app
+            fi
+          }
+          probe() {
+            build/$1/Clack.app/Contents/MacOS/clack -test.v -test.timeout 4m -test.run '^TestUserNotifyProbe$' -probe=$2 -probe.steps=$3 -probe.wait=3s
+            echo "  exit $?"
+          }
+          bundle show io.github.some-du6e.clack.probe-show adhoc
+          build/show/Clack.app/Contents/MacOS/clack -test.v -test.timeout 4m -test.run '^TestShowUserNotificationInBundle$' -probe.show || rc=1
+          build/unprobe.test -test.v -test.timeout 4m -test.run '^TestUserNotifyProbe$' -probe=bare -probe.steps=provisional
+          bundle adhoc io.github.some-du6e.clack adhoc
+          probe adhoc adhoc-prompt prompt,post
+          bundle prov io.github.some-du6e.clack.probe-provisional adhoc
+          probe prov adhoc-provisional provisional,post
+          bundle prov io.github.some-du6e.clack.probe-provisional adhoc build/unprobe-rebuilt.test
+          probe prov adhoc-update none
+          bundle linker io.github.some-du6e.clack.probe-linker linker
+          probe linker linker-provisional provisional,post
+          bundle open io.github.some-du6e.clack.probe-open adhoc
+          out=$(mktemp -d)
+          open -W -n --stdout "$out/open.out" --stderr "$out/open.err" build/open/Clack.app --args -test.v -test.timeout 4m -test.run '^TestUserNotifyProbe$' -probe=adhoc-open -probe.steps=prompt,post -probe.wait=3s
+          cat "$out/open.out" "$out/open.err"
           exit $rc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -1535,11 +1581,8 @@ jobs:
         run: |
           set +e
           rc=0
-          # ui freeze guards and ring seams (shares ui.test)
-          (cd internal/ui && CLACK_PIXEL_TESTS=1 "$RUNNER_TEMP/ui.test" -test.v -test.count=1 -test.timeout 6m -test.run 'TestNoExecOnUIPaths|TestOSPrefersDarkOffUI|TestOSSchemeFollow|TestWatchdogReport|TestTakeShaperDoesNotWait|TestAccountTheme|TestAppearancePageDraws|TestFormatWithMarkupPref|TestStartupStatesNeverBlock|TestStartupWithHangingTools|TestEveryExecSetsWaitDelay|^TestRingSeam') || rc=1
-
-          # Window close hides (Gio patch 24)
-          (cd internal/ui && CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestMacWindowCloseHides$') || rc=1
+          # Run headless ui freeze guards and ring seams in parallel with real-window AppKit tests.
+          (cd internal/ui && CLACK_PIXEL_TESTS=1 "$RUNNER_TEMP/ui.test" -test.v -test.count=1 -test.timeout 6m -test.run 'TestNoExecOnUIPaths|TestOSPrefersDarkOffUI|TestOSSchemeFollow|TestWatchdogReport|TestTakeShaperDoesNotWait|TestAccountTheme|TestAppearancePageDraws|TestFormatWithMarkupPref|TestStartupStatesNeverBlock|TestStartupWithHangingTools|TestEveryExecSetsWaitDelay|^TestRingSeam') > "$RUNNER_TEMP/macos-headless.log" 2>&1 & p_hl=$!
 
           # Notification click jumps to message (fake center + signed Clack.app bundle)
           (cd internal/ui && CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestMacNotificationClickJumps$') || rc=1
@@ -1560,6 +1603,8 @@ jobs:
           for t in TestMacWindowBounds TestMacWindowBoundsOffScreen TestMacWindowBoundsFullScreen; do
             (cd internal/ui && CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui.test" -test.v -test.count=1 -test.timeout 6m -test.run "^$t\$") || rc=1
           done
+          wait "$p_hl" || rc=1
+          cat "$RUNNER_TEMP/macos-headless.log"
           exit $rc
       - name: launch budget (dispatch check, Clack.app through LaunchServices; gated in flake-check.yml)
         if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
@@ -1607,8 +1652,10 @@ jobs:
           set -u
           rc=0
           go test -c -o "$RUNNER_TEMP/theme.test" ./internal/ui/theme & p_th=$!
+          go test -c -o "$RUNNER_TEMP/app.test" gioui.org/app & p_ap=$!
           go test -count=1 -v -timeout 8m -run '^(TestClackAtlasShrinks|TestClackAtlasShrinksUsedNowAndThen|TestClackAtlasGrowKeepsSize|TestClackStateCacheIdentical|TestClackLayerPages|TestClackSubPixelCache|TestClackSplitsUnderTransform|TestClackPartialFrames|TestClackPartialSameOps|TestClackPartialDamageRects|TestClackPartialSpinner|TestClackExternalImage|TestClackExternalKeys|TestClackExternalPartial|TestClackSetSize|TestClackRollbackKeys|TestClackWindowOutlivesAnother|TestClackPoolReuse|TestClackFramesInFlight|TestClackSameOps|TestClackSameOpsTextures)$' gioui.org/gpu/headless || rc=1
           wait "$p_th" || rc=1
+          wait "$p_ap" || rc=1
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test") || rc=1
           (cd internal/ui/theme && "$RUNNER_TEMP/theme.test" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFrameCostSeams$') || rc=1
           go test -count=1 -v -timeout 5m -run '^TestClackRingSeam' gioui.org/internal/stroke || rc=1
@@ -1621,7 +1668,6 @@ jobs:
           go test -count=1 -v -timeout 6m ./internal/ui/uiguard ./internal/applog ./internal/ui/menubar ./internal/ui/screenlock ./internal/ui/globalkey & p1=$!
           CLACK_MACOS_PASTEBOARD_TESTS=1 go test -count=1 -v -timeout 6m -run 'TestThemeMapping|TestHCTSolveBounded|TestParseIAThemeJunk|FuzzIATheme|TestCodeRunsHaveOutlines|TestCodeSpanAfterEmoji|TestInlineCodeDraws|TestEmoji|TestOwnProfilePane|TestOtherProfilePane|TestUserNotification|TestMarkDownloadedDarwin|TestModalTextInputsEdit$|TestUTTypeMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|Paste|TestAttRunHangingChild|^(TestResetPointers|TestHoverResetPointers)$' ./internal/ui/theme ./internal/ui/richview ./internal/ui/composer ./internal/ui/popups ./internal/desktop ./internal/core ./internal/ui/blockkit ./internal/slack gioui.org/io/input gioui.org/gesture & p2=$!
           (
-            go test -c -o "$RUNNER_TEMP/app.test" gioui.org/app || exit 1
             cd third_party/gioui.org/app
             CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/app.test" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestOccludedWindowPausesMac|TestNoDrawableSkipsFrameMac|TestScreensSleepWakeMac|TestInputFrameAtOnceMac|TestMacCommandKeys|TestDisplaysMac|TestBoundsMac)$|TestHiddenTitleBarMac|TestTitlebarDoubleClickMac|TestHideMac|TestMacCloseDestroys|TestHideLeavesFullscreenMac|TestCaretBlinkFromOSMac|TestClackClickCountMac|TestTerminateEventMac|TestClackLostReleaseMac|TestClackStaleButtons' || exit 1
             CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/app.test" -test.v -test.count=1 -test.timeout 3m -test.run '^TestDisplaysMacAfterLaunchReadsLive$' || exit 1
@@ -1667,9 +1713,16 @@ jobs:
           go test -count=1 -v -timeout 8m ./internal/media/... & p_med=$!
           for p in $p_ui $p_med; do wait "$p" || rc=1; done
           exit $rc
-      - name: real Metal window caret partial frames (TestRealWindowCaretCost)
+      - name: real Metal window caret, quiet frames, and close-hides (precompiled ui.test)
         if: ${{ !cancelled() }}
-        run: cd internal/ui && CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-real.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowCaretCost$'
+        run: |
+          set +e
+          rc=0
+          cd internal/ui
+          CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-real.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowCaretCost$' || rc=1
+          CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-real.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowQuietFrames$' || rc=1
+          CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-real.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestMacWindowCloseHides$' || rc=1
+          exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
@@ -1690,7 +1743,7 @@ jobs:
         with:
           tests: ${{ inputs.expect_fail }}
           leg: ${{ github.job }}-${{ strategy.job-index }}
-      - name: idle and quiet frames on the real window (TestMacIdleCPU, TestRealWindowQuietFrames)
+      - name: idle on the real window (TestMacIdleCPU)
         if: ${{ !cancelled() }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/dump-before-budget.sh" 12 & wd=$!
@@ -1705,51 +1758,10 @@ jobs:
             echo "== $(basename "$f")"
             go tool pprof -top -nodecount=30 "$RUNNER_TEMP/ui-idle.test" "$f" 2>&1 | head -42
           done
-          CLACK_MACOS_WINDOW_TESTS=1 "$RUNNER_TEMP/ui-idle.test" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowQuietFrames$' || rc=1
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
             CLACK_IDLE_FRAMES=1 FANOUT_FLAGS='-test.timeout 8m' ../../.github/scripts/fanout.sh "$RUNNER_TEMP/ui-idle.test" TestIdleFrames -- motion 'main' 'main_more|unreads' 'views' 'views_more' 'pointer|code' 'pointer_more|pointer_live' 'galleries' -- reduced_motion 'main' 'main_more|unreads' 'views' || rc=1
           fi
           exit $rc
-      - name: notifications from ad-hoc signed bundles (UNUserNotificationCenter)
-        if: ${{ !cancelled() }}
-        run: |
-          set -u +e
-          go test -c -o build/unprobe.test ./internal/desktop/usernotifyprobe || exit 1
-          go test -c -o build/unprobe-rebuilt.test -ldflags "-X github.com/some-du6e/clack/internal/desktop/usernotifyprobe.build=2" ./internal/desktop/usernotifyprobe || exit 1
-          sw_vers
-          bundle() {
-            app=build/$1/Clack.app
-            mkdir -p $app/Contents/MacOS $app/Contents/Resources
-            cp ${4:-build/unprobe.test} $app/Contents/MacOS/clack
-            cp assets/icon/clack.icns $app/Contents/Resources/clack.icns
-            sed "s/@VERSION@/0.0.1/g" packaging/macos/Info.plist > $app/Contents/Info.plist
-            /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $2" $app/Contents/Info.plist
-            printf 'APPL????' > $app/Contents/PkgInfo
-            if [ "$3" = adhoc ]; then
-              codesign --force --deep --sign - --entitlements packaging/macos/Clack.entitlements $app
-            fi
-          }
-          probe() {
-            build/$1/Clack.app/Contents/MacOS/clack -test.v -test.timeout 4m -test.run '^TestUserNotifyProbe$' -probe=$2 -probe.steps=$3 -probe.wait=3s
-            echo "  exit $?"
-          }
-          bundle show io.github.some-du6e.clack.probe-show adhoc
-          build/show/Clack.app/Contents/MacOS/clack -test.v -test.timeout 4m -test.run '^TestShowUserNotificationInBundle$' -probe.show
-          shown=$?
-          build/unprobe.test -test.v -test.timeout 4m -test.run '^TestUserNotifyProbe$' -probe=bare -probe.steps=provisional
-          bundle adhoc io.github.some-du6e.clack adhoc
-          probe adhoc adhoc-prompt prompt,post
-          bundle prov io.github.some-du6e.clack.probe-provisional adhoc
-          probe prov adhoc-provisional provisional,post
-          bundle prov io.github.some-du6e.clack.probe-provisional adhoc build/unprobe-rebuilt.test
-          probe prov adhoc-update none
-          bundle linker io.github.some-du6e.clack.probe-linker linker
-          probe linker linker-provisional provisional,post
-          bundle open io.github.some-du6e.clack.probe-open adhoc
-          out=$(mktemp -d)
-          open -W -n --stdout "$out/open.out" --stderr "$out/open.err" build/open/Clack.app --args -test.v -test.timeout 4m -test.run '^TestUserNotifyProbe$' -probe=adhoc-open -probe.steps=prompt,post -probe.wait=3s
-          cat "$out/open.out" "$out/open.err"
-          exit $shown
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ failure() || cancelled() }}
         with:

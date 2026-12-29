@@ -98,6 +98,7 @@ func TestIdleFrames(t *testing.T) {
 				ch := fakeslack.ThreadPublicID
 				e.openChannel(ch)
 				e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
+				e.until("startup settled", 10*time.Second, func() bool { return e.a.sw.done })
 				e.a.Navigate("activity")
 				e.frame()
 				e.idle(t, p, "activity", false)

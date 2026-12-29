@@ -96,7 +96,7 @@ func qpChord(t *testing.T, vk uint16, mods ...uint16) {
 func qpClick(t *testing.T, p image.Point) {
 	t.Helper()
 	asSend(t, asMouse(p.Add(image.Pt(5, 3)), 0), asMouse(p, 0))
-	time.Sleep(60 * time.Millisecond)
+	time.Sleep(30 * time.Millisecond)
 	asSend(t, asMouse(p, asLeftDown), asMouse(p, asLeftUp))
 }
 
@@ -299,7 +299,7 @@ func qpStart(t *testing.T) *qpWin {
 	w.until(t, "the first frames", func() bool { return w.frames.Load() > 2 })
 	w.until(t, "core ready", func() (ok bool) { w.on(t, func() { ok = !w.a.data.booted.IsZero() }); return })
 	w.until(t, "the reveal", func() (ok bool) { w.on(t, func() { ok = w.a.rv.done }); return })
-	time.Sleep(2 * time.Second) // boot settles
+	time.Sleep(500 * time.Millisecond) // boot settles
 	cx, _, _ := asTestGetSystemMetrics.Call(0)
 	cy, _, _ := asTestGetSystemMetrics.Call(1)
 	ww, wh := min(int(cx)-40, 1200), min(int(cy)-60, 760)
@@ -339,11 +339,11 @@ func (w *qpWin) until(t *testing.T, what string, ok func() bool) {
 // settle waits for a frame drawn after now: the window still draws.
 func (w *qpWin) settle(t *testing.T) {
 	t.Helper()
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 	f := w.frames.Load()
 	w.a.Invalidate()
 	w.until(t, "a frame", func() bool { return w.frames.Load() > f })
-	time.Sleep(200 * time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
 }
 
 // qpState is what the composer holds.
@@ -595,7 +595,7 @@ func TestWinQuotePaste(t *testing.T) {
 		c.clip()
 		t.Logf("%s: Ctrl+V", name)
 		qpChord(t, qpVKV, qpVKControl)
-		time.Sleep(350 * time.Millisecond)
+		time.Sleep(100 * time.Millisecond)
 		w.settle(t) // still drawing
 		t.Logf("%s: %v", name, read())
 	}
@@ -637,7 +637,7 @@ func TestWinQuotePaste(t *testing.T) {
 			for dl := time.Now().Add(8 * time.Second); !ok(s) && time.Now().Before(dl); s = read() {
 				time.Sleep(50 * time.Millisecond)
 			}
-			time.Sleep(250 * time.Millisecond)
+			time.Sleep(80 * time.Millisecond)
 			w.settle(t) // still drawing
 			s = read()
 			if !ok(s) {

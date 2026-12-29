@@ -222,68 +222,100 @@ type demoGapReport struct {
 }
 
 func TestDemoSurfaces(t *testing.T) {
+	shots := os.Getenv("CLACK_DEMO_SHOTS")
 	modes := []bool{false}
-	if os.Getenv("CLACK_DEMO_SHOTS") != "" {
+	if shots != "" {
 		modes = []bool{false, true}
 	}
+	runChunk := func(t *testing.T, mode string, dark bool, part, parts int) {
+		e, s := demoEnv(t, demo.Options{Quiet: true, Speed: 40, Seed: 5})
+		if dark {
+			e.a.setDark(true)
+		}
+		e.until("the demo sidebar", 30*time.Second, func() bool { return e.sidebarHas(demo.GeneralID) && e.sidebarHas(demo.CodeID) })
+		e.settle(2 * time.Second) // boot's own requests
+		var reports []demoGapReport
+		gapAt, refAt := 0, 0
+		collect := func(step string, toasts []string) {
+			g, r := s.FS.Gaps(), s.Refused()
+			rep := demoGapReport{step: step, gaps: g[gapAt:], refused: r[refAt:], toasts: toasts}
+			gapAt, refAt = len(g), len(r)
+			if len(rep.gaps)+len(rep.refused)+len(rep.toasts) > 0 {
+				reports = append(reports, rep)
+			}
+		}
+		collect("boot", nil)
+		all := demoSurfaceSteps(s)
+		lo, hi := 0, len(all)
+		if parts > 1 {
+			// Partition into disjoint contiguous slices without splitting a
+			// thread-* step away from its preceding conv-* step.
+			cuts := make([]int, parts+1)
+			cuts[parts] = len(all)
+			for i := 1; i < parts; i++ {
+				c := i * len(all) / parts
+				for c < len(all) && strings.HasPrefix(all[c].name, "thread-") {
+					c++
+				}
+				cuts[i] = c
+			}
+			lo, hi = cuts[part], cuts[part+1]
+		}
+		for _, st := range all[lo:hi] {
+			st.do(e, s)
+			wait := st.wait
+			if wait == 0 {
+				wait = 1200 * time.Millisecond
+			}
+			var toasts []string
+			for dl := time.Now().Add(wait); time.Now().Before(dl); {
+				e.frame()
+				if tx := e.a.toast.text; tx != "" && (len(toasts) == 0 || toasts[len(toasts)-1] != tx) {
+					toasts = append(toasts, tx)
+				}
+				time.Sleep(2 * time.Millisecond)
+			}
+			s.World.WaitIdle(5 * time.Second)
+			e.frame()
+			if shots != "" {
+				e.shotTo(t, shots, "demo-surface-"+mode+"-"+st.name)
+			}
+			collect(st.name, toasts)
+		}
+		report := demoFormatGaps(reports)
+		if shots != "" {
+			_ = os.WriteFile(filepath.Join(shots, "demo-gaps-"+mode+".txt"), []byte(report), 0o644)
+		}
+		bad := 0
+		for _, rep := range reports {
+			for _, g := range rep.gaps {
+				if _, ok := demoGapOK[demoGapKey(g)]; !ok {
+					bad++
+				}
+			}
+			bad += len(rep.refused) + len(rep.toasts)
+		}
+		if bad > 0 {
+			t.Errorf("%d request(s) the demo didn't answer, images it refused or toasts it showed:\n%s", bad, report)
+		} else {
+			t.Logf("every surface answered:\n%s", report)
+		}
+	}
 	for _, dark := range modes {
+		dark := dark
 		mode := map[bool]string{false: "light", true: "dark"}[dark]
 		t.Run(mode, func(t *testing.T) {
-			e, s := demoEnv(t, demo.Options{Quiet: true, Speed: 40, Seed: 5})
-			if dark {
-				e.a.setDark(true)
+			if shots != "" {
+				runChunk(t, mode, dark, 0, 1)
+				return
 			}
-			e.until("the demo sidebar", 30*time.Second, func() bool { return e.sidebarHas(demo.GeneralID) && e.sidebarHas(demo.CodeID) })
-			e.settle(2 * time.Second) // boot's own requests
-			var reports []demoGapReport
-			gapAt, refAt := 0, 0
-			collect := func(step string, toasts []string) {
-				g, r := s.FS.Gaps(), s.Refused()
-				rep := demoGapReport{step: step, gaps: g[gapAt:], refused: r[refAt:], toasts: toasts}
-				gapAt, refAt = len(g), len(r)
-				if len(rep.gaps)+len(rep.refused)+len(rep.toasts) > 0 {
-					reports = append(reports, rep)
-				}
-			}
-			collect("boot", nil)
-			for _, st := range demoSurfaceSteps(s) {
-				st.do(e, s)
-				wait := st.wait
-				if wait == 0 {
-					wait = 1200 * time.Millisecond
-				}
-				var toasts []string
-				for dl := time.Now().Add(wait); time.Now().Before(dl); {
-					e.frame()
-					if tx := e.a.toast.text; tx != "" && (len(toasts) == 0 || toasts[len(toasts)-1] != tx) {
-						toasts = append(toasts, tx)
-					}
-					time.Sleep(2 * time.Millisecond)
-				}
-				s.World.WaitIdle(5 * time.Second)
-				e.frame()
-				if dir := os.Getenv("CLACK_DEMO_SHOTS"); dir != "" {
-					e.shotTo(t, dir, "demo-surface-"+mode+"-"+st.name)
-				}
-				collect(st.name, toasts)
-			}
-			report := demoFormatGaps(reports)
-			if dir := os.Getenv("CLACK_DEMO_SHOTS"); dir != "" {
-				_ = os.WriteFile(filepath.Join(dir, "demo-gaps-"+mode+".txt"), []byte(report), 0o644)
-			}
-			bad := 0
-			for _, rep := range reports {
-				for _, g := range rep.gaps {
-					if _, ok := demoGapOK[demoGapKey(g)]; !ok {
-						bad++
-					}
-				}
-				bad += len(rep.refused) + len(rep.toasts)
-			}
-			if bad > 0 {
-				t.Errorf("%d request(s) the demo didn't answer, images it refused or toasts it showed:\n%s", bad, report)
-			} else {
-				t.Logf("every surface answered:\n%s", report)
+			const parts = 3
+			for p := 0; p < parts; p++ {
+				p := p
+				t.Run(fmt.Sprintf("part%d", p+1), func(t *testing.T) {
+					t.Parallel()
+					runChunk(t, mode, dark, p, parts)
+				})
 			}
 		})
 	}
