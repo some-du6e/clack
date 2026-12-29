@@ -144,6 +144,7 @@ func invalidate() {
 // SetBridge installs (or with nil removes) the JS side.
 func SetBridge(b Bridge) {
 	bridgeGen.Add(1)
+	resetPassing()
 	if b == nil {
 		bridgeVal.Store(nil)
 		return
@@ -170,6 +171,7 @@ func SetPatched(names []string) {
 		}
 		patched.Store(&m)
 	}
+	resetPassing()
 	invalidate()
 }
 
@@ -421,8 +423,11 @@ type inst struct {
 	slots      map[string]int64
 	view       *View
 	tree       atomic.Pointer[[]*Node]
-	raw        []byte // the last tree delivered, as JS sent it (rootsMu)
-	fn         bool   // a RenderFn root
+	raw        []byte      // the last tree delivered, as JS sent it (rootsMu)
+	asked      bool        // JS has been asked for it (UI goroutine)
+	given      []byte      // the props it was asked with, until its first tree (rootsMu; passing.go)
+	plain      atomic.Bool // its only tree so far changed nothing (passing.go)
+	fn         bool        // a RenderFn root
 	sub        *Sub
 
 	// what an unchanged frame skips (UI goroutine): every path leading to
@@ -479,7 +484,9 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	}
 	pump()
 	if awaitingParent > 0 {
-		awaiting++
+		if !isPassing(name) {
+			awaiting++
+		}
 		return drawAwaiting(gtx, name, props, pre, native)
 	}
 	t := now(gtx)
@@ -529,22 +536,29 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	if retry {
 		in.rowRetried = true
 	}
-	if h != in.sent || retry {
-		in.sent = h
-		if nb, ok := b.(NestedBridge); ok && k.parent != 0 {
-			nb.RenderIn(in.root, k.parent, k.parentK, name, encodeProps(props, in.slots))
-		} else {
-			b.Render(in.root, name, encodeProps(props, in.slots))
+	if opening && !in.asked && !in.waitedFor() {
+		// not waited for (passing.go), unless something it draws is, which
+		// has its place in this one's tree
+		n := awaiting
+		d := drawUnder(gtx, name, props, pre, native)
+		if awaiting == n {
+			putOff = true
+			return d
 		}
+		in.ask(b, props, h)
+		return d
+	}
+	if h != in.sent || retry {
+		in.ask(b, props, h)
 	} else if len(in.slots) > 0 {
 		in.refreshSlots(props)
 	}
 	nodes = in.tree.Load()
 	if nodes == nil {
-		awaiting++
-		awaitingParent++
-		defer func() { awaitingParent-- }()
-		return drawAwaiting(gtx, name, props, pre, native)
+		if in.waitedFor() {
+			awaiting++
+		}
+		return drawUnder(gtx, name, props, pre, native)
 	}
 	unreserve(name)
 	learn := in.view.learnPending
@@ -557,6 +571,30 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		in.view.learnOriginal(name, d.Size, gtx.Metric.PxPerDp)
 	}
 	return d
+}
+
+// ask has JS render in with props, whose hash is h.
+func (in *inst) ask(b Bridge, props Props, h uint64) {
+	in.sent, in.asked = h, true
+	js := encodeProps(props, in.slots)
+	if in.tree.Load() == nil {
+		rootsMu.Lock()
+		in.given = js
+		rootsMu.Unlock()
+	}
+	if nb, ok := b.(NestedBridge); ok && in.key.parent != 0 {
+		nb.RenderIn(in.root, in.key.parent, in.key.parentK, in.name, js)
+	} else {
+		b.Render(in.root, in.name, js)
+	}
+}
+
+// drawUnder is drawAwaiting for a component whose own tree is still to come:
+// the patched ones its native draws go under that tree.
+func drawUnder(gtx layout.Context, name string, props, pre Props, native Native) layout.Dimensions {
+	awaitingParent++
+	defer func() { awaitingParent-- }()
+	return drawAwaiting(gtx, name, props, pre, native)
 }
 
 // awaitingParent counts the patched components being drawn natively
@@ -720,7 +758,14 @@ func Deliver(root uint64, tree []byte) error {
 	if in != nil {
 		rootsMu.Lock()
 		in.raw = append(in.raw[:0], tree...)
+		given := in.given
+		in.given = nil
 		rootsMu.Unlock()
+		same := given != nil && passThrough(given, in.name, nodes)
+		in.plain.Store(same)
+		if given != nil {
+			notePassing(in.name, same)
+		}
 	}
 	if in == nil {
 		if deliverOverlay(root, nodes) {
@@ -816,6 +861,7 @@ var lastViewport struct {
 // changes to JS. Free when no plugin runtime is attached.
 func Frame(gtx layout.Context) {
 	curClock, curPane = &mainClock, ""
+	opening = false // a layout that panicked left it on
 	mainClock.begin(now(gtx))
 	mainClock.layers.begin(gtx)
 	windowSize = gtx.Constraints.Max

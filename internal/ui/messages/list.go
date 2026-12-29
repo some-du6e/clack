@@ -1470,6 +1470,10 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	}
 	s.viewWaits = 0
 	awaiting := slackc.Awaiting()
+	waits := s.opening && (s.holdTil.IsZero() || now.Before(s.holdTil))
+	if waits {
+		slackc.BeginOpening()
+	}
 	call := lay()
 	// The row on the line moved by more than the reader scrolled: a row
 	// above it changed height (a channel name or a picture arriving, a
@@ -1498,10 +1502,14 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 			call = lay()
 		}
 	}
+	later := waits && slackc.EndOpening()
 	if s.holdOpen(gtx, now, slackc.Awaiting() != awaiting) {
 		skeletonRows(gtx, c, size) // the rows are laid out and mounted, not shown
 	} else {
 		call.Add(gtx.Ops)
+		if later {
+			gtx.Execute(op.InvalidateCmd{}) // JS is asked for the rest now (slackc/passing.go)
+		}
 	}
 	s.endGap = s.gapToEnd(s.list.Position)
 	s.laidOut, s.laidPos, s.laidBuilt, s.laidAt, s.laidH = true, s.list.Position, s.built, gtx.Now, size.Y

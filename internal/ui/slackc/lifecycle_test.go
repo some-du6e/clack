@@ -28,6 +28,8 @@ func TestViewLifecycle(t *testing.T) {
 	t.Run("SlotEncoding", testSlotEncoding)
 	t.Run("NestedRootsKnowTheirParent", testNestedRootsKnowTheirParent)
 	t.Run("EmptyRowRetriesOnce", testEmptyRowRetriesOnce)
+	t.Run("OpeningWaitsForWhatChanges", testOpeningWaitsForWhatChanges)
+	t.Run("PassThrough", testPassThrough)
 	t.Run("TreeShapeHasNoContent", testTreeShapeHasNoContent)
 	t.Run("UnchangedRowNotRenderedAgain", testUnchangedRowNotRenderedAgain)
 	t.Run("PropsHashIsHashProps", testPropsHashIsHashProps)
@@ -1106,5 +1108,218 @@ func testRefreshSlotsSkipsTheMessage(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(200, func() { in.refreshSlots(p2) }); n != 0 {
 		t.Errorf("refreshSlots: %v allocations (it walked the message)", n)
+	}
+}
+
+// passBridge is JS with patches that change nothing, but for what draw says.
+type passBridge struct {
+	nestBridge
+	asked []string
+	k     int64
+	draw  func(name string, props []byte, k int64) string
+	queue []func()
+}
+
+func (b *passBridge) Render(root uint64, name string, props []byte) {
+	b.asked = append(b.asked, name)
+	b.queue = append(b.queue, func() {
+		b.k++
+		tree := fmt.Sprintf(`[{"t":"@","n":%q,"k":%d,"p":%s}]`, name, b.k, props)
+		if b.draw != nil {
+			if t := b.draw(name, props, b.k); t != "" {
+				tree = t
+			}
+		}
+		if err := Deliver(root, []byte(tree)); err != nil {
+			panic(err)
+		}
+	})
+}
+
+func (b *passBridge) RenderIn(root, _ uint64, _ int64, name string, props []byte) {
+	b.Render(root, name, props)
+}
+
+// answer delivers every tree asked for so far.
+func (b *passBridge) answer() {
+	q := b.queue
+	b.queue = nil
+	for _, f := range q {
+		f()
+	}
+}
+
+// A list that opens waits for a row's own component and for the parts whose
+// patches draw something else, not for the ones that came back unchanged
+// every time. Those are asked of JS once it shows. In a row a plugin marked,
+// everything is waited for; so is a part again once its patch changes
+// something.
+func testOpeningWaitsForWhatChanges(t *testing.T) {
+	t.Run("a list on its own", func(t *testing.T) { checkOpeningWaits(t, false) })
+	// Chat Tabs wraps the view every list is in: its tree always changes
+	// something, and that marks no row
+	t.Run("in a view a plugin wraps", func(t *testing.T) { checkOpeningWaits(t, true) })
+}
+
+func checkOpeningWaits(t *testing.T, wrapped bool) {
+	b := &passBridge{}
+	changed := map[string]string{"ClientPrimaryView": "with-tabs"} // component → what its patch puts round the native
+	names := []string{"MessageWrapper", "MessageBackground", "MessageSender", "MessageText", "ClientPrimaryView"}
+	b.draw = func(name string, props []byte, k int64) string {
+		if changed[name] == "" {
+			return ""
+		}
+		return fmt.Sprintf(`[{"t":"div","k":%d,"p":{"className":%q},"c":[{"t":"@","n":%q,"k":%d,"p":%s}]}]`, k+1000000, changed[name], name, k, props)
+	}
+	SetBridge(b)
+	SetPatched(names)
+	t.Cleanup(func() { Reset(); SetBridge(nil); opening, openIn = false, 0 })
+	gtx := ctx()
+	gtx.Constraints.Max = image.Pt(400, 400)
+	view := func(list func()) { list() }
+	if wrapped {
+		view = func(list func()) {
+			Render(gtx, "ClientPrimaryView", Props{"$key": "view"}, func(gtx layout.Context, _ Props) layout.Dimensions {
+				list()
+				return layout.Dimensions{Size: image.Pt(9, 9)}
+			})
+		}
+		view(func() {})
+		b.answer()
+	}
+	row := func(key string) func() {
+		p := func() Props { return Props{"$key": key, "msg": Props{"ts": key}} }
+		leaf := func(gtx layout.Context, _ Props) layout.Dimensions { return layout.Dimensions{Size: image.Pt(9, 9)} }
+		return func() {
+			Render(gtx, "MessageWrapper", p(), func(gtx layout.Context, _ Props) layout.Dimensions {
+				return Render(gtx, "MessageBackground", p(), func(gtx layout.Context, _ Props) layout.Dimensions {
+					Render(gtx, "MessageSender", p(), leaf)
+					return Render(gtx, "MessageText", p(), leaf)
+				})
+			})
+		}
+	}
+	// open lays the row out as an opening list does, JS answering between
+	// the frames, and reports what was asked before it showed and after
+	open := func(key string) (before, after []string) {
+		t.Helper()
+		b.asked = nil
+		draw := row(key)
+		for range 8 {
+			n := awaiting
+			var later bool
+			view(func() {
+				BeginOpening()
+				draw()
+				later = EndOpening()
+			})
+			if awaiting == n {
+				before, b.asked = b.asked, nil
+				for range 4 {
+					b.answer()
+					view(draw)
+				}
+				if later != (len(b.asked) > 0) {
+					t.Errorf("row %s: EndOpening said %v, then %v were asked for", key, later, b.asked)
+				}
+				return before, b.asked
+			}
+			b.answer()
+		}
+		t.Fatalf("row %s never showed", key)
+		return nil, nil
+	}
+	all := []string{"MessageWrapper", "MessageBackground", "MessageSender", "MessageText"}
+	changed["MessageSender"] = "with-pronouns"
+	for i := range passStreak {
+		if got, _ := open(fmt.Sprint("learn", i)); !reflect.DeepEqual(got, all) {
+			t.Fatalf("row %d waited for %v, want all of %v", i, got, all)
+		}
+	}
+	needed := []string{"MessageWrapper", "MessageBackground", "MessageSender"}
+	if before, after := open("1"); !reflect.DeepEqual(before, needed) || !reflect.DeepEqual(after, []string{"MessageText"}) {
+		t.Errorf("waited for %v and asked for %v later, want %v, then the text", before, after, needed)
+	}
+	// a part nothing in it is waited for: the row's own component alone
+	changed["MessageSender"] = ""
+	for i := range passStreak {
+		open(fmt.Sprint("plain", i))
+	}
+	if before, after := open("2"); !reflect.DeepEqual(before, all[:1]) || len(after) != 3 {
+		t.Errorf("waited for %v and asked for %v later, want the wrapper, then the rest", before, after)
+	}
+	// a row a plugin marked
+	changed["MessageWrapper"] = "deleted"
+	if before, _ := open("3"); len(before) != 4 {
+		t.Errorf("in a marked row waited for %v, want all of %v", before, all)
+	}
+	changed["MessageWrapper"] = ""
+	if before, _ := open("4"); !reflect.DeepEqual(before, all[:1]) {
+		t.Errorf("after a marked row waited for %v, want the wrapper alone", before)
+	}
+	// the text's patch changes one: waited for again
+	changed["MessageText"] = "censored"
+	open("5")
+	if before, _ := open("6"); len(before) != 3 || before[2] != "MessageText" {
+		t.Errorf("after its patch changed one waited for %v, want the text too", before)
+	}
+	// new patches start over
+	SetPatched(names)
+	changed["MessageText"] = ""
+	if before, _ := open("7"); len(before) != 4 {
+		t.Errorf("after the patches changed waited for %v, want all of %v", before, all)
+	}
+}
+
+func testPassThrough(t *testing.T) {
+	slots := map[string]int64{}
+	defer func() { releaseSlots(slots) }()
+	click := func() {}
+	given := encodeProps(Props{"msg": Props{"ts": "1.1", "n": 2, "blocks": []any{Props{"type": "rich_text"}}, "none": nil}, "onClick": click, "className": "c-x",
+		"light":    Slot{Name: "MessageAvatar", Props: Props{"size": 36}},
+		"children": []any{Slot{Name: "MessageSender", Props: Props{"id": "U0SYN0001"}}, Slot{Name: "Timestamp", Props: Props{"ts": "1.1"}}}}, slots)
+	id := func(path string) int64 {
+		for p, n := range slots {
+			if p == path {
+				return n
+			}
+		}
+		t.Fatalf("no slot at %s in %v", path, slots)
+		return 0
+	}
+	tree := func(msg, click, class, light, kids string) string {
+		return fmt.Sprintf(`[{"t":"@","n":"X","k":1,"p":{"msg":%s,"onClick":%s,"className":%q,"light":{"$el":[%s]}},"c":[%s]}]`, msg, click, class, light, kids)
+	}
+	msg := `{"ts":"1.1","n":2,"blocks":[{"type":"rich_text"}],"none":null}`
+	fn := fmt.Sprintf(`{"$gofn":%d}`, id(".onClick"))
+	light := fmt.Sprintf(`{"t":"@","n":"MessageAvatar","k":2,"p":{"size":36,"$slot":%d}}`, id(".light"))
+	sender := fmt.Sprintf(`{"t":"@","n":"MessageSender","k":3,"p":{"id":"U0SYN0001","$slot":%d}}`, id(".children.0"))
+	when := fmt.Sprintf(`{"t":"@","n":"Timestamp","k":4,"p":{"ts":"1.1","$slot":%d}}`, id(".children.1"))
+	for _, c := range []struct {
+		name, tree string
+		want       bool
+	}{
+		{"as given", tree(msg, fn, "c-x", light, sender+","+when), true},
+		{"another text", tree(`{"ts":"1.2","n":2,"blocks":[{"type":"rich_text"}],"none":null}`, fn, "c-x", light, sender+","+when), false},
+		{"a block more", tree(`{"ts":"1.1","n":2,"blocks":[{"type":"rich_text"},{"type":"divider"}],"none":null}`, fn, "c-x", light, sender+","+when), false},
+		{"a key more", tree(`{"ts":"1.1","n":2,"blocks":[{"type":"rich_text"}],"none":null,"x":1}`, fn, "c-x", light, sender+","+when), false},
+		{"another handler", tree(msg, `{"$fn":7}`, "c-x", light, sender+","+when), false},
+		{"another class", tree(msg, fn, "c-x mine", light, sender+","+when), false},
+		{"a part changed", tree(msg, fn, "c-x", light, `{"t":"@","n":"MessageSender","k":3,"p":{"id":"U0SYN0002","$slot":1}},`+when), false},
+		{"a part gone", tree(msg, fn, "c-x", light, when), false},
+		{"the parts the other way", tree(msg, fn, "c-x", light, when+","+sender), false},
+		{"something after them", tree(msg, fn, "c-x", light, sender+","+when+`,{"t":"span","k":5,"c":[{"t":"#","v":"they/them"}]}`), false},
+		{"another slot", tree(msg, fn, "c-x", when, sender+","+when), false},
+		{"a wrapper", `[{"t":"div","k":9,"c":` + tree(msg, fn, "c-x", light, sender+","+when) + `}]`, false},
+		{"a sibling", `[` + light + `,` + light + `]`, false},
+		{"nothing", `[]`, false},
+	} {
+		nodes, err := ParseTree([]byte(c.tree))
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		if got := passThrough(given, "X", nodes); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
