@@ -225,7 +225,7 @@ func (a *App) drainIdle() {
 		return
 	}
 	a.mu.Lock()
-	n := len(a.pending)
+	n, draws := len(a.pending), a.pendingDraws
 	a.mu.Unlock()
 	if n == 0 {
 		return
@@ -233,9 +233,11 @@ func (a *App) drainIdle() {
 	slackc.LockFrame()
 	a.wd.next(&stagePosted) // the freeze report's stage: posted work, not the event
 	a.drain()
-	// the work may have changed what the last frame drew (postLazy's
-	// doesn't Invalidate): the next frame is laid out, not shown again
-	// from the last one's ops (quiet.go)
-	a.layoutDue.Store(true)
+	if draws {
+		// the work may have changed what the last frame drew (postLazy's
+		// doesn't Invalidate): the next frame is laid out, not shown again
+		// from the last one's ops (quiet.go). postQuiet's says so itself.
+		a.layoutDue.Store(true)
+	}
 	slackc.UnlockFrame()
 }

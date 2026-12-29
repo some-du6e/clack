@@ -445,7 +445,7 @@ jobs:
       # frame to cover it); the real windows are windows-shell's
       - name: Gio wakes the client for every Invalidate (vendored gioui.org/app)
         if: ${{ !cancelled() }}
-        run: go test -count=1 -v -run 'TestInvalidateWhileHandlingAWakeup' gioui.org/app
+        run: go test -count=1 -v -run 'TestInvalidateWhileHandlingAWakeup|TestWakeAsksForNoFrame' gioui.org/app
       # Gio patch 35: a live image draws its image as it is when the frame
       # is drawn (the renderer's uploads; only the paints a frame shows
       # ask), a FrameEvent says whether the window's own frames asked for

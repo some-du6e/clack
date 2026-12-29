@@ -263,6 +263,9 @@ type App struct {
 
 	mu      sync.Mutex
 	pending []func()
+	// pendingDraws: some of pending is Post's or postLazy's, whose work may
+	// change what the window shows without saying so (postQuiet's says)
+	pendingDraws bool
 
 	// hud, for the image cache's goroutines (imagesReady, huddle_wire.go)
 	hudLive atomic.Pointer[huddleui.Controller]
@@ -362,6 +365,7 @@ type App struct {
 	winOpened        image.Rectangle            // where mainWindowPlace opened the window (logs, tests)
 	hideHook         func() bool                // tests: replaces Window.Hide (runfromtray.go)
 	inval            chan struct{}              // redraw requests for invalidator (cap 1: they coalesce)
+	wakeups          chan struct{}              // postQuiet's requests to it (cap 1 too)
 	invalDone        chan struct{}              // closed by release: invalidator returns
 	invalStop        sync.Once
 	unhooks          unhooks                   // the process-wide listeners New and Run registered: release removes them
@@ -479,6 +483,7 @@ func New(opts Options, images *imgcache.Cache) *App {
 		clicks:    clickables{},
 		views:     map[Route]View{},
 		inval:     make(chan struct{}, 1),
+		wakeups:   make(chan struct{}, 1),
 		invalDone: make(chan struct{}),
 		updNow:    make(chan struct{}, 1),
 		updWake:   make(chan struct{}, 1),
@@ -537,7 +542,7 @@ func New(opts Options, images *imgcache.Cache) *App {
 // goroutine) and wakes the window.
 func (a *App) Post(f func()) {
 	a.mu.Lock()
-	a.pending = append(a.pending, f)
+	a.pending, a.pendingDraws = append(a.pending, f), true
 	a.mu.Unlock()
 	a.Invalidate()
 }
@@ -546,8 +551,27 @@ func (a *App) Post(f func()) {
 // frame, whenever something else draws one (any goroutine).
 func (a *App) postLazy(f func()) {
 	a.mu.Lock()
+	a.pending, a.pendingDraws = append(a.pending, f), true
+	a.mu.Unlock()
+}
+
+// postQuiet is Post for work that Invalidates itself when it changed what
+// the window shows (any goroutine): f runs on the window's next wake-up,
+// between frames, in order with what else was posted, and no frame is asked
+// for it. A busy workspace's socket brings many events a second about
+// conversations nobody is looking at, and each drew the whole window.
+func (a *App) postQuiet(f func()) {
+	if a.winLive.Load() == nil { // no window to wake: whoever draws the frames runs it
+		a.Post(f)
+		return
+	}
+	a.mu.Lock()
 	a.pending = append(a.pending, f)
 	a.mu.Unlock()
+	select {
+	case a.wakeups <- struct{}{}:
+	default: // one is already queued; it covers this one
+	}
 }
 
 // FrameSeq counts the frames laid out so far (any goroutine): a view that
@@ -589,6 +613,10 @@ func (a *App) invalidator() {
 		case <-a.inval:
 			if w := a.winLive.Load(); w != nil {
 				w.Invalidate()
+			}
+		case <-a.wakeups: // postQuiet's
+			if w := a.winLive.Load(); w != nil {
+				w.Wake()
 			}
 		case <-a.invalDone: // release: the App is done
 			return
@@ -792,6 +820,7 @@ func (a *App) Run() error {
 			}
 			// patch points (slackc) are shared with the huddle call window
 			slackc.LockFrame()
+			a.drainQuiet()
 			if a.tryQuietFrame(e.Now, e.Size, e.Metric, e.Insets, e.Asked, e.AskedAt, e.Source) {
 				// only an animation asked for this frame: the last one's
 				// ops again, the GPU drawing each animation's frame now
@@ -930,10 +959,21 @@ func (a *App) timing(what string, since time.Time) {
 	}
 }
 
+// drainQuiet runs what waits when all of it is postQuiet's: a frame counts as
+// the wake-up it waits for, and may still be a quiet one after it.
+func (a *App) drainQuiet() {
+	a.mu.Lock()
+	quiet := len(a.pending) > 0 && !a.pendingDraws
+	a.mu.Unlock()
+	if quiet {
+		a.drain()
+	}
+}
+
 func (a *App) drain() {
 	a.mu.Lock()
 	p := a.pending
-	a.pending = nil
+	a.pending, a.pendingDraws = nil, false
 	a.mu.Unlock()
 	for _, f := range p {
 		f()

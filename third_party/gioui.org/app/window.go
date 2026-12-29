@@ -106,6 +106,10 @@ type Window struct {
 	// after the client was handed its last frame or wake-up (Clack patch,
 	// CLACK_PATCHES.md §26).
 	invalidateMissed bool
+	// frameOwed: an Invalidate came whose frame isn't asked for yet; the
+	// driver's wake-up alone may be a Wake's, which wants none (Clack
+	// patch, CLACK_PATCHES.md §74). invMu protects it.
+	frameOwed bool
 
 	// coalesced tracks the most recent events waiting to be delivered
 	// to the client.
@@ -315,6 +319,7 @@ func (w *Window) updateState() {
 func (w *Window) Invalidate() {
 	w.invMu.Lock()
 	defer w.invMu.Unlock()
+	w.frameOwed = w.driver != nil // Clack patch 74
 	if w.mayInvalidate {
 		w.mayInvalidate = false
 		w.driver.Invalidate()
@@ -612,8 +617,7 @@ func (w *Window) collectSemanticDiffs(diffs *[]input.SemanticID, n input.Semanti
 func (c *callbacks) Invalidate() {
 	// a frame, but not one the window's frames asked for (Clack patch 35:
 	// setNextFrame, not askFrame): every Window.Invalidate comes here
-	c.w.setNextFrame(time.Time{})
-	c.w.updateAnimation()
+	c.w.askOwedFrame() // none for a Wake (Clack patch 74)
 	// Guarantee a wakeup, even when not animating.
 	c.w.processEvent(wakeupEvent{})
 }
@@ -658,12 +662,14 @@ func (w *Window) nextEvent() (event.Event, bool) {
 		e := *s.frame
 		s.frame = nil
 		s.framePending = true
+		w.frameCovers() // Clack patch 74
 		w.handOutWakeup()
 		return e.FrameEvent, true
 	case s.wakeup:
 		w.handOutWakeup()
 		return wakeupEvent{}, true
 	}
+	w.askOwedFrame() // Clack patch 74: of an Invalidate that came since the driver's
 	w.invMu.Lock()
 	defer w.invMu.Unlock()
 	if w.invalidateMissed && w.driver != nil {

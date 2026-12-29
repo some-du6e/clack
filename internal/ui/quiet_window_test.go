@@ -243,4 +243,44 @@ func TestRealWindowQuietFrames(t *testing.T) {
 	ts = post("and a message after it")
 	until("the second message", 30*time.Second, inTimeline(ts))
 	until("a frame laid out for it", 10*time.Second, func() bool { return a.FrameSeq() > laid0 })
+
+	// Messages in a channel nobody is looking at: the first makes its row
+	// unread and draws, the rest change nothing on screen. They are taken
+	// into the model as they come and lay nothing out.
+	other := fs.ChannelIDs()[1]
+	elsewhere := func(text string) string {
+		ts, ev := fs.PostQuiet(other, fs.GroupDMUsers()[0].ID, text)
+		b, _ := json.Marshal(ev)
+		chJSON, _ := json.Marshal(other)
+		a.data.core.Inject(slack.Event{Type: "message", Channel: chJSON, Raw: b})
+		return ts
+	}
+	latest := func() (ts string, unread bool) {
+		onUI(func() {
+			if c := a.model().conv(other); c != nil {
+				ts, unread = c.Latest, c.Unread
+			}
+		})
+		return ts, unread
+	}
+	ts = elsewhere("the first of a synthetic burst")
+	until("the other channel unread", 30*time.Second, func() bool { _, u := latest(); return u })
+	time.Sleep(2 * time.Second)
+	count := func(burst int) int { // layouts in 3 s, with burst messages meanwhile
+		n0 := a.FrameSeq()
+		for i := 0; i < burst; i++ {
+			ts = elsewhere("a synthetic message " + strconv.Itoa(i))
+			time.Sleep(3 * time.Second / time.Duration(burst))
+		}
+		if burst == 0 {
+			time.Sleep(3 * time.Second)
+		}
+		return int(a.FrameSeq() - n0)
+	}
+	still, busy := count(0), count(60)
+	t.Logf("layouts in 3 s: %d with nothing coming in, %d with 60 messages in a channel off screen", still, busy)
+	if busy > still+12 {
+		t.Errorf("60 messages in a channel off screen laid the window out %d times in 3 s, %d with none: want about the same", busy, still)
+	}
+	until("the last of them in the model", 10*time.Second, func() bool { l, _ := latest(); return l == ts })
 }

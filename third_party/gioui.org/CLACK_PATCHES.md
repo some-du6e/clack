@@ -3679,3 +3679,24 @@ Render targets (atlases, layers, the frame texture) aren't pooled.
 Tests: `TestClackFreeList`, `TestClackPoolReuse` (the same pixels with and
 without it on all three GPUs; on Metal, that new ones are made of released
 ones). Not in `UPSTREAM.patch`.
+
+## 74. app: a wake-up with no frame
+
+`app/clack_wake.go` (new: `Window.Wake`, `askOwedFrame`, `frameCovers`),
+`app/window.go` (`Window.Invalidate`, `callbacks.Invalidate`, `nextEvent`,
+the `frameOwed` field). An addition: nothing changes for a program that never
+calls `Wake`.
+
+A program that handles events on its window's goroutine had `Invalidate`
+alone to get there, and every one draws a frame. A chat client's socket
+brings many events a second that change nothing on screen, and each laid the
+whole window out and drew it.
+
+`Wake` hands the client an event and asks for no frame; the client calls
+`Invalidate` when the work did change something. The driver merges the two
+when they come close together, so its wake-up can't say which it was for:
+each `Invalidate` marks a frame owed, and the wake-up, or the next look for
+events, asks for it.
+
+Tests: `app/clack_wake_test.go` `TestWakeAsksForNoFrame`. Not in
+`UPSTREAM.patch`.

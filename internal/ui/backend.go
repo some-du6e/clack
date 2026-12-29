@@ -233,7 +233,15 @@ func (b *backend) start(a *App) {
 				continue
 			}
 			ev := ev
-			b.post(a, func() { b.handle(a, ev) })
+			post := a.Post
+			if ev.Type == "message" { // handle says when it changed what shows
+				post = a.postQuiet
+			}
+			post(func() {
+				if b.live(a) {
+					b.handle(a, ev)
+				}
+			})
 		}
 	}()
 	// Live updates only when the user opted in (realtime.go) and the caller's
@@ -892,6 +900,10 @@ func (b *backend) handle(a *App, ev core.Event) {
 		if ev.Count != nil {
 			changed = b.setCount(ev.Channel, *ev.Count)
 		}
+		changed = changed || b.activityBadgeMoved()
+		if a.showsConv(ev.Channel) {
+			a.Invalidate() // its header and footer read core as they draw
+		}
 		b.maybeNotify(a, ev)
 	case "update":
 		// messageChanged: under defer_notification_3p_streaming the message
@@ -1376,6 +1388,10 @@ func (a *App) showNotificationDone(args map[string]any, native func(context.Cont
 	})
 }
 
+// setCount takes a conversation's counts into the model and reports whether
+// anything drawn from the model reads differently. A message in a channel
+// that was unread already moves its newest message alone, which only
+// External connections' "recent" order reads (sbParseTS).
 func (b *backend) setCount(id string, cnt core.Count) bool {
 	c := b.m.conv(id)
 	if c == nil {
@@ -1384,8 +1400,9 @@ func (b *backend) setCount(id string, cnt core.Count) bool {
 	if c.Unread == cnt.Unread && c.Mentions == cnt.Mentions && c.LastRead == cnt.LastRead && c.Latest == cnt.Latest {
 		return false
 	}
+	shows := c.Unread != cnt.Unread || c.Mentions != cnt.Mentions || c.LastRead != cnt.LastRead || sbIsExternalDM(c)
 	c.Unread, c.Mentions, c.LastRead, c.Latest = cnt.Unread, cnt.Mentions, cnt.LastRead, cnt.Latest
-	return true
+	return shows
 }
 
 // notifyTitle is Slack's getNotificationTitle (Eley) for one signed-in
