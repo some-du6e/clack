@@ -467,9 +467,12 @@ func TestSlickViewMessageLogger(t *testing.T) {
 	// The edit history (old text, struck through) is drawn by the plugin's
 	// Blocks patch from a context its row patch provides: Blocks is its own
 	// slackc root, mounted as a portal under the row (NestedBridge), so the
-	// context reaches it as in Slack's single tree.
+	// context reaches it as in Slack's single tree. It is a word diff, so
+	// the old text is the words taken out and the ones both have; looked for
+	// whole, it was found only in the tree of a root left from before the edit.
 	e.waitFor(t, "the edit history (original text) under the edited message", f, func() bool {
-		return e.ui.anyTree("slick-ml-edited-original") && e.ui.anyTree("first synthetic draft")
+		return e.ui.anyTree(`"className":"slick-ml-edit-removed"},"c":[{"t":"#","v":"first"}]`) &&
+			e.ui.anyTree(`"className":"slick-ml-edit-added"},"c":[{"t":"#","v":"second"}]`)
 	})
 }
 
