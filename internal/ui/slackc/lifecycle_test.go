@@ -594,10 +594,15 @@ func testNestedRootsKnowTheirParent(t *testing.T) {
 	gtx := ctx()
 	gtx.Constraints.Max = image.Pt(400, 400)
 	Render(gtx, "MessageWrapper", Props{"$key": "1.1"}, row)
-	// Before the parent's tree arrives its native draws directly, so the
-	// child renders top-level for that frame.
-	if len(nb.rendered) == 0 || nb.rendered[0] != "MessageWrapper" || len(nb.nested) != 0 {
-		t.Fatalf("first frame: top-level %v, nested %+v", nb.rendered, nb.nested)
+	Render(gtx, "MessageWrapper", Props{"$key": "1.1"}, row)
+	// Until the parent's tree arrives its native draws directly, and the
+	// child, whose place is under a node of that tree, isn't mounted: at
+	// the top level it would be thrown away once the parent answers.
+	if !reflect.DeepEqual(nb.rendered, []string{"MessageWrapper"}) || len(nb.nested) != 0 || len(insts) != 1 {
+		t.Fatalf("while the parent has no tree: top-level %v, nested %+v, %d instances; want only MessageWrapper", nb.rendered, nb.nested, len(insts))
+	}
+	if awaitingParent != 0 {
+		t.Fatalf("awaitingParent is %d after the frame", awaitingParent)
 	}
 	var parent uint64
 	for r, in := range roots {
@@ -611,6 +616,9 @@ func testNestedRootsKnowTheirParent(t *testing.T) {
 	Render(gtx, "MessageWrapper", Props{"$key": "1.1"}, row)
 	if len(nb.nested) != 1 || nb.nested[0].name != "MessageText" || nb.nested[0].parent != parent || nb.nested[0].parentK != 7 {
 		t.Fatalf("nested renders %+v (parent root %d)", nb.nested, parent)
+	}
+	if len(nb.rendered) != 1 {
+		t.Errorf("top-level renders %v; want the parent's one", nb.rendered)
 	}
 	if curRender != nil {
 		t.Error("render context leaked past the parent's layout")

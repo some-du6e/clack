@@ -478,6 +478,10 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		return native(gtx, pre)
 	}
 	pump()
+	if awaitingParent > 0 {
+		awaiting++
+		return drawAwaiting(gtx, name, props, pre, native)
+	}
 	t := now(gtx)
 
 	k := instKey{name: name}
@@ -535,14 +539,9 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	nodes = in.tree.Load()
 	if nodes == nil {
 		awaiting++
-		if ins, ok := reservedFor(name); ok { // its slot stays free until the tree arrives (reserve.go)
-			noteExpected(name, reserveCovers(gtx)) // expect.go
-			return drawReserved(gtx, ins, func(g layout.Context) layout.Dimensions {
-				return probeNative(name, func() layout.Dimensions { return native(g, props) })
-			})
-		}
-		noteExpected(name, false) // expect.go
-		return probeNative(name, func() layout.Dimensions { return native(gtx, pre) })
+		awaitingParent++
+		defer func() { awaitingParent-- }()
+		return drawAwaiting(gtx, name, props, pre, native)
 	}
 	unreserve(name)
 	learn := in.view.learnPending
@@ -555,6 +554,28 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		in.view.learnOriginal(name, d.Size, gtx.Metric.PxPerDp)
 	}
 	return d
+}
+
+// awaitingParent counts the patched components being drawn natively
+// because JS hasn't answered their first render (UI goroutine). What their
+// natives draw mounts nothing yet: its place in the React tree is under
+// the "@" node of the tree still to come. Mounted at the top level
+// meanwhile, a row scrolled into view mounted its parts there, threw those
+// roots away once its MessageWrapper answered, and mounted them again
+// under it, then once more under MessageBackground.
+var awaitingParent int
+
+// drawAwaiting draws component name by its native while its tree, or its
+// parent's, is still to come.
+func drawAwaiting(gtx layout.Context, name string, props, pre Props, native Native) layout.Dimensions {
+	if ins, ok := reservedFor(name); ok { // its slot stays free until the tree arrives (reserve.go)
+		noteExpected(name, reserveCovers(gtx)) // expect.go
+		return drawReserved(gtx, ins, func(g layout.Context) layout.Dimensions {
+			return probeNative(name, func() layout.Dimensions { return native(g, props) })
+		})
+	}
+	noteExpected(name, false) // expect.go
+	return probeNative(name, func() layout.Dimensions { return native(gtx, pre) })
 }
 
 // refreshSlots points each Go-func slot at this frame's closure (the
