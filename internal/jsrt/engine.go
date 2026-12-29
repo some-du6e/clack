@@ -611,6 +611,7 @@ func (e *engine) promiseResult(h uint32) uint32 {
 }
 
 func (e *engine) newFunc(id uint32, name string) uint32 {
+	probeHostNames[id] = name
 	p, n := e.key(name)
 	h, _ := e.res(uint32(e.call("jr_new_func", uint64(id), uint64(p), uint64(n), 0)))
 	return h
@@ -707,6 +708,7 @@ func (e *engine) hostCall(_ context.Context, _ api.Module, st []uint64) {
 		}
 	}
 	this := r.wrap(thisH)
+	defer ProbeStart("go:" + probeHostNames[id])()
 	fn := r.hosts[id]
 	if fn == nil {
 		st[0] = uint64(e.newError(errors.New("jsrt: unknown host function")) | excBit)

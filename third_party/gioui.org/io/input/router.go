@@ -438,7 +438,7 @@ func (q *Router) Frame(frame *op.Ops) {
 	// while a Source reads it every frame, and a replayed frame reads none)
 	replay := q.replay
 	q.replay = false
-	if replay && q.idleReplay() { // Clack patch 77
+	if replay && q.idleReplay() && !ProbeReadOps.Load() { // Clack patch 77
 		q.woke, q.waking = q.waking, wakeUp{}
 		return
 	}
@@ -586,6 +586,7 @@ func (q *Router) processEvent(e event.Event, system bool) {
 			q.keepMove(e, state, evts)
 			break
 		}
+		q.probeRefused(e, evts)
 		q.overtakeKept(e, state, evts)
 		q.changeState(e, state, evts)
 	case key.Event:

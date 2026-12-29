@@ -901,6 +901,9 @@ func (a *App) Run() error {
 				a.timing("first GPU submit", tl)
 			}
 			a.frameStats.add(time.Since(t0), tl.Sub(t0))
+			if hotFrameHook != nil {
+				hotFrameHook(tl.Sub(t0))
+			}
 			if frameLog {
 				log.Printf("frame: layout %.2fms total %.1fms", float64(tl.Sub(t0).Microseconds())/1000, float64(time.Since(t0).Microseconds())/1000)
 			}
@@ -1728,3 +1731,6 @@ func pointerArea(gtx layout.Context, tag event.Tag, r image.Rectangle, cursor po
 	event.Op(gtx.Ops, tag)
 	cursor.Add(gtx.Ops)
 }
+
+// hotFrameHook (a throwaway probe) hears each frame's layout time.
+var hotFrameHook func(layout time.Duration)

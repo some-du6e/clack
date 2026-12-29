@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"reflect"
 	"sync"
+	"sync/atomic"
 )
+
+// ProbeWaitAll (a throwaway probe) has an opening list wait for every part, as before.
+var ProbeWaitAll atomic.Bool
 
 // Most patched components draw what Clack draws without the patch: a plugin
 // wraps every message row to mark the few it has something to say about. A
@@ -51,7 +55,7 @@ func notePassing(name string, same bool) {
 func isPassing(name string) bool {
 	passing.Lock()
 	defer passing.Unlock()
-	return passing.n[name] >= passStreak
+	return passing.n[name] >= passStreak && !ProbeWaitAll.Load()
 }
 
 // waitedFor reports whether a list that opens waits for in's first tree.

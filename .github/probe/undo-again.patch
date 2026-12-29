@@ -1,0 +1,395 @@
+diff --git a/third_party/gioui.org/app/window.go b/third_party/gioui.org/app/window.go
+index 0c98dcfc5..63b6cf74d 100644
+--- a/third_party/gioui.org/app/window.go
++++ b/third_party/gioui.org/app/window.go
+@@ -110,10 +110,6 @@ type Window struct {
+ 	// driver's wake-up alone may be a Wake's, which wants none (Clack
+ 	// patch, CLACK_PATCHES.md §74). invMu protects it.
+ 	frameOwed bool
+-	// drawn is the client's ops the GPU drew last, drawing the ones it is
+-	// given now, same that they are those, unchanged (Clack patch 77)
+-	drawn, drawing clientOps
+-	same           bool
+ 
+ 	// coalesced tracks the most recent events waiting to be delivered
+ 	// to the client.
+@@ -265,30 +261,12 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	if a, ok := w.gpu.(gpu.ClackAgain); ok && w.same { // Clack patch 77
+-		a.ClackSameOps()
+-	}
+-	w.drawn = clientOps{}
+-	if err := w.gpu.Frame(frame, target, viewport); err != nil {
+-		return err
+-	}
+-	w.drawn = w.drawing
+-	return nil
+-}
+-
+-// clientOps are a frame's ops as the client gave them.
+-type clientOps struct {
+-	ops     *op.Ops
+-	version uint32
+-	end     ops.PC
++	return w.gpu.Frame(frame, target, viewport)
+ }
+ 
+ func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
+ 	w.coalesced.framePending = false
+ 	wrapper := &w.decorations.Ops
+-	// Clack patch 77
+-	w.drawing = clientOps{frame, ops.Version(&frame.Internal), ops.PCFor(&frame.Internal)}
+-	w.same = w.queue.Replaying() && w.drawing == w.drawn && !w.fallbackDecorate()
+ 	off := op.Offset(w.lastFrame.off).Push(wrapper)
+ 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
+ 	off.Pop()
+diff --git a/third_party/gioui.org/gpu/clack_again.go b/third_party/gioui.org/gpu/clack_again.go
+deleted file mode 100644
+index e2177dc25..000000000
+--- a/third_party/gioui.org/gpu/clack_again.go
++++ /dev/null
+@@ -1,179 +0,0 @@
+-// SPDX-License-Identifier: Unlicense OR MIT
+-
+-package gpu
+-
+-import (
+-	"image"
+-
+-	"gioui.org/gpu/internal/driver"
+-)
+-
+-// Clack patch 77 (CLACK_PATCHES.md §77): a frame of the last frame's very ops
+-// draws from what that frame worked out of them. Only its live images (patch
+-// 35) can look different.
+-
+-// ClackAgain is a GPU that can be told so.
+-type ClackAgain interface {
+-	// ClackSameOps says the next Frame's ops are the last one's, unchanged.
+-	ClackSameOps()
+-}
+-
+-const (
+-	// how many textures, and of how many bytes, such frames may make before
+-	// the ops are read again: only that lets go of the ones no longer shown
+-	againTextures = 64
+-	againTexBytes = 8 << 20
+-)
+-
+-// liveOp is an op drawing a live image, and its place in the signatures.
+-type liveOp struct{ op, sig int }
+-
+-// liveNow is a live op's texture in the frame in progress.
+-type liveNow struct {
+-	liveOp
+-	tex driver.Texture
+-	id  uint64
+-}
+-
+-// layerOp is an op a layer's composite takes the place of (drawLayers).
+-type layerOp struct {
+-	at int
+-	op imageOp
+-}
+-
+-func (g *gpu) ClackSameOps() { g.sameOps = true }
+-
+-// noteLive notes op i, about to get signature sig, if its image is live.
+-func (p *partialFrames) noteLive(m *material, i, sig int) {
+-	if m.material != materialTexture {
+-		return
+-	}
+-	switch m.data.handle.(type) {
+-	case externalImage:
+-		p.external = true // its owner counts on frames letting go of it
+-	case liveImage:
+-		p.live = append(p.live, liveOp{i, sig})
+-	}
+-}
+-
+-func (g *gpu) keepLayerOps() {
+-	p, ops := &g.partial, g.drawOps.imageOps
+-	p.layerOps = p.layerOps[:0]
+-	for _, l := range g.drawOps.layers {
+-		if l.opStart < l.opEnd && l.opEnd <= len(ops) {
+-			p.layerOps = append(p.layerOps, layerOp{l.opStart, ops[l.opStart]})
+-		}
+-	}
+-}
+-
+-func (g *gpu) restoreLayerOps() {
+-	p := &g.partial
+-	for i := range p.layerOps {
+-		g.drawOps.imageOps[p.layerOps[i].at] = p.layerOps[i].op
+-		p.layerOps[i] = layerOp{}
+-	}
+-	p.layerOps = p.layerOps[:0]
+-}
+-
+-// canAgain reports whether a frame of the last one's ops into target can be
+-// drawn from what is left of it.
+-func (g *gpu) canAgain(target RenderTarget, viewport image.Point) bool {
+-	p := &g.partial
+-	mode := partialMode{textures: clackPartial.textures.Load(), frameTex: clackPartial.frameTex.Load()}
+-	if !p.again || !p.valid || !g.drawOps.clear || !p.haveSigs || p.viewport != viewport || p.mode != mode || p.epoch != clackPartial.epoch.Load() ||
+-		clackPartial.off.Load() || clackPartial.whole.Load() || g.cache.nextID-p.againFrom > againTextures || p.againBytes > againTexBytes {
+-		return false
+-	}
+-	if _, isTex := target.(driver.Texture); isTex && !mode.frameTex {
+-		return p.key == any(target)
+-	}
+-	return p.key == any(frameTexKey{}) && p.frameTex != nil && p.frameSize == viewport
+-}
+-
+-// drawAgain draws the frame into defFBO: its live images that moved on, in
+-// their rectangles. It reports false, with nothing drawn, when the ops have to
+-// be read after all: too much changed, or a path there was never uploaded.
+-func (g *gpu) drawAgain(defFBO driver.Texture, target RenderTarget, viewport image.Point) bool {
+-	p, r, d := &g.partial, g.renderer, &g.drawOps
+-	var set rectSet
+-	p.now = p.now[:0]
+-	for _, l := range p.live {
+-		m := &d.imageOps[l.op].material
+-		had := g.cache.nextID
+-		t, id := r.texHandle(g.cache, m.data)
+-		if g.cache.nextID != had {
+-			sz := m.data.src.Bounds().Size()
+-			p.againBytes += int64(sz.X*sz.Y) * 4
+-		}
+-		if id != m.texID {
+-			p.now = append(p.now, liveNow{l, t, id})
+-			set.add(d.imageOps[l.op].clip)
+-		}
+-	}
+-	if r.stats.Externals > 0 { // a live image that became an external one
+-		return false
+-	}
+-	vp := image.Rectangle{Max: viewport}
+-	dmg := make([]image.Rectangle, 0, len(set.r))
+-	var px int64
+-	for _, c := range set.r {
+-		if c = c.Intersect(vp); !c.Empty() {
+-			dmg = append(dmg, c)
+-			px += area(c)
+-		}
+-	}
+-	if px*1024 > area(vp)*partialMaxArea {
+-		return false
+-	}
+-	for _, po := range d.pathOps {
+-		if po.inDamage(dmg) {
+-			if v, ok := d.pathCache.get(po.pathKey); !ok || v.data.data == nil {
+-				return false
+-			}
+-		}
+-	}
+-	col := d.clearColor
+-	d.clearColor = p.color // the ops' own, if they filled the window
+-	if len(dmg) > 0 && !g.clearTexture(dmg) {
+-		d.clearColor = col
+-		return false
+-	}
+-	for _, n := range p.now {
+-		m := &d.imageOps[n.op].material
+-		m.tex, m.texID = n.tex, n.id
+-		// the next frame that reads its ops finds this one changed, even if
+-		// the image is back where it was when they were read last
+-		p.poison++
+-		p.sigs[n.sig].h = [2]uint64{^uint64(0), p.poison}
+-	}
+-	out := partialTarget{pass: p.frameTex, tex: p.frameTex, copy: true}
+-	if t, ok := p.key.(driver.Texture); ok {
+-		out = partialTarget{pass: defFBO, tex: t}
+-	}
+-	st := &r.stats
+-	st.Partial, st.Again, st.DamageRects, st.DamagePx = true, true, len(dmg), px
+-	r.stencilClips(d.pathCache, d.pathOps, dmg)
+-	r.prepareIntersections(d.imageOps)
+-	r.intersect(d.imageOps, dmg)
+-	r.prepareDrawOps(d.imageOps)
+-	g.keepLayerOps()
+-	r.drawLayers(d.layers, d.imageOps, dmg)
+-	g.partialClear(out, dmg, viewport)
+-	if len(dmg) > 0 {
+-		st.Passes++
+-		g.ctx.BeginRenderPass(out.pass, driver.LoadDesc{Action: driver.LoadActionKeep, ClearColor: d.clearColor})
+-		g.ctx.Viewport(0, 0, viewport.X, viewport.Y)
+-		r.drawOps(false, image.Point{}, viewport, d.imageOps, r.mainRects(dmg, viewport))
+-		g.ctx.EndRenderPass()
+-	}
+-	g.partialEnd(defFBO, out, viewport)
+-	g.restoreLayerOps()
+-	d.clear = false
+-	p.lastWhole, p.lastSmall = false, true
+-	st.DeviceTextureBytes, st.DeviceBufferBytes = -1, -1
+-	if rd, ok := g.ctx.(driver.ClackResources); ok {
+-		st.DeviceTextureBytes, st.DeviceBufferBytes = rd.ClackResourceBytes()
+-	}
+-	st.FrameTextureBytes = p.heldBytes()
+-	return true
+-}
+diff --git a/third_party/gioui.org/gpu/clack_partial.go b/third_party/gioui.org/gpu/clack_partial.go
+index e3b6d2ba6..35e349fac 100644
+--- a/third_party/gioui.org/gpu/clack_partial.go
++++ b/third_party/gioui.org/gpu/clack_partial.go
+@@ -163,19 +163,6 @@ type partialFrames struct {
+ 	buf   []byte
+ 	chain []byte
+ 	diff  diffScratch
+-	// a frame of the last one's ops again (Clack patch 77): whether what is
+-	// left of it can draw one, its live images, whether it had an external
+-	// one, the ops its layers' composites replaced, the last texture id and
+-	// the bytes made since its ops were read, and what makes a signature
+-	// match none
+-	again      bool
+-	live       []liveOp
+-	now        []liveNow
+-	external   bool
+-	layerOps   []layerOp
+-	againFrom  uint64
+-	againBytes int64
+-	poison     uint64
+ }
+ 
+ // opSig is what an op draws (Clack patch 46): h hashes all that decides
+@@ -269,7 +256,6 @@ func (g *gpu) sigOps(out []opSig) []opSig {
+ 	var stackArr [16]open
+ 	stack := stackArr[:0]
+ 	p.chain = p.chain[:0]
+-	p.live, p.external = p.live[:0], false
+ 	li := 0
+ 	for i := range ops {
+ 		for len(stack) > 0 && stack[len(stack)-1].end <= i {
+@@ -330,7 +316,6 @@ func (g *gpu) sigOps(out []opSig) []opSig {
+ 			b = appendInts(b, sz.X, sz.Y)
+ 		}
+ 		b = append(b, p.chain...)
+-		p.noteLive(m, i, len(out))
+ 		out = append(out, hashSig(b, img.clip))
+ 		p.buf = b
+ 	}
+diff --git a/third_party/gioui.org/gpu/clack_stats.go b/third_party/gioui.org/gpu/clack_stats.go
+index dccb4de7a..145bf70d4 100644
+--- a/third_party/gioui.org/gpu/clack_stats.go
++++ b/third_party/gioui.org/gpu/clack_stats.go
+@@ -42,9 +42,6 @@ type FrameStats struct {
+ 	// GPUWaits is 1 when the frame stood still for the GPU to be through
+ 	// with an earlier one (Clack patch 75; Metal counts them).
+ 	GPUWaits int64
+-	// Again: the frame was drawn from what the last one left of the same ops
+-	// (Clack patch 77).
+-	Again bool
+ 	// Pixels: StencilPx the stencil fragments (from the quads of each path,
+ 	// in its stencil region; with ClackStatsDetail only, else -1), CoverPx
+ 	// the pixels covered through a path, BlitPx the pixels blitted,
+diff --git a/third_party/gioui.org/gpu/gpu.go b/third_party/gioui.org/gpu/gpu.go
+index 9a8995bf7..f3c2fc9b3 100644
+--- a/third_party/gioui.org/gpu/gpu.go
++++ b/third_party/gioui.org/gpu/gpu.go
+@@ -54,7 +54,6 @@ type gpu struct {
+ 	frameStart                             time.Time
+ 	stencilTimer, coverTimer, cleanupTimer *timer
+ 	drawOps                                drawOps
+-	sameOps                                bool // ClackSameOps (Clack patch 77)
+ 	ctx                                    driver.Device
+ 	renderer                               *renderer
+ 	// stats are the last frame's (Clack patch 36)
+@@ -588,20 +587,6 @@ func (g *gpu) Release() {
+ }
+ 
+ func (g *gpu) Frame(frameOps *op.Ops, target RenderTarget, viewport image.Point) error {
+-	// Clack patch 77: the last frame's ops again
+-	same := g.sameOps
+-	g.sameOps = false
+-	if same && g.canAgain(target, viewport) {
+-		g.statsBegin()
+-		defer g.statsEnd()
+-		defFBO := g.ctx.BeginFrame(target, true, viewport)
+-		defer g.ctx.EndFrame()
+-		if g.drawAgain(defFBO, target, viewport) {
+-			return nil
+-		}
+-		g.collect(viewport, frameOps)
+-		return g.frameIn(defFBO, target)
+-	}
+ 	g.collect(viewport, frameOps)
+ 	return g.frame(target)
+ }
+@@ -634,12 +619,6 @@ func (g *gpu) frame(target RenderTarget) error {
+ 		f(time.Since(probeB))
+ 	}
+ 	defer g.ctx.EndFrame()
+-	return g.frameIn(defFBO, target)
+-}
+-
+-// frameIn draws the collected ops into the frame begun with defFBO.
+-func (g *gpu) frameIn(defFBO driver.Texture, target RenderTarget) error {
+-	viewport := g.renderer.blitter.viewport
+ 	r := g.renderer
+ 	for _, img := range g.drawOps.imageOps {
+ 		expandPathOp(img.path, img.clip)
+@@ -684,7 +663,6 @@ func (g *gpu) frameIn(defFBO driver.Texture, target RenderTarget) error {
+ 	g.stencilTimer.end()
+ 	g.coverTimer.begin()
+ 	r.prepareDrawOps(g.drawOps.imageOps)
+-	g.keepLayerOps()
+ 	r.drawLayers(g.drawOps.layers, g.drawOps.imageOps, dmg)
+ 	g.partialClear(out, dmg, viewport)
+ 	d := driver.LoadDesc{
+@@ -708,9 +686,6 @@ func (g *gpu) frameIn(defFBO driver.Texture, target RenderTarget) error {
+ 	}
+ 	g.coverTimer.end()
+ 	g.partialEnd(defFBO, out, viewport)
+-	g.restoreLayerOps()
+-	g.partial.again = on && !g.partial.external && r.stats.Externals == 0 // Clack patch 77
+-	g.partial.againFrom, g.partial.againBytes = g.cache.nextID, 0
+ 	g.cleanupTimer.begin()
+ 	g.cache.frame()
+ 	g.drawOps.pathCache.frame()
+diff --git a/third_party/gioui.org/internal/ops/clack_states.go b/third_party/gioui.org/internal/ops/clack_states.go
+index 02d187705..000df4fce 100644
+--- a/third_party/gioui.org/internal/ops/clack_states.go
++++ b/third_party/gioui.org/internal/ops/clack_states.go
+@@ -4,7 +4,3 @@ package ops
+ 
+ // StatesFrom has o number the states it saves from id+1 (Clack patch 72).
+ func StatesFrom(o *Ops, id uint32) { o.nextStateID = id }
+-
+-// Version counts o's Resets: the same Ops at the same version, and with the
+-// same end (PCFor), holds what it held (Clack patch 77).
+-func Version(o *Ops) uint32 { return o.version }
+diff --git a/third_party/gioui.org/io/input/clack_replay.go b/third_party/gioui.org/io/input/clack_replay.go
+index 7a7dab797..733332bd3 100644
+--- a/third_party/gioui.org/io/input/clack_replay.go
++++ b/third_party/gioui.org/io/input/clack_replay.go
+@@ -22,13 +22,3 @@ func (s Source) Replay() {
+ 		s.r.replay = true
+ 	}
+ }
+-
+-// Replaying reports whether the frame in progress is one of those.
+-func (q *Router) Replaying() bool { return q.replay }
+-
+-// idleReplay reports whether a replayed frame leaves the router as it is
+-// (Clack patch 77): its ops are the last frame's, and nothing came since that
+-// they would be read for.
+-func (q *Router) idleReplay() bool {
+-	return len(q.changes) <= 1 && q.onlyKept() && len(q.commands) == 0 && !q.deferring && len(q.transfers) == 0
+-}
+diff --git a/third_party/gioui.org/io/input/router.go b/third_party/gioui.org/io/input/router.go
+index 8522d3a78..b8f78acdd 100644
+--- a/third_party/gioui.org/io/input/router.go
++++ b/third_party/gioui.org/io/input/router.go
+@@ -438,10 +438,6 @@ func (q *Router) Frame(frame *op.Ops) {
+ 	// while a Source reads it every frame, and a replayed frame reads none)
+ 	replay := q.replay
+ 	q.replay = false
+-	if replay && q.idleReplay() { // Clack patch 77
+-		q.woke, q.waking = q.waking, wakeUp{}
+-		return
+-	}
+ 	if !replay {
+ 		q.frameKeyLog() // Clack patch 28
+ 	}

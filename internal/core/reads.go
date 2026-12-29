@@ -34,6 +34,9 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 	a.noteAccess(ch)
 	defer func() {
 		log.Printf("history %s: %s (%s)", logtag.ID(ch), time.Since(t0).Round(time.Millisecond), source)
+		if ProbeHistory != nil {
+			ProbeHistory("history " + source + " took " + time.Since(t0).Round(time.Millisecond).String())
+		}
 	}()
 	var count, conv <-chan struct{}
 	if before == "" {
@@ -1239,3 +1242,6 @@ func (a *App) loadMemberCountNow(ctx context.Context, ch string) error {
 	}
 	return nil
 }
+
+// ProbeHistory (a throwaway probe) hears each History that ends.
+var ProbeHistory func(string)

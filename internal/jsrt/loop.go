@@ -1110,9 +1110,13 @@ func (r *Runtime) checkpoint() {
 		return
 	}
 	n := r.interrupts.Load()
+	endJobs := ProbeStart("microtasks")
 	r.eng.runJobs(r.js)
+	endJobs()
 	if r.interrupts.Load() == n { // past the deadline a flush would only be cut off too (afterInterrupt's task flushes)
+		endFlush := ProbeStart("flush")
 		r.flushRender()
+		endFlush()
 	}
 	r.eng.gcFloor()
 	if r.eng != nil && r.eng.fns["jr_heap"] != nil && r.eng.mod != nil {

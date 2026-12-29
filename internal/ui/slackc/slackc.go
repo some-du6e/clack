@@ -577,6 +577,12 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 func (in *inst) ask(b Bridge, props Props, h uint64) {
 	in.sent, in.asked = h, true
 	js := encodeProps(props, in.slots)
+	if ProbeAsk != nil {
+		ProbeAsk(in.name, in.tree.Load() == nil, false)
+	}
+	if ProbeTree != nil {
+		probeSent.Store(in.root, js)
+	}
 	if in.tree.Load() == nil {
 		rootsMu.Lock()
 		in.given = js
@@ -739,6 +745,9 @@ func dropRoot(in *inst, b Bridge) {
 // Deliver installs a new host tree for root (JS → Go, any goroutine) and
 // invalidates the window. Trees for unknown roots are dropped.
 func Deliver(root uint64, tree []byte) error {
+	if ProbeDeliver != nil {
+		defer ProbeDeliver()
+	}
 	// JS commits a root again with the same output whenever React
 	// re-renders it for nothing (a portal under it mounted or unmounted,
 	// a context or store update its output ignores): installing that tree
@@ -774,6 +783,9 @@ func Deliver(root uint64, tree []byte) error {
 		return nil
 	}
 	logTree(in.name, root, nodes)
+	if f := ProbeTree; f != nil {
+		f(in.name, probeSame(in, nodes))
+	}
 	if in.sub != nil {
 		in.sub.mu.Lock()
 		in.sub.tree = nodes
@@ -885,3 +897,9 @@ func Frame(gtx layout.Context) {
 	}
 	flushRects(b)
 }
+
+// ProbeAsk (a throwaway probe) hears each render asked of JS.
+var ProbeAsk func(name string, first, early bool)
+
+// ProbeDeliver (a throwaway probe) hears each tree delivered.
+var ProbeDeliver func()

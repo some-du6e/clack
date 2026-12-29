@@ -137,6 +137,9 @@ func (r *Runtime) gcEvent(phase int32, objects, heap uint32) {
 		d := time.Duration(now - r.gcStart.Load())
 		r.gcStart.Store(0)
 		r.gcLast.Store(int64(d))
+		if f := ProbeSpan; f != nil {
+			f("gc", d, 0)
+		}
 		r.gcObjects.Store(objects)
 		r.gcs.Add(1)
 		if d >= slowGC {

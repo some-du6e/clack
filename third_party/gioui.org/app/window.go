@@ -230,13 +230,17 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 				(*h)(st.ClackFrameStats()) // Clack patch (CLACK_PATCHES.md §46)
 			}
 		}
+		probeQ := time.Now()
 		w.queue.Frame(frame)
+		probeStage("router", probeQ)
 		// Let the client continue as soon as possible, in particular before
 		// a potentially blocking Present.
 		signal()
 		var err error
 		if w.gpu != nil {
+			probeP := time.Now()
 			err = w.ctx.Present()
+			probeStage("present", probeP)
 			w.ctx.Unlock()
 			if err == nil {
 				startupPresented.mark() // Clack patch (CLACK_PATCHES.md §56)
@@ -254,7 +258,10 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 	} else {
 		w.gpu.Clear(color.NRGBA{A: 0xff, R: 0xff, G: 0xff, B: 0xff})
 	}
+	probeT := time.Now()
 	target, err := w.ctx.RenderTarget()
+	probeStage("drawable", probeT)
+	defer probeStage("gpu", time.Now())
 	if err != nil {
 		return err
 	}
@@ -847,6 +854,9 @@ func (w *Window) processEvent(e event.Event) bool {
 		// Clack patch 28: a press kept for Source.KeyPresses gets a
 		// frame, and stays unhandled
 		if logged := w.queue.KeyLogged(); handled || logged {
+			if pe, ok := e2.(pointer.Event); ok && pe.Kind == pointer.Move {
+				probeStage("asked", time.Now())
+			}
 			if !handled {
 				t = time.Time{}
 			}

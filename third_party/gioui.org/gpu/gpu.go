@@ -589,7 +589,7 @@ func (g *gpu) Release() {
 
 func (g *gpu) Frame(frameOps *op.Ops, target RenderTarget, viewport image.Point) error {
 	// Clack patch 77: the last frame's ops again
-	same := g.sameOps
+	same := g.sameOps && !ProbeReadOps.Load()
 	g.sameOps = false
 	if same && g.canAgain(target, viewport) {
 		g.statsBegin()
@@ -620,11 +620,19 @@ func (g *gpu) collect(viewport image.Point, frameOps *op.Ops) {
 	}
 }
 
+// ProbeBegin (a throwaway probe) hears how long BeginFrame took: on Metal,
+// the wait for the last frame's commands.
+var ProbeBegin func(time.Duration)
+
 func (g *gpu) frame(target RenderTarget) error {
 	viewport := g.renderer.blitter.viewport
 	g.statsBegin()
 	defer g.statsEnd()
+	probeB := time.Now()
 	defFBO := g.ctx.BeginFrame(target, g.drawOps.clear, viewport)
+	if f := ProbeBegin; f != nil {
+		f(time.Since(probeB))
+	}
 	defer g.ctx.EndFrame()
 	return g.frameIn(defFBO, target)
 }

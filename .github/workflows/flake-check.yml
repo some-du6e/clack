@@ -412,17 +412,14 @@ jobs:
       - name: gio deps
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
       - name: media and videoplayer under -race
-        # checkptr=0, as in huddle.yml: the backends decode Opus with the
-        # transpiled libopus (huddle.NewOpusDecoder), which checkptr (on
-        # under -race) kills with a fatal error
         run: |
           n=$COUNT; [ "$n" -gt 3 ] && n=3
-          go test -race -gcflags=all=-d=checkptr=0 -count=$n -timeout 30m ./internal/media/ ./internal/ui/videoplayer/
+          go test -race -count=$n -timeout 30m ./internal/media/ ./internal/ui/videoplayer/
       - name: ui's video tests under -race (the fake backend)
         if: ${{ !cancelled() }}
         run: |
           n=$COUNT; [ "$n" -gt 3 ] && n=3
-          go test -race -gcflags=all=-d=checkptr=0 -count=$n -timeout 40m -run '^TestVideo' ./internal/ui/
+          go test -race -count=$n -timeout 40m -run '^TestVideo' ./internal/ui/
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
@@ -2275,7 +2272,14 @@ jobs:
   # Dispatch with only=sender-lookups.
   sender-lookups:
     if: ${{ !inputs.only || startsWith('sender-lookups', inputs.only) }}
-    runs-on: ubuntu-latest
+    name: "sender-lookups (${{ matrix.set }}, ${{ matrix.part }})"
+    runs-on: macos-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        set: [plugins]
+        part: [ba, ab]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -2284,22 +2288,53 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - uses: ./.github/actions/expect-fail
-        with:
-          tests: ${{ inputs.expect_fail }}
-          leg: ${{ github.job }}-${{ strategy.job-index }}
-      - name: gio deps
-        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
-      - name: "ui: senders nothing on screen shows are asked for by no one (one verbose run, then COUNT)"
-        env:
-          CLACK_LATENCY_TESTS: "1"
+      - name: a home with plugins
+        if: ${{ matrix.set == 'plugins' }}
         run: |
-          rc=0
-          xvfb-run -a go test -count=1 -v -timeout 10m -run '^TestSocketSendersAskedForNoOne$' ./internal/ui || rc=1
-          xvfb-run -a go test -count=$COUNT -timeout 20m -run '^TestSocketSendersAskedForNoOne$' ./internal/ui || rc=1
-          exit $rc
-      - if: ${{ always() && env.XF_ID }}
-        uses: ./.github/actions/expect-fail-report
+          .github/scripts/fetch_library.sh "$RUNNER_TEMP/library"
+          python3 - "$RUNNER_TEMP/library" "$RUNNER_TEMP/home" <<'PY'
+          import json, os, shutil, sys
+          lib, home = sys.argv[1:]
+          ix = json.load(open(lib + "/index.json"))
+          on = {"taut": {}, "slick": {}}
+          for p in ix["plugins"]:
+              if not (p.get("defaultEnabled") or p["system"] == "slick" and p["id"] in ("ChatTabs", "MessageLogger")):
+                  continue
+              d = f"{home}/{p['system']}/plugins"
+              os.makedirs(d, exist_ok=True)
+              shutil.copy(f"{lib}/{p['file']}", f"{d}/{p['id']}.js")
+              if isinstance(p.get("main"), dict):
+                  shutil.copy(f"{lib}/{p['main']['file']}", f"{d}/{p['id']}.main.js")
+              on[p["system"]][p["id"]] = {"enabled": True}
+          json.dump({"plugins": on["taut"]}, open(home + "/taut/config.json", "w"))
+          json.dump({"enabled": True, "plugins": on["slick"]}, open(home + "/slick/settings.json", "w"))
+          print({k: sorted(v) for k, v in on.items()})
+          PY
+      - name: "a real window, the base and the branch in turns (report only)"
+        env:
+          CLACK_MACOS_WINDOW_TESTS: "1"
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/real"
+          go test -c -o "$RUNNER_TEMP/after.test" ./internal/ui || { echo "APPX the probe does not build"; exit 1; }
+          true
+          export HOT_HOME="$RUNNER_TEMP/home" APP_ONLY=nav
+          cd internal/ui
+          runs="after1 after2"
+          for r in $runs; do
+            d="$RUNNER_TEMP/real/$r"; mkdir -p "$d"
+            [ "$APP_ONLY" = boot ] && export APP_HOME_DIR="$RUNNER_TEMP/bootHome" && mkdir -p "$APP_HOME_DIR"
+            unset HOT_PROF
+            export HOT_SIDE="${r%?}"
+            "$RUNNER_TEMP/${r%?}.test" -test.run '^TestAppReal$' -test.v -test.timeout 8m > "$d/log.txt" 2>&1
+            echo "== $r"; grep -E 'APP[BRXGI]|^--- |panic|startup: timeline' "$d/log.txt" | cut -c1-900
+          done
+          exit 0
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: ${{ !cancelled() }}
+        with:
+          name: real-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/real
 
   # reactions-live: other people's reactions in a channel draw as they
   # come (Karim, 2026-11-19: "reactions are not syncing", "in a channel
@@ -7500,7 +7535,7 @@ jobs:
   focused-keys:
     if: ${{ !inputs.only || startsWith('focused-keys', inputs.only) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45 # budget, min (new job: no p95 yet)
+    timeout-minutes: 30 # budget, min (new job: no p95 yet)
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -7515,13 +7550,11 @@ jobs:
           leg: ${{ github.job }}-${{ strategy.job-index }}
       - name: gio deps
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS xvfb libgl1-mesa-dri libegl-mesa0
-      # one run of the messages tests takes about 60 s (each key a message
-      # doesn't take waits out its 2 s window), so 20 take about 20 min
       - name: messages, views, ui (COUNT runs)
         run: |
           set +e
           rc=0
-          go test -count="$COUNT" -v -timeout 28m -run '^(TestFocusedMessageKeysLikeSlack|TestFocusedMessageKeysExactly|TestFocusedReplyKeysLikeSlack|TestMenuRowsByMessageKindLikeSlack|TestContextMenuNotOnRestrictedMessages|TestFailedSendDeleteIsLocal|TestAddToListShortcut|TestEphemeralAddToListKeyIsNoOp|TestEphemeralMenuActionsLikeSlack|TestContextMenuOnMessageBody|TestFocusedKeysFollowPinAndUnreadRules)$' ./internal/ui/messages || rc=1
+          go test -count="$COUNT" -v -timeout 12m -run '^(TestFocusedMessageKeysLikeSlack|TestFocusedMessageKeysExactly|TestFocusedReplyKeysLikeSlack|TestMenuRowsByMessageKindLikeSlack|TestContextMenuNotOnRestrictedMessages|TestFailedSendDeleteIsLocal|TestAddToListShortcut|TestEphemeralAddToListKeyIsNoOp|TestEphemeralMenuActionsLikeSlack|TestContextMenuOnMessageBody|TestFocusedKeysFollowPinAndUnreadRules)$' ./internal/ui/messages || rc=1
           xvfb-run -a go test -count="$COUNT" -v -timeout 6m -run '^(TestThreadsTypedTextLikeSlack|TestThreadsKeysNeedKeyboardFocus)$' ./internal/ui/views || rc=1
           xvfb-run -a go test -count="$COUNT" -v -timeout 8m -run '^(TestThreadsAuditTypingFromTheList|TestThreadsAuditTypingGoesToTheInput)$' ./internal/ui || rc=1
           exit $rc

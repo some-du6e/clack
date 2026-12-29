@@ -303,6 +303,7 @@ type gifDecoder struct {
 	save   []byte // under a DisposalPrevious frame, before it was drawn
 	row    []byte
 	lz     *gifLZW
+	oldLZ  probeLZW
 	next   int // the frame compose draws next
 	last   int // the frame on the canvas, -1 none
 	// an animated WebP's (webpanim.go): the frame's chunks as a still
@@ -434,14 +435,19 @@ func copyRect(m *image.RGBA, r image.Rectangle, buf []byte, out bool) {
 // draw decodes frame f's indices a row at a time onto the canvas (its
 // LZW tables and row made already: gifBuffers).
 func (d *gifDecoder) draw(f *gifFrame) {
-	d.lz.reset(d.data, f.data, f.lit)
+	old := ProbeOldGIF.Load()
+	if old {
+		d.oldLZ.reset(d.data, f.data, f.lit)
+	} else {
+		d.lz.reset(d.data, f.data, f.lit)
+	}
 	fw, fh := f.r.Dx(), f.r.Dy()
 	row := d.row[:fw]
 	cr := d.canvas.Rect
 	x0, x1 := max(f.r.Min.X, cr.Min.X), min(f.r.Max.X, cr.Max.X)
 	pal, trans := f.pal, f.trans
 	for j := 0; j < fh; j++ {
-		if !d.lz.row(row) {
+		if old && !d.oldLZ.row(row) || !old && !d.lz.row(row) {
 			return // what decoded stays (browsers show a partial frame)
 		}
 		y := f.r.Min.Y + j
@@ -528,6 +534,10 @@ func (s *frameScaler) scale(dst, src *image.RGBA, b *budget.Budget) error {
 	}
 	if cur.Rect.Size() == dst.Rect.Size() && cur.Stride == dst.Stride && cur.Rect.Min == (image.Point{}) && dst.Rect.Min == (image.Point{}) {
 		copy(dst.Pix, cur.Pix)
+		return nil
+	}
+	if ProbeOldGIF.Load() {
+		xdraw.ApproxBiLinear.Scale(dst, dst.Rect, cur, cur.Rect, xdraw.Src, nil)
 		return nil
 	}
 	return s.bilinear(dst, cur, b)

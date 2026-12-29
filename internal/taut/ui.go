@@ -440,14 +440,21 @@ func (b *Bridge) mountIn(r *runtime, id uint64, k int64, fn string, args ...any)
 
 // renderMounts renders ms in one React pass (JS thread).
 func (b *Bridge) renderMounts(r *runtime, js *jsrt.Ctx, ms []mount1) {
+	if f := jsrt.ProbeMounts; f != nil {
+		f(mountsJSON(ms))
+	}
 	if len(ms) == 1 {
 		b.renderMount(js, ms[0])
 		return
 	}
 	taut := js.Global().Get("__taut")
+	endParse := jsrt.ProbeStart("mount: parse")
 	list, err := js.ParseJSON(mountsJSON(ms))
+	endParse()
 	if err == nil {
+		endEls := jsrt.ProbeStart("mount: elements")
 		list, err = taut.Get("mountElements").CallThis(taut, list)
+		endEls()
 	}
 	if err != nil {
 		// one with bad JSON, or a patch that hung as it was applied: each
@@ -462,6 +469,7 @@ func (b *Bridge) renderMounts(r *runtime, js *jsrt.Ctx, ms []mount1) {
 	for i, m := range ms {
 		roots[i] = m.root
 	}
+	defer jsrt.ProbeStart("mount: react")()
 	if err := r.rt.RenderMany(js, roots, list); err != nil {
 		b.t.logf("taut: render %d components: %s", len(ms), errWithStack(err))
 	}
@@ -499,6 +507,7 @@ func mountsJSON(ms []mount1) []byte {
 
 // renderMount renders one root (JS thread).
 func (b *Bridge) renderMount(js *jsrt.Ctx, m mount1) {
+	defer jsrt.ProbeStart("mount: one root")()
 	taut := js.Global().Get("__taut")
 	vals := make([]any, len(m.args))
 	for i, a := range m.args {

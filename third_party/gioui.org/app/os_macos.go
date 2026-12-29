@@ -1125,6 +1125,7 @@ func gio_onFileDrop(h C.uintptr_t, kind C.int, x, y C.CGFloat, paths C.CFTypeRef
 
 //export gio_onMouse
 func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x, y, dx, dy C.CGFloat, ti C.double, mods C.NSUInteger, clicks C.NSInteger, pressed C.NSUInteger, moved C.int) {
+	defer probeStage("mouse", time.Now())
 	w := windowFor(h)
 	switch cdir {
 	case C.MOUSE_DOWN:
@@ -1419,8 +1420,11 @@ func (w *window) draw() {
 		}
 		w.setHidden(false)
 	}
+	probeD := time.Now()
+	defer probeStage("draw", probeD)
 	cnf := w.config
 	w.updateWindowMode()
+	probeStage("winmode", probeD)
 	if w.config != cnf {
 		w.ProcessEvent(ConfigEvent{Config: w.config})
 	}

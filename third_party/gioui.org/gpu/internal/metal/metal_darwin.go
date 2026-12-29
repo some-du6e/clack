@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"image"
 	"math"
+	"time"
 	"unsafe"
 
 	"gioui.org/gpu/internal/driver"
@@ -1580,7 +1581,11 @@ func (b *Backend) ensureCmdBuffer() {
 	if b.cmdBuffer != 0 {
 		return
 	}
+	t0 := time.Now()
 	b.cmdBuffer = C.queueNewBuffer(b.queue)
+	if driver.ProbeCmdBuffer != nil {
+		driver.ProbeCmdBuffer(time.Since(t0))
+	}
 	b.apiCall()
 	if b.cmdBuffer == 0 {
 		panic("metal: [MTLCommandQueue cmdBuffer] failed")

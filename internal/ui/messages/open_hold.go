@@ -55,6 +55,13 @@ func (s *listState) noteShown(at time.Time) {
 // (held): the list is opening and some of them lack their plugins' output
 // (trees: a patched component's first tree is out).
 func (s *listState) holdOpen(gtx layout.Context, now time.Time, trees bool) bool {
+	was := s.held
+	first := s.opening && s.holdTil.IsZero()
+	defer func() {
+		if ProbeHold != nil && (first || was || s.held) {
+			ProbeHold(first, s.held, trees, s.viewWaits, s.histOK, len(s.items), s.visible)
+		}
+	}()
 	s.held = false
 	if !s.opening {
 		return false
@@ -82,3 +89,6 @@ func skeletonRows(gtx layout.Context, c *colors, size image.Point) {
 		at(gtx, 0, y, func(layout.Context) layout.Dimensions { return skeleton(gg, c, i) })
 	}
 }
+
+// ProbeHold (a throwaway probe) hears each layout of a list that opens.
+var ProbeHold func(first, held, trees bool, views int, hist bool, items int, vis [2]int)

@@ -3,6 +3,7 @@
 package input
 
 import (
+	"fmt"
 	"slices"
 
 	"gioui.org/io/event"
@@ -42,6 +43,24 @@ func (s Source) KeepMoves(tag event.Tag, k MoveKeeper) {
 // keepsMove reports whether pointer event e, which made evts, can wait for
 // the next frame: a mouse's move with no button down that every one of its
 // handlers keeps. The cursor it leaves needs no frame (Cursor).
+// ProbeRefused hears why a move asked for a frame (probe).
+var ProbeRefused func(why string)
+
+func (q *Router) probeRefused(e pointer.Event, evts []taggedEvent) {
+	if ProbeRefused == nil || e.Kind != pointer.Move || len(evts) == 0 {
+		return
+	}
+	for _, ev := range evts {
+		if pe, ok := ev.event.(pointer.Event); ok {
+			if h, ok := q.handlers[ev.tag]; !ok || h.keep == nil {
+				ProbeRefused(fmt.Sprintf("%T %v (never says)", ev.tag, pe.Kind))
+			} else if !h.keep.KeepMove(pe) {
+				ProbeRefused(fmt.Sprintf("%T %v", h.keep, pe.Kind))
+			}
+		}
+	}
+}
+
 func (q *Router) keepsMove(e pointer.Event, evts []taggedEvent) bool {
 	if e.Kind != pointer.Move || e.Source != pointer.Mouse || e.Buttons != 0 || len(evts) == 0 ||
 		q.deferring || q.keyLog.replay {
