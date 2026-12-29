@@ -661,6 +661,7 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 	if btn == nil {
 		btn = a.clicks.get(clickPrefix + r.key)
 	}
+	takeClicks(gtx, btn) // the text's colour and :hover are this frame's, as the tile is
 	hovered := btn.Hovered()
 	var headHov *gesture.Hover
 	if r.kind == sbHeading {

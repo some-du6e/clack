@@ -82,6 +82,8 @@ type Click struct {
 	pressed bool
 	// hovered tracks whether the pointer is inside the gesture.
 	hovered bool
+	// readAt is the frame Hovered was last asked in, from 1 (Clack patch 76)
+	readAt uint64
 	// entered tracks whether an Enter event has been received.
 	entered bool
 	// pid is the pointer.ID.
@@ -174,7 +176,18 @@ func (c *Click) Add(ops *op.Ops) {
 
 // Hovered returns whether a pointer is inside the area.
 func (c *Click) Hovered() bool {
+	c.readAt = input.ClackFrames() + 1
 	return c.hovered
+}
+
+// setHovered takes an Enter or a Leave. Asked for the hover in this frame
+// already, the program drew it as it was: it draws another frame (Clack patch
+// 76; moves that change nothing no longer bring one, patch 70).
+func (c *Click) setHovered(q input.Source, on bool) {
+	if c.hovered != on && c.readAt == input.ClackFrames()+1 {
+		q.Execute(op.InvalidateCmd{})
+	}
+	c.hovered = on
 }
 
 // Pressed returns whether a pointer is pressing.
@@ -217,7 +230,7 @@ func (c *Click) Update(q input.Source) (ClickEvent, bool) {
 		case pointer.Cancel:
 			wasPressed := c.pressed
 			c.pressed = false
-			c.hovered = false
+			c.setHovered(q, false)
 			c.entered = false
 			if wasPressed {
 				c.run.Cancelled()
@@ -240,14 +253,14 @@ func (c *Click) Update(q input.Source) (ClickEvent, bool) {
 				c.pid = e.PointerID
 			}
 			if c.pid == e.PointerID {
-				c.hovered = false
+				c.setHovered(q, false)
 			}
 		case pointer.Enter:
 			if !c.pressed {
 				c.pid = e.PointerID
 			}
 			if c.pid == e.PointerID {
-				c.hovered = true
+				c.setHovered(q, true)
 				c.entered = true
 			}
 		}

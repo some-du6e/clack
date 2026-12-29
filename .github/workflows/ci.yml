@@ -400,7 +400,7 @@ jobs:
       # router made again, Windows' mouse is pointer 1)
       - name: Gio hover ends on a reset Cancel (vendored gioui.org/gesture)
         if: ${{ !cancelled() }}
-        run: go test -count=1 -v -run '^TestClackHoverEndsOnResetCancel$' gioui.org/gesture
+        run: go test -count=1 -v -run '^(TestClackHoverEndsOnResetCancel|TestClackHoverReadEarly)$' gioui.org/gesture
       # Gio patch 61: an InvalidateCmd asks for its frame and replays
       # nothing; FocusCmd and the other stateful commands keep the
       # immediate path. The whole package, so the router's own command and

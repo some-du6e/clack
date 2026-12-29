@@ -3725,3 +3725,21 @@ into it as soon as a frame draws another.
 
 Tests: `TestClackFramesInFlight` (the same pixels as when every frame waits,
 on all three GPUs). Not in `UPSTREAM.patch`.
+
+## 76. gesture: a hover read before the frame's events gets another frame
+
+`io/input/clack_frames.go` (new: `ClackFrames`), `io/input/router.go`
+(`Frame`), `gesture/gesture.go` (`Click.Hovered`, `setHovered`, `Update`).
+
+`Click.Hovered` answers from the events `Update` has read. A widget that asks
+it before laying the button out draws the hover of the frame before. The next
+mouse move used to put that right, as each brought a frame; since patch 70 one
+that changes nothing brings none, and what was drawn stayed: a sidebar row's
+text in its hover colour with the pointer on the next row.
+
+`Hovered` notes the frame it is asked in. When an Enter, a Leave or a Cancel
+then changes the answer in the same frame, `Update` asks for one more. A
+program that reads the hover after the events draws no frame more than before.
+
+Tests: `gesture/clack_hover_read_test.go` `TestClackHoverReadEarly`; Clack's
+`TestListKeptWhileMouseIsInSidebar` for the rows. Not in `UPSTREAM.patch`.

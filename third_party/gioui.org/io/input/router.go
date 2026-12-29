@@ -430,6 +430,7 @@ func (q *Router) collapseState(idx int) {
 // handlers from the frame argument. Remaining events are discarded,
 // unless they were deferred by a command.
 func (q *Router) Frame(frame *op.Ops) {
+	clackFrames.Add(1) // Clack patch 76
 	// Clack patch 35: a replayed frame (Source.Replay) is the last frame's
 	// ops again, with no layout: nothing asked for events or read the key
 	// log in it, so the handlers keep their filters (below) and the key log

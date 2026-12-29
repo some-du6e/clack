@@ -35,13 +35,19 @@ func clicked(c *widget.Clickable) bool {
 	return false
 }
 
-// clickArea lays out w as a clickable with a pointer cursor; bg(hovered,
-// pressed) paints behind it. Check clicked(c) afterwards.
-func clickArea(gtx layout.Context, c *widget.Clickable, bg func(gtx layout.Context, sz image.Point, hovered bool), w layout.Widget) layout.Dimensions {
+// takeClicks has c hear its events now, its clicks kept for clicked: before
+// c.Hovered is read ahead of its layout, or that is the last frame's.
+func takeClicks(gtx layout.Context, c *widget.Clickable) {
 	if ok, mods := ctxclick.ClickedMods(gtx, c); ok { // a macOS Ctrl+click is a right-click, not a click
 		clickedSet[c] = true
 		lastClickMods[c] = mods
 	}
+}
+
+// clickArea lays out w as a clickable with a pointer cursor; bg(hovered,
+// pressed) paints behind it. Check clicked(c) afterwards.
+func clickArea(gtx layout.Context, c *widget.Clickable, bg func(gtx layout.Context, sz image.Point, hovered bool), w layout.Widget) layout.Dimensions {
+	takeClicks(gtx, c)
 	return c.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		m := op.Record(gtx.Ops)
 		d := w(gtx)
