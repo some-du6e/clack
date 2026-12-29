@@ -52,6 +52,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import zlib
 
@@ -89,17 +90,59 @@ def rest_part(rest, part):
     return sorted(parts[k - 1])
 
 
+def go_list_dirs():
+    """returns (sorted import paths, {import path: dir}) from one `go list`."""
+    out = subprocess.run(['go', 'list', '-f', '{{.ImportPath}}\t{{.Dir}}', './...'],
+                         check=True, capture_output=True, text=True).stdout
+    dirs = {}
+    for line in out.splitlines():
+        if '\t' in line:
+            p, d = line.split('\t', 1)
+            dirs[p] = d
+    return sorted(dirs), dirs
+
+
 def go_list():
-    out = subprocess.run(['go', 'list', './...'], check=True, capture_output=True, text=True).stdout
-    return sorted(out.split())
+    return go_list_dirs()[0]
 
 
-def go_test_list(pkg):
+def go_test_list(pkg, bin_path=None):
+    if bin_path:
+        p = subprocess.run([bin_path, '-test.list', '.*'], capture_output=True, text=True)
+        if p.returncode != 0:
+            sys.stdout.write(p.stdout + p.stderr)
+            raise SystemExit(f'{bin_path} -test.list failed ({p.returncode})')
+        return sorted(l for l in p.stdout.split() if TOP.match(l))
     p = subprocess.run(['go', 'test', '-list', '.*', pkg], capture_output=True, text=True)
     if p.returncode != 0:
         sys.stdout.write(p.stdout + p.stderr)
         raise SystemExit(f'go test -list {pkg} failed ({p.returncode})')
     return sorted(l for l in p.stdout.split() if TOP.match(l))
+
+
+def compile_heavy(heavy, bindir):
+    """compiles all heavy test binaries once in a single `go test -c` call.
+    Returns {pkg: binary_path}."""
+    os.makedirs(bindir, exist_ok=True)
+    ext = '.exe' if os.name == 'nt' else ''
+    bases = [p.rsplit('/', 1)[-1] for p in heavy]
+    if len(set(bases)) == len(bases):
+        p = subprocess.run(['go', 'test', '-c', '-o', bindir + os.sep, *heavy],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if p.returncode != 0:
+            sys.stdout.write(p.stdout)
+            raise SystemExit(f'go test -c {", ".join(heavy)} failed ({p.returncode})')
+        return {pkg: os.path.join(bindir, f'{base}.test{ext}') for pkg, base in zip(heavy, bases)}
+    bins = {}
+    for i, pkg in enumerate(heavy):
+        out = os.path.join(bindir, f'heavy-{i}.test{ext}')
+        p = subprocess.run(['go', 'test', '-c', '-o', out, pkg],
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        if p.returncode != 0:
+            sys.stdout.write(p.stdout)
+            raise SystemExit(f'go test -c {pkg} failed ({p.returncode})')
+        bins[pkg] = out
+    return bins
 
 
 def shard_of(pkg, name, n):
@@ -191,10 +234,10 @@ def pack_all(heavy, lists, n, times):
     return out, load
 
 
-def plan(pkgs, heavy, lists, times, shard, extra):
-    """(meta, jobs) of one shard ('K/N' or 'rest'): jobs is [(name, argv)],
-    one go test per heavy package (a -run across packages would also run
-    another shard's test of the same name), or one for the rest"""
+def plan(pkgs, heavy, lists, times, shard, extra, bins=None, dirs=None):
+    """(meta, jobs) of one shard ('K/N' or 'rest'): jobs is [(name, argv, cwd)],
+    one test invocation per heavy package (a -run across packages would also
+    run another shard's test of the same name), or one for the rest"""
     meta = {'packages': pkgs, 'heavy': heavy}
     jobs = []
     if shard == 'rest' or shard.startswith('rest '):
@@ -203,7 +246,7 @@ def plan(pkgs, heavy, lists, times, shard, extra):
         if shard != 'rest':
             rest = rest_part(rest, shard.split()[1])
         meta['rest'] = rest
-        jobs.append(('rest', ['go', 'test', '-json', '-count=1', *extra, *rest]))
+        jobs.append(('rest', ['go', 'test', '-json', '-count=1', *extra, *rest], None))
         return meta, jobs
     k, n = (int(x) for x in shard.split('/'))
     if not 1 <= k <= n:
@@ -225,20 +268,37 @@ def plan(pkgs, heavy, lists, times, shard, extra):
         meta['assigned'][p] = mine
         print(f'{p}: {len(mine)} of {len(lists[p])} tests in shard {k}/{n}{est}')
         if mine:
-            jobs.append((p.rsplit('/', 1)[-1], ['go', 'test', '-json', '-count=1', *extra, '-run', '^(' + '|'.join(mine) + ')$', p]))
+            if bins and p in bins:
+                tflags = ['-test.v=test2json', '-test.count=1']
+                has_timeout = False
+                for fl in extra:
+                    if fl.startswith('-timeout='):
+                        tflags.append('-test.timeout=' + fl.split('=', 1)[1])
+                        has_timeout = True
+                    else:
+                        tflags.append(fl)
+                if not has_timeout:
+                    tflags.append('-test.timeout=10m')
+                argv = ['go', 'tool', 'test2json', '-p', p, '-t', bins[p], *tflags, '-test.run', '^(' + '|'.join(mine) + ')$']
+                jobs.append((p.rsplit('/', 1)[-1], argv, dirs[p]))
+            else:
+                jobs.append((p.rsplit('/', 1)[-1], ['go', 'test', '-json', '-count=1', *extra, '-run', '^(' + '|'.join(mine) + ')$', p], None))
     return meta, jobs
 
 
-def setup(args):
-    """go list ./..., the heavy packages, their test lists (at once) and
-    the recorded times ((path, {test: s}) or None)"""
+def setup(args, bindir=None):
+    """go list ./..., the heavy packages, their test lists (and precompiled
+    binaries when bindir is given and XF_ID is unset), and the recorded times"""
     heavy = [p for p in args.heavy.split(',') if p]
-    pkgs = go_list()
+    pkgs, dirs = go_list_dirs()
     missing = [p for p in heavy if p not in pkgs]
     if missing:
         raise SystemExit(f'heavy packages not in go list ./...: {missing}')
+    bins = None
+    if bindir and not os.environ.get('XF_ID'):
+        bins = compile_heavy(heavy, bindir)
     lists = {}
-    ts = [threading.Thread(target=lambda p=p: lists.__setitem__(p, go_test_list(p))) for p in heavy]
+    ts = [threading.Thread(target=lambda p=p: lists.__setitem__(p, go_test_list(p, bins[p] if bins else None))) for p in heavy]
     for t in ts:
         t.start()
     for t in ts:
@@ -247,16 +307,16 @@ def setup(args):
     if args.times:
         with open(args.times) as f:
             times = (args.times, json.load(f))
-    return pkgs, heavy, lists, times
+    return pkgs, dirs, heavy, lists, times, bins
 
 
 def start(out, jobs):
-    """starts each job's go test, its -json output to out/NAME.jsonl"""
+    """starts each job's test command, its -json output to out/NAME.jsonl"""
     procs = []
-    for name, argv in jobs:
+    for name, argv, cwd in jobs:
         path = os.path.join(out, f'{name}.jsonl')
         f = open(path, 'w')
-        procs.append((name, path, f, subprocess.Popen(argv, stdout=f, stderr=subprocess.STDOUT)))
+        procs.append((name, path, f, subprocess.Popen(argv, cwd=cwd, stdout=f, stderr=subprocess.STDOUT)))
     return procs
 
 
@@ -293,29 +353,34 @@ def run(args):
             raise SystemExit(f'heavy packages not in go list ./...: {missing}')
         meta, jobs = plan(pkgs, heavy, {}, None, f'rest {args.part}' if args.part else 'rest', [])
     else:
-        pkgs, heavy, lists, times = setup(args)
-        m = args.split or 1
-        if m > 1:
-            k, n = (int(x) for x in args.shard.split('/'))
-            if not 1 <= k <= n or m < 1:
-                raise SystemExit(f'bad --shard {args.shard} --split {m}')
-            shares = []
-            # Stride across the N*M packed shares so the heaviest shares (1..N)
-            # spread one per runner instead of all M landing on shard 1/N.
-            for i in range(m):
-                j = k + i * n
-                meta, jobs = plan(pkgs, heavy, lists, times, f'{j}/{n * m}', [])
-                d = os.path.join(args.out, str(j))
-                write_meta(d, meta)
-                shares.append((d, f'{j}/{n * m} ', jobs))
-            rc = prebuild(heavy)
-            if rc:
+        with tempfile.TemporaryDirectory(prefix='clack-shard-bins-') as bindir:
+            pkgs, dirs, heavy, lists, times, bins = setup(args, bindir=bindir)
+            m = args.split or 1
+            if m > 1:
+                k, n = (int(x) for x in args.shard.split('/'))
+                if not 1 <= k <= n or m < 1:
+                    raise SystemExit(f'bad --shard {args.shard} --split {m}')
+                shares = []
+                # Stride across the N*M packed shares so the heaviest shares (1..N)
+                # spread one per runner instead of all M landing on shard 1/N.
+                for i in range(m):
+                    j = k + i * n
+                    meta, jobs = plan(pkgs, heavy, lists, times, f'{j}/{n * m}', [], bins=bins, dirs=dirs)
+                    d = os.path.join(args.out, str(j))
+                    write_meta(d, meta)
+                    shares.append((d, f'{j}/{n * m} ', jobs))
+                if not bins:
+                    rc = prebuild(heavy)
+                    if rc:
+                        return rc
+                rc = 0
+                running = [(d, label, start(d, jobs)) for d, label, jobs in shares]
+                for d, label, procs in running:
+                    rc = finish(procs, label) or rc
                 return rc
-            running = [(d, label, start(d, jobs)) for d, label, jobs in shares]
-            for d, label, procs in running:
-                rc = finish(procs, label) or rc
-            return rc
-        meta, jobs = plan(pkgs, heavy, lists, times, args.shard, [])
+            meta, jobs = plan(pkgs, heavy, lists, times, args.shard, [], bins=bins, dirs=dirs)
+            write_meta(args.out, meta)
+            return finish(start(args.out, jobs))
     write_meta(args.out, meta)
     # all at once, as `go test ./...` runs packages in parallel
     return finish(start(args.out, jobs))
@@ -338,30 +403,33 @@ def full(args):
     if n < 1:
         raise SystemExit(f'bad --split {n}')
     os.makedirs(args.out, exist_ok=True)
-    pkgs, heavy, lists, times = setup(args)
-    extra = [f'-timeout={args.timeout}'] if args.timeout else []
-    shares = []  # (dir, label, jobs)
-    for k in range(1, n + 1):
-        meta, jobs = plan(pkgs, heavy, lists, times, f'{k}/{n}', extra)
-        d = os.path.join(args.out, str(k))
+    with tempfile.TemporaryDirectory(prefix='clack-shard-bins-') as bindir:
+        pkgs, dirs, heavy, lists, times, bins = setup(args, bindir=bindir)
+        extra = [f'-timeout={args.timeout}'] if args.timeout else []
+        shares = []  # (dir, label, jobs)
+        for k in range(1, n + 1):
+            meta, jobs = plan(pkgs, heavy, lists, times, f'{k}/{n}', extra, bins=bins, dirs=dirs)
+            d = os.path.join(args.out, str(k))
+            write_meta(d, meta)
+            shares.append((d, f'{k}/{n} ', jobs))
+        meta, jobs = plan(pkgs, heavy, lists, times, 'rest', extra)
+        d = os.path.join(args.out, 'rest')
         write_meta(d, meta)
-        shares.append((d, f'{k}/{n} ', jobs))
-    meta, jobs = plan(pkgs, heavy, lists, times, 'rest', extra)
-    d = os.path.join(args.out, 'rest')
-    write_meta(d, meta)
-    shares.append((d, '', jobs))
-    rc = prebuild(heavy)
-    if rc:
-        return rc
-    running = [(d, label, start(d, jobs)) for d, label, jobs in shares]
-    for d, label, procs in running:
-        rc = finish(procs, label) or rc
-    print('::group::every test ran in one of the shares (test-shard.py check)')
-    crc = check(argparse.Namespace(dirs=[d for d, _, _ in shares], baseline=None))
-    print('::endgroup::')
-    if crc:
-        print('::error::the split dropped or repeated tests: see test-shard.py check above')
-    return rc or crc
+        shares.append((d, '', jobs))
+        if not bins:
+            rc = prebuild(heavy)
+            if rc:
+                return rc
+        rc = 0
+        running = [(d, label, start(d, jobs)) for d, label, jobs in shares]
+        for d, label, procs in running:
+            rc = finish(procs, label) or rc
+        print('::group::every test ran in one of the shares (test-shard.py check)')
+        crc = check(argparse.Namespace(dirs=[d for d, _, _ in shares], baseline=None))
+        print('::endgroup::')
+        if crc:
+            print('::error::the split dropped or repeated tests: see test-shard.py check above')
+        return rc or crc
 
 
 def events(path):
