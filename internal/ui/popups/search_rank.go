@@ -947,6 +947,15 @@ func srRecents() (convs, queries []string) {
 	return append([]string(nil), srRecentConvs...), append([]string(nil), srRecentQs...)
 }
 
+// ResetSearchRecents forgets the in-memory recent conversations, queries and
+// places lists so isolated sessions (such as demo tests) do not inherit IDs
+// from an earlier workspace in the same process.
+func ResetSearchRecents() {
+	srMu.Lock()
+	srRecentConvs, srRecentQs, srPlaces, srCurrent = nil, nil, map[string]srPlace{}, ""
+	srMu.Unlock()
+}
+
 // srShortDay is the compact time on quick-switcher message cards
 // ("Today", "Yesterday", "Nov 3rd", "Nov 3rd, 2024").
 func srShortDay(t, now time.Time) string {

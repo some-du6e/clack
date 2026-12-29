@@ -23,6 +23,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/ui/popups"
 )
 
 const demoTestBanner = "Quillfeather Paper Co. and everyone in it are made up. Nothing here connects to Slack."
@@ -30,6 +31,8 @@ const demoTestBanner = "Quillfeather Paper Co. and everyone in it are made up. N
 // demoEnv starts a demo session and the UI on it (live updates on).
 func demoEnv(t *testing.T, opts demo.Options) (*perfEnv, *demo.Session) {
 	t.Helper()
+	popups.ResetSearchRecents()
+	t.Cleanup(popups.ResetSearchRecents)
 	s, err := demo.Start(opts)
 	if err != nil {
 		t.Fatal(err)

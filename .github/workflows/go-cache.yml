@@ -109,6 +109,8 @@ jobs:
           CGO_ENABLED=0 go build ./...
           CGO_ENABLED=0 go test -c -o NUL ./...
           CGO_ENABLED=0 go test -c -o NUL gioui.org/app gioui.org/gesture gioui.org/gpu/headless gioui.org/io/input
+          # Warm CGO_ENABLED=1 cache too for windows-media (Media Foundation + inline video).
+          CGO_ENABLED=1 go test -c -o NUL ./internal/ui ./internal/media/mf ./internal/media ./internal/media/goaudio || true
           go install github.com/tc-hib/go-winres@v0.3.3
           CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -H windowsgui" -o NUL ./cmd/clack
       - name: build (macos)
