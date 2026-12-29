@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/awake"
 	"github.com/some-du6e/clack/internal/jsrt"
 	"github.com/some-du6e/clack/internal/slack"
@@ -527,54 +527,8 @@ func allStacks() []byte {
 // fit in keepMax bytes, and the execution traces of the reports it
 // deleted (flightrec.go); keep (the report just written) always stays.
 func (w *watchdog) prune(keep string) {
-	pruneFiles(w.dir, keep, func(n string) bool { return strings.HasPrefix(n, "freeze-") && strings.HasSuffix(n, ".txt") }, w.keepAge, w.keepMax)
+	applog.PruneFiles(w.dir, keep, func(n string) bool { return strings.HasPrefix(n, "freeze-") && strings.HasSuffix(n, ".txt") }, w.keepAge, w.keepMax)
 	pruneOrphanTraces(w.dir, keep)
-}
-
-// pruneFiles deletes the files in dir that match and are older than
-// keepAge, then the oldest until the rest fit in keepMax bytes; keep (the
-// file just written) always stays. Files rank by modification time, not
-// by name: a name is local wall time, which a DST fall-back or a westward
-// zone change turns back, so the newest file could sort below older ones
-// and go first.
-func pruneFiles(dir, keep string, match func(name string) bool, keepAge time.Duration, keepMax int64) {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	type rep struct {
-		name string
-		size int64
-		mod  time.Time
-	}
-	var reps []rep
-	for _, e := range ents {
-		n := e.Name()
-		if e.IsDir() || !match(n) {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
-		reps = append(reps, rep{n, fi.Size(), fi.ModTime()})
-	}
-	// newest first; a clock set back can still date keep before older
-	// reports, which is why keep is exempt rather than first
-	sort.Slice(reps, func(i, j int) bool {
-		if !reps[i].mod.Equal(reps[j].mod) {
-			return reps[i].mod.After(reps[j].mod)
-		}
-		return reps[i].name > reps[j].name
-	})
-	keep = filepath.Base(keep)
-	var total int64
-	for _, r := range reps {
-		total += r.size
-		if r.name != keep && (time.Since(r.mod) > keepAge || total > keepMax) {
-			_ = os.Remove(filepath.Join(dir, r.name))
-		}
-	}
 }
 
 func appendFile(path, s string) {

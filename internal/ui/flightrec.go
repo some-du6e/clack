@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/tracerec"
 )
 
@@ -265,8 +266,8 @@ func isFreezeTrace(n string) bool {
 // slow-frame traces never pushes out a freeze's, and drops freeze traces
 // whose report is gone; keep (the trace just written) always stays.
 func (r *flightRecorder) prune(keep string) {
-	pruneFiles(r.dir, keep, isSlowTrace, r.keepAge, r.slowMax)
-	pruneFiles(r.dir, keep, isFreezeTrace, r.keepAge, r.freezeMax)
+	applog.PruneFiles(r.dir, keep, isSlowTrace, r.keepAge, r.slowMax)
+	applog.PruneFiles(r.dir, keep, isFreezeTrace, r.keepAge, r.freezeMax)
 	pruneOrphanTraces(r.dir, keep)
 }
 
