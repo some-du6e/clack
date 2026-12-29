@@ -28,6 +28,9 @@ func (q *Router) FollowArea(tag event.Tag) (full, shown image.Rectangle, ok bool
 // once it is over.
 func (q *Router) FollowAreaBy(tag event.Tag, by time.Time) (full, shown image.Rectangle, ok bool) {
 	full, shown, ok = q.AreaBounds(tag)
+	if p := q.part; p != nil { // Clack patch 72
+		p.follow, p.followB = append(p.follow, tag), append(p.followB, by)
+	}
 	if q.follow == nil {
 		q.follow = map[event.Tag]followedArea{}
 	}

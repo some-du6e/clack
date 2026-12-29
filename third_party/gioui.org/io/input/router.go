@@ -81,6 +81,9 @@ type Router struct {
 	scratchFilters []taggedFilter
 	// Clack patch 28: the key presses for Source.KeyPresses.
 	keyLog keyLog
+	// Clack patch 72: the part of the frame being laid out, nil outside one
+	// (Source.BeginPart)
+	part *Part
 }
 
 // Source implements the interface between a Router and user interface widgets.
@@ -334,6 +337,14 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 	}
 	q.key.filter = append(q.key.filter, q.key.scratchFilter...)
 	q.key.nextFilter = append(q.key.nextFilter, q.key.scratchFilter...)
+	if p := q.part; p != nil { // Clack patch 72
+		for _, tf := range q.scratchFilters {
+			f := taggedFilter{tag: tf.tag}
+			f.filter.Merge(tf.filter)
+			p.filters = append(p.filters, f)
+		}
+		p.keys = append(p.keys, q.key.scratchFilter...)
+	}
 	// Deliver reset event, if any.
 	for _, f := range filters {
 		switch f := f.(type) {
@@ -343,6 +354,7 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 			}
 			h := q.stateFor(f.Target)
 			if reset, ok := h.key.ResetEvent(); ok {
+				q.partActed()
 				return reset, true
 			}
 		case pointer.Filter:
@@ -351,6 +363,7 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 			}
 			h := q.stateFor(f.Target)
 			if reset, ok := h.pointer.ResetEvent(); ok && h.filter.pointer.Matches(reset) {
+				q.partActed()
 				return reset, true
 			}
 		}
@@ -378,6 +391,7 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 				// Fast forward state to last matched.
 				q.collapseState(i)
 				q.notePointerRead(evt) // Clack patch 49
+				q.partActed()
 				return evt.event, true
 			}
 		}
@@ -629,11 +643,18 @@ func (q *Router) execute(c Command) {
 	// SelectionCmd, SnippetCmd, SoftKeyboardCmd, pointer.GrabCmd,
 	// clipboard.ReadCmd, transfer.OfferCmd, ResetPointers) keep the
 	// immediate path, whose replay (patch 66) redoes everything queued.
-	switch c.(type) {
-	case op.InvalidateCmd, clipboard.WriteCmd:
+	switch c := c.(type) {
+	case op.InvalidateCmd:
+		if q.part != nil { // Clack patch 72
+			q.part.asked(c.At)
+		}
+		q.executeCommand(c)
+		return
+	case clipboard.WriteCmd:
 		q.executeCommand(c)
 		return
 	}
+	q.partActed()
 	// The command can be executed immediately if event delivery is not frozen, and
 	// no event receiver has completed their event handling.
 	if !q.deferring {

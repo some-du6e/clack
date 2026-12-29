@@ -3609,3 +3609,32 @@ begun: two frames for one change (ci's `TestMacIdleCPU`, 52419669976). The
 wait is what makes them one.
 
 Test: `TestInputFrameAtOnceMac` (ci's macos job). Not in `UPSTREAM.patch`.
+
+## 72. io/input: a part of a frame drawn again from its last ops
+
+`io/input/clack_part.go` (new: `Part`, `Source.BeginPart`, `EndPart`,
+`OnlyHover`, `PartAgain`), `io/input/router.go` (`Router.part`, noted in
+`Event` and `execute`), `clack_keepmove.go` and `clack_follow.go` (what a
+part asks through patches 70 and 57). An addition: nothing changes for a
+program that begins no part.
+
+Patch 35 shows a whole frame again. A mouse crossing one list changes that
+list alone, and every other pane was laid out again with it. A pane laid out
+into ops of its own can be shown again from them, if the router carries on
+for its handlers as though they had been laid out:
+
+- `BeginPart`/`EndPart` record what a pane asks for: its handlers' event
+  filters, its key filters, the moves it keeps, the areas it follows, the
+  earliest frame it waits for, and whether it was handed an event or changed
+  the input state.
+- `PartAgain` asks for all of that again. It refuses, and the pane has to be
+  laid out, when an event waits for one of its handlers, when it was handed
+  one in the layout recorded (what it drew may be behind what it knows), and
+  when the time it waited for has come.
+- `OnlyHover` says all that waits is the mouse moving with no button down.
+
+The program answers for everything else the pane draws from. A `Defer` in the
+pane's ops must not reach the window's: Gio numbers saved states per `Ops`
+(see patch 31's use in the inspect tool).
+
+Tests: `TestClackPartAgain`. Not in `UPSTREAM.patch`.

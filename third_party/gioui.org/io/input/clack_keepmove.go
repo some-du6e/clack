@@ -34,6 +34,9 @@ func (s Source) KeepMoves(tag event.Tag, k MoveKeeper) {
 		return
 	}
 	s.r.stateFor(tag).nextKeep = k
+	if p := s.r.part; p != nil { // Clack patch 72
+		p.keeps = append(p.keeps, partKeep{tag, k})
+	}
 }
 
 // keepsMove reports whether pointer event e, which made evts and left the
