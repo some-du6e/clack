@@ -6,18 +6,6 @@ name: preview-shots
 # screenshots.
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run preview-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/joinpane.go"
-      - "internal/ui/channel_preview_test.go"
-      - "internal/ui/conversation.go"
-      - "internal/ui/rail_peek.go"
-      - "internal/ui/rail_peek_test.go"
-      - "internal/ui/facepile_load_test.go"
-      - "internal/core/preview.go"
-      - "internal/core/posting.go"
-      - ".github/workflows/preview-shots.yml"
   workflow_dispatch:
 
 env:

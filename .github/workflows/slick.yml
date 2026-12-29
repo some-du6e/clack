@@ -7,14 +7,6 @@ name: slick
 # plugins are Slick's (GPLv3) and are never committed here. Taut's tests
 # run too, since Slick shares Taut's runtime.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run slick.yml --ref <branch>)
-    paths:
-      - "internal/slick/**"
-      - "internal/taut/**"
-      - "internal/pluginconf/**"
-      - "internal/jsrt/**"
-      - ".github/workflows/slick.yml"
   workflow_dispatch:
     inputs:
       ref:

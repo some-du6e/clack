@@ -4,12 +4,6 @@ name: messages-taut
 # plugin acceptance tests (ShutUpSlackbot, Censorship, BringBackSlackbot,
 # UserPronouns, WhoReacted, ShowSendingBot, IdvStatus, ShowRealUser) plus the zero-cost benchmark, on synthetic state.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run messages-taut.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/**"
-      - ".github/workflows/messages-taut.yml"
   workflow_dispatch:
     inputs:
       ref:

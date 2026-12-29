@@ -6,18 +6,6 @@ name: demo
 # channel) and screenshots of the demo, light and dark. Synthetic only:
 # the demo runs fakeslack on 127.0.0.1 and nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run demo.yml --ref <branch>)
-    paths:
-      - "internal/demo/**"
-      - "cmd/clack/demo.go"
-      - "cmd/clack/main.go"
-      - "internal/ui/demo_*.go"
-      - "internal/core/**"
-      - "internal/fakeslack/**"
-      - "internal/slack/tlsfp/**"
-      - "internal/slack/ua.go"
-      - ".github/workflows/demo.yml"
   workflow_dispatch:
 
 env:

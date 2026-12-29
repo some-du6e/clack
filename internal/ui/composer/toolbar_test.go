@@ -714,12 +714,12 @@ func subComposerToolbarMeasuresItsButtons(t *testing.T) {
 	if !c.ui.f.fold || c.ui.inlineW != 137 {
 		t.Fatalf("a 260px composer: fold %v, buttons %d; want folded, the measure kept", c.ui.f.fold, c.ui.inlineW)
 	}
-	w = 283 // toolbar 137: the buttons fit again
+	w = 287 // toolbar 137: the buttons fit again (send split button is 64px)
 	for range 3 {
 		frame()
 	}
 	if c.ui.f.fold {
-		t.Errorf("a 283px composer (toolbar %d) still folded", c.ui.f.eq)
+		t.Errorf("a 287px composer (toolbar %d) still folded", c.ui.f.eq)
 	}
 }
 

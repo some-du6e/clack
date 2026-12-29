@@ -7,14 +7,6 @@ name: ui-slick
 # the user would see. The built plugins are Slick's (GPLv3) and are never
 # committed; screenshots and logs carry synthetic data only.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run ui-slick.yml --ref <branch>)
-    paths:
-      - "internal/ui/**"
-      - "internal/slick/**"
-      - "internal/taut/**"
-      - "internal/pluginconf/**"
-      - ".github/workflows/ui-slick.yml"
   workflow_dispatch:
     inputs:
       ref:

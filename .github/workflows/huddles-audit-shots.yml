@@ -11,19 +11,6 @@ name: huddles-audit-shots
 # hero against fakeslack's synthetic history. Synthetic only: nothing here
 # joins, starts or rings a real huddle, and no screen is captured.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run huddles-audit-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/huddleui/**"
-      - "internal/ui/huddle_wire.go"
-      - "internal/ui/sidebar_huddles_link.go"
-      - "internal/ui/huddles_link_test.go"
-      - "internal/fakeslack/huddles.go"
-      - "internal/ui/views/huddles*.go"
-      - "internal/core/huddles_page.go"
-      - "internal/fakeslack/huddles_page.go"
-      - "internal/ui/popups/emoji_picker.go"
-      - ".github/workflows/huddles-audit-shots.yml"
   workflow_dispatch:
 
 env:

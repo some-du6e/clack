@@ -9,17 +9,6 @@ name: login-shots
 # ffmpeg: MP4s, GIFs, key frames and contact sheets. Synthetic only:
 # nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run login-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/login*.go"
-      - "internal/ui/intro*.go"
-      - "internal/demo/**"
-      - "internal/ui/motion*.go"
-      - "internal/ui/osmotion*"
-      - "internal/slack/magic*.go"
-      - "internal/slack/login*.go"
-      - ".github/workflows/login-shots.yml"
   workflow_dispatch:
 
 env:

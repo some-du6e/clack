@@ -69,8 +69,14 @@ func TestRealWindowMemory(t *testing.T) {
 	var parts, fulls []memSample
 	var diffs []memDiff
 	for i := range memPairs {
-		p := runMemoryChild(t, false)
-		f := runMemoryChild(t, true)
+		var p, f memSample
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			p = runMemoryChild(t, false)
+		}()
+		f = runMemoryChild(t, true)
+		<-done
 		parts, fulls = append(parts, p), append(fulls, f)
 		line(fmt.Sprintf("pair %d, partial frames", i+1), p)
 		line(fmt.Sprintf("pair %d, every frame whole (CLACK_FULL_FRAMES)", i+1), f)

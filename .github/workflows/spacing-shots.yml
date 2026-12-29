@@ -6,18 +6,6 @@ name: spacing-shots
 # and in a thread pane, light and dark, rendered headlessly over an offline
 # core. Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run spacing-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/**"
-      - "internal/ui/composer/chrome*.go"
-      - "internal/ui/composer/composer.go"
-      - "internal/ui/composer/slack.go"
-      - "internal/ui/composer/thread_margin_test.go"
-      - "internal/ui/richview/**"
-      - "internal/ui/spacing_shots_test.go"
-      - "internal/ui/composer_gap_test.go"
-      - ".github/workflows/spacing-shots.yml"
   workflow_dispatch:
 
 env:

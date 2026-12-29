@@ -8,14 +8,6 @@ name: i18n
 # only (internal/fakeslack, the huddle package's fake Chime): nothing here
 # talks to Slack's API.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run i18n.yml --ref <branch>)
-    paths:
-      - "internal/i18n/**"
-      - "internal/ui/**"
-      - "internal/core/timezone.go"
-      - "internal/core/tz_slack*.go"
-      - ".github/workflows/i18n.yml"
   workflow_dispatch:
 
 env:

@@ -10,17 +10,6 @@ name: compact-shots
 # TestRowHeightsMatchSlack holds it to) is more than 1px off. Nothing here talks to
 # Slack's API or opens the Slack client.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run compact-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/view.go"
-      - "internal/ui/richview/flow.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/uipref/**"
-      - "internal/ui/prefs_theme.go"
-      - ".github/scripts/compact_ref.py"
-      - ".github/workflows/compact-shots.yml"
   workflow_dispatch:
 
 env:

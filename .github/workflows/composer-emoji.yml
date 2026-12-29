@@ -6,19 +6,6 @@ name: composer-emoji
 # from Slack's public static emoji CDN, no cookie). Nothing here talks to
 # Slack's API.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run composer-emoji.yml --ref <branch>)
-    paths:
-      - "internal/emoji/**"
-      - "internal/ui/theme/editoremoji*"
-      - "internal/ui/theme/emojislot*"
-      - "internal/ui/theme/text.go"
-      - "internal/ui/theme/theme.go"
-      - "internal/ui/composer/**"
-      - "internal/ui/popups/emoji_*"
-      - "internal/ui/slackc/input.go"
-      - "third_party/gioui.org/widget/index.go"
-      - ".github/workflows/composer-emoji.yml"
   workflow_dispatch:
 
 env:

@@ -5,9 +5,6 @@ name: jsrt
 # the jsrt-wasm artifact, and fails if it differs from the committed one (the
 # build is reproducible, so the committed binary must match its source).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run jsrt.yml --ref <branch>)
-    paths: ['internal/jsrt/**', 'internal/awake/**', '.github/workflows/jsrt.yml']
   workflow_dispatch:
     inputs:
       bench:

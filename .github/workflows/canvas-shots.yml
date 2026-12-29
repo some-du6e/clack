@@ -6,20 +6,6 @@ name: canvas-shots
 # Synthetic only: nothing here talks
 # to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run canvas-shots.yml --ref <branch>)
-    paths:
-      - "internal/canvas/**"
-      - "internal/ui/canvasview/**"
-      - "internal/fakeslack/canvas*"
-      - "internal/fakeslack/canvases/**"
-      - "internal/core/canvas*.go"
-      - "internal/ui/icons/canvas*.go"
-      - "internal/ui/file_section_button*.go"
-      - "internal/ui/canvas_comments*.go"
-      - "internal/ui/views/canvas_comments*.go"
-      - "internal/ui/messages/thread_comment*.go"
-      - ".github/workflows/canvas-shots.yml"
   workflow_dispatch:
 
 env:

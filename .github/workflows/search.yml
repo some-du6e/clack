@@ -9,23 +9,6 @@ name: search
 # rows-* shots), search in channel, and light/dark screenshots (GPU,
 # synthetic data only: nothing here talks to Slack).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run search.yml --ref <branch>)
-    paths:
-      - "internal/core/search*.go"
-      - "internal/core/online*.go"
-      - "internal/core/types.go"
-      - "internal/slack/more.go"
-      - "internal/fakeslack/search.go"
-      - "internal/fakeslack/workobjects.go"
-      - "internal/ui/richview/workobject*.go"
-      - "internal/ui/popups/search*.go"
-      - "internal/ui/popups/menu.go"
-      - "internal/ui/popups/profile_card.go" # the people cards' name, avatar and local time
-      - "internal/ui/popups/canvas_channel_card.go" # the channel rows' icon and purpose line
-      - "internal/ui/secondary.go"
-      - "internal/ui/macmenu.go"
-      - ".github/workflows/search.yml"
   workflow_dispatch:
 
 env:

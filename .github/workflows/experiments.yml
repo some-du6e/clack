@@ -10,21 +10,6 @@ name: experiments
 # cache shared with other workflows.
 on:
   workflow_dispatch:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run experiments.yml --ref <branch>)
-    paths:
-      - "internal/core/experiments*"
-      - "internal/core/mpdm_name.go"
-      - "internal/core/workobjects.go"
-      - "internal/core/sidebar_rules*"
-      - "internal/taut/**"
-      - "internal/pluginconf/**"
-      - "internal/slick/**"
-      - "internal/ui/experiments_plugins_test.go"
-      - "internal/ui/section_menu.go"
-      - "internal/fakeslack/fakeslack.go"
-      - ".github/workflows/experiments.yml"
-
 permissions:
   contents: read
 

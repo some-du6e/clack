@@ -1,7 +1,5 @@
 name: bench-slackc
 on:
-  push:
-    branches: ['taut-ui*']
   workflow_dispatch:
 
 env:

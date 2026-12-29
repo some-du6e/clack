@@ -8,15 +8,6 @@ name: spellcheck
 # frame blocking) and screenshots of the underline and the menu, light
 # and dark (spellcheck-shots artifact).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run spellcheck.yml --ref <branch>)
-    paths:
-      - "internal/spell/**"
-      - "internal/ui/composer/spellcheck*.go"
-      - "internal/ui/composer/editor.go"
-      - "internal/ui/prefs_spell.go"
-      - "internal/ui/spellcheck_wire.go"
-      - ".github/workflows/spellcheck.yml"
   workflow_dispatch:
 
 env:

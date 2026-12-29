@@ -3,10 +3,6 @@ name: tear
 # connectivity banner: cmd/tear-connect is the host, on the real core and
 # slack packages against internal/fakeslack.
 on:
-  push:
-    # evidence branches: their push runs are red by design (ci.yml)
-    branches-ignore: ["**-red", "**-red[0-9]+", "**-red[0-9]+[a-z]", "**-mut", "**-mut[0-9]+", "**-mut[0-9]+[a-z]", "**-r[0-9]+red", "**-r[0-9]+red[0-9]+", "**-r[0-9]+red[0-9]+[a-z]", "**-r[0-9]+mut", "**-r[0-9]+mut[0-9]+", "**-r[0-9]+mut[0-9]+[a-z]"]
-    paths: ["cmd/tear-connect/**", ".github/workflows/tear.yml"]
   workflow_dispatch:
     inputs:
       runs:

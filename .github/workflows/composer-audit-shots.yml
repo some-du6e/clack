@@ -24,20 +24,6 @@ name: composer-audit-shots
 # Gio's GPU renderer (Mesa llvmpipe) in light and dark and uploads the
 # screenshots (composer-audit-shots). Nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run composer-audit-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/composer/**"
-      - "internal/clip/**"
-      - "internal/ui/nativemenu/**"
-      - "internal/ui/popups/member_names_tip*.go"
-      - "internal/ui/popups/popover.go"
-      - "internal/ui/popups/tooltip_edges_test.go"
-      - "internal/ui/theme/tooltip*.go"
-      - "internal/core/slugs*.go"
-      - "internal/fakeslack/slug_display*.go"
-      - "internal/ui/richview/truncated_link_test.go"
-      - ".github/workflows/composer-audit-shots.yml"
   workflow_dispatch:
 
 env:

@@ -522,7 +522,7 @@ func TestWinQuotePaste(t *testing.T) {
 		c.clip()
 		t.Logf("%s: Ctrl+V", name)
 		qpChord(t, qpVKV, qpVKControl)
-		time.Sleep(2 * time.Second)
+		time.Sleep(350 * time.Millisecond)
 		w.settle(t) // still drawing
 		t.Logf("%s: %v", name, read())
 	}
@@ -564,7 +564,7 @@ func TestWinQuotePaste(t *testing.T) {
 			for dl := time.Now().Add(8 * time.Second); !ok(s) && time.Now().Before(dl); s = read() {
 				time.Sleep(50 * time.Millisecond)
 			}
-			time.Sleep(time.Second)
+			time.Sleep(250 * time.Millisecond)
 			w.settle(t) // still drawing
 			s = read()
 			if !ok(s) {

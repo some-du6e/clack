@@ -15,25 +15,6 @@ name: icon-shots
 # row (TestEmojiTabRow). The ui-slick job adds the same row with BetterGifs
 # installed (emoji-tabs-bettergifs-*.png in ui-slick-theme-shots).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run icon-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/icons/**"
-      - "internal/ui/theme/**"
-      - "internal/ui/composer/chrome*.go"
-      - "internal/ui/composer/autocomplete_view.go"
-      - "internal/ui/huddleui/connection.go"
-      - "internal/ui/huddleui/invitewin.go"
-      - "internal/ui/focus_mode.go"
-      - "internal/ui/slackc/kit/controls.go"
-      - "internal/ui/popups/profile_card.go"
-      - ".github/scripts/slack_icon_font.py"
-      - "internal/ui/composer/formatbar_shot_test.go"
-      - "internal/ui/popups/emoji*.go"
-      - "internal/ui/popups/style.go"
-      - "internal/ui/popups/search_view.go"
-      - "internal/ui/blockkit/agenticons.go"
-      - ".github/workflows/icon-shots.yml"
   workflow_dispatch:
     inputs:
       expect_fail:

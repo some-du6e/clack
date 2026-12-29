@@ -33,31 +33,6 @@ name: font-shots
 # (Karim's #FED4BE, a dark custom colour) with Slack's tokens for them
 # (internal/ui/testdata/theme-oracle.json, from Slack's own code).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run font-shots.yml --ref <branch>)
-    paths:
-      - "internal/woff2/**"
-      - "internal/ui/uifont/**"
-      - "internal/ui/theme/uifont.go"
-      - "internal/ui/theme/tracking*.go"
-      - "third_party/gioui.org/text/**"
-      - "internal/ui/theme/text.go"
-      - "internal/ui/theme/textgamma*.go"
-      - "internal/ui/theme/textrender*_test.go"
-      - "internal/ui/theme/testdata/text-render/**"
-      - "internal/ui/prefs_font*.go"
-      - "internal/ui/font_shots_test.go"
-      - "internal/ui/messages/font_switch_test.go"
-      - "internal/ui/sidebar.go"
-      - "internal/ui/slackc_shell.go"
-      - "internal/ui/sidebar_rows_shots_test.go"
-      - "internal/ui/rail_shots_test.go"
-      - "internal/ui/chrome.go"
-      - ".github/scripts/rail_ref.py"
-      - "internal/ui/testdata/theme-oracle.json"
-      - ".github/scripts/sidebar_rows_ref.py"
-      - ".github/scripts/text_render_compare.py"
-      - ".github/workflows/font-shots.yml"
   workflow_dispatch:
     inputs:
       only:

@@ -21,24 +21,6 @@ on:
         default: ""
   schedule:
     - cron: "41 9 * * 1" # after plugin-library's weekly rebuild
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run plugin-bench.yml --ref <branch>)
-    paths:
-      - "internal/pluginbench/**"
-      - "internal/ui/plugin_bench*"
-      - "internal/ui/library_prefs.go"
-      - "internal/ui/taut_wire.go"
-      - "internal/fakeslack/plugin_bench.go"
-      - "internal/taut/**"
-      - "internal/pluginconf/**"
-      - "internal/slick/**"
-      - "internal/jsrt/**"
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/**"
-      - "internal/ui/slackc/**"
-      - "internal/fakeslack/fakeslack.go"
-      - ".github/workflows/plugin-bench.yml"
-
 permissions:
   contents: read
 

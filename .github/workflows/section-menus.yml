@@ -8,21 +8,6 @@ name: section-menus
 # screenshot.
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run section-menus.yml --ref <branch>)
-    paths:
-      - "internal/ui/section_menu*.go"
-      - "internal/ui/create_channel*.go"
-      - "internal/ui/popups/section_modals.go"
-      - "internal/ui/popups/menu*.go"
-      - "internal/core/section_menu*.go"
-      - "internal/core/sidebar_rules.go"
-      - "internal/fakeslack/sections.go"
-      - "internal/ui/channel_move.go"
-      - "internal/ui/sidebar_organize*.go"
-      - "internal/core/section_move.go"
-      - "internal/core/bulk_leave*.go"
-      - ".github/workflows/section-menus.yml"
   workflow_dispatch:
 
 env:

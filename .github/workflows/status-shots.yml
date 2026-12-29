@@ -9,29 +9,6 @@ name: status-shots
 # from Slack's public static CDN (a.slack-edge.com, no cookie). Nothing
 # here talks to a real Slack workspace.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run status-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/popups/actions_status*"
-      - "internal/ui/popups/prefs_availability*"
-      - "internal/ui/popups/status_shots_test.go"
-      - "internal/ui/focus_mode*"
-      - "internal/ui/focus_peek*"
-      - "internal/ui/focus_fade*"
-      - "internal/ui/rail_status*"
-      - "internal/ui/rail_peek*"
-      - "internal/ui/rail_tab_peek*"
-      - "internal/ui/views/peek.go"
-      - "internal/ui/views/*_peek.go"
-      - "internal/ui/views/dms_menu.go"
-      - "internal/ui/views/later_menu.go"
-      - "internal/ui/popups/agent_thread_name.go"
-      - "internal/ui/theme_scope.go"
-      - "internal/ui/theme/account*"
-      - "internal/core/agent_sessions*"
-      - "internal/fakeslack/agent_sessions*"
-      - "internal/fakeslack/activity.go"
-      - ".github/workflows/status-shots.yml"
   workflow_dispatch:
 
 env:

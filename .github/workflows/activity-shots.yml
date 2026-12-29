@@ -16,47 +16,6 @@ name: activity-shots
 # tooltips, light and dark.
 # Nothing here talks to Slack's API or opens the Slack client.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run activity-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/views/activity*.go"
-      - "internal/ui/activity_shell_test.go"
-      - "internal/ui/activity_badge_test.go"
-      - "internal/fakeslack/activity_badges.go"
-      - "internal/ui/secondary_channel.go"
-      - "internal/core/activity*.go"
-      - "internal/core/testdata/activity_feed.json"
-      - "internal/core/manage.go"
-      - "internal/fakeslack/activity.go"
-      - "internal/fakeslack/views.go"
-      - "internal/core/connect_accept.go"
-      - "internal/ui/popups/sc_accept.go"
-      - "internal/ui/views/reactions_slack.go"
-      - "internal/ui/popups/activity_exports.go"
-      - "internal/ui/popups/speed_bump.go"
-      - "internal/ui/popups/menu_badge.go"
-      - "internal/ui/views/dir_filters.go"
-      - "internal/ui/blockkit/message.go"
-      - "internal/core/search_suggest.go"
-      - "internal/fakeslack/unreads.go"
-      - "internal/ui/views/kit.go"
-      - "internal/ui/theme/account.go"
-      # canvas mentions and comments in Activity (activity_canvas.go): the
-      # row's canvas entity, the jump into the canvas, the fixtures
-      - "internal/ui/views/channel_entity.go"
-      - "internal/ui/chanent/**"
-      - "internal/ui/canvas_open.go"
-      - "internal/ui/canvas_mention_open_test.go"
-      - "internal/ui/canvas_redirect_test.go"
-      - "internal/ui/views/later_beside.go"
-      - "internal/ui/views/later_peek.go"
-      - "internal/ui/views/later_menu.go"
-      - "internal/ui/messages/thread_file.go"
-      - "internal/core/canvas_channel.go"
-      - "internal/fakeslack/canvas_mention.go"
-      - "internal/fakeslack/canvas_comments.go"
-      - ".github/scripts/activity_ref.py"
-      - ".github/workflows/activity-shots.yml"
   workflow_dispatch:
 
 env:

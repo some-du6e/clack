@@ -19,27 +19,6 @@ name: emoji-picker
 # (internal/ui/messages) shoots a channel with three :grin: (jumbomoji),
 # inline emoji, reactions and a status emoji at 100%, 125% and 150%.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run emoji-picker.yml --ref <branch>)
-    paths:
-      - "internal/frecency/**"
-      - "internal/core/frecency*.go"
-      - "internal/emoji/**"
-      - "internal/imgcache/**"
-      - "internal/ui/theme/emoji*"
-      - "internal/ui/theme/theme.go"
-      - "internal/ui/theme/text.go"
-      - "internal/ui/messages/emoji_sharp*"
-      - "internal/ui/richview/emoji.go"
-      - "internal/ui/slackc/paint.go"
-      - ".github/scripts/emoji_render_compare.py"
-      - "internal/ui/popups/emoji*"
-      - "internal/ui/popups/style.go"
-      - "internal/ui/messages/quickreact*"
-      - "internal/fakeslack/fakeslack.go"
-      - "internal/core/emoji_pack*.go" # the picker's pack call to action (TestEmojiPackCTAPixels)
-      - "internal/fakeslack/emoji_packs.go"
-      - ".github/workflows/emoji-picker.yml"
   workflow_dispatch:
     inputs:
       only:

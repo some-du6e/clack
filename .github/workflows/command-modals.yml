@@ -7,19 +7,6 @@ name: command-modals
 # for one, two and several people. Screenshots in light and dark are the
 # command-modals-shots artifact.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run command-modals.yml --ref <branch>)
-    paths:
-      - "internal/core/command*.go"
-      - "internal/core/interactive*.go"
-      - "internal/core/writes.go"
-      - "internal/fakeslack/**"
-      - "internal/ui/composer/**"
-      - "internal/ui/blockkit/**"
-      - "internal/ui/slackc/host.go"
-      - "internal/ui/slackc/view.go"
-      - "internal/ui/command_modal_test.go"
-      - ".github/workflows/command-modals.yml"
   workflow_dispatch:
 
 env:

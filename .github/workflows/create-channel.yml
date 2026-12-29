@@ -7,18 +7,6 @@ name: create-channel
 # its shots light and dark. Synthetic only: nothing here talks to Slack,
 # and the invites go to internal/fakeslack's recorder.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run create-channel.yml --ref <branch>)
-    paths:
-      - "internal/ui/create_channel*.go"
-      - "internal/ui/popups/create_channel*.go"
-      - "internal/ui/popups/modal.go"
-      - "internal/core/create*.go"
-      - "internal/core/invite*.go"
-      - "internal/ui/popups/invite*.go"
-      - "internal/fakeslack/channels.go"
-      - "internal/fakeslack/invites.go"
-      - ".github/workflows/create-channel.yml"
   workflow_dispatch:
 
 env:

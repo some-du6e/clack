@@ -5,37 +5,6 @@ name: menu-keys
 # both hint styles, light and dark. Synthetic only: the fake Slack in
 # internal/fakeslack, nothing talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run menu-keys.yml --ref <branch>)
-    paths:
-      - "internal/ui/shortcut/**"
-      - "internal/ui/popups/menu*.go"
-      - "internal/ui/popups/actions_*.go"
-      - "internal/ui/popups/search_view.go"
-      - "internal/ui/popups/style.go"
-      - "internal/ui/popups/popover.go"
-      - "internal/ui/keys.go"
-      - "internal/ui/menu_keys*.go"
-      - "internal/ui/menubar/**"
-      - "internal/ui/composer/chrome.go"
-      - "internal/ui/slackc/kit/menus.go"
-      - "internal/ui/popups/button_v2.go"
-      - "internal/ui/popups/experiments.go"
-      - "internal/ui/popups/exp_menus*_test.go"
-      - "internal/ui/popups/border_snap_test.go"
-      - "internal/ui/popups/card_ring*.go"
-      - "internal/ui/popups/optionlist.go"
-      - "internal/ui/theme/tooltip*.go"
-      - "internal/ui/theme/button*.go"
-      - "internal/core/message_menu.go"
-      - "internal/ui/popups/message_actions*_test.go"
-      - "internal/ui/popups/button_group.go"
-      - "internal/ui/popups/modal.go"
-      - "internal/ui/workflow_details*.go"
-      - "internal/ui/toast_slack.go"
-      - "internal/ui/composer/schedule_share*.go"
-      - "internal/fakeslack/moderation.go"
-      - ".github/workflows/menu-keys.yml"
   workflow_dispatch:
 
 env:

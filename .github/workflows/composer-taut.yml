@@ -4,14 +4,6 @@ name: composer-taut
 # sends, pastes and live markup through the composer's real call sites, plus
 # the no-plugin allocation checks and benchmarks.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run composer-taut.yml --ref <branch>)
-    paths:
-      - "internal/ui/composer/**"
-      - "internal/taut/**"
-      - "internal/pluginconf/**"
-      - "internal/jsrt/**"
-      - ".github/workflows/composer-taut.yml"
   workflow_dispatch:
     inputs:
       ref:

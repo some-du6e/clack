@@ -5,17 +5,6 @@ name: prefs-audit-shots
 # internal/fakeslack, then runs the page and round-trip tests. Synthetic
 # data only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run prefs-audit-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/prefs*.go"
-      - "internal/ui/popups/prefs_availability.go"
-      - "internal/ui/theme/rolehex*.go"
-      - "internal/core/prefs_more.go"
-      - "internal/core/rail.go"
-      - "internal/store/store.go"
-      - "internal/fakeslack/fakeslack.go"
-      - ".github/workflows/prefs-audit-shots.yml"
   workflow_dispatch:
 
 env:

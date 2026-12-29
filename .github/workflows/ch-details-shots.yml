@@ -9,38 +9,6 @@ name: ch-details-shots
 # and dark). Synthetic only: nothing here talks to Slack, starts a call,
 # sends an email or changes a setting (fakeslack answers the writes).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run ch-details-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/views/details.go"
-      - "internal/ui/details_title_shot_test.go"
-      - "internal/ui/views/details_more.go"
-      - "internal/ui/views/details_call.go"
-      - "internal/ui/views/details_email.go"
-      - "internal/ui/views/details_w13_test.go"
-      - "internal/ui/popups/channel_email.go"
-      - "internal/ui/details_w13_shots_test.go"
-      - "internal/core/chdetails_email.go"
-      - "internal/fakeslack/calls_email.go"
-      - "internal/ui/views/details_posting.go"
-      - "internal/ui/views/details_history.go"
-      - "internal/ui/views/details_w14_test.go"
-      - "internal/ui/popups/apps_browser.go"
-      - "internal/ui/details_w14_test.go"
-      - "internal/core/chposting.go"
-      - "internal/core/apps_index.go"
-      - "internal/core/history_preview.go"
-      - "internal/ui/views/details_slack_test.go"
-      - "internal/ui/details_audit_test.go"
-      - "internal/ui/details_host.go"
-      - "internal/core/chdetails.go"
-      - "internal/ui/views/details_managing.go"
-      - "internal/ui/views/details_retention.go"
-      - "internal/ui/views/details_retention_test.go"
-      - "internal/ui/details_manage_state_test.go"
-      - "internal/core/channel_retention.go"
-      - "internal/fakeslack/channel_manage.go"
-      - ".github/workflows/ch-details-shots.yml"
   workflow_dispatch:
     inputs:
       expect_fail:

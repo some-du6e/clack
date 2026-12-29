@@ -16,8 +16,8 @@ name: go-cache
 # (gh workflow run go-cache.yml --ref main). Synthetic: builds only, no
 # tests run, nothing talks to Slack.
 on:
-  push:
-    branches: [main] # the jobs run on main only: only main's entries reach every branch
+  schedule:
+    - cron: "0 6 * * *" # refresh main Go caches daily without starving push CI
   workflow_dispatch:
 
 permissions:

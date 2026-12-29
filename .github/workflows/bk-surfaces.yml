@@ -6,22 +6,6 @@ name: bk-surfaces
 # Home, ephemerals, shortcuts, pasted permalinks becoming composer slugs.
 # Screenshots in light and dark are the bk-surfaces-shots artifact.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run bk-surfaces.yml --ref <branch>)
-    paths:
-      - "internal/ui/blockkit/**"
-      - "internal/ui/richview/**"
-      - "internal/richtext/**"
-      - "internal/chart/**"
-      - "internal/ui/composer/**"
-      - "internal/core/interactive*.go"
-      - "internal/core/slugs.go"
-      - "internal/store/convkind.go"
-      - "internal/fakeslack/**"
-      - "internal/ui/bk_surfaces_test.go"
-      - "internal/ui/bk_inputs_test.go"
-      - "third_party/gioui.org/widget/editor.go"
-      - ".github/workflows/bk-surfaces.yml"
   workflow_dispatch:
 
 env:

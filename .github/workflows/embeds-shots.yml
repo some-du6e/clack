@@ -14,45 +14,6 @@ name: embeds-shots
 # headlessly against internal/fakeslack. Synthetic only: nothing here
 # talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run embeds-shots.yml --ref <branch>)
-    paths:
-      - "internal/richtext/message.go"
-      - "internal/richtext/types.go"
-      - "internal/slack/types.go"
-      - "internal/slack/methods.go"
-      - "internal/core/writes.go"
-      - "internal/fakeslack/embeds.go"
-      - "internal/ui/richview/unfurl.go"
-      - "internal/ui/richview/unfurl_test.go"
-      - "internal/ui/richview/unfurl_click_test.go"
-      - "internal/ui/richview/unfurl_hover.go"
-      - "internal/ui/richview/unfurl_hover_test.go"
-      - "internal/ui/richview/style.go"
-      - "internal/ui/hovercard/**"
-      - "internal/ui/hover_card.go"
-      - "internal/ui/popups/unfurl_preview.go"
-      - "internal/ui/popups/profile_card.go"
-      - "internal/ui/messages/context.go"
-      - "internal/ui/icons/iconfont.go"
-      - "internal/store/store.go"
-      - "internal/fakeslack/fakeslack.go"
-      - "internal/ui/embeds_hover_test.go"
-      - "internal/ui/messages/unfurl_menu_test.go"
-      - "internal/ui/richview/hit.go"
-      - "internal/ui/richview/cards.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/richview/view.go"
-      - "internal/ui/richview/flow.go"
-      - "internal/ui/icons/redrawn.go"
-      - "internal/ui/popups/actions_message.go"
-      - "internal/ui/popups/lightbox.go"
-      - "internal/ui/popups/lightbox_unfurl_test.go"
-      - "internal/ui/messages/file_rects.go"
-      - "internal/ui/messages/host.go"
-      - "internal/ui/messages/row.go"
-      - "internal/ui/embeds_shots_test.go"
-      - ".github/workflows/embeds-shots.yml"
   workflow_dispatch:
 
 env:

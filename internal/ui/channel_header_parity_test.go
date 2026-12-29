@@ -229,12 +229,50 @@ func TestChannelAddCanvasTab(t *testing.T) {
 	e := startEnv(t, fs, t.TempDir())
 	e.size = image.Pt(1200, 800)
 	e.waitReady()
-	ch := fakeslackMemberChannel(e)
-	e.openChannel(ch)
-	e.until("tabs loaded", 10*time.Second, func() bool { return e.a.data.tabsDone[ch] })
-	tabs := e.a.channelTabs(ch)
+
+	var withCanvas, withoutCanvas string
+	for _, s := range e.a.model().Sections {
+		for _, id := range s.Rows {
+			c := e.a.model().conv(id)
+			if c == nil || c.Kind != "channel" || c.Preview {
+				continue
+			}
+			e.openChannel(id)
+			e.until("tabs loaded", 10*time.Second, func() bool { return e.a.data.tabsDone[id] })
+			hasCanvas := false
+			for _, tab := range e.a.Core().ChannelTabs(id) {
+				if tab.Type == "canvas" || tab.Type == "channel_canvas" {
+					hasCanvas = true
+					break
+				}
+			}
+			if hasCanvas && withCanvas == "" {
+				withCanvas = id
+			}
+			if !hasCanvas && withoutCanvas == "" {
+				withoutCanvas = id
+			}
+			if withCanvas != "" && withoutCanvas != "" {
+				break
+			}
+		}
+		if withCanvas != "" && withoutCanvas != "" {
+			break
+		}
+	}
+	if withoutCanvas == "" {
+		t.Fatal("no member channel without a canvas tab in synthetic workspace")
+	}
+	tabs := e.a.channelTabs(withoutCanvas)
 	if len(tabs) < 2 || tabs[1].typ != "channel_canvas" || tabs[1].label != "Add canvas" {
-		t.Fatalf("channel tabs = %+v, want Add canvas right after Messages", tabs)
+		t.Fatalf("channel %s tabs = %+v, want Add canvas right after Messages", withoutCanvas, tabs)
+	}
+	if withCanvas != "" {
+		for _, tab := range e.a.channelTabs(withCanvas) {
+			if tab.typ == "channel_canvas" {
+				t.Fatalf("channel %s already has a canvas tab, should not synthesize Add canvas: %+v", withCanvas, e.a.channelTabs(withCanvas))
+			}
+		}
 	}
 }
 

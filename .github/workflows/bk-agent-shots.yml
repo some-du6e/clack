@@ -7,23 +7,6 @@ name: bk-agent-shots
 # PNGs. Also runs the agent tests across richtext, core, composer and
 # blockkit. Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run bk-agent-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/blockkit/agent*.go"
-      - "internal/richtext/agent*.go"
-      - "internal/ui/richview/agent*.go"
-      - "internal/ui/messages/agent*.go"
-      - "internal/core/agent*.go"
-      - "internal/fakeslack/agents.go"
-      - "internal/fakeslack/agent_tasks.go"
-      - "internal/ui/views/agent_tasks.go"
-      - "internal/ui/agent_tasks_tab*.go"
-      - "internal/ui/blockkit/apphome.go"
-      - "internal/ui/messages/plan_block_test.go"
-      - "internal/ui/app_plan_test.go"
-      - "internal/ui/composer/typing*.go"
-      - ".github/workflows/bk-agent-shots.yml"
   workflow_dispatch:
     inputs:
       expect_fail:

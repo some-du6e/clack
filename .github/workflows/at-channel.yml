@@ -5,15 +5,6 @@ name: at-channel
 # (light and dark) and saved as screenshots. Synthetic only: nothing here
 # talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run at-channel.yml --ref <branch>)
-    paths:
-      - "internal/core/broadcast*.go"
-      - "internal/core/teamprefs.go"
-      - "internal/ui/composer/broadcast*.go"
-      - "internal/ui/popups/modal.go"
-      - "internal/fakeslack/**"
-      - ".github/workflows/at-channel.yml"
   workflow_dispatch:
 
 env:

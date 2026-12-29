@@ -113,7 +113,7 @@ func TestIdleFrames(t *testing.T) {
 				e.shutdown()
 			})
 			t.Run("views", func(t *testing.T) {
-				// the rail's and the sidebar's views, with their fixtures
+				// the rail's and the sidebar's views, with their fixtures (part 1)
 				sz := fakeslack.Small
 				sz.Views = true
 				sz.DMsTab = true
@@ -124,7 +124,29 @@ func TestIdleFrames(t *testing.T) {
 				ch := fakeslack.ThreadPublicID
 				e.openChannel(ch)
 				e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
-				for _, page := range []string{"threads", "later", "dms", "files", "huddles", "unreads", "drafts", "saved"} {
+				for _, page := range []string{"threads", "later", "dms", "files"} {
+					e.a.Navigate(page)
+					e.frame()
+					e.idle(t, p, page, false)
+				}
+				e.a.Navigate("directories")
+				e.frame()
+				e.idle(t, p, "directories", true) // Slack focuses its search field
+				e.shutdown()
+			})
+			t.Run("views_more", func(t *testing.T) {
+				// the rail's and the sidebar's views, with their fixtures (part 2)
+				sz := fakeslack.Small
+				sz.Views = true
+				sz.DMsTab = true
+				sz.Unreads = true
+				sz.ThreadHeader = true
+				e := newIdleEnv(t, sz, motion.override)
+				measured.Store(e.a)
+				ch := fakeslack.ThreadPublicID
+				e.openChannel(ch)
+				e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
+				for _, page := range []string{"huddles", "unreads", "drafts", "saved"} {
 					e.a.Navigate(page)
 					e.frame()
 					e.idle(t, p, page, false)
@@ -163,9 +185,6 @@ func TestIdleFrames(t *testing.T) {
 					inbox[k] = nil // as experiments.getByUser had them again
 				}
 				e.a.Core().SetExperimentGroups(inbox)
-				e.a.Navigate("directories")
-				e.frame()
-				e.idle(t, p, "directories", true) // Slack focuses its search field
 				e.shutdown()
 			})
 			if motion.override >= 0 {
@@ -200,11 +219,21 @@ func TestIdleFrames(t *testing.T) {
 				}
 				e.r.Queue(pointer.Event{Kind: pointer.Leave, Source: pointer.Mouse, Position: f32.Pt(-1, -1)})
 				e.frame()
-
+				e.shutdown()
+			})
+			t.Run("pointer_live", func(t *testing.T) {
 				// a busy workspace's socket about nothing on screen: people
 				// Clack never drew changing their profiles and presence, new
 				// custom emoji, typing in another channel (Hack Club's stream
 				// while the client sits in one channel); ten events a second
+				sz := fakeslack.Small
+				sz.Unread = 0
+				sz.ThreadHeader = true
+				e := newIdleEnv(t, sz, motion.override)
+				measured.Store(e.a)
+				ch := fakeslack.ThreadPublicID
+				e.openChannel(ch)
+				e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
 				other := ""
 				for _, id := range e.fs.ChannelIDs() {
 					if id != ch {
@@ -262,14 +291,10 @@ func TestIdleFrames(t *testing.T) {
 				e.shutdown()
 			})
 			t.Run("galleries", func(t *testing.T) {
-				// every fixture gallery's messages laid out at once (a window
-				// tall enough for most of them): Block Kit, link previews,
-				// files, an agent's thread, work objects, workflows, pins, bot
-				// and app senders
+				// fixture galleries (part 1): Block Kit, link previews, files, agent thread
 				sz := fakeslack.Small
 				sz.Unread = 0
 				sz.Gallery, sz.Embeds, sz.Files, sz.AgentThread = true, true, true, true
-				sz.WorkObjects, sz.Workflows, sz.PinsFolders, sz.Identity = true, true, true, true
 				e := newIdleEnv(t, sz, motion.override)
 				measured.Store(e.a)
 				e.size = image.Pt(1440, 4000)
@@ -278,6 +303,24 @@ func TestIdleFrames(t *testing.T) {
 					{"#embeds-gallery", fakeslack.EmbedsChannelID},
 					{"#files-gallery", fakeslack.FilesChannelID},
 					{"the agent's DM", fakeslack.AgentDMID},
+				} {
+					e.openChannel(g.ch)
+					if !e.untilSoft(20*time.Second, func() bool { return e.loadedMessages(g.ch) > 0 }) {
+						t.Logf("%s: no history loaded", g.name)
+					}
+					e.idle(t, p, g.name, true)
+				}
+				e.shutdown()
+			})
+			t.Run("galleries_more", func(t *testing.T) {
+				// fixture galleries (part 2): work objects, workflows, pins, bot/app senders
+				sz := fakeslack.Small
+				sz.Unread = 0
+				sz.WorkObjects, sz.Workflows, sz.PinsFolders, sz.Identity = true, true, true, true
+				e := newIdleEnv(t, sz, motion.override)
+				measured.Store(e.a)
+				e.size = image.Pt(1440, 4000)
+				for _, g := range []struct{ name, ch string }{
 					{"#work-objects", fakeslack.WorkObjectsChannelID},
 					{"#workflows-gallery", fakeslack.WorkflowsChannelID},
 					{"#pins-gallery", fakeslack.PinsChannelID},

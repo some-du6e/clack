@@ -5,24 +5,6 @@ name: sender-identity
 # fixtures, and screenshots of #identity-fixtures in light and dark
 # (GPU, synthetic data only: nothing here talks to Slack).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run sender-identity.yml --ref <branch>)
-    paths:
-      - "internal/core/sender*.go"
-      - "internal/core/badge.go"
-      - "internal/store/store.go"
-      - "internal/imgcache/svg*.go"
-      - "internal/slackasset/**"
-      - "internal/ui/popups/profile_card.go"
-      - "internal/ui/popups/app_card.go"
-      - "internal/ui/system_dm_avatar_test.go"
-      - "internal/core/app.go"
-      - "internal/core/app_card.go"
-      - "internal/core/events.go"
-      - "internal/fakeslack/**"
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/style.go"
-      - ".github/workflows/sender-identity.yml"
   workflow_dispatch:
 
 env:

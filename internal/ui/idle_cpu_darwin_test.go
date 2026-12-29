@@ -172,7 +172,7 @@ func TestMacIdleCPU(t *testing.T) {
 	n := 0
 	measure := func(name string, caret bool) idleprobe.Report {
 		t.Helper()
-		time.Sleep(3 * time.Second) // loads, opening animations
+		time.Sleep(2 * time.Second) // loads, opening animations
 		n++
 		var prof *os.File
 		if prefix != "" {

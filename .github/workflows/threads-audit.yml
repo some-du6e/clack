@@ -11,41 +11,6 @@ name: threads-audit
 # (.github/scripts/threads_ref.py) next to them. Synthetic only: nothing
 # here talks to Slack's API or opens the Slack client.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run threads-audit.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/thread*.go"
-      - "internal/ui/messages/bk_thread_test.go"
-      - "internal/ui/blockkit/draw.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/messages/reply_bar.go"
-      - "internal/ui/messages/list.go"
-      - "internal/ui/messages/toolbar_hold.go"
-      - "internal/ui/toolbar_click_test.go"
-      - "internal/ui/messages/row.go"
-      - "internal/ui/messages/util.go"
-      - "internal/ui/secondary.go"
-      - "internal/ui/thread_focus_input.go"
-      - "internal/ui/threads_audit_reply_focus_test.go"
-      - "internal/ui/popups/actions_context.go"
-      - "internal/ui/mount.go"
-      - "internal/ui/notify_threads.go"
-      - "internal/ui/threads_audit_test.go"
-      - "internal/ui/backend.go"
-      - "internal/ui/keys.go"
-      - "internal/ui/conversation.go"
-      - "internal/ui/thread_modj_test.go"
-      - "internal/ui/messages/gap_shots_test.go"
-      - "internal/ui/composer/chrome.go"
-      - "internal/ui/popups/actions_thread.go"
-      - "internal/core/manage.go"
-      - "internal/core/thread_read_test.go"
-      - "internal/core/thread_lock*.go"
-      - "internal/ui/joinpane.go"
-      - "internal/ui/threads_locked_test.go"
-      - "internal/fakeslack/threads_audit.go"
-      - ".github/scripts/threads_ref.py"
-      - ".github/workflows/threads-audit.yml"
   workflow_dispatch:
     inputs:
       expect_fail:

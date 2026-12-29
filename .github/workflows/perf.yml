@@ -42,8 +42,6 @@ name: perf
 #     report answers "what changed since the last release" and the base
 #     never ages out of compatibility with the harness.
 on:
-  push:
-    branches: [perf] # main and ui: dispatch it (gh workflow run perf.yml); on every push it held runners ci waited for
   workflow_dispatch:
     inputs:
       base:

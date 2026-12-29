@@ -7,30 +7,6 @@ name: image-send
 # the placeholder and the final row, light and dark, rendered headlessly
 # against internal/fakeslack. Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run image-send.yml --ref <branch>)
-    paths:
-      - "internal/core/upload_send.go"
-      - "internal/core/writes.go"
-      - "internal/core/send.go"
-      - "internal/fakeslack/drafts.go"
-      - "internal/fakeslack/faults.go"
-      - "internal/localimg/**"
-      - "internal/imgcache/**"
-      - "internal/fakeslack/gifs.go"
-      - "internal/ui/richview/animated.go"
-      - "internal/ui/gif_shots_test.go"
-      - "internal/richtext/message.go"
-      - "internal/ui/richview/filemeta.go"
-      - "internal/ui/richview/pending.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/composer/attach.go"
-      - "internal/ui/composer/composer.go"
-      - "internal/ui/composer/taut.go"
-      - "internal/ui/messages/row.go"
-      - "internal/ui/popups/file_upload_error.go"
-      - "internal/ui/image_send_shots_test.go"
-      - ".github/workflows/image-send.yml"
   workflow_dispatch:
 
 env:

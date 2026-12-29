@@ -4,16 +4,6 @@ name: bbm-shots
 # headlessly through Gio's GPU renderer (Mesa llvmpipe), and uploads light
 # and dark screenshots of each surface in the mode (bbm-shots).
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run bbm-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/bbm*.go"
-      - "internal/ui/sidebar.go"
-      - "internal/ui/prefs_pages.go"
-      - "internal/ui/messages/persist.go"
-      - "internal/ui/messages/bbm_test.go"
-      - "internal/ui/icons/bbm.go"
-      - ".github/workflows/bbm-shots.yml"
   workflow_dispatch:
 
 env:

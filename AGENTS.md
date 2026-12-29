@@ -5,6 +5,7 @@
 - Trace bugs with logs and add focused regression tests using synthetic data. Never put real workspace messages, authors, handles, channel names, or custom emoji names in commits, comments, tests, PRs, or release notes — always use synthetic placeholders. For live Slack access, follow [Hack Club's scraping policy](https://news.hackclub.com/news/scraping-use-policy/).
 - Measure performance before and after each optimization on the same workload.
 - Format locally. Push conventional commits to `main`. Run builds and suites in GitHub Actions. Inspect failures with `gh run view <id> --log-failed`.
+- Strict CI wall-clock limit: **4.5 minutes** (prompt caching expires at 5 minutes). Keep every push CI run under 4.5 minutes by sharding, parallelizing, and avoiding slow serial steps.
 
 ## Releases
 

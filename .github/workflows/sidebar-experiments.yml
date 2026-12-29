@@ -9,28 +9,6 @@ name: sidebar-experiments
 # each experiment flipped, every state saved as a screenshot. Synthetic
 # only: nothing here talks to Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run sidebar-experiments.yml --ref <branch>)
-    paths:
-      - "internal/ui/sidebar*.go"
-      - "internal/ui/temp_mute_test.go"
-      - "internal/ui/section_menu.go"
-      - "internal/ui/popups/notify_menu.go"
-      - "internal/core/sidebar_filter*.go"
-      - "internal/core/temp_mute*.go"
-      - "internal/fakeslack/closed_dms.go"
-      - "internal/ui/messages/active_thread*.go"
-      - "internal/core/section_move.go"
-      - "internal/ui/section_huddle_test.go"
-      - "internal/ui/huddleui/sidebar_suffix.go"
-      - "internal/core/sidebar_docs*.go"
-      - "internal/fakeslack/file_channels.go"
-      - "internal/core/sidebar_rules*.go"
-      - "internal/core/sidebar_keep_test.go"
-      - "internal/core/drafts.go"
-      - "internal/fakeslack/sections.go"
-      - "internal/ui/huddle_wire.go"
-      - ".github/workflows/sidebar-experiments.yml"
   workflow_dispatch:
 
 env:

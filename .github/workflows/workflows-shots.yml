@@ -9,19 +9,6 @@ name: workflows-shots
 # as the workflows-shots artifact. Synthetic only: nothing here talks to
 # Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run workflows-shots.yml --ref <branch>)
-    paths:
-      - "internal/core/workflows*.go"
-      - "internal/fakeslack/workflows.go"
-      - "internal/ui/blockkit/workflow*.go"
-      - "internal/ui/views/details_automations*.go"
-      - "internal/ui/workflows_wire*.go"
-      - "internal/ui/workflows_tab*.go"
-      - "internal/ui/workflow_details*.go"
-      - "internal/richtext/workflow_mention*.go"
-      - "internal/ui/popups/workflows.go"
-      - ".github/workflows/workflows-shots.yml"
   workflow_dispatch:
 
 env:

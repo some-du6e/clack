@@ -310,8 +310,10 @@ var experimentReads = map[string][]string{
 	// channel header, tabs and details (channel.go, views/details*.go)
 	"ai_channel_exclusions": on, "enable_new_channel_settings": on,
 	"move_channel_tabs_settings": on, "mpdm_default_exclude_history_clients_webapp": on,
-	"channel_details_agents_apps_tab":    on,
-	"list_channel_tab_show_view_name_fe": on, "lists_channel_tabs_default_view": on,
+	"channel_details_agents_apps_tab":        on,
+	"canvas_read_only_role":                  on,
+	"hide_add_canvas_tab_after_tab_creation": {"treatment"},
+	"list_channel_tab_show_view_name_fe":     on, "lists_channel_tabs_default_view": on,
 	ExpChannelJoinWithAgents: on, ExpChannelHeaderWithAgents: on, ExpAgentsInChannelsImprovements: on, // the join card and header count (channel_agents.go)
 	// secondary views, messages and workflows (merged from their branches)
 	"nested_secondary_view": on, "secondary_view_default_width": on, "unread_thread_indication_in_replybar": on, "replybar_unread_reliability_fix": on,

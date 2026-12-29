@@ -9,26 +9,6 @@ name: updater
 # Preferences > Clack > Updates and the update UI in each state, plus
 # the whole window against the fake Slack.
 on:
-  push:
-    branches: [main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run updater.yml --ref <branch>)
-    paths:
-      - 'internal/desktop/**'
-      - 'internal/ui/desktop.go'
-      - 'internal/ui/update_*.go'
-      - 'internal/ui/theme/progress.go'
-      - 'internal/ui/chrome.go'
-      - 'internal/ui/slackc_shell.go'
-      - 'internal/ui/secondary.go'
-      - 'internal/ui/macmenu*.go'
-      - 'internal/ui/actions.go'
-      - 'internal/ui/prefs_sections.go'
-      - 'internal/ui/clack_prefs*.go'
-      - 'internal/ui/prefs_form.go'
-      - 'internal/ui/popups/actions_menus.go'
-      - 'README.md'
-      - 'cmd/clack/**'
-      - 'packaging/windows/**'
-      - '.github/workflows/updater.yml'
   pull_request:
   workflow_dispatch:
 
