@@ -56,7 +56,8 @@ type sbRow struct {
 }
 
 type sidebarState struct {
-	width int // dp: the width drawn (widthFor, each layout)
+	pane  keptPane[sidebarKey] // what it drew last (keep_pane.go)
+	width int                  // dp: the width drawn (widthFor, each layout)
 	sbWidthState
 	hidden    bool
 	list      widget.List

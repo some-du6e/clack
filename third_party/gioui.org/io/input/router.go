@@ -84,6 +84,9 @@ type Router struct {
 	// Clack patch 72: the part of the frame being laid out, nil outside one
 	// (Source.BeginPart)
 	part *Part
+	// Clack patch 72: the frame the layout in progress asks for, and the one
+	// the last layout did (Source.WakeDue)
+	waking, woke wakeUp
 }
 
 // Source implements the interface between a Router and user interface widgets.
@@ -512,6 +515,7 @@ func (q *Router) Frame(frame *op.Ops) {
 
 	// Collapse state and events.
 	q.collapseState(len(q.changes) - 1)
+	q.woke, q.waking = q.waking, wakeUp{} // Clack patch 72
 }
 
 // Queue events to be routed.
@@ -734,6 +738,7 @@ func (q *Router) executeCommand(c Command) stateChange {
 	case resetPointersCmd: // Clack patch 49 (clack_reset.go)
 		state.pointerState, evts = q.pointer.queue.resetPointers(q.handlers, state.pointerState)
 	case op.InvalidateCmd:
+		q.waking.ask(req.At) // Clack patch 72
 		if !q.wakeup || req.At.Before(q.wakeupTime) {
 			q.wakeup = true
 			q.wakeupTime = req.At

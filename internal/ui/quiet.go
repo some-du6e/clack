@@ -167,6 +167,8 @@ const (
 // frame lock held.
 func (a *App) tryQuietFrame(now time.Time, size image.Point, m unit.Metric, insets app.Insets, asked bool, askedAt time.Time, src input.Source) bool {
 	if !a.quietFrame(now, size, m, insets, asked, askedAt) {
+		q := &a.quiet
+		a.hoverFrame = a.hoverOnlyFrame(now, size == q.size && m == q.metric && insets == q.insets && a.zoomFactor() == q.zoom, src)
 		return false
 	}
 	src.Replay()

@@ -392,8 +392,11 @@ type App struct {
 	// was drawn for, and how many frames were quiet
 	layoutDue, animDue atomic.Bool
 	quiet              quietState
-	quietFrames        atomic.Uint64 // QuietFrames
-	quietWhy           string        // why the last frame wasn't quiet ("" when it was; tests, the perf job)
+	// hoverFrame: the frame about to be laid out may keep panes; hoverOnly:
+	// the one in progress may (keep_pane.go)
+	hoverFrame, hoverOnly bool
+	quietFrames           atomic.Uint64 // QuietFrames
+	quietWhy              string        // why the last frame wasn't quiet ("" when it was; tests, the perf job)
 
 	swipe         swiper           // trackpad history swipes (swipe.go, nav.go)
 	swipeNow      swipeState       // this frame's swipe progress, for the arrow
@@ -972,6 +975,7 @@ func (a *App) newContext(ops *op.Ops, e app.FrameEvent) layout.Context {
 
 // frame lays out the whole window.
 func (a *App) frame(gtx layout.Context) {
+	a.hoverOnly, a.hoverFrame = a.hoverFrame, false // this one's (keep_pane.go)
 	sz := gtx.Constraints.Max
 	a.pxPerDp = gtx.Metric.PxPerDp
 	a.winSize = sz
@@ -1173,11 +1177,11 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 				func() {
 					defer rr.Push(gtx.Ops).Pop()
 					atExact(gtx, sb.Min, sb.Size(), func(gtx layout.Context) layout.Dimensions {
-						return sv.Wrap(gtx, a.layoutSidebar)
+						return sv.Wrap(gtx, a.layoutKeptSidebar)
 					})
 				}()
 			} else {
-				atExact(gtx, sb.Min, sb.Size(), a.layoutSidebar)
+				atExact(gtx, sb.Min, sb.Size(), a.layoutKeptSidebar)
 			}
 			a.th.Chrome = false
 			sv.Leave()

@@ -23,14 +23,19 @@ type Part struct {
 	filters []taggedFilter
 	keys    keyFilter
 	keeps   []partKeep
-	follow  []event.Tag
-	followB []time.Time
+	follow  []partFollow
 	wake    bool
 	wakeAt  time.Time
 	// acted: it was handed an event, or ran a command that changes the
 	// input state: what it drew may be behind what it knows
 	acted bool
 	outer *Part
+}
+
+// partFollow is an area the part was placed by, and where it was told it is.
+type partFollow struct {
+	tag event.Tag
+	followedArea
 }
 
 type partKeep struct {
@@ -43,7 +48,7 @@ func (s Source) BeginPart(p *Part) {
 	clear(p.filters)
 	clear(p.keeps)
 	clear(p.follow)
-	*p = Part{filters: p.filters[:0], keys: p.keys[:0], keeps: p.keeps[:0], follow: p.follow[:0], followB: p.followB[:0]}
+	*p = Part{filters: p.filters[:0], keys: p.keys[:0], keeps: p.keeps[:0], follow: p.follow[:0]}
 	if !s.Enabled() {
 		p.acted = true // nothing it asks is heard: never drawn again
 		return
@@ -67,7 +72,6 @@ func (p *Part) add(in *Part) {
 	p.keys = append(p.keys, in.keys...)
 	p.keeps = append(p.keeps, in.keeps...)
 	p.follow = append(p.follow, in.follow...)
-	p.followB = append(p.followB, in.followB...)
 	if in.wake {
 		p.asked(in.wakeAt)
 	}
@@ -105,6 +109,24 @@ func (s Source) OnlyHover() bool {
 	return true
 }
 
+// wakeUp is the earliest frame the InvalidateCmds of a layout asked for.
+type wakeUp struct {
+	asked bool
+	at    time.Time
+}
+
+func (w *wakeUp) ask(at time.Time) {
+	if !w.asked || at.Before(w.at) {
+		w.asked, w.at = true, at
+	}
+}
+
+// WakeDue reports whether the last frame's layout, or an area it followed,
+// asked for a frame by now: something may be moving.
+func (s Source) WakeDue(now time.Time) bool {
+	return s.r == nil || s.r.woke.asked && !s.r.woke.at.After(now)
+}
+
 // PartAgain says the part p recorded shows its last ops again in the frame
 // in progress, at now, in place of being laid out: its handlers are asked
 // for as they were. It reports false, and does nothing, when the part has to
@@ -132,6 +154,12 @@ func (s Source) PartAgain(p *Part, now time.Time) bool {
 			}
 		}
 	}
+	for i := range p.follow {
+		f := &p.follow[i]
+		if full, _, ok := q.AreaBounds(f.tag); ok != f.ok || ok && full != f.full {
+			return false // it was placed by where that area no longer is
+		}
+	}
 	for i := range p.filters {
 		f := &p.filters[i]
 		h := q.stateFor(f.tag)
@@ -146,9 +174,12 @@ func (s Source) PartAgain(p *Part, now time.Time) bool {
 	for _, k := range p.keeps {
 		q.stateFor(k.tag).nextKeep = k.k
 	}
-	for i, tag := range p.follow {
-		q.FollowAreaBy(tag, p.followB[i])
+	part := q.part
+	q.part = nil // o.add below has them
+	for _, f := range p.follow {
+		q.FollowAreaBy(f.tag, f.by)
 	}
+	q.part = part
 	if p.wake {
 		q.executeCommand(op.InvalidateCmd{At: p.wakeAt})
 	}

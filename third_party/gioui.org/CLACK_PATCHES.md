@@ -3629,12 +3629,15 @@ for its handlers as though they had been laid out:
   the input state.
 - `PartAgain` asks for all of that again. It refuses, and the pane has to be
   laid out, when an event waits for one of its handlers, when it was handed
-  one in the layout recorded (what it drew may be behind what it knows), and
-  when the time it waited for has come.
-- `OnlyHover` says all that waits is the mouse moving with no button down.
+  one in the layout recorded (what it drew may be behind what it knows), when
+  the time it waited for has come, and when an area it follows (patch 57) is
+  no longer where it was told.
+- `OnlyHover` says all that waits is the mouse moving with no button down,
+  and `WakeDue` that the last layout asked for a frame by now.
+- `op.Ops.StatesFrom` (`op/clack_states.go`, `internal/ops/clack_states.go`)
+  gives the pane's ops their own numbers for the states a `Defer` saves. Gio
+  counts them per `Ops`, and all the ops of a frame share one table.
 
-The program answers for everything else the pane draws from. A `Defer` in the
-pane's ops must not reach the window's: Gio numbers saved states per `Ops`
-(see patch 31's use in the inspect tool).
+The program answers for everything else the pane draws from.
 
 Tests: `TestClackPartAgain`. Not in `UPSTREAM.patch`.

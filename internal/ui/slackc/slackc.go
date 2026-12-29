@@ -521,6 +521,9 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		in.sent = h ^ 1 // the first frame always renders
 	}
 	in.drawn(t)
+	if partRoots != nil {
+		partRoots.ins = append(partRoots.ins, in)
+	}
 	nodes := in.tree.Load()
 	retry := nodes != nil && len(*nodes) == 0 && !in.rowRetried && watchedRow(name)
 	if retry {

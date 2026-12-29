@@ -29,7 +29,7 @@ func (q *Router) FollowArea(tag event.Tag) (full, shown image.Rectangle, ok bool
 func (q *Router) FollowAreaBy(tag event.Tag, by time.Time) (full, shown image.Rectangle, ok bool) {
 	full, shown, ok = q.AreaBounds(tag)
 	if p := q.part; p != nil { // Clack patch 72
-		p.follow, p.followB = append(p.follow, tag), append(p.followB, by)
+		p.follow = append(p.follow, partFollow{tag, followedArea{full: full, ok: ok, by: by}})
 	}
 	if q.follow == nil {
 		q.follow = map[event.Tag]followedArea{}
@@ -78,6 +78,7 @@ func (q *Router) followFrame() {
 		if h := ExecuteHook; h != nil {
 			h(op.InvalidateCmd{At: f.by}) // patch 10: the idle probe names this frame's asker (followFrame)
 		}
+		q.waking.ask(f.by) // Clack patch 72
 		if !q.wakeup || f.by.Before(q.wakeupTime) {
 			q.wakeup, q.wakeupTime = true, f.by
 		}

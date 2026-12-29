@@ -145,6 +145,7 @@ type Cache struct {
 	gen      uint32
 	genEls   []*list.Element
 	genLoads []key
+	part     *PartImages // the part of the frame being laid out (BeginPart)
 
 	// the next repaints (anim.go wakeLocked): wake for a load's retry, a
 	// layout's worth (invalidate); animWake for an animation's next frame
@@ -629,6 +630,9 @@ func (c *Cache) get(url string, sizePx int, forced bool) (paint.ImageOp, bool) {
 				c.waiting[k] = w
 				c.genLoads = append(c.genLoads, k)
 			}
+			if c.part != nil {
+				c.part.loads = append(c.part.loads, k)
+			}
 			return paint.ImageOp{}, false
 		}
 		// the exact decode replaces it: always for a standard emoji's own
@@ -654,6 +658,9 @@ func (c *Cache) get(url string, sizePx int, forced bool) (paint.ImageOp, bool) {
 	if e.gen != c.gen { // this frame's (FrameRedrawn)
 		e.gen = c.gen
 		c.genEls = append(c.genEls, el)
+	}
+	if c.part != nil {
+		c.part.els = append(c.part.els, el)
 	}
 	if c.liveHeld && c.liveOps && e.frames > 1 && (c.animate || forced) {
 		// HoldLive (anim.go): its live op shows the held frame; nothing
