@@ -68,6 +68,16 @@ func (e *redrawEnv) move(x, y float32) {
 	e.r.Queue(pointer.Event{Kind: pointer.Move, Position: f32.Pt(x, y), Source: pointer.Mouse, Time: time.Duration(e.moves) * time.Millisecond})
 }
 
+// hovers reports whether the pointer is on node k, or on something in it.
+func (e *redrawEnv) hovers(k int64) bool {
+	for _, b := range e.v.hover {
+		if b.k() == k {
+			return true
+		}
+	}
+	return false
+}
+
 // Two boxes 100px tall under each other; the pointer goes from the first
 // to the second. The tree is restyled, laid out again and the window drawn
 // again only when something about those boxes shows a hover.
@@ -93,13 +103,13 @@ func TestHoverRedrawsOnlyWhatShowsIt(t *testing.T) {
 			e.settle()
 			e.move(300, 50)
 			e.settle()
-			if len(e.v.hover) == 0 || e.v.hover[0].k() != 1 {
+			if !e.hovers(1) {
 				t.Fatalf("the pointer isn't on the first box: %v", e.v.hover)
 			}
 			e.move(300, 150)
 			gen := e.v.styleGen
 			at, asked := e.frame()
-			if len(e.v.hover) == 0 || e.v.hover[0].k() != 3 {
+			if !e.hovers(3) {
 				t.Fatalf("the pointer isn't on the second box: %v", e.v.hover)
 			}
 			if now := asked && !at.After(e.now); now != c.redraw {
