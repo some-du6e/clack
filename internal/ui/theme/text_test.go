@@ -97,6 +97,43 @@ func TestCleanTextKeepsHangulFillers(t *testing.T) {
 	}
 }
 
+// On macOS, U+115F (Hangul Choseong Filler) must fall back to a Hangul UI
+// font whose glyph is blank (matching macOS Chromium/Slack), not a symbol or
+// LastResort font that paints a visible "[HCF]" box.
+func TestDarwinHangulFillerBlank(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS system font fallback check")
+	}
+	sh := text.NewShaper(text.WithCollection(FacesFor(false)))
+	var glyphs []text.Glyph
+	sh.LayoutString(text.Parameters{
+		Font:     Font(Regular),
+		PxPerEm:  fixed.I(30),
+		MaxWidth: 1000,
+	}, "\u115F")
+	for {
+		g, ok := sh.NextGlyph()
+		if !ok {
+			break
+		}
+		glyphs = append(glyphs, g)
+	}
+	if len(glyphs) != 1 {
+		t.Fatalf("U+115F shaped as %d glyphs (%+v), want 1", len(glyphs), glyphs)
+	}
+	if glyphs[0].ID == 0 {
+		t.Fatalf("U+115F fell back to .notdef (glyph 0) on macOS")
+	}
+	var ops op.Ops
+	if path := sh.Shape(glyphs); path != (clip.PathSpec{}) {
+		// Check whether the path draws any non-empty ink by checking PathBytes
+		if n := PathBytes(path, len(glyphs)); n > 0 {
+			t.Errorf("U+115F on macOS drew %d path bytes (gid=%d); want a blank glyph like Slack/Chrome", n, glyphs[0].ID)
+		}
+	}
+	_ = ops
+}
+
 // A .notdef in a bold or black row is that face's box, as Blink draws it:
 // FontFallbackIterator's last stage (kFirstCandidateForNotdefGlyph) gives
 // the first candidate, the family's face at the asked weight. fontscan's

@@ -139,6 +139,7 @@ type sidebarState struct {
 
 	// floating "↑/↓ More unreads" pills over the list (sidebar_more_unreads.go)
 	moreUnreads sbMoreUnreads
+	sb          sbScrollbar
 	selFor      string
 	draftChans  map[string]bool
 }
@@ -432,8 +433,13 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 	for i, b := range []string{"compose", "settings"} {
 		x := sz.X - gtx.Dp(8) - gtx.Dp(28)*(i+1) - gtx.Dp(6)*i
+		btn := a.clicks.get("sb." + b)
+		col := c.SidebarText // .p-ia4_sidebar_header__controls: content-inv-sec at rest, content-inv-pry on hover
+		if btn.Hovered() {
+			col = c.SidebarTextUnread
+		}
 		at(gtx, image.Pt(x, gtx.Dp(11)), image.Pt(gtx.Dp(28), gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
-			return iconButton(gtx, a.clicks.get("sb."+b), b, 28, 20, c.SidebarTextUnread, c.SidebarHover, 6)
+			return iconButton(gtx, btn, b, 28, 20, col, c.SidebarHover, 6)
 		})
 	}
 	if clicked(a.clicks.get("sb.compose")) {
@@ -444,7 +450,7 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 
 	// SidebarTextFilterInput (sidebar_text_filter): the header slot's
-	// .headerWrapper__pdaIJ (margin 0 8px, padding 0 0 4px under the
+	// .headerWrapper__pdaIJ (margin 0 8px, padding 8px 0 4px under the
 	// header) holds the 28px input; the list's own 6px top spacer follows.
 	// Without the experiment there's no input: the list starts under the
 	// header (sidebar_filter.go).
@@ -455,10 +461,11 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 	if filterOn {
 		fh := gtx.Dp(28)
-		at(gtx, image.Pt(gtx.Dp(8), hh), image.Pt(sz.X-gtx.Dp(16), fh), func(gtx layout.Context) layout.Dimensions {
+		fy := hh + gtx.Dp(8)
+		at(gtx, image.Pt(gtx.Dp(8), fy), image.Pt(sz.X-gtx.Dp(16), fh), func(gtx layout.Context) layout.Dimensions {
 			return a.layoutSidebarFilter(gtx, gtx.Constraints.Max)
 		})
-		top = hh + fh + gtx.Dp(10)
+		top = fy + fh + gtx.Dp(10)
 	}
 
 	// scrolling list
@@ -513,6 +520,7 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 			})
 		}
 		a.layoutSidebarMoreUnreads(gtx, sz.X, listH)
+		a.layoutSidebarScrollbar(gtx, sz.X, listH)
 		return d
 	})
 	// the Home header's divider (.p-ia4_home_header--with_divider: box-shadow
@@ -523,6 +531,17 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 		theme.Fill(gtx, image.Rect(0, hh, sz.X, hh+max(1, gtx.Dp(1))), theme.Over(a.th.C.SidebarRule, a.sbBase))
 	}
 	return layout.Dimensions{Size: sz}
+}
+
+// sbRowIndent returns Slack's channel/action row left indent past the row's
+// 8dp padding: 16dp regular (.p-channel_sidebar__channel { padding-left: 24px }),
+// tightened to 8dp when the sidebar is compact (< 220dp wide,
+// .p-channel_sidebar--compact .p-channel_sidebar__channel { padding-left: 16px }).
+func (a *App) sbRowIndent(gtx layout.Context) int {
+	if a.sidebar.width > 0 && a.sidebar.width < 220 {
+		return gtx.Dp(8)
+	}
+	return gtx.Dp(16)
 }
 
 // sbRowH is --sidebar_item_height (X4Y6 getSidebarItemHeight):
@@ -634,7 +653,7 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 		if conv == nil {
 			return layout.Dimensions{}
 		}
-		indent = gtx.Dp(16)
+		indent = a.sbRowIndent(gtx)
 		label = conv.displayName()
 		a.sbTouchMembers(conv)
 		// organize mode highlights the picks, not the open conversation
@@ -652,7 +671,7 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 			suffix = "you"
 		}
 	case sbAction:
-		indent = gtx.Dp(16)
+		indent = a.sbRowIndent(gtx)
 	}
 	if a.sbBBMBox(r) {
 		sel = false // "--selected" is only added outside the mode (Jbto: n&&!w)

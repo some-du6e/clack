@@ -1839,7 +1839,7 @@ func (e *svEnv) rowPos(ch string) (f32.Point, bool) {
 	if s.origin.Y > 0 {
 		top = s.origin.Y
 	}
-	y := top + 49 + 28 + 10 // header, jump box, gap
+	y := top + 49 + 8 + 28 + 10 // header, filter top pad, jump box, gap
 	idx := s.shown
 	n := len(s.rows)
 	if idx != nil {

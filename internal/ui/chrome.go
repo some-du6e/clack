@@ -978,8 +978,9 @@ func (a *App) layoutRail(gtx layout.Context, top, height int) {
 
 	// control strip: + (new), Slack's focus mode button when the account
 	// has it (SilentSidebarTrigger, focus_mode.go), avatar with presence.
+	// .p-control_strip: 3×36px + 2×16px gap + 24px bottom padding = 164px.
 	cs := gtx.Dp(36)
-	by := top + height - gtx.Dp(164) + gtx.Dp(4)
+	by := top + height - gtx.Dp(164)
 	if !a.focusModeOn() {
 		by += gtx.Dp(52) // the strip keeps its bottom
 	}

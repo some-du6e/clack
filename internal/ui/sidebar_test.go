@@ -250,7 +250,7 @@ func filterEnv(t *testing.T, setup func(fs *fakeslack.Server)) (*perfEnv, *fakes
 
 // filterPoint is inside the sidebar's text filter input.
 func filterPoint() image.Point {
-	return image.Pt(int(theme.RailW)+8+60, int(theme.TopNavH)+49+14)
+	return image.Pt(int(theme.RailW)+8+60, int(theme.TopNavH)+49+8+14)
 }
 
 // typeFilter focuses the input with a click and types s into it.
@@ -379,7 +379,7 @@ func TestSidebarTextFilter(t *testing.T) {
 		t.Fatalf("no-match rows %v", got)
 	}
 	e.shot("sidebar-filter-no-results")
-	top := int(theme.TopNavH) + 49 + 28 + 10
+	top := int(theme.TopNavH) + 49 + 8 + 28 + 10
 	btn := image.Pt(int(theme.RailW)+a.sidebar.width/2, top+(130-23-16-28)/2+23+16+14)
 	e.click(btn)
 	e.settle(100 * time.Millisecond)

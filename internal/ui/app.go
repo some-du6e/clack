@@ -1194,7 +1194,9 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 	// workspace: sidebar (translucent) + primary panel, one rounded unit
 	// with Slack's soft shadow (-4px -4px 16px rgba(0,0,0,.09)).
 	if !a.th.Dark { // dark mode uses Slack's 1px outline instead (below)
-		theme.Shadow(gtx, ws.Add(image.Pt(-gtx.Dp(2), -gtx.Dp(2))), rad, gtx.Dp(8), a.th.C.PanelShadow)
+		sh := a.th.C.PanelShadow
+		sh.A = uint8(int(sh.A) * 2 / 3)
+		theme.Shadow(gtx, ws.Add(image.Pt(-gtx.Dp(2), -gtx.Dp(2))), rad, gtx.Dp(8), sh)
 	}
 	theme.FrameCostProbe(gtx) // tests only: moves every later path in the atlas
 	// Slack's elements around the sidebar, primary and secondary views
@@ -1227,6 +1229,22 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 			}
 			a.th.Chrome = false
 			sv.Leave()
+			if !a.th.Dark {
+				// Subtle right-edge inner shadow cast by the primary panel onto
+				// the translucent light sidebar (matching Slack's seam fade).
+				sw := min(gtx.Dp(12), sb.Dx())
+				if sw > 0 {
+					st := rr.Push(gtx.Ops)
+					for i := 0; i < sw; i++ {
+						f := float32(i+1) / float32(sw)
+						if al := uint8(float32(0x0e) * f * f); al > 0 {
+							x := sb.Max.X - sw + i
+							theme.Fill(gtx, image.Rect(x, sb.Min.Y, x+1, sb.Max.Y), color.NRGBA{A: al})
+						}
+					}
+					st.Pop()
+				}
+			}
 		}
 	}
 	// a patched ClientPrimaryView spans the workspace (slick_shell.go), as

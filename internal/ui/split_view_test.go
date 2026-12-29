@@ -403,7 +403,7 @@ func testSplitViewSidebarAndModifierClick(t *testing.T) {
 // arithmetic: the header, the jump box and its gap above the rows).
 func (e *perfEnv) splitRowPos(ch string) (f32.Point, bool) {
 	s := &e.a.sidebar
-	y := e.a.primaryOrigin.Y + 49 + 28 + 10
+	y := e.a.primaryOrigin.Y + 49 + 8 + 28 + 10
 	idx := s.shown
 	n := len(s.rows)
 	if idx != nil {

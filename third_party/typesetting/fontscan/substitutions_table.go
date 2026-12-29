@@ -3344,6 +3344,17 @@ var familySubstitution = []substitution{
 		op:                 opPrepend,
 		importance:         'w',
 	},
+	// Clack patch: prefer native OS Korean sans-serif UI fonts (macOS Apple
+	// SD Gothic Neo, Windows Malgun Gothic) for Hangul fallback before
+	// scanning arbitrary system fonts such as Apple Symbols or legacy CJK
+	// fonts that draw visible placeholder boxes (e.g. [HCF]) for Hangul
+	// fillers like U+115F.
+	{
+		test:               langAndFamilyEqual{lang: language.LangKo, family: "sans-serif"},
+		additionalFamilies: []string{"Apple SD Gothic Neo", "Malgun Gothic"},
+		op:                 opPrepend,
+		importance:         'w',
+	},
 	// confs/64-language-selector-prefer.conf
 	{
 		test:               familyEquals("serif"),

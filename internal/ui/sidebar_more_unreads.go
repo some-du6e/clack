@@ -8,18 +8,20 @@ import (
 	"gioui.org/op"
 	"gioui.org/widget"
 
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
-// Floating "↑ More unreads" / "↓ More unreads" (and "More mentions") pills
-// over the scrolling channel sidebar list, matching Slack's ChannelList
-// banners (.p-channel_sidebar__banner--unreads / --mentions).
+// Floating "↑ More unreads" / "↓ More unreads" (and "VIP unreads" /
+// "More mentions") pills over the scrolling channel sidebar list, matching
+// Slack's ChannelList banners (.p-channel_sidebar__banner--unreads / --mentions).
 
 type sbMoreUnreads struct {
 	topBtn, botBtn               widget.Clickable
 	above, below                 bool
+	aboveVIP, belowVIP           bool
 	aboveMentions, belowMentions bool
 	aboveTarget, belowTarget     int
 	topRect, botRect             image.Rectangle // list-local coordinates
@@ -27,21 +29,23 @@ type sbMoreUnreads struct {
 
 type sbOffscreenState struct {
 	above, below                 bool
+	aboveVIP, belowVIP           bool
 	aboveMentions, belowMentions bool
 	aboveTarget, belowTarget     int
 }
 
-// sbOffscreenUnreads reports whether any unread or mentioned conversation rows
-// in display order lie above or below the viewport [viewTop, viewTop+viewH),
-// along with the nearest target display position in each direction.
+// sbOffscreenUnreads reports whether any unread, VIP-unread, or mentioned
+// conversation rows in display order lie above or below the viewport
+// [viewTop, viewTop+viewH), along with the nearest target display position in
+// each direction.
 func sbOffscreenUnreads(rows []sbRow, order, rowOff []int, viewTop, viewH int, m *model, quiet func(string) bool) sbOffscreenState {
 	st := sbOffscreenState{aboveTarget: -1, belowTarget: -1}
 	if m == nil || viewH <= 0 || len(order) == 0 || len(rowOff) <= len(order) {
 		return st
 	}
 	viewBot := viewTop + viewH
-	lastUnreadAbove, lastMentionAbove := -1, -1
-	firstUnreadBelow, firstMentionBelow := -1, -1
+	lastUnreadAbove, lastVIPAbove, lastMentionAbove := -1, -1, -1
+	firstUnreadBelow, firstVIPBelow, firstMentionBelow := -1, -1, -1
 
 	for p, idx := range order {
 		if idx < 0 || idx >= len(rows) {
@@ -62,11 +66,16 @@ func sbOffscreenUnreads(rows []sbRow, order, rowOff []int, viewTop, viewH int, m
 		if !conv.Unread && !hasMention {
 			continue
 		}
+		isVIP := r.section == core.PrioritySectionID
 		rowTop, rowBot := rowOff[p], rowOff[p+1]
 		rowMid := (rowTop + rowBot) / 2
 		if rowMid < viewTop {
 			st.above = true
 			lastUnreadAbove = p
+			if isVIP {
+				st.aboveVIP = true
+				lastVIPAbove = p
+			}
 			if hasMention {
 				st.aboveMentions = true
 				lastMentionAbove = p
@@ -76,6 +85,12 @@ func sbOffscreenUnreads(rows []sbRow, order, rowOff []int, viewTop, viewH int, m
 			if firstUnreadBelow < 0 {
 				firstUnreadBelow = p
 			}
+			if isVIP {
+				st.belowVIP = true
+				if firstVIPBelow < 0 {
+					firstVIPBelow = p
+				}
+			}
 			if hasMention {
 				st.belowMentions = true
 				if firstMentionBelow < 0 {
@@ -84,14 +99,20 @@ func sbOffscreenUnreads(rows []sbRow, order, rowOff []int, viewTop, viewH int, m
 			}
 		}
 	}
-	if st.aboveMentions {
+	switch {
+	case st.aboveMentions:
 		st.aboveTarget = lastMentionAbove
-	} else {
+	case st.aboveVIP:
+		st.aboveTarget = lastVIPAbove
+	default:
 		st.aboveTarget = lastUnreadAbove
 	}
-	if st.belowMentions {
+	switch {
+	case st.belowMentions:
 		st.belowTarget = firstMentionBelow
-	} else {
+	case st.belowVIP:
+		st.belowTarget = firstVIPBelow
+	default:
 		st.belowTarget = firstUnreadBelow
 	}
 	return st
@@ -104,6 +125,7 @@ func (a *App) layoutSidebarMoreUnreads(gtx layout.Context, listW, listH int) {
 	s := &a.sidebar
 	mu := &s.moreUnreads
 	mu.above, mu.below = false, false
+	mu.aboveVIP, mu.belowVIP = false, false
 	mu.aboveMentions, mu.belowMentions = false, false
 	mu.aboveTarget, mu.belowTarget = -1, -1
 	mu.topRect, mu.botRect = image.Rectangle{}, image.Rectangle{}
@@ -113,6 +135,7 @@ func (a *App) layoutSidebarMoreUnreads(gtx layout.Context, listW, listH int) {
 	}
 	st := sbOffscreenUnreads(s.rows, s.kb.order, s.kb.rowOff, s.scrollTop(), listH, a.model(), a.focusQuietIn)
 	mu.above, mu.below = st.above, st.below
+	mu.aboveVIP, mu.belowVIP = st.aboveVIP, st.belowVIP
 	mu.aboveMentions, mu.belowMentions = st.aboveMentions, st.belowMentions
 	mu.aboveTarget, mu.belowTarget = st.aboveTarget, st.belowTarget
 
@@ -131,14 +154,14 @@ func (a *App) layoutSidebarMoreUnreads(gtx layout.Context, listW, listH int) {
 	}
 
 	if drawTop {
-		mu.topRect = a.drawMoreUnreadsPill(gtx, &mu.topBtn, listW, topY, h, "arrow-up", st.aboveMentions)
+		mu.topRect = a.drawMoreUnreadsPill(gtx, &mu.topBtn, listW, topY, h, "arrow-up", st.aboveMentions, st.aboveVIP)
 		if clicked(&mu.topBtn) && st.aboveTarget >= 0 {
 			a.sbScrollToOffscreenTarget(st.aboveTarget, listH)
 			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
 	if drawBot {
-		mu.botRect = a.drawMoreUnreadsPill(gtx, &mu.botBtn, listW, botY, h, "arrow-down", st.belowMentions)
+		mu.botRect = a.drawMoreUnreadsPill(gtx, &mu.botBtn, listW, botY, h, "arrow-down", st.belowMentions, st.belowVIP)
 		if clicked(&mu.botBtn) && st.belowTarget >= 0 {
 			a.sbScrollToOffscreenTarget(st.belowTarget, listH)
 			gtx.Execute(op.InvalidateCmd{})
@@ -156,16 +179,32 @@ func (a *App) sbScrollToOffscreenTarget(target, listH int) {
 	s.setScrollTop(rowTop - max(0, (listH-rowH)/2))
 }
 
-func (a *App) drawMoreUnreadsPill(gtx layout.Context, btn *widget.Clickable, listW, y, h int, iconName string, mentions bool) image.Rectangle {
+func (a *App) moreUnreadsPillColors(mentions bool) (bg, fg color.NRGBA, shadowAlpha uint8) {
 	c := &a.sbPal
+	if mentions {
+		return c.Badge, c.BadgeText, 0x38
+	}
+	// Slack's unreads / VIP unreads pill sits on a translucent theme-tinted
+	// surface matching the sidebar's light or dark scope rather than the
+	// solid selected-row fill.
+	lightSidebar := !a.th.Dark && (int(a.sbBase.R)*299+int(a.sbBase.G)*587+int(a.sbBase.B)*114) > 128000
+	if lightSidebar {
+		bg = theme.Over(theme.WithAlpha(a.th.C.ChromeA, 0x26), a.th.C.Bg)
+		return bg, c.SidebarTextUnread, 0x1e
+	}
+	bg = theme.Over(theme.WithAlpha(a.th.C.SidebarButton, 0x45), a.sbBase)
+	return bg, c.SidebarTextUnread, 0x38
+}
+
+func (a *App) drawMoreUnreadsPill(gtx layout.Context, btn *widget.Clickable, listW, y, h int, iconName string, mentions, vip bool) image.Rectangle {
 	label := i18n.T("channel_sidebar", "More unreads")
-	bg := c.SidebarActive
-	fg := c.SidebarActiveText
+	if vip {
+		label = i18n.T("channel_sidebar", "VIP unreads")
+	}
 	if mentions {
 		label = i18n.T("channel_sidebar", "More mentions")
-		bg = c.Badge
-		fg = c.BadgeText
 	}
+	bg, fg, shadowAlpha := a.moreUnreadsPillColors(mentions)
 	iconPx := gtx.Dp(14)
 	padL := gtx.Dp(10)
 	gap := gtx.Dp(5)
@@ -191,7 +230,7 @@ func (a *App) drawMoreUnreadsPill(gtx layout.Context, btn *widget.Clickable, lis
 				fill = theme.Over(a.th.C.SidebarHover, fill)
 			}
 			// subtle elevation shadow below the floating pill
-			shadow := theme.WithAlpha(color.NRGBA{A: 0xff}, 0x38)
+			shadow := theme.WithAlpha(color.NRGBA{A: 0xff}, shadowAlpha)
 			theme.RRect(gtx, r.Add(image.Pt(0, gtx.Dp(2))).Inset(-gtx.Dp(1)), rad+gtx.Dp(1), shadow)
 			border := theme.Over(a.th.C.SidebarDivider, fill)
 			theme.RRect(gtx, r, rad, border)
