@@ -234,7 +234,7 @@ func (b *backend) start(a *App) {
 			}
 			ev := ev
 			post := a.Post
-			if ev.Type == "message" { // handle says when it changed what shows
+			if ev.Type == "message" || ev.Type == "presence" { // handle says when it changed what shows
 				post = a.postQuiet
 			}
 			post(func() {
@@ -943,26 +943,25 @@ func (b *backend) handle(a *App, ev core.Event) {
 	case "thread_activity": // a channel's unread thread activity: its reply bars' Unread marks (core channel_thread_activity.go)
 		a.Invalidate()
 	case "presence":
+		// the socket says again and again what the rows show already: only a
+		// dot that turns draws
 		active := ev.Presence == "active"
-		if ev.UserID != "" {
-			for _, c := range b.dmsWith(ev.UserID) {
-				if c.Kind == "im" {
-					c.Active = active
-					changed = true
-				}
-			}
-		}
-		for _, uid := range ev.Users {
+		self := false
+		for _, uid := range append([]string{ev.UserID}, ev.Users...) {
+			self = self || uid == b.selfID
 			for _, c := range b.dmsWith(uid) {
-				if c.Kind == "im" {
+				if c.Kind == "im" && c.Active != active {
 					c.Active = active
 					changed = true
 				}
 			}
 		}
-		if ev.UserID == b.selfID || contains(ev.Users, b.selfID) {
+		if self && m.SelfActive != active {
 			m.SelfActive = active
 			changed = true
+		}
+		if a.readsPresence() {
+			a.Invalidate()
 		}
 	case "user":
 		if ev.User != nil {

@@ -263,6 +263,23 @@ func TestRealWindowQuietFrames(t *testing.T) {
 		})
 		return ts, unread
 	}
+	presence := func(user string, active bool) {
+		pr := map[bool]string{true: "active", false: "away"}[active]
+		b, _ := json.Marshal(map[string]any{"type": "presence_change", "user": user, "presence": pr})
+		a.data.core.Inject(slack.Event{Type: "presence_change", Raw: b})
+	}
+	var partner convInfo
+	onUI(func() {
+		for _, c := range a.model().Convs {
+			if c.Kind == "im" && c.User != "" && c.User != a.data.selfID {
+				partner = *c
+				break
+			}
+		}
+	})
+	if partner.User == "" {
+		t.Fatal("no DM in the fixture")
+	}
 	ts = elsewhere("the first of a synthetic burst")
 	until("the other channel unread", 30*time.Second, func() bool { _, u := latest(); return u })
 	time.Sleep(2 * time.Second)
@@ -270,6 +287,8 @@ func TestRealWindowQuietFrames(t *testing.T) {
 		n0 := a.FrameSeq()
 		for i := 0; i < burst; i++ {
 			ts = elsewhere("a synthetic message " + strconv.Itoa(i))
+			// and a DM's partner still where they were
+			presence(partner.User, partner.Active)
 			time.Sleep(3 * time.Second / time.Duration(burst))
 		}
 		if burst == 0 {
@@ -283,4 +302,7 @@ func TestRealWindowQuietFrames(t *testing.T) {
 		t.Errorf("60 messages in a channel off screen laid the window out %d times in 3 s, %d with none: want about the same", busy, still)
 	}
 	until("the last of them in the model", 10*time.Second, func() bool { l, _ := latest(); return l == ts })
+	laid0 = a.FrameSeq()
+	presence(partner.User, !partner.Active) // the dot turns: that draws
+	until("a frame laid out for the DM's dot", 10*time.Second, func() bool { return a.FrameSeq() > laid0 })
 }

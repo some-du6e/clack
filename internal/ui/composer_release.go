@@ -82,6 +82,16 @@ func (a *App) fillShown(s *shownConvos) {
 	}
 }
 
+// readsPresence reports whether something is open that reads who is active
+// from core as it draws: a profile card, a menu or a dialog, a side pane that
+// is no conversation (a profile), a page. Conversations and the sidebar's rows
+// don't: the rows draw the model's.
+func (a *App) readsPresence() bool {
+	_, _, card := a.hover.ctl.Open()
+	sec := &a.secondary
+	return card || len(a.overlays) > 0 || sec.open() && sec.kind != secThread && sec.kind != secChannel || a.router.Current().Channel() == "" || a.splitOpen()
+}
+
 // showsConv reports whether the state shows conversation ch or a thread of
 // it: the primary view, the secondary column or the split view (UI
 // goroutine).
