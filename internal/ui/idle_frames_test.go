@@ -68,7 +68,7 @@ func TestIdleFrames(t *testing.T) {
 			// groups in parallel processes (.github/scripts/fanout.sh); run whole,
 			// they run one after another.
 			t.Run("main", func(t *testing.T) {
-				// the main view, a thread, Activity, Preferences
+				// the main view (focused and blurred) and a thread
 				sz := fakeslack.Small
 				sz.Unread = 0
 				sz.ThreadHeader = true
@@ -86,7 +86,18 @@ func TestIdleFrames(t *testing.T) {
 				e.frame()
 				e.focusComposer(ch, fakeslack.ThreadRootTS)
 				e.idle(t, p, "thread", true)
-				e.a.CloseSecondary()
+				e.shutdown()
+			})
+			t.Run("main_more", func(t *testing.T) {
+				// Activity and Preferences
+				sz := fakeslack.Small
+				sz.Unread = 0
+				sz.ThreadHeader = true
+				e := newIdleEnv(t, sz, motion.override)
+				measured.Store(e.a)
+				ch := fakeslack.ThreadPublicID
+				e.openChannel(ch)
+				e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
 				e.a.Navigate("activity")
 				e.frame()
 				e.idle(t, p, "activity", false)
@@ -191,9 +202,7 @@ func TestIdleFrames(t *testing.T) {
 				return // the rest with full motion only
 			}
 			t.Run("pointer", func(t *testing.T) {
-				// a pointer resting over the window: hover states (a row's
-				// background and actions, the sidebar's row, tooltips after
-				// their delays) settle, and nothing keeps animating
+				// a pointer resting over the window (part 1: message, list, sidebar)
 				sz := fakeslack.Small
 				sz.Unread = 0
 				sz.ThreadHeader = true
@@ -209,13 +218,36 @@ func TestIdleFrames(t *testing.T) {
 					{"pointer on the newest message", 900, 720},
 					{"pointer on the message list", 900, 400},
 					{"pointer on a sidebar row", 160, 260},
+				} {
+					e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(at.x, at.y)})
+					e.frame()
+					e.idle(t, p, at.name, true) // opening the channel focused its composer
+				}
+				e.r.Queue(pointer.Event{Kind: pointer.Leave, Source: pointer.Mouse, Position: f32.Pt(-1, -1)})
+				e.frame()
+				e.shutdown()
+			})
+			t.Run("pointer_more", func(t *testing.T) {
+				// a pointer resting over the window (part 2: header, top nav, rail)
+				sz := fakeslack.Small
+				sz.Unread = 0
+				sz.ThreadHeader = true
+				e := newIdleEnv(t, sz, motion.override)
+				measured.Store(e.a)
+				ch := fakeslack.ThreadPublicID
+				e.openChannel(ch)
+				e.until("history", 20*time.Second, func() bool { return e.loadedMessages(ch) > 0 })
+				for _, at := range []struct {
+					name string
+					x, y float32
+				}{
 					{"pointer on the channel header", 800, 64},
 					{"pointer on the top nav", 700, 18},
 					{"pointer on the rail", 34, 180},
 				} {
 					e.r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(at.x, at.y)})
 					e.frame()
-					e.idle(t, p, at.name, true) // opening the channel focused its composer
+					e.idle(t, p, at.name, true)
 				}
 				e.r.Queue(pointer.Event{Kind: pointer.Leave, Source: pointer.Mouse, Position: f32.Pt(-1, -1)})
 				e.frame()

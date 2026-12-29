@@ -171,6 +171,26 @@ def durations(path, top=15):
         print('::endgroup::')
 
 
+def pack_all(heavy, lists, n, times):
+    """{(pkg, name): shard} across ALL heavy packages sharing one load array,
+    so shard 0 doesn't receive the slowest test from every heavy package at
+    once. Each package's unknown tests use that package's median."""
+    items = []
+    for p in heavy:
+        names = lists[p]
+        known = sorted(times[f'{p} {t}'] for t in names if f'{p} {t}' in times)
+        default = known[len(known) // 2] if known else 1.0
+        for t in names:
+            items.append((times.get(f'{p} {t}', default), p, t))
+    load = [0.0] * n
+    out = {}
+    for dur, p, t in sorted(items, key=lambda x: (-x[0], x[1], x[2])):
+        k = min(range(n), key=lambda i: (load[i], i))
+        out[(p, t)] = k
+        load[k] += dur
+    return out, load
+
+
 def plan(pkgs, heavy, lists, times, shard, extra):
     """(meta, jobs) of one shard ('K/N' or 'rest'): jobs is [(name, argv)],
     one go test per heavy package (a -run across packages would also run
@@ -191,6 +211,7 @@ def plan(pkgs, heavy, lists, times, shard, extra):
     meta.update(shard=f'{k}/{n}', k=k, n=n, lists={}, assigned={})
     if times is not None:
         meta['times'] = times[0]
+        at_all, total_load = pack_all(heavy, lists, n, times[1])
     for p in heavy:
         if p not in lists:
             raise SystemExit(f'no test list for {p}')
@@ -198,9 +219,8 @@ def plan(pkgs, heavy, lists, times, shard, extra):
             mine = [t for t in lists[p] if shard_of(p, t, n) == k - 1]
             est = ''
         else:
-            at, load = pack(p, lists[p], n, times[1])
-            mine = [t for t in lists[p] if at[t] == k - 1]
-            est = f' (recorded {load[k - 1]:.0f}s of {sum(load):.0f}s; shards {", ".join(f"{x:.0f}" for x in load)})'
+            mine = [t for t in lists[p] if at_all[(p, t)] == k - 1]
+            est = f' (total shard {k}/{n} recorded {total_load[k - 1]:.0f}s of {sum(total_load):.0f}s)'
         meta['lists'][p] = lists[p]
         meta['assigned'][p] = mine
         print(f'{p}: {len(mine)} of {len(lists[p])} tests in shard {k}/{n}{est}')
