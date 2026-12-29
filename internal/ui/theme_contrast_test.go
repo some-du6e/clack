@@ -138,10 +138,10 @@ func TestAccountThemeDrawSites(t *testing.T) {
 				t.Errorf("pagesDivider %s; Slack rgba(sk_foreground_low,.13) %v over the sidebar %s = %s", tcHex(tcNRGBA(got)), c.rule, tcHex(a.sbBase), tcHex(want))
 			}
 
-			// the filter box (sidebar.go: 8px in, under the header, 28px)
+			// the filter box (sidebar.go: 8px in, 8px under the header, 28px)
 			if a.sbFilterOn() {
 				hh := gtx.Dp(49)
-				bx, by := s.origin.X+gtx.Dp(8), s.origin.Y+hh
+				bx, by := s.origin.X+gtx.Dp(8), s.origin.Y+hh+gtx.Dp(8)
 				if got, want := img.RGBAAt(bx+gtx.Dp(100), by+gtx.Dp(3)), theme.Over(c.boxBg, a.sbBase); !tcNear(got, want, 2) {
 					t.Errorf("filter box fill %s; Slack theme-surf-inv-sec %v over the sidebar = %s", tcHex(tcNRGBA(got)), c.boxBg, tcHex(want))
 				}

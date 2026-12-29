@@ -14,6 +14,7 @@ The changed files are `font/clack_glyf.go` (new), `font/font.go`,
 `font/opentype/reader.go`, `fontscan/clack_mmap.go`,
 `fontscan/clack_mmap_unix.go`, `fontscan/clack_mmap_windows.go`,
 `fontscan/clack_mmap_other.go` (new), `fontscan/fontmap.go`,
+`fontscan/scan.go`, `fontscan/substitutions_table.go`,
 `harfbuzz/unicode.go` and this file. `supply-chain.yml`'s typesetting
 job checks every other file against the module proxy's v0.3.5.
 
@@ -116,3 +117,19 @@ face change (`shaping`'s `ignoreFaceChange`).
 Test: `internal/ui/theme` `TestMongolianVariationSelectorsHidden`
 (between two letters U+180C..U+180F shape as FVS1 does: hidden, no
 `.notdef`, no advance).
+
+## 6. fontscan: skip macOS LastResort and prefer native Korean sans-serif
+
+`ignoreFontFile` in `fontscan/scan.go` and `familySubstitution` in
+`fontscan/substitutions_table.go`.
+
+On macOS, `LastResort.otf` maps every Unicode block to synthetic fallback
+boxes, and `substitutions_table.go` only listed Linux Korean families
+(`Noto Sans CJK KR`, `NanumGothic`, `UnDotum`), so Hangul fillers such as
+U+115F could resolve to a symbol or legacy font that paints a visible
+`[HCF]` box instead of the blank glyph CoreText/Chrome gets from Apple SD
+Gothic Neo. `ignoreFontFile` now ignores `LastResort.*`, and the
+`lang=ko` + `sans-serif` substitution prepends `Apple SD Gothic Neo` and
+`Malgun Gothic`.
+
+Test: `internal/ui/theme` `TestDarwinHangulFillerBlank`.
