@@ -93,6 +93,9 @@ func TestEditProfileEdit(t *testing.T) {
 	t.Run("editProfileLocksLikeSlack", testEditProfileLocksLikeSlack)
 	t.Run("editProfilePhotoCompTitles", testEditProfilePhotoCompTitles)
 	t.Run("editProfileShots", testEditProfileShots)
+}
+
+func TestEditProfileEditRecording(t *testing.T) {
 	t.Run("editProfileRecordsNameRecording", testEditProfileRecordsNameRecording)
 	t.Run("editProfileNameRecordingLimitRemoveCancel", testEditProfileNameRecordingLimitRemoveCancel)
 	t.Run("editProfileNameRecordingReplacesTheProfiles", testEditProfileNameRecordingReplacesTheProfiles)
@@ -101,6 +104,9 @@ func TestEditProfileEdit(t *testing.T) {
 	t.Run("editProfileNameRecordingPluginProps", testEditProfileNameRecordingPluginProps)
 	t.Run("editProfileTabOrder", testEditProfileTabOrder)
 	t.Run("editProfileNameRecordingSaveFailures", testEditProfileNameRecordingSaveFailures)
+}
+
+func TestEditProfileEditPhoto(t *testing.T) {
 	t.Run("editProfilePhotoLargeLikeSlack", testEditProfilePhotoLargeLikeSlack)
 	t.Run("editProfilePhotoSizeLikeChromium", testEditProfilePhotoSizeLikeChromium)
 	t.Run("editProfilePhotoTypeLikeSlack", testEditProfilePhotoTypeLikeSlack)

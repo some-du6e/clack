@@ -99,26 +99,28 @@ jobs:
       # test before Go prints its panic and goroutine dump (docs/CI-SPEED.md)
       - name: every Go test timeout ends inside its job's budget
         run: python3 -I .github/scripts/budget-check.py .github/workflows/*.yml
-      - name: vet
-        run: go vet ./...
       # The app must not link golang.org/x/image/webp: its init would
       # register an unbudgeted WebP decoder with package image, which
       # image.Decode could then reach, bypassing imgcache's per-decode
       # memory budget. imgcache vendors internal/imgcache/internal/webp and
       # registers that instead (internal/imgcache/webpreg checks the
       # registration holds in a build that doesn't link x/image/webp).
-      - name: the binary does not link x/image/webp
+      - name: vet, x/image/webp check, and build
         if: ${{ !cancelled() }}
         run: |
-          if go list -deps ./cmd/clack | grep -qx golang.org/x/image/webp; then
-            echo "::error::cmd/clack links golang.org/x/image/webp; its unbudgeted decoder would be reachable through image.Decode. Use internal/imgcache/internal/webp."
-            exit 1
-          fi
-      - name: build
-        if: ${{ !cancelled() }}
-        run: |
+          set -u
+          rc=0
           mkdir -p dist
-          CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o dist/clack-linux-amd64 ./cmd/clack
+          CGO_ENABLED=1 go build -trimpath -ldflags="-s -w" -o dist/clack-linux-amd64 ./cmd/clack & p_build=$!
+          go vet ./... & p_vet=$!
+          (
+            if go list -deps ./cmd/clack | grep -qx golang.org/x/image/webp; then
+              echo "::error::cmd/clack links golang.org/x/image/webp; its unbudgeted decoder would be reachable through image.Decode. Use internal/imgcache/internal/webp."
+              exit 1
+            fi
+          ) & p_webp=$!
+          for p in $p_build $p_vet $p_webp; do wait "$p" || rc=1; done
+          exit $rc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
@@ -805,7 +807,8 @@ jobs:
           CLACK_WINDOWS_WER_TESTS=1 go test -count=1 -v -timeout 5m ./internal/applog ./internal/awake ./internal/ui/screenlock ./internal/ui/globalkey & p1=$!
           CLACK_WINDOWS_ASSOC_TESTS=1 go test -count=1 -v -timeout 5m -run 'TestRegistryMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|TestMarkDownloadedWindows|TestZoneIdentifier|TestCleanFileNameLimits' ./internal/slack ./internal/core & p2=$!
           CGO_ENABLED=0 go test -count=1 -v -timeout 5m -run '^(TestResetPointers|TestHoverResetPointers)$' gioui.org/io/input gioui.org/gesture & p3=$!
-          for p in $p_app $p_comp $p_pop $p_rc $p1 $p2 $p3; do wait "$p" || rc=1; done
+          CGO_ENABLED=0 CLACK_PIXEL_TESTS=1 go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui & p4=$!
+          for p in $p_app $p_comp $p_pop $p_rc $p1 $p2 $p3 $p4; do wait "$p" || rc=1; done
           # Run jsrt STW latency test without parallel compile contention.
           go test -count=1 -v -timeout 5m -run 'TestWasm|TestReserv' ./internal/jsrt || rc=1
           exit $rc
@@ -888,7 +891,7 @@ jobs:
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test.exe") || rc=1
           (cd internal/ui/theme && "$RUNNER_TEMP/theme.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFrameCostSeams$') || rc=1
           exit $rc
-      - name: toasts, Focus Assist, tray/taskbar (desktop), inspect/huddle pixel units, and external link hand-off
+      - name: toasts, Focus Assist, tray/taskbar (desktop), and external link hand-off
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -903,12 +906,9 @@ jobs:
           BADGE_SHOTS_DIR: ${{ runner.temp }}\toast-shots
         run: |
           rc=0
-          go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui & p_insp=$!
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestToast') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFocusAssistModes$') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestTrayIconFromICO|TestTrayMenuItems|TestTrayShell|TestJumpList|TestFocusAssistRead|TestLaunchOnLoginRunValue|TestFitCenteredLikeSlack|TestFocusAssistOnLikeSlack|TestFocusAssistActiveCachesLikeSlack)$') || rc=1
-          wait "$p_insp" || rc=1
-          # Run TestOpenHandOffLatency after parallel compile finishes so process-spawn latency stays under 30ms.
           go test -count=1 -v -timeout 5m -run '^(TestOpenHandOffLatency|TestEscapeExternalHandlerValue|TestCheck|TestLinkClickHandsOffAtOnce)$' ./internal/ui/openurl ./internal/ui/messages || rc=1
           exit $rc
       - if: ${{ always() && env.XF_ID }}
