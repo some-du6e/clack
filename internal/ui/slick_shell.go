@@ -344,8 +344,13 @@ func (r sbConvRow) layoutEntitySlot(gtx layout.Context, p slackc.Props) layout.D
 	return r.entity(gtx.Constraints.Max.X).layout(gtx, p)
 }
 
+// suffix is the row's BaseChannelSuffix. Its hover goes to JS only while a
+// plugin patches that component, the one that gets it as a prop: it is
+// nested in the props of every level above it, so the pointer crossing the
+// sidebar rendered a patched ConnectedChannel (ChatTabs') again, menu
+// trigger and name and all, for each row entered and each row left.
 func (r sbConvRow) suffix() sbSuffix {
-	return sbSuffix{conv: r.rs.conv, sel: r.rs.sel, hov: r.btn.Hovered()}
+	return sbSuffix{conv: r.rs.conv, sel: r.rs.sel, hov: slackc.Patched("BaseChannelSuffix") && r.btn.Hovered()}
 }
 
 // ---- BaseChannelSuffix (ChannelListTyping) ----
