@@ -168,7 +168,7 @@ func TestMacIdleCPU(t *testing.T) {
 		time.Sleep(d)
 	}
 
-	const macIdleFor = 6 * time.Second // 12 caret blinks (~360 vsyncs) per surface
+	const macIdleFor = 5 * time.Second // 10 caret blinks (~300 vsyncs) per surface
 	prefix := os.Getenv("CLACK_IDLE_CPUPROFILE")
 	n := 0
 	measure := func(name string, caret bool) idleprobe.Report {

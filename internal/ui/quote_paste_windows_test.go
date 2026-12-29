@@ -3,15 +3,18 @@
 package ui
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"fmt"
 	"image"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -97,21 +100,91 @@ func qpClick(t *testing.T, p image.Point) {
 	asSend(t, asMouse(p, asLeftDown), asMouse(p, asLeftUp))
 }
 
-// qpPowerShell runs script in Windows PowerShell 5.1 (STA, as WinForms'
-// clipboard needs).
+type qpPSWorker struct {
+	mu    sync.Mutex
+	cmd   *exec.Cmd
+	stdin io.WriteCloser
+	out   *bufio.Scanner
+}
+
+var (
+	qpPSMu      sync.Mutex
+	qpPSWorkers = map[testing.TB]*qpPSWorker{}
+)
+
+// qpPowerShell runs script in a persistent STA Windows PowerShell 5.1 process
+// (reused across all clipboard calls in a test so WinForms/.NET starts once
+// instead of 35 times).
 func qpPowerShell(t *testing.T, script string) {
 	t.Helper()
-	full := "$ErrorActionPreference = 'Stop'\n" +
-		"Add-Type -AssemblyName System.Windows.Forms, System.Drawing\n" + script
-	u := utf16.Encode([]rune(full))
-	raw := make([]byte, 2*len(u))
-	for i, c := range u {
-		binary.LittleEndian.PutUint16(raw[2*i:], c)
+	qpPSMu.Lock()
+	w := qpPSWorkers[t]
+	if w == nil {
+		const loop = `$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+  if ($line -eq 'QUIT') { break }
+  try {
+    $code = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($line))
+    $null = Invoke-Expression $code
+    [Console]::Out.WriteLine('OK')
+  } catch {
+    $msg = ($_.Exception.Message -replace "[\r\n]+", ' ')
+    [Console]::Out.WriteLine("ERR:$msg")
+  }
+  [Console]::Out.Flush()
+}
+`
+		u := utf16.Encode([]rune(loop))
+		raw := make([]byte, 2*len(u))
+		for i, c := range u {
+			binary.LittleEndian.PutUint16(raw[2*i:], c)
+		}
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
+			"-EncodedCommand", base64.StdEncoding.EncodeToString(raw))
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			qpPSMu.Unlock()
+			t.Fatalf("powershell stdin: %v", err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			qpPSMu.Unlock()
+			t.Fatalf("powershell stdout: %v", err)
+		}
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			qpPSMu.Unlock()
+			t.Fatalf("powershell start: %v", err)
+		}
+		sc := bufio.NewScanner(stdout)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		w = &qpPSWorker{cmd: cmd, stdin: stdin, out: sc}
+		qpPSWorkers[t] = w
+		t.Cleanup(func() {
+			qpPSMu.Lock()
+			delete(qpPSWorkers, t)
+			qpPSMu.Unlock()
+			w.mu.Lock()
+			_, _ = io.WriteString(w.stdin, "QUIT\n")
+			_ = w.stdin.Close()
+			_ = w.cmd.Wait()
+			w.mu.Unlock()
+		})
 	}
-	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-STA",
-		"-EncodedCommand", base64.StdEncoding.EncodeToString(raw))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("powershell: %v\n%s", err, out)
+	qpPSMu.Unlock()
+
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	enc := base64.StdEncoding.EncodeToString([]byte(script))
+	if _, err := io.WriteString(w.stdin, enc+"\n"); err != nil {
+		t.Fatalf("powershell write: %v", err)
+	}
+	if !w.out.Scan() {
+		t.Fatalf("powershell closed unexpectedly: %v", w.out.Err())
+	}
+	if line := w.out.Text(); line != "OK" {
+		t.Fatalf("powershell: %s", line)
 	}
 }
 
