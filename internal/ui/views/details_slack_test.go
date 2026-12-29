@@ -1,6 +1,7 @@
 package views
 
 import (
+	"context"
 	"encoding/json"
 	"image"
 	"io"
@@ -1099,4 +1100,37 @@ func TestMembersFilterByOrganization(t *testing.T) {
 	})
 	e.d.SelectMembersFilter(0)
 	e.until("everyone again", func() bool { return len(e.d.MembersShown()) == 3 })
+}
+
+// The counts can land at any point of a frame that asks for the filter: the
+// organization asked for stays picked. The filter read them three times, and
+// ones that landed in between dropped it for good (the tab showed everyone).
+func TestMembersFilterKeepsOrganizationAsCountsLand(t *testing.T) {
+	const ch = "C0SHARED2"
+	app, _ := vkFake(t, nil)
+	app.S.PutConv(slack.Conversation{ID: ch, Name: "partners", IsChannel: true, IsMember: true, IsExtShared: true,
+		ConnectedTeamIDs: []string{fakeslack.EnterpriseID, fakeslack.ExternalTeamID}})
+	th := theme.New(false)
+	h := &cdTestHost{app: app, th: th}
+	counts := core.MemberCounts{People: 3, ByTeam: map[string]int{fakeslack.EnterpriseID: 2, fakeslack.ExternalTeamID: 1}}
+	for i := range 3000 {
+		d := NewChannelDetails(h, ch)
+		d.FilterMembers(fakeslack.ExternalTeamID)
+		go1 := make(chan struct{})
+		d.counts.load(h, false, func(context.Context) (core.MemberCounts, error) {
+			<-go1
+			return counts, nil
+		})
+		close(go1)
+		for {
+			_, landed, _ := d.counts.get()
+			_, kind, _ := d.membersFilter()
+			if kind != cdFiltOrg || d.ag().team != fakeslack.ExternalTeamID {
+				t.Fatalf("round %d: filter kind %d of team %q as the counts landed, want the organization asked for", i, kind, d.ag().team)
+			}
+			if landed {
+				break
+			}
+		}
+	}
 }

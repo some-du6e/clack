@@ -198,6 +198,11 @@ func (d *ChannelDetails) FilterMembers(filter string) { d.ag().want = filter }
 // member_count_by_team), how many are connected, and their people.
 func (d *ChannelDetails) externalOrgs() (orgs []string, connected, people int) {
 	counts, _, _ := d.counts.get()
+	return d.externalOrgsIn(counts)
+}
+
+// externalOrgsIn is externalOrgs by counts.
+func (d *ChannelDetails) externalOrgsIn(counts core.MemberCounts) (orgs []string, connected, people int) {
 	cv, _ := d.h.Core().Conv(d.id)
 	for _, t := range cv.ConnectedTeams {
 		if n := counts.ByTeam[t]; n > 0 {
@@ -225,13 +230,16 @@ func (d *ChannelDetails) membersFilter() (dd *dirDropdown, kind int, ok bool) {
 	ag := d.ag()
 	c := d.h.Core()
 	mpdm := cdGroup(d.kind) == "mpim"
-	orgs, connected, external := d.externalOrgs()
+	// read once: counts that land halfway would find no option for the
+	// organization asked for (want) among the ones made without them, and
+	// drop it
+	counts, counted, countErr := d.counts.get()
+	orgs, connected, external := d.externalOrgsIn(counts)
 	free := c.OnFreePlan()
 	if free && len(orgs) == 0 && ag.want == "" {
 		ag.team = ""
 		return &ag.filt, cdFiltEveryone, false
 	}
-	counts, _, _ := d.counts.get()
 	managers := len(d.managerIDs())
 	frontline := c.Experiment("frontline_users") == "on"
 	all := counts.People
@@ -319,7 +327,7 @@ func (d *ChannelDetails) membersFilter() (dd *dirDropdown, kind int, ok bool) {
 				ag.filt.sel, ag.want = i, ""
 			}
 		}
-		if _, done, err := d.counts.get(); done || err != nil { // no option for it
+		if counted || countErr != nil { // no option for it
 			ag.want = ""
 		}
 	}
