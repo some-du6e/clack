@@ -2995,6 +2995,26 @@
     for (const k of Object.keys(v)) { const r = nativeProps(node, v[k], path + '.' + k, depth + 1); if (r !== undefined) out[k] = r; }
     return out;
   };
+  // Whether JSON.stringify(v) says what nativeProps' copy of v would: plain
+  // data all the way down, as most props are (a message and its blocks).
+  // The copy, with a path for every key, cost four times the text itself.
+  const plainData = (v, depth) => {
+    switch (typeof v) {
+      case 'string': case 'boolean': case 'number': case 'undefined': return true;
+      case 'object': break;
+      default: return false;
+    }
+    if (v === null) return true;
+    if (depth > 12) return false;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) if (!plainData(v[i], depth + 1)) return false;
+      return v.toJSON === undefined;
+    }
+    if (Object.getPrototypeOf(v) !== Object.prototype || v.toJSON !== undefined) return false;
+    for (const k in v) if (!plainData(v[k], depth + 1)) return false;
+    return true;
+  };
+  const nativeJSON = (n) => !n._np ? '{}' : plainData(n._np, 0) ? J(n._np) : J(nativeProps(n, n._np, '', 0));
   const register = (n) => { if (!kmap.has(n._k)) { kmap.set(n._k, new WeakRef(n)); kfree.register(n, n._k); } };
   // Serialization produces JSON text directly. Each element caches its JSON
   // in _j; markDirty clears the caches up the ancestor path, so an update
@@ -3022,7 +3042,7 @@
     // no box of its own; what a plugin put in it is drawn in its place
     else if (n._mirror) out = serChildren(n);
     else if (n instanceof NativeElement) {
-      let pj = J(n._np ? nativeProps(n, n._np, '', 0) : {});
+      let pj = nativeJSON(n);
       let kids = '', slots = '';
       if (n._c) for (const c of n._c) {
         if (c._slot !== undefined) { register(c); slots += (slots ? ',' : '') + J(c._slot) + ':{"$el":[' + serChildren(c) + ']}'; continue; }
