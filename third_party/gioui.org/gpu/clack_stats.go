@@ -35,6 +35,10 @@ type FrameStats struct {
 	// calls from Go into C or the system they took (Metal runs a render
 	// pass's commands in one); all -1 where the backend doesn't count.
 	APICalls, Skipped, Crossings int64
+	// ResourcesMade are the buffers and textures the device allocated,
+	// ResourcesReused the released ones it used again instead (Clack patch
+	// 73); both 0 where the backend keeps none (all but Metal).
+	ResourcesMade, ResourcesReused int64
 	// Pixels: StencilPx the stencil fragments (from the quads of each path,
 	// in its stencil region; with ClackStatsDetail only, else -1), CoverPx
 	// the pixels covered through a path, BlitPx the pixels blitted,
@@ -106,6 +110,10 @@ func ClackStateCaches(on bool) {
 	driver.ClackBatchCommands = on
 }
 
+// ClackPoolResources turns Metal's reuse of released buffers and textures
+// (Clack patch 73) on or off for the devices made from now on, for tests.
+func ClackPoolResources(on bool) { driver.ClackPoolResources = on }
+
 func (g *gpu) ClackStatsDetail(on bool) {
 	if g.drawOps.statsDetail == on {
 		return
@@ -135,6 +143,7 @@ func (g *gpu) statsEnd() {
 	if c, ok := g.ctx.(driver.CallCounter); ok {
 		c1 := c.ClackCalls()
 		st.APICalls, st.Skipped, st.Crossings = c1.API-r.calls0.API, c1.Skipped-r.calls0.Skipped, c1.Crossings-r.calls0.Crossings
+		st.ResourcesMade, st.ResourcesReused = c1.Made-r.calls0.Made, c1.Reused-r.calls0.Reused
 	}
 	for _, f := range r.pather.stenciler.fbos.fbos {
 		st.AtlasPx += int64(f.size.X * f.size.Y)

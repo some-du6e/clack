@@ -3641,3 +3641,34 @@ for its handlers as though they had been laid out:
 The program answers for everything else the pane draws from.
 
 Tests: `TestClackPartAgain`. Not in `UPSTREAM.patch`.
+
+## 73. gpu: Metal makes new buffers and textures of released ones
+
+`gpu/internal/metal/clack_pool.go` (new: `freeList`),
+`gpu/internal/metal/metal_darwin.go` (`NewBuffer`, `NewTexture`, their
+`Release`, `EndFrame`, `ClackTrim`), `gpu/internal/driver/clack_calls.go`
+(`Calls.Made`, `Calls.Reused`, `ClackPool`, `ClackPoolResources`),
+`gpu/clack_stats.go` (`FrameStats.ResourcesMade`, `ResourcesReused`),
+`gpu/clack_partial.go` (`ClackReleaseFrames` trims).
+
+Gio's caches release a path's vertex buffer and an image's texture in the
+first frame that doesn't draw them, and a new path or image allocates its
+own. In a scroll both happen in every frame, and each is a Metal allocation
+or its release: 5.3% of a core on a Mac runner scrolling a channel, most of
+what the graphics calls cost there.
+
+Now a released one waits for a new one of its kind: a vertex buffer over 4 KB
+(smaller ones go with the commands) by its size rounded up to a power of two,
+an image texture by its format, size and mipmaps. The free ones hold at most
+4 MB of buffers and 16 MB of textures, each for 120 frames, and none while
+the window draws nothing (hidden, minimized, occluded).
+
+One taken may still be read by commands encoded earlier. What fills it is
+encoded after them on the same queue, and Metal tracks hazards on resources
+made by the device, so it waits for those reads.
+
+Render targets (atlases, layers, the frame texture) aren't pooled.
+
+Tests: `TestClackFreeList`, `TestClackPoolReuse` (the same pixels with and
+without it on all three GPUs; on Metal, that new ones are made of released
+ones). Not in `UPSTREAM.patch`.

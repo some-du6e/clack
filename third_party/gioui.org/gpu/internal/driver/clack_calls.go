@@ -18,7 +18,18 @@ type CallCounter interface {
 // API call is one.
 type Calls struct {
 	API, Skipped, Crossings int64
+	// Made are the buffers and textures the device allocated, Reused the
+	// ones it made of released ones (Clack patch 73; Metal counts them).
+	Made, Reused int64
 }
+
+// ClackPool is a Device that keeps released buffers and textures for new
+// ones (Clack patch 73); ClackTrim lets go of them.
+type ClackPool interface{ ClackTrim() }
+
+// ClackPoolResources has the Metal backend do that. Tests turn it off to
+// compare; set it before the device is made.
+var ClackPoolResources = true
 
 // ClackBatchCommands makes the Metal backend record a render pass's
 // commands and run them in one cgo call when the pass ends (Clack patch

@@ -660,6 +660,9 @@ type ClackFrameReleaser interface {
 // nothing for now (hidden, minimized, occluded), with its context current.
 func (g *gpu) ClackReleaseFrames() {
 	g.partialRelease()
+	if p, ok := g.ctx.(driver.ClackPool); ok {
+		p.ClackTrim() // Clack patch 73
+	}
 }
 
 // partialRelease drops what partial frames keep: frames are drawn whole,
