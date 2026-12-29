@@ -267,7 +267,9 @@ func (o *TipOrigin) Track(gtx layout.Context, r image.Rectangle) {
 }
 
 // KeepMove: a move teaches the same origin again (keepmove).
-func (o *TipOrigin) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && o.ok }
+func (o *TipOrigin) KeepMove(e pointer.Event) bool {
+	return (e.Kind == pointer.Move || e.Kind == pointer.Enter) && o.ok
+}
 
 // Learn pairs a pointer position in local coordinates with the window
 // pointer.

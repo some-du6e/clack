@@ -1349,7 +1349,7 @@
 
   // ---- events from Go ----
   // target: host node k (0 = document); ev: parsed event JSON
-  let hovered = null;
+  let hovered = null, hoverAsked = false;
   // ---- links Clack draws natively (slackc/links.go) ----
   // A click on one, while a window/document click listener exists, comes
   // with e.native {key, tag, attrs, text, rect, activate}: it is
@@ -2842,7 +2842,9 @@
       case 'focus': return (e) => e === activeEl;
       case 'focus-within': return (e) => !!activeEl && e.contains(activeEl);
       case 'focus-visible': return (e) => e === activeEl;
-      case 'hover': return (e) => !!hovered && e.contains(hovered);
+      case 'hover':
+        if (!hoverAsked) { hoverAsked = true; H.listen(':hover', 1); } // Go says at once where the pointer is, from now on
+        return (e) => !!hovered && e.contains(hovered);
       case 'active': case 'visited': case 'target': case 'fullscreen': case 'modal': case 'popover-open': case 'autofill': case 'placeholder-shown': case 'invalid': case 'user-invalid': case 'indeterminate': return () => false;
       case 'link': case 'any-link': return (e) => /^(a|area)$/.test(e.localName) && e.hasAttribute('href');
       case 'required': return (e) => e.hasAttribute('required');
@@ -3080,6 +3082,9 @@
   };
   // object form (tests / debugging)
   const serializeNode = (n) => { const x = ser(n); return x ? JSON.parse(x) : null; };
+  // nodes whose handlers the tree doesn't list: Go hears of theirs as it does
+  // of the window's, or a pointer crossing them could wait (slackc KeepMove)
+  const unlisted = (n) => n === document || n._rootId !== undefined || n instanceof NativeElement || n._slot !== undefined || !!n._mirror;
   // on<type> event handler properties on elements (el.onclick = fn)
   const onProps = ['onclick', 'ondblclick', 'onauxclick', 'oncontextmenu', 'onmousedown', 'onmouseup', 'onmouseenter', 'onmouseleave', 'onmousemove', 'onmouseover', 'onmouseout', 'onpointerdown', 'onpointerup', 'onpointermove', 'onpointerenter', 'onpointerleave', 'onpointerover', 'onpointerout', 'onpointercancel', 'onkeydown', 'onkeyup', 'onkeypress', 'oninput', 'onbeforeinput', 'onchange', 'onfocus', 'onblur', 'onfocusin', 'onfocusout', 'onsubmit', 'onreset', 'onwheel', 'onscroll', 'onload', 'onerror', 'onabort', 'oncancel', 'onclose', 'ontoggle', 'onselect', 'oncopy', 'oncut', 'onpaste', 'ondrag', 'ondragstart', 'ondragend', 'ondragenter', 'ondragleave', 'ondragover', 'ondrop', 'onanimationend', 'onanimationstart', 'ontransitionend', 'ontouchstart', 'ontouchend', 'ontouchmove', 'oncompositionstart', 'oncompositionend', 'oninvalid', 'onresize', 'onplay', 'onpause', 'onended', 'ontimeupdate', 'onloadeddata', 'onloadedmetadata', 'oncanplay'];
   for (const name of onProps) {
@@ -3088,7 +3093,15 @@
       configurable: true, enumerable: false,
       get() { return (this._onp && this._onp[type]) || null; },
       // the "on" set changes when a type gets or loses its handler, not when one replaces another
-      set(fn) { const m = this._onp || (this._onp = Object.create(null)); const had = typeof m[type] === 'function'; if (typeof fn === 'function') m[type] = fn; else delete m[type]; if (had !== (typeof fn === 'function')) markDirty(this); },
+      set(fn) { const m = this._onp || (this._onp = Object.create(null)); const had = typeof m[type] === 'function'; if (typeof fn === 'function') m[type] = fn; else delete m[type]; if (had !== (typeof fn === 'function')) { if (crossings.has(type) && unlisted(this)) H.listen(type, had ? -1 : 1); markDirty(this); } },
+    });
+  }
+  for (const type of crossings) {
+    let fn = null;
+    Object.defineProperty(G, 'on' + type, {
+      configurable: true, enumerable: false,
+      get() { return fn; },
+      set(v) { const had = fn !== null; fn = typeof v === 'function' ? v : null; if (had !== (fn !== null)) H.listen(type, had ? -1 : 1); },
     });
   }
   for (const [name, field] of [['scrollTop', '_sT'], ['scrollLeft', '_sL']]) {
@@ -3105,7 +3118,10 @@
   // swapped for another, an effect's cleanup and setup, changes nothing)
   jr.onListen = (target, type, added, first) => {
     if (target === G || target === document) H.listen(type, added ? 1 : -1);
-    else if (target instanceof Node && first !== false) markDirty(target);
+    else if (target instanceof Node) {
+      if (crossings.has(type) && unlisted(target)) H.listen(type, added ? 1 : -1);
+      if (first !== false) markDirty(target);
+    }
   };
   jr.serializeNode = serializeNode;
 

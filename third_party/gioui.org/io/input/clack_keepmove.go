@@ -39,12 +39,12 @@ func (s Source) KeepMoves(tag event.Tag, k MoveKeeper) {
 	}
 }
 
-// keepsMove reports whether pointer event e, which made evts and left the
-// cursor at after, can wait for the next frame: a mouse's move with no
-// button down that every one of its handlers keeps.
-func (q *Router) keepsMove(e pointer.Event, evts []taggedEvent, before, after pointer.Cursor) bool {
+// keepsMove reports whether pointer event e, which made evts, can wait for
+// the next frame: a mouse's move with no button down that every one of its
+// handlers keeps. The cursor it leaves needs no frame (Cursor).
+func (q *Router) keepsMove(e pointer.Event, evts []taggedEvent) bool {
 	if e.Kind != pointer.Move || e.Source != pointer.Mouse || e.Buttons != 0 || len(evts) == 0 ||
-		before != after || q.deferring || q.keyLog.replay {
+		q.deferring || q.keyLog.replay {
 		return false
 	}
 	for _, ev := range evts {
@@ -61,8 +61,10 @@ func (q *Router) keepsMove(e pointer.Event, evts []taggedEvent, before, after po
 }
 
 // keepMove queues the kept move e in place of the one waiting last, if any:
-// e says all that one did. What else that one made (a Leave its handler
-// kept) stays, ahead of e's events, unless its handler hears of e too.
+// e says all that one did. What else that one made (an Enter or a Leave its
+// handler kept) stays, ahead of e's events, unless e takes it back: its
+// handler hears an Enter or a Leave of e, or was entered and isn't any more
+// (one that asks for no Leave).
 func (q *Router) keepMove(e pointer.Event, state inputState, evts []taggedEvent) {
 	n := len(q.changes)
 	if n == 0 || !q.changes[n-1].kept {
@@ -71,15 +73,7 @@ func (q *Router) keepMove(e pointer.Event, state inputState, evts []taggedEvent)
 		return
 	}
 	last := &q.changes[n-1]
-	old := last.events[:0]
-	for _, ev := range last.events {
-		pe, ok := ev.event.(pointer.Event)
-		again := slices.ContainsFunc(evts, func(n taggedEvent) bool { return n.tag == ev.tag })
-		if !ok || pe.Kind != pointer.Move && !again {
-			old = append(old, ev)
-		}
-	}
-	last.events = append(old, evts...)
+	last.events = append(stillTrue(last.events, state.pointerState, evts), evts...)
 	last.state, last.event = state, e
 	if n > 1 {
 		last.replay = slices.DeleteFunc(last.replay, func(it replayItem) bool {
@@ -88,6 +82,55 @@ func (q *Router) keepMove(e pointer.Event, state inputState, evts []taggedEvent)
 		})
 		last.replay = append(last.replay, q.replayItemFor(e))
 	}
+}
+
+// stillTrue is what is left of old, the events of a kept move, once a newer
+// move made evts and left the pointers at state.
+func stillTrue(old []taggedEvent, state pointerState, evts []taggedEvent) []taggedEvent {
+	return slices.DeleteFunc(old, func(ev taggedEvent) bool {
+		pe, ok := ev.event.(pointer.Event)
+		if !ok {
+			return false
+		}
+		return pe.Kind == pointer.Move || pe.Kind == pointer.Enter && !state.entered(ev.tag) ||
+			slices.ContainsFunc(evts, func(n taggedEvent) bool {
+				ne, ok := n.event.(pointer.Event)
+				return ok && n.tag == ev.tag && ne.Kind != pointer.Move
+			})
+	})
+}
+
+// overtakeKept takes out of the kept move waiting last what move e, which
+// asks for a frame, says anew. That frame hears both: a handler the pointer
+// has left since would take the old position for the new one's (what learns
+// where it is in the window pairs its own with the window's).
+func (q *Router) overtakeKept(e pointer.Event, state inputState, evts []taggedEvent) {
+	n := len(q.changes)
+	if e.Kind != pointer.Move || len(evts) == 0 || n == 0 || !q.changes[n-1].kept {
+		return
+	}
+	last := &q.changes[n-1]
+	last.events = stillTrue(last.events, state.pointerState, evts)
+}
+
+// entered reports whether a pointer is in tag's area.
+func (s pointerState) entered(tag event.Tag) bool {
+	for i := range s.pointers {
+		if slices.Contains(s.pointers[i].entered, tag) {
+			return true
+		}
+	}
+	return false
+}
+
+// keptCursor is the cursor where the pointer is by the moves that wait for
+// a frame nobody asked for: the window shows it at once.
+func (q *Router) keptCursor() pointer.Cursor {
+	c := q.state().cursor
+	for i := 1; i < len(q.changes) && q.changes[i].kept; i++ {
+		c = q.changes[i].state.cursor
+	}
+	return c
 }
 
 // onlyKept reports whether all that is pending is kept moves.

@@ -575,13 +575,13 @@ func (q *Router) processEvent(e event.Event, system bool) {
 	state := q.lastState()
 	switch e := e.(type) {
 	case pointer.Event:
-		cursor := state.cursor
 		pstate, evts := q.pointer.queue.Push(q.handlers, state.pointerState, e)
 		state.pointerState = pstate
-		if q.keepsMove(e, evts, cursor, state.cursor) { // Clack patch 70
+		if q.keepsMove(e, evts) { // Clack patch 70
 			q.keepMove(e, state, evts)
 			break
 		}
+		q.overtakeKept(e, state, evts)
 		q.changeState(e, state, evts)
 	case key.Event:
 		var evts []taggedEvent
@@ -973,7 +973,7 @@ func (q *Router) ClipboardRequested() bool {
 
 // Cursor returns the last cursor set.
 func (q *Router) Cursor() pointer.Cursor {
-	return q.state().cursor
+	return q.keptCursor() // Clack patch 70
 }
 
 // SemanticAt returns the first semantic description under pos, if any.

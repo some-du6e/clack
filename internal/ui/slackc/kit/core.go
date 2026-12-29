@@ -570,7 +570,9 @@ func (o *origin) follow(gtx layout.Context, r image.Rectangle) {
 }
 
 // KeepMove: a move teaches the same origin again (keepmove).
-func (o *origin) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && o.ok }
+func (o *origin) KeepMove(e pointer.Event) bool {
+	return (e.Kind == pointer.Move || e.Kind == pointer.Enter) && o.ok
+}
 
 func (o *origin) trackBy(gtx layout.Context, r image.Rectangle, pos func(layout.Context, event.Tag) (image.Point, bool)) {
 	keepmove.Moves(gtx, &o.tag, o)

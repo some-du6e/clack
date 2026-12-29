@@ -26,6 +26,7 @@ type edHover struct {
 // hoverEvents reads the editor's pointer moves (Layout registers the tag).
 func (e *Editor) hoverEvents(gtx layout.Context) {
 	keepmove.Moves(gtx, &e.hover, e)
+	keepmove.Moves(gtx, &e.clicker, clickKeep{})
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &e.hover, Kinds: pointer.Move | pointer.Enter | pointer.Leave | pointer.Cancel})
 		if !ok {
@@ -44,10 +45,18 @@ func (e *Editor) hoverEvents(gtx layout.Context) {
 	}
 }
 
-// KeepMove: with no pill or emoji in the text, where in the editor the
-// pointer is shows nothing (keepmove).
+// clickKeep answers for the editor's clicker, whose hover nothing reads
+// (keepmove): a press comes after the Enter that waited for it.
+type clickKeep struct{}
+
+func (clickKeep) KeepMove(e pointer.Event) bool {
+	return e.Kind == pointer.Enter || e.Kind == pointer.Leave
+}
+
+// KeepMove: with no pill or emoji in the text, the pointer shows nothing
+// wherever it is, in the editor or out of it (keepmove).
 func (e *Editor) KeepMove(pe pointer.Event) bool {
-	if pe.Kind != pointer.Move || !e.hover.in {
+	if pe.Kind != pointer.Move && pe.Kind != pointer.Enter && pe.Kind != pointer.Leave {
 		return false
 	}
 	for i := range e.doc.Attrs {

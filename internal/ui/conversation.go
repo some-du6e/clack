@@ -29,7 +29,9 @@ type originTracker struct {
 }
 
 // KeepMove: a move teaches the same origin again (keepmove).
-func (t *originTracker) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && t.ok }
+func (t *originTracker) KeepMove(e pointer.Event) bool {
+	return (e.Kind == pointer.Move || e.Kind == pointer.Enter) && t.ok
+}
 
 func (t *originTracker) track(gtx layout.Context, a *App) {
 	keepmove.Moves(gtx, &t.tag, t)

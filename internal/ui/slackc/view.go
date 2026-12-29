@@ -223,6 +223,7 @@ type scope struct {
 	otag       byte // marks where the scope paints (WindowPos)
 	ptr        f32.Point
 	ptrIn      bool
+	out        bool // the pointer left it since the last frame, which nothing shows (KeepMove)
 	used       uint64
 	exact      bool
 	fit        bool      // as wide as its content (Host.FitChildren)

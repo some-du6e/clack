@@ -1803,28 +1803,50 @@ func (v *View) pointerAt(gtx layout.Context, st *Style, p f32.Point) {
 }
 
 // KeepMove: a move over the same link, emoji and box as the last changes
-// nothing (keepmove). What it doesn't know draws by where the pointer is
-// (charts, preview cards' buttons, animations' players) gets a frame.
+// nothing (keepmove), nor does coming to or leaving plain text in a view
+// whose owner has a hover of its own (External). What it doesn't know draws
+// by where the pointer is (charts, preview cards' buttons, animations'
+// players) gets a frame.
 func (v *View) KeepMove(e pointer.Event) bool {
 	d, p := &v.d, e.Position
-	if e.Kind != pointer.Move || !v.hovering || v.dragging || v.dirty ||
-		len(d.fileSecs)+len(d.expands)+len(d.charts)+len(d.removes)+len(d.pendSpins)+len(d.pills)+len(d.plays) > 0 {
+	if v.dragging || v.dirty || len(d.fileSecs)+len(d.expands)+len(d.charts)+len(d.removes)+len(d.pendSpins)+len(d.pills)+len(d.plays) > 0 {
 		return false
 	}
-	if v.targetAt(p) != v.hover || v.emojiAt(p) != v.tipFrag || v.copyButtonAt(p)+1 != v.copyHot || v.popoverAt(p) != v.popoverAt(v.ptr) {
+	in := true
+	switch e.Kind {
+	case pointer.Move, pointer.Enter:
+	case pointer.Leave:
+		in = false
+	default:
 		return false
 	}
-	if bar, btn, _ := v.barAt(p); barKey(bar, btn) != v.barHot {
+	if in != v.hovering && !v.External {
+		return false // Pointer: a search result's card shows the hover
+	}
+	// what is under the pointer now, and what the last frame drew under it
+	target, emoji, copyb, pop, bar := int16(-1), -1, 0, -1, barKey(-1, -1)
+	if in {
+		target, emoji, copyb, pop = v.targetAt(p), v.emojiAt(p), v.copyButtonAt(p)+1, v.popoverAt(p)
+	}
+	hover, tip, wasPop, hot := int16(-1), -1, -1, barKey(-1, -1)
+	if v.hovering {
+		hover, tip, wasPop, hot = v.hover, v.tipFrag, v.popoverAt(v.ptr), v.barHot
+		if in {
+			b, btn, _ := v.barAt(p)
+			bar = barKey(b, btn)
+		}
+	}
+	if target != hover || emoji != tip || copyb != v.copyHot || pop != wasPop || bar != hot {
 		return false
 	}
 	pt, was := image.Pt(int(p.X), int(p.Y)), image.Pt(int(v.ptr.X), int(v.ptr.Y))
 	for i := range d.codes {
-		if c := &d.codes[i]; c.block && pt.In(c.r) != was.In(c.r) {
+		if c := &d.codes[i]; c.block && (in && pt.In(c.r)) != (v.hovering && was.In(c.r)) {
 			return false
 		}
 	}
 	for i := range d.bars {
-		if r := d.bars[i].card; pt.In(r) != was.In(r) {
+		if r := d.bars[i].card; (in && pt.In(r)) != (v.hovering && was.In(r)) {
 			return false
 		}
 	}

@@ -21,6 +21,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -442,6 +443,7 @@ type chrome struct {
 	// (Composer.Layout zeroes it; endFrame resets the others)
 	liveShown uint32
 	bg        gesture.Click
+	bgHover   bool // some rule looks at the box's :hover (boxKeep)
 
 	acts, spare []chromeAction
 	inputOff    image.Point
@@ -579,11 +581,20 @@ func (c *chrome) actionFor(id crBtn, anchor image.Rectangle) chromeAction {
 	return chromeAction{Kind: inf.kind, Style: inf.style, Block: inf.block, Anchor: anchor}
 }
 
+// boxKeep: the pointer coming to the box or leaving it shows only in a rule
+// about its :hover (keepmove).
+type boxKeep chrome
+
+func (k *boxKeep) KeepMove(e pointer.Event) bool {
+	return (e.Kind == pointer.Enter || e.Kind == pointer.Leave) && !k.bgHover
+}
+
 // update turns last frame's pointer input into actions. It runs before
 // anything is laid out: Clickable.Layout drops unread clicks.
 func (c *chrome) update(gtx layout.Context, h Host, st *chromeState) {
 	c.moreOutside(gtx, st) // overflow.go
 	c.more.shown = false
+	keepmove.Moves(gtx, &c.bg, (*boxKeep)(c))
 	for {
 		e, ok := c.bg.Update(gtx.Source)
 		if !ok {

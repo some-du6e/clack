@@ -3571,11 +3571,18 @@ draws only if some style or script it reaches changes something.
   `KeepMoves(tag, k)` each frame, `k.KeepMove(e)` before the event is
   queued. It runs where `Queue` does, between frames, while the program
   waits for its next event.
-- A mouse `Move` with no button down that every handler it goes to keeps,
-  and that leaves the cursor as it is, is queued with no wake-up. The next
-  frame, whatever asks for it, delivers it; until then a newer kept move
-  takes its place. Its `Enter`s and `Leave`s are asked about the same way.
-- Any other event is queued behind it and asks for a frame as ever. A
+- A mouse `Move` with no button down that every handler it goes to keeps is
+  queued with no wake-up. The next frame, whatever asks for it, delivers it;
+  until then a newer kept move takes its place. Its `Enter`s and `Leave`s are
+  asked about the same way, and wait too, unless a later move takes them
+  back: a handler never reads an `Enter` to an area the pointer has left.
+- The cursor it leaves is `Router.Cursor`'s at once, which the window sets
+  after every event: it takes no frame. (Until 2026-12-29 a changed cursor
+  asked for one; with plugins on, over half the frames of a mouse crossing
+  messages changed no pixel.)
+- Any other event is queued behind it and asks for a frame as ever. A move
+  that does takes the kept one's place too, so an area the pointer has left
+  hears no older position in that frame. A
   replayed frame (patch 35) keeps the waiting move waiting.
 
 A handler that takes moves and doesn't answer for them gets a frame for

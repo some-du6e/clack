@@ -142,17 +142,18 @@ func (s *scope) events() {
 		if pe.Kind != pointer.Leave && v.dup(&pe) {
 			continue
 		}
-		if pe.Kind != pointer.Cancel { // it has no position
+		if pe.Kind != pointer.Cancel && pe.Kind != pointer.Leave { // it has no position; a kept one's is an old one (KeepMove)
 			s.learnOrigin(pe.Position)
 		}
 		switch pe.Kind {
 		case pointer.Move, pointer.Drag, pointer.Enter:
-			s.ptr, s.ptrIn = pe.Position, true
+			s.ptr, s.ptrIn, s.out = pe.Position, true, false
 			s.move(&pe)
 			moved = true
 			last = pe
 		case pointer.Leave:
 			flushMove()
+			s.out = false
 			if s.host == nil {
 				s.ptrIn = false
 				v.setHover(nil, s, &pe)
@@ -177,40 +178,134 @@ func (s *scope) events() {
 	flushMove()
 }
 
-// KeepMove: a move over the box already hovered, which nothing in JS
-// listens for, changes nothing (keepmove).
+// KeepMove: a move that changes no hover, or one nothing shows and JS
+// doesn't hear, changes nothing (keepmove): the pointer crossing a message
+// goes over a dozen boxes no rule looks at, and each was a frame. JS hears of
+// the hover with the next frame.
 func (s *scope) KeepMove(e pointer.Event) bool {
-	if e.Kind != pointer.Move || !frameMu.TryLock() { // another window may be drawing this view
+	switch e.Kind {
+	case pointer.Move, pointer.Enter, pointer.Leave:
+	default:
+		return false
+	}
+	if !frameMu.TryLock() { // another window may be drawing this view
 		return false
 	}
 	defer frameMu.Unlock()
 	v := s.v
-	if !s.ptrIn || s.rehover || s.dropdown.open || v.dragK != 0 || v.rangeK != 0 {
+	if s.rehover || s.dropdown.open || v.dragK != 0 || v.rangeK != 0 {
 		return false
 	}
+	if e.Kind == pointer.Leave {
+		// a sub scope's boxes are left when the scope around it, which hears
+		// the move, says what is hovered now
+		for _, b := range v.hover {
+			if s.host != nil && b == s.host {
+				break
+			}
+			if v.hoverShows(b) {
+				return false
+			}
+		}
+		if len(v.hover) > 0 && (chainListens(v.hover[0], lHover) || v.hoverHeard()) {
+			return false
+		}
+		s.out = true
+		return true
+	}
+	s.out = false
 	var on *box
 	if len(v.hover) > 0 {
 		on = v.hover[0]
 	}
-	if on != nil && on.scope != s {
+	in := s.holding(on)
+	if in != nil && !in.out {
 		// a scope inside this one has the pointer: it is asked as well, and
 		// reads the move first (dup)
-		for x := on.scope; x != nil && x.host != nil; x = x.host.scope {
-			if x.host.scope == s {
-				return true
-			}
-		}
-		return false
+		return true
 	}
 	t := s.hitTest(e.Position)
 	for t != nil && !t.isElem() {
 		t = t.parent
 	}
-	if t != on || chainListens(t, lMove) {
+	if chainListens(t, lMove) {
 		return false
+	}
+	if t != on {
+		for x := t; x != nil; x = x.parent {
+			if x.isElem() && !inChain(v.hover, x) && v.hoverShows(x) {
+				return false
+			}
+		}
+		for _, b := range v.hover {
+			if in != nil && s.holding(b) != nil {
+				continue // its scope answered for it as the pointer left
+			}
+			if !under(b, t) && v.hoverShows(b) {
+				return false
+			}
+		}
+		if chainListens(t, lHover) || chainListens(on, lHover) || v.hoverHeard() {
+			return false
+		}
 	}
 	s.ptr = e.Position
 	return true
+}
+
+// holding is the scope right inside s that b is in, nil when b is in s
+// itself or elsewhere.
+func (s *scope) holding(b *box) *scope {
+	if b == nil || b.scope == s {
+		return nil
+	}
+	for x := b.scope; x != nil && x.host != nil; x = x.host.scope {
+		if x.host.scope == s {
+			return x
+		}
+	}
+	return nil
+}
+
+// under reports whether t is b or in it.
+func under(b, t *box) bool {
+	for x := t; x != nil; x = x.parent {
+		if x == b {
+			return true
+		}
+	}
+	return false
+}
+
+// hoverShows reports whether b looks different under the pointer: a rule
+// about its :hover, a scrollbar, a title's tooltip.
+func (v *View) hoverShows(b *box) bool {
+	if b.hoverDraws() || styleHook != nil || v.engine().StateMatters(b, css.StateHover) {
+		return true
+	}
+	if b.n == nil {
+		return false
+	}
+	t, ok := b.n.AttrString("title")
+	return ok && t != ""
+}
+
+// crossingEvents say the pointer crossed a box; ":hover" is JS having asked
+// what matches it (jsrt's dom.js).
+var crossingEvents = [...]string{"mouseenter", "mouseleave", "mouseover", "mouseout", "pointerenter", "pointerleave", "pointerover", "pointerout", ":hover"}
+
+// hoverHeard reports whether JS hears of every hover, whatever box it is on:
+// a window or document listener, a selector with :hover.
+func (v *View) hoverHeard() bool {
+	if !v.dispatching() {
+		return false
+	}
+	for _, typ := range crossingEvents {
+		if WantsGlobal(typ) {
+			return true
+		}
+	}
+	return false
 }
 
 func chainListens(t *box, bit uint32) bool {

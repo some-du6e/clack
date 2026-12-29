@@ -785,6 +785,11 @@ func (s Styled) Active() bool {
 	return s.s != nil && ((s.s.set|s.s.inh) != 0 || s.s.before != nil || s.s.after != nil)
 }
 
+// HoverShows reports whether some rule looks at this widget's :hover.
+func (s Styled) HoverShows() bool {
+	return s.s != nil && Styles.StateMatters(s.s.element(), css.StateHover)
+}
+
 // Style is the computed style, or nil when no CSS is active.
 func (s Styled) Style() *css.Style {
 	if s.s == nil {

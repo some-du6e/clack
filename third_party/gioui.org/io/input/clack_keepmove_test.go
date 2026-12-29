@@ -4,6 +4,7 @@ package input
 
 import (
 	"image"
+	"slices"
 	"testing"
 
 	"gioui.org/f32"
@@ -138,6 +139,96 @@ func TestClackKeepMoves(t *testing.T) {
 	}
 	if a, _ = frame(); len(a) == 0 || a[len(a)-1].Position.X != 63 {
 		t.Errorf("after a replayed frame read %v, want the move to 63", a)
+	}
+
+	// Enters and Leaves can be kept as well: the next frame has the newest
+	// move and the Enter still true, not one taken back since
+	settle()
+	keepMore := true
+	crossing := func() (l []pointer.Event) {
+		r.Source().KeepMoves(all, keepFunc(func(e pointer.Event) bool { return true }))
+		r.Source().KeepMoves(left, keepFunc(func(e pointer.Event) bool { return keepMore || e.Kind == pointer.Move }))
+		read(all)
+		l = read(left)
+		var ops op.Ops
+		c := clip.Rect(image.Rect(0, 0, 100, 100)).Push(&ops)
+		event.Op(&ops, all)
+		c.Pop()
+		p := pointer.PassOp{}.Push(&ops)
+		c = clip.Rect(image.Rect(0, 0, 50, 100)).Push(&ops)
+		pointer.CursorPointer.Add(&ops)
+		event.Op(&ops, left)
+		c.Pop()
+		p.Pop()
+		r.Frame(&ops)
+		return l
+	}
+	kindsOf := func(evs []pointer.Event) (ks []pointer.Kind) {
+		for _, e := range evs {
+			ks = append(ks, e.Kind)
+		}
+		return ks
+	}
+	cross := func(xs ...float32) []pointer.Kind {
+		t.Helper()
+		for _, x := range xs {
+			if move(x) {
+				t.Errorf("a kept move to %v asked for a frame", x)
+			}
+			want := pointer.CursorDefault
+			if x < 50 {
+				want = pointer.CursorPointer
+			}
+			if got := r.Cursor(); got != want {
+				t.Errorf("at %v before any frame the cursor is %v, want %v", x, got, want)
+			}
+		}
+		return kindsOf(crossing())
+	}
+	move(70)
+	for i := 0; i < 3; i++ {
+		crossing()
+	}
+	r.WakeupTime()
+	if got, want := cross(40, 41), []pointer.Kind{pointer.Enter, pointer.Move}; !slices.Equal(got, want) {
+		t.Errorf("in: read %v, want %v", got, want)
+	}
+	if got, want := cross(60, 61), []pointer.Kind{pointer.Leave}; !slices.Equal(got, want) {
+		t.Errorf("out: read %v, want %v", got, want)
+	}
+	if got := cross(40, 60); slices.Contains(got, pointer.Enter) || slices.Contains(got, pointer.Move) {
+		t.Errorf("in and out again: read %v, want nothing that says it is in", got)
+	}
+	cross(40)
+	if got := cross(60, 42); slices.Contains(got, pointer.Leave) || got[len(got)-1] != pointer.Move {
+		t.Errorf("out and in again: read %v, want nothing that says it left, the move last", got)
+	}
+	keepMore = false
+	crossing()
+	r.WakeupTime()
+	if !move(60) {
+		t.Error("a Leave its handler doesn't keep asked for no frame")
+	}
+	if got, want := kindsOf(crossing()), []pointer.Kind{pointer.Leave}; !slices.Equal(got, want) {
+		t.Errorf("left: read %v, want %v", got, want)
+	}
+	// a kept move, then one that asks and is elsewhere: the area the pointer
+	// has left hears no older position
+	keepMore = true
+	crossing()
+	r.WakeupTime()
+	move(40)
+	keepMore = false
+	crossing()
+	r.WakeupTime()
+	if move(43) {
+		t.Error("a move inside asked for a frame")
+	}
+	if !move(61) {
+		t.Error("a Leave after a kept move asked for no frame")
+	}
+	if got, want := kindsOf(crossing()), []pointer.Kind{pointer.Leave}; !slices.Equal(got, want) {
+		t.Errorf("a move waiting inside, then one outside: read %v, want %v", got, want)
 	}
 
 	// a handler that says nothing in a frame gets a frame for every move

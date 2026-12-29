@@ -90,7 +90,7 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 		return nil, false
 	}
 	rng := rand.New(rand.NewSource(1))
-	visit := func(where string, area image.Rectangle, points int) (kept, moves int) {
+	visit := func(where string, area image.Rectangle, points int, step image.Point) (kept, moves int) {
 		for i := 0; i < points; i++ {
 			p := area.Min.Add(image.Pt(rng.Intn(area.Dx()), rng.Intn(area.Dy())))
 			e.moveMouse(p)
@@ -100,7 +100,7 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 			}
 			at, path := p, make([]image.Point, 6)
 			for k := range path {
-				p = p.Add(image.Pt(rng.Intn(9)-4, rng.Intn(5)-2))
+				p = p.Add(image.Pt(rng.Intn(2*step.X+1)-step.X, rng.Intn(2*step.Y+1)-step.Y))
 				path[k] = p
 			}
 			n := 0
@@ -142,14 +142,20 @@ func TestKeptMovesChangeNoPixel(t *testing.T) {
 	}
 
 	window := image.Rectangle{Max: e.size}
-	visit("the window", window, 60)
+	small, stride := image.Pt(4, 2), image.Pt(60, 14) // inside a thing, and from one to the next
+	visit("the window", window, 60, small)
+	visit("across the window", window, 60, stride)
 	list := image.Rectangle{Min: e.a.primaryOrigin.Add(image.Pt(0, 120)), Max: e.size.Sub(image.Pt(40, 200))}
-	if kept, moves := visit("the messages", list, 40); kept*2 < moves {
+	if kept, moves := visit("the messages", list, 40, small); kept*2 < moves {
 		t.Errorf("over the messages %d of %d moves asked for no frame, want most", kept, moves)
 	}
+	visit("across the messages", list, 40, stride)
+	box := image.Rect(e.a.primaryOrigin.X, e.size.Y-150, e.size.X-40, e.size.Y-20)
+	visit("across the composer", box, 30, stride)
 	e.a.Navigate("activity")
 	e.settle(time.Second)
-	visit("Activity", window, 30)
+	visit("Activity", window, 30, small)
+	visit("across Activity", window, 30, stride)
 }
 
 // changedBox is the smallest box round the pixels two screenshots w wide

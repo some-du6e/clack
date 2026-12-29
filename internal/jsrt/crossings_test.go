@@ -66,3 +66,43 @@ React.createElement('div', { className: 'outer', onMouseOver: hear('react'), onP
 		}
 	}
 }
+
+// Go is told of every listener the tree it gets doesn't list, so a pointer
+// crossing nothing listens to can wait for the next frame: the window's and
+// document's, the ones on a root's container, and a script asking for :hover.
+func TestCrossingListenersGoCantSee(t *testing.T) {
+	r := newTest(t)
+	rec := newRecv()
+	renderJS(t, r, r.NewRoot(rec.cb(t)), `React.createElement('b', { className: 'inner' }, 'x')`)
+	rec.next(t)
+	for _, c := range []struct{ typ, on, off string }{
+		{"mouseover", `window.addEventListener('mouseover', f)`, `window.removeEventListener('mouseover', f)`},
+		{"mouseleave", `document.addEventListener('mouseleave', f)`, `document.removeEventListener('mouseleave', f)`},
+		{"mouseout", `window.onmouseout = f`, `window.onmouseout = null`},
+		{"pointerover", `document.onpointerover = f`, `document.onpointerover = null`},
+		{"pointerenter", `box.addEventListener('pointerenter', f)`, `box.removeEventListener('pointerenter', f)`},
+		{"mouseenter", `box.onmouseenter = f`, `box.onmouseenter = null`},
+	} {
+		js := func(s string) {
+			evalString(t, r, `globalThis.f ??= () => {}; globalThis.box ??= document.querySelector('.inner')?.parentNode ?? [...__jr.roots.values()][0]; `+s+`; ''`)
+		}
+		if r.WantsEvent(c.typ) {
+			t.Errorf("%s: heard before anything listens", c.typ)
+		}
+		js(c.on)
+		if !r.WantsEvent(c.typ) {
+			t.Errorf("%s: Go doesn't know %s", c.typ, c.on)
+		}
+		js(c.off)
+		if r.WantsEvent(c.typ) {
+			t.Errorf("%s: still heard after %s", c.typ, c.off)
+		}
+	}
+	if r.WantsEvent(":hover") {
+		t.Error("a script asked for :hover before any did")
+	}
+	evalString(t, r, `String(document.querySelector(':hover'))`)
+	if !r.WantsEvent(":hover") {
+		t.Error("a script asked for :hover and Go doesn't know")
+	}
+}

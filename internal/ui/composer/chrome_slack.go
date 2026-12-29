@@ -162,6 +162,7 @@ func (c *chrome) layoutWysiwyg(gtx layout.Context, p slackc.Props) layout.Dimens
 	}
 	s := def.Enter(gtx, cs, mods)
 	defer s.Leave()
+	c.bgHover = s.HoverShows()
 	if s.Hidden() {
 		c.f.boxHidden = true
 		return layout.Dimensions{}

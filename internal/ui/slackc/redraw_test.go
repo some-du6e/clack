@@ -125,26 +125,86 @@ func TestHoverRedrawsOnlyWhatShowsIt(t *testing.T) {
 }
 
 // The pointer moving over the box it is on asks for no frame at all, unless
-// JS listens for the moves; the box's edge does (Gio patch 70, keepmove).
+// JS listens for the moves; nor does the next box, unless one of the two
+// shows a hover or JS hears of it (Gio patch 70, keepmove). The view knows
+// what is hovered with the next frame, whatever asks for it.
 func TestMoveOverHoveredBoxAsksForNoFrame(t *testing.T) {
+	const css = `.one,.shows{height:100px}.shows:hover{color:red}`
+	SetStyle("test:redraw", css)
+	defer RemoveStyle("test:redraw")
+	for _, c := range []struct {
+		name, a, b     string // the two boxes' props and handlers
+		inside, across bool   // whether a move in the first, and one to the second, ask
+	}{
+		{"nothing shows it", `"className":"one"}`, `"className":"one"}`, false, false},
+		{"clicks", `"className":"one"},"on":{"click":1}`, `"className":"one"},"on":{"click":3}`, false, false},
+		{"moves heard", `"className":"one"},"on":{"mousemove":1}`, `"className":"one"}`, true, false},
+		{"moves heard next", `"className":"one"}`, `"className":"one"},"on":{"pointermove":3}`, false, true},
+		{"the box left shows it", `"className":"shows"}`, `"className":"one"}`, false, true},
+		{"the box entered shows it", `"className":"one"}`, `"className":"shows"}`, false, true},
+		{"leaving heard", `"className":"one"},"on":{"mouseleave":1}`, `"className":"one"}`, false, true},
+		{"entering heard", `"className":"one"}`, `"className":"one"},"on":{"mouseentercapture":3}`, false, true},
+		{"a title", `"className":"one"}`, `"className":"one","title":"what it does"}`, false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{`+c.a+`,"c":[{"t":"span","k":2,"c":["a"]}]},{"t":"div","k":3,"p":{`+c.b+`,"c":[{"t":"span","k":4,"c":["b"]}]}]`)
+			e.settle()
+			e.move(300, 50)
+			e.settle()
+			e.r.WakeupTime()
+			e.move(310, 60)
+			if _, asked := e.r.WakeupTime(); asked != c.inside {
+				t.Errorf("a move over the hovered box asked for a frame: %v, want %v", asked, c.inside)
+			}
+			e.settle()
+			e.r.WakeupTime()
+			e.move(310, 150)
+			if _, asked := e.r.WakeupTime(); asked != c.across {
+				t.Errorf("a move onto the next box asked for a frame: %v, want %v", asked, c.across)
+			}
+			e.settle()
+			if !e.hovers(3) || e.hovers(1) {
+				t.Errorf("the next frame has the pointer on %v, want the second box", e.v.hover)
+			}
+			// and off the tree
+			e.r.WakeupTime()
+			e.move(310, 390)
+			if _, asked := e.r.WakeupTime(); !asked && (strings.Contains(c.b, "shows") || strings.Contains(c.b, "title")) {
+				t.Error("leaving a box that shows its hover asked for no frame")
+			}
+			e.settle()
+			if len(e.v.hover) != 0 {
+				t.Errorf("off the tree the next frame has the pointer on %v", e.v.hover)
+			}
+		})
+	}
+}
+
+// globalBridge has JS listening for one event type on the window.
+type globalBridge struct {
+	recBridge
+	typ string
+}
+
+func (b *globalBridge) WantsEvent(typ string) bool { return typ == b.typ }
+
+// A window listener hears of every box the pointer crosses, and a script
+// that asks what matches :hover is told at once.
+func TestCrossingHeardOnTheWindowAsksForAFrame(t *testing.T) {
 	SetStyle("test:redraw", `.one{height:100px}`)
 	defer RemoveStyle("test:redraw")
-	for _, on := range []string{"", `,"on":{"click":1}`, `,"on":{"mousemove":1}`} {
-		listens := strings.Contains(on, "mousemove")
-		e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{"className":"one"}`+on+`},{"t":"div","k":2,"p":{"className":"one"}}]`)
+	for typ, want := range map[string]bool{"": false, "keydown": false, "mouseover": true, "pointerleave": true, ":hover": true} {
+		SetBridge(&globalBridge{typ: typ})
+		e := newRedrawEnv(t, `[{"t":"div","k":1,"p":{"className":"one"}},{"t":"div","k":2,"p":{"className":"one"}}]`)
 		e.settle()
 		e.move(300, 50)
 		e.settle()
 		e.r.WakeupTime()
-		e.move(310, 60)
-		if _, asked := e.r.WakeupTime(); asked != listens {
-			t.Errorf("%q: a move over the hovered box asked for a frame: %v, want %v", on, asked, listens)
+		e.move(300, 150)
+		if _, asked := e.r.WakeupTime(); asked != want {
+			t.Errorf("with %q heard on the window the next box asked for a frame: %v, want %v", typ, asked, want)
 		}
-		e.settle()
-		e.move(310, 150)
-		if _, asked := e.r.WakeupTime(); !asked {
-			t.Errorf("%q: a move onto the next box asked for no frame", on)
-		}
+		SetBridge(nil)
 	}
 }
 
