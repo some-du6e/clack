@@ -3700,3 +3700,28 @@ events, asks for it.
 
 Tests: `app/clack_wake_test.go` `TestWakeAsksForNoFrame`. Not in
 `UPSTREAM.patch`.
+
+## 75. gpu: Metal starts a frame while the GPU still draws the last
+
+`gpu/internal/metal/metal_darwin.go` (`BeginFrame`, `endCmdBuffer`,
+`settleFrames`, `stagingBuffer`, `recycleStaging`, `Release`),
+`gpu/internal/driver/clack_calls.go` (`ClackFramesInFlight`, `Calls.Waits`),
+`gpu/clack_stats.go` (`ClackFramesInFlight`, `FrameStats.GPUWaits`).
+
+Gio's Metal backend has one staging buffer, which every upload goes through,
+and started each frame by waiting for the GPU to be through with the last one
+so it could write the buffer from its start again. On macOS that wait is on
+the main thread, which takes no input meanwhile. On a Mac runner switching
+channels it was up to 67 ms of a 69 ms graphics step.
+
+Each frame has a staging buffer of its own now, used again once the GPU is
+through with that frame's commands. Up to two earlier frames may still be
+drawing; a third waits for the oldest. Everything else a frame writes it
+writes with commands on the same queue, which Metal keeps in order.
+
+While a texture someone else made is in use (patch 51, a video's picture) a
+frame waits for the last one as before: its owner may write the next picture
+into it as soon as a frame draws another.
+
+Tests: `TestClackFramesInFlight` (the same pixels as when every frame waits,
+on all three GPUs). Not in `UPSTREAM.patch`.
