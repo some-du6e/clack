@@ -1557,6 +1557,14 @@ func (a *App) Snapshot() Snapshot {
 	return a.snapshotNow()
 }
 
+// OwnTeam is the workspace as the store holds it now (zero early in a cold
+// start): what a view that wants its name alone reads, and never waits.
+func (a *App) OwnTeam() Team {
+	a.S.RLock()
+	defer a.S.RUnlock()
+	return Team{ID: a.S.TeamID, Name: a.S.TeamName, Icon: a.S.TeamIcon, Domain: a.S.TeamDomain}
+}
+
 // SnapshotNow is Snapshot without waiting for Boot: what core holds now
 // (empty sections and conversations early in a cold start). For callers
 // that must never block, like the plugins' state mirror on the JS thread;
@@ -1572,7 +1580,6 @@ func (a *App) snapshotNow() Snapshot {
 	for _, c := range a.S.Convs {
 		cs = append(cs, c)
 	}
-	team := Team{ID: a.S.TeamID, Name: a.S.TeamName, Icon: a.S.TeamIcon, Domain: a.S.TeamDomain}
 	selfID := a.S.Self.ID
 	prefs := a.S.Prefs
 	a.S.RUnlock()
@@ -1596,7 +1603,7 @@ func (a *App) snapshotNow() Snapshot {
 	a.readBadgePeople() // getMemberById for the unread IMs the DM badges read (members.go)
 	users := a.sidebarUsers(convs, secs, selfID)
 	return Snapshot{
-		Self: self, Team: team, Convs: convs, Sections: secs, Counts: counts,
+		Self: self, Team: a.OwnTeam(), Convs: convs, Sections: secs, Counts: counts,
 		Threads: a.ThreadsState(), Users: users, Connected: connected, Prefs: prefs,
 		EmojiCount: a.S.CustomEmoji.Len(), EnterpriseID: a.C.Creds.EnterpriseID, Rail: a.Rail(),
 		FilterNames: a.filterNames(convs, secs, counts), Seq: seq,

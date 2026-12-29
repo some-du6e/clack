@@ -1059,6 +1059,19 @@ func TestSlickViewChatTabs(t *testing.T) {
 		d := e.rec.dump("BaseSearch")
 		return strings.Contains(d, ".slick-chat-tabs-search") && strings.Contains(d, "@BaseSearch")
 	})
+	// its props are built in every frame, and name the workspace: with no
+	// snapshot, which files every conversation of the workspace each time
+	if got := p.baseSearchProps()["teamName"]; got != e.h.a.OwnTeam().Name || got == "" {
+		t.Errorf("BaseSearch's teamName %q, the workspace is %q", got, e.h.a.OwnTeam().Name)
+	}
+	draw, b0 := slFrame(p), e.h.a.SnapshotBuilds()
+	const frames = 40
+	for range frames {
+		draw()
+	}
+	if n := e.h.a.SnapshotBuilds() - b0; n > frames/4 { // the plugins' mirror takes one now and then
+		t.Errorf("%d frames of the search popover built %d sidebar snapshots", frames, n)
+	}
 }
 
 // InstalledApps: its block in a person's full profile (Content > the

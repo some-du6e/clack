@@ -293,8 +293,10 @@ func srFileTypeLabel(val string) string {
 
 // selfRef is the viewer as a with:/from: value ("" before the snapshot).
 func (v *SearchView) selfRef() string {
-	if snap, ok := v.snapshot(); ok && snap.Self.ID != "" {
-		return "<@" + snap.Self.ID + ">"
+	if c := v.h.Core(); c != nil { // read per frame: no snapshot
+		if id := c.Self().ID; id != "" {
+			return "<@" + id + ">"
+		}
 	}
 	return ""
 }
