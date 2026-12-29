@@ -31,6 +31,13 @@ func (p *PartRoots) Mounted() bool {
 	return true
 }
 
+// Clear drops every recorded root reference so an off-screen kept pane
+// does not pin unmounted instances in memory.
+func (p *PartRoots) Clear() {
+	clear(p.ins)
+	p.ins = nil
+}
+
 // Redrawn counts p's roots as drawn in the frame at t.
 func (p *PartRoots) Redrawn(gtx layout.Context) {
 	t := now(gtx)

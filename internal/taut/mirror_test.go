@@ -305,6 +305,21 @@ func testFingerprintsInPlace(t *testing.T) {
 	if a := testing.AllocsPerRun(50, func() { m.memberFP("UALICE") }); a > 0 {
 		t.Errorf("memberFP: %.0f allocations a call", a)
 	}
+	fpCh := m.channelFP(chGen)
+	if fpCh == 0 {
+		t.Fatal("channelFP returned 0 for existing channel")
+	}
+	if a := testing.AllocsPerRun(50, func() { m.channelFP(chGen) }); a > 0 {
+		t.Errorf("channelFP: %.0f allocations a call", a)
+	}
+	// Mutating a synthetic channel field must change channelFP so sweep() invalidates it.
+	if c, ok := h.app.S.Conv(chGen); ok {
+		c.Topic = &slack.Purpose{Value: "synthetic updated topic", Creator: "UALICE", LastSet: 1700000001}
+		h.app.S.PutConv(c)
+		if m.channelFP(chGen) == fpCh {
+			t.Error("channelFP did not change after Topic update")
+		}
+	}
 }
 
 // TestMirrorHoldsJumpWindows: a jump's window (core's store windows) is in

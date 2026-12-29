@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"hash/fnv"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -2102,6 +2102,69 @@ func (m *mirror) memberFP(id string) uint64 {
 	return uint64(h)
 }
 
+func (h *fnv64a) bytes(b []byte) {
+	for _, c := range b {
+		*h ^= fnv64a(c)
+		*h *= fnvPrime64
+	}
+}
+
+func (h *fnv64a) u64(v uint64) {
+	for i := 0; i < 8; i++ {
+		*h ^= fnv64a(byte(v >> (8 * i)))
+		*h *= fnvPrime64
+	}
+}
+
+func (h *fnv64a) bool(v bool) {
+	if v {
+		*h ^= 1
+	} else {
+		*h ^= 0
+	}
+	*h *= fnvPrime64
+}
+
+func (h *fnv64a) optBool(p *bool) {
+	if p == nil {
+		*h ^= 2
+	} else if *p {
+		*h ^= 1
+	} else {
+		*h ^= 0
+	}
+	*h *= fnvPrime64
+}
+
+func (h *fnv64a) sep() {
+	*h ^= 0xff
+	*h *= fnvPrime64
+}
+
+func (h *fnv64a) strSep(s string) {
+	h.str(s)
+	h.sep()
+}
+
+func (h *fnv64a) strs(xs []string) {
+	h.int(len(xs))
+	h.sep()
+	for _, s := range xs {
+		h.strSep(s)
+	}
+}
+
+func (h *fnv64a) purpose(p *slack.Purpose) {
+	if p == nil {
+		h.bool(false)
+		return
+	}
+	h.bool(true)
+	h.strSep(p.Value)
+	h.strSep(p.Creator)
+	h.u64(uint64(p.LastSet))
+}
+
 func (m *mirror) channelFP(id string) uint64 {
 	c, ok := m.t.app.S.Conv(id)
 	if !ok {
@@ -2109,10 +2172,50 @@ func (m *mirror) channelFP(id string) uint64 {
 			return 0
 		}
 	}
-	h := fnv.New64a()
-	b, _ := json.Marshal(c)
-	h.Write(b)
-	return h.Sum64()
+	// Hash fields in place with zero allocations: sweep() runs every 750ms
+	// across every watched channel, and json.Marshal(c) here allocated GBs
+	// of idle garbage on large workspaces.
+	h := fnvOffset64
+	h.strSep(c.ID)
+	h.strSep(c.Name)
+	h.bool(c.IsChannel)
+	h.bool(c.IsGroup)
+	h.bool(c.IsIM)
+	h.bool(c.IsMPIM)
+	h.bool(c.IsPrivate)
+	h.bool(c.IsArchived)
+	h.bool(c.IsGeneral)
+	h.bool(c.IsMember)
+	h.bool(c.IsExtShared)
+	h.bool(c.IsOrgShared)
+	h.bool(c.IsFile)
+	h.bool(c.IsOrgMandatory)
+	h.bool(c.IsOrgDefault)
+	h.strSep(c.User)
+	h.u64(uint64(c.Created))
+	h.strSep(c.Creator)
+	h.int(c.NumMembers)
+	h.sep()
+	h.purpose(c.Topic)
+	h.purpose(c.Purpose)
+	h.strSep(c.LastRead)
+	h.bytes(c.Latest)
+	h.sep()
+	h.strs(c.Members)
+	h.bytes(c.Properties)
+	h.sep()
+	h.u64(math.Float64bits(c.Priority))
+	h.bool(c.IsOpen)
+	h.strSep(c.ContextTeamID)
+	h.bool(c.IsFrozen)
+	h.bool(c.IsPendingExtShared)
+	h.strs(c.InternalTeamIDs)
+	h.strs(c.ConnectedTeamIDs)
+	h.optBool(c.IsReadOnly)
+	h.optBool(c.IsThreadOnly)
+	h.bool(c.IsNonThreadable)
+	h.strSep(c.ConversationHostID)
+	return uint64(h)
 }
 
 // SlackMessage is message ts in ch as Slack's store keeps it (what thunks

@@ -1301,7 +1301,19 @@ func (p *painter) drawWord(sh *shaped, x, y float32, col color.NRGBA, st *css.St
 	// beside it
 	col = TextInk(col, st.FontWeight, p.v.dp, chromeText())
 	shp := shaper()
-	path, bm := sh.pathOf(shp)
+	e := theme.EmboldenFor(col)
+	var embPath clip.PathSpec
+	embOK := false
+	if e > 0 {
+		embPath, embOK = sh.emboldenedOf(shp, e)
+	}
+	var path clip.PathSpec
+	var bm op.CallOp
+	if !embOK || len(st.TextShadow) > 0 {
+		path, bm = sh.pathOf(shp)
+	} else {
+		bm = sh.bitmapsOf(shp)
+	}
 	t := op.Affine(f32.AffineId().Offset(f32.Pt(x, float32(math.Round(float64(y)))))).Push(p.ops)
 	for i := range st.TextShadow {
 		ts := &st.TextShadow[i]
@@ -1312,9 +1324,15 @@ func (p *painter) drawWord(sh *shaped, x, y float32, col color.NRGBA, st *css.St
 		paint.FillShape(p.ops, p.col(ts.Color), clip.Outline{Path: path}.Op())
 		s.Pop()
 	}
-	theme.FillText(p.ops, col, path)
-	if e := theme.EmboldenFor(col); e > 0 {
-		paint.FillShape(p.ops, col, clip.Stroke{Path: path, Width: e}.Op())
+	if embOK {
+		theme.FillText(p.ops, col, embPath)
+	} else {
+		theme.FillText(p.ops, col, path)
+		if e > 0 {
+			s := op.Affine(f32.AffineId().Offset(f32.Pt(e, 0))).Push(p.ops)
+			theme.FillText(p.ops, col, path)
+			s.Pop()
+		}
 	}
 	if bm != (op.CallOp{}) {
 		bm.Add(p.ops)

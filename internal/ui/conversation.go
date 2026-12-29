@@ -292,8 +292,11 @@ func (a *App) convoFor(ch, ts string) *convo {
 	if len(a.convoOrder) > maxConvos {
 		old := a.convoOrder[0] // the least recently used
 		a.convoOrder = a.convoOrder[1:]
-		if oc := a.convos[old]; oc != nil && oc.comp != nil {
-			oc.comp.Close() // saves the draft
+		if oc := a.convos[old]; oc != nil {
+			if oc.comp != nil {
+				oc.comp.Close() // saves the draft
+			}
+			oc.pane.release()
 		}
 		delete(a.convos, old)
 		noteEvicted("convo", old)

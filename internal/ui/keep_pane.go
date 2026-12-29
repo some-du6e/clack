@@ -68,6 +68,39 @@ func (a *App) hoverOnlyFrame(now time.Time, same bool, src input.Source) bool {
 	return len(a.pending) == 0
 }
 
+// release drops the cached ops, input part, image pins and slackc root
+// references of an off-screen kept pane so cached conversations do not retain
+// recorded frames and unmounted plugin trees in memory.
+func (p *keptPane[K]) release() {
+	if p == nil || !p.ok {
+		return
+	}
+	p.ok = false
+	p.ops = op.Ops{}
+	p.part = input.Part{}
+	p.imgs = imgcache.PartImages{}
+	p.roots.Clear()
+}
+
+// releaseOffscreenPanes drops kept-pane buffers for every cached conversation
+// that was not drawn during the frame at now.
+func (a *App) releaseOffscreenPanes(now time.Time) {
+	for _, c := range a.convos {
+		if c.pane != nil && c.pane.ok && !c.pane.at.Equal(now) {
+			c.pane.release()
+			c.pane = nil
+		}
+	}
+	if a.split.pane != nil {
+		for _, c := range a.split.pane.convos {
+			if c.pane != nil && c.pane.ok && !c.pane.at.Equal(now) {
+				c.pane.release()
+				c.pane = nil
+			}
+		}
+	}
+}
+
 // layout lays the pane out with w, or shows it again as it was for key.
 func (p *keptPane[K]) layout(gtx layout.Context, a *App, states uint32, key K, w layout.Widget) layout.Dimensions {
 	if !gtx.Source.Enabled() { // a measure pass: the pane's own comes after

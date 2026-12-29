@@ -803,9 +803,11 @@ jobs:
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/popups.test.exe" ./internal/ui/popups & p_pop=$!
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/richclip.test.exe" ./internal/ui/richclip & p_rc=$!
           CLACK_WINDOWS_WER_TESTS=1 go test -count=1 -v -timeout 5m ./internal/applog ./internal/awake ./internal/ui/screenlock ./internal/ui/globalkey & p1=$!
-          go test -count=1 -v -timeout 5m -run 'TestWasm|TestReserv' ./internal/jsrt & p2=$!
+          CLACK_WINDOWS_ASSOC_TESTS=1 go test -count=1 -v -timeout 5m -run 'TestRegistryMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|TestMarkDownloadedWindows|TestZoneIdentifier|TestCleanFileNameLimits' ./internal/slack ./internal/core & p2=$!
           CGO_ENABLED=0 go test -count=1 -v -timeout 5m -run '^(TestResetPointers|TestHoverResetPointers)$' gioui.org/io/input gioui.org/gesture & p3=$!
           for p in $p_app $p_comp $p_pop $p_rc $p1 $p2 $p3; do wait "$p" || rc=1; done
+          # Run jsrt STW latency test without parallel compile contention.
+          go test -count=1 -v -timeout 5m -run 'TestWasm|TestReserv' ./internal/jsrt || rc=1
           exit $rc
       - name: clipboard paste, copy image, rich copy (real clipboard)
         if: ${{ !cancelled() }}
@@ -831,20 +833,22 @@ jobs:
         run: |
           rc=0
           cd third_party/gioui.org/app
-          "$RUNNER_TEMP/app.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestOLEFileDrop|TestWMDropFiles|FileDrop|URIList|TestWinKeyText|TestCaptionHit|TestHiddenTitleBar|TestDisplaysWindows|TestBoundsWindows|TestClackDoubleClickWindows|TestWinGioClipboard' || rc=1
+          "$RUNNER_TEMP/app.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestOLEFileDrop|TestWMDropFiles|FileDrop|URIList|TestWinKeyText|TestCaptionHit|TestHiddenTitleBar|TestDisplaysWindows|TestBoundsWindows|TestClackDoubleClickWindows|TestWinGioClipboard|TestHideAndRaise|TestHideWithoutDriver|TestCaretBlinkFromOS|TestOptionKeepsHiddenAndMinimized|TestInvalidateWhileHandling|^TestStartHidden$' || rc=1
           exit $rc
-      - name: inspect freeze, picker in popups, thread gap, title bar, window bounds (precompiled ui.test)
+      - name: inspect freeze, picker in popups, thread gap, title bar, tray/taskbar UI, window bounds (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
           CLACK_PIXEL_TESTS: "1"
           CLACK_WINDOWS_TITLEBAR_TESTS: "1"
           CLACK_WINDOWS_BOUNDS_TESTS: "1"
+          CLACK_WINDOWS_TRAY_TESTS: "1"
+          CLACK_WINDOWS_TASKBAR_TESTS: "1"
           CLACK_TITLEBAR_SHOTS: ${{ runner.temp }}\titlebar-shots
         run: |
           rc=0
           cd internal/ui
-          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestInspectFreezeResetsHover|TestInspectReviewTiming|TestInspectPicksBlockKitModal|TestInspectPicksMenu|TestInspectPicksPopover|TestInspectPicksProfileCard|TestInspectPicksPeek|TestInspectPicksSwitcher|TestInspectPicksSelectMenu|TestInspectPicksPickers|TestOverlayKindsBoxTheirLayer|TestInspectFreezeHoldsPopups|TestInspectRegionArming|TestInspectPicksToast|TestInspectSubWindowsGate|TestThreadsAuditReplyGap|TestTitleBarWindow|TestMainWindowOptions|TestWcoGeometry|TestWcoThemeText|TestPrefsWrite)' || rc=1
+          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestInspectFreezeResetsHover|TestInspectReviewTiming|TestInspectPicksBlockKitModal|TestInspectPicksMenu|TestInspectPicksPopover|TestInspectPicksProfileCard|TestInspectPicksPeek|TestInspectPicksSwitcher|TestInspectPicksSelectMenu|TestInspectPicksPickers|TestOverlayKindsBoxTheirLayer|TestInspectFreezeHoldsPopups|TestInspectRegionArming|TestInspectPicksToast|TestInspectSubWindowsGate|TestThreadsAuditReplyGap|TestTitleBarWindow|TestMainWindowOptions|TestWcoGeometry|TestWcoThemeText|TestPrefsWrite|TestCloseToTrayWindow|TestCloseToTray|TestRunFromTrayRow|TestDrainIdleRunsPosted|TestTrayWindow|TestTrayStateLikeSlack|TestTrayIconFollowsUnreads|TestTrayMenuLikeSlack|TestLaunchOnLoginTrayAndPrefs|TestJumpListLikeSlack|TestAppActions|TestResetWindow|TestStartHiddenLikeSlack|TestSoundPlaybackHoldsTheSound|TestTaskbarWindow|TestTaskbarOverlayFollowsCount|TestFlashOnNotification|TestCloseKeepsAppInTaskbar|TestWindowsAppearancePref|TestTitleDockTaskbarAgreeLikeSlack)' || rc=1
           for t in TestWindowBoundsWindow TestWindowBoundsOffScreenWindow TestWindowBoundsFullScreenWindow; do
             "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run "^$t\$" || rc=1
           done
@@ -898,7 +902,7 @@ jobs:
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test.exe") || rc=1
           (cd internal/ui/theme && "$RUNNER_TEMP/theme.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFrameCostSeams$') || rc=1
           exit $rc
-      - name: toasts, Focus Assist (desktop), inspect/huddle pixel units, and external link hand-off
+      - name: toasts, Focus Assist, tray/taskbar (desktop), inspect/huddle pixel units, and external link hand-off
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -906,15 +910,21 @@ jobs:
           CLACK_PIXEL_TESTS: "1"
           CLACK_WINDOWS_TOAST_TESTS: "1"
           CLACK_WINDOWS_TRAY_TESTS: "1"
+          CLACK_WINDOWS_TASKBAR_TESTS: "1"
           CLACK_WINDOWS_FOCUS_ASSIST_TESTS: "1"
           CLACK_WINDOWS_ASSOC_TESTS: "1"
           CLACK_TOAST_SHOTS: ${{ runner.temp }}\toast-shots
+          BADGE_SHOTS_DIR: ${{ runner.temp }}\toast-shots
         run: |
           rc=0
           go test -count=1 -v -timeout 5m -run '^(TestOpenHandOffLatency|TestEscapeExternalHandlerValue|TestCheck|TestLinkClickHandsOffAtOnce)$' ./internal/ui/openurl ./internal/ui/messages & p_url=$!
           go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui & p_insp=$!
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestToast') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFocusAssistModes$') || rc=1
+          # Separate desktop.test.exe invocations so tray/taskbar process-global state stays isolated.
+          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run 'TestNotifyIconDataSize|TestTrayBalloon|TestPutUTF16|TestTraySessionEnd') || rc=1
+          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestTrayIconFromICO|TestTrayMenuItems|TestTrayShell|TestJumpList|TestFocusAssistRead|TestLaunchOnLoginRunValue|TestFitCenteredLikeSlack|TestFocusAssistOnLikeSlack|TestFocusAssistActiveCachesLikeSlack)$') || rc=1
+          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestTaskbar|TestSystemIdleTime|TestBadge|TestLanczos|TestSetAppIconWindows') || rc=1
           wait "$p_url" || rc=1
           wait "$p_insp" || rc=1
           exit $rc
@@ -951,11 +961,9 @@ jobs:
           # Build Clack.exe without -trimpath so it shares 100% of compiled packages with go test -c.
           CGO_ENABLED=0 go build -ldflags="-s -w -H windowsgui" -o build/Clack.exe ./cmd/clack
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/ui.test.exe" ./internal/ui & p_ui=$!
-          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/app.test.exe" gioui.org/app & p_app=$!
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/desktop.test.exe" ./internal/desktop & p_desk=$!
-          CLACK_WINDOWS_ASSOC_TESTS=1 go test -count=1 -v -timeout 5m -run 'TestRegistryMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|TestMarkDownloadedWindows|TestZoneIdentifier|TestCleanFileNameLimits' ./internal/slack ./internal/core & p_u=$!
           rc=0
-          for p in $p_ui $p_app $p_desk $p_u; do wait "$p" || rc=1; done
+          for p in $p_ui $p_desk; do wait "$p" || rc=1; done
           exit $rc
       - name: slack:// handler (HKCU registration, instance socket)
         if: ${{ !cancelled() }}
@@ -1072,24 +1080,16 @@ jobs:
           Get-Content $log | Select-String -SimpleMatch 'slack://', 'sign-in:' | ForEach-Object { $_.Line }
           exit 0
 
-      - name: intro-preview, close to tray, tray/jump list, taskbar (precompiled binaries)
+      - name: intro-preview and quiet frames on the real window (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
-          CLACK_WINDOWS_TRAY_TESTS: "1"
-          CLACK_WINDOWS_TASKBAR_TESTS: "1"
-          CLACK_TOAST_SHOTS: ${{ runner.temp }}\toast-shots
-          BADGE_SHOTS_DIR: ${{ runner.temp }}\toast-shots
+          CLACK_REAL_WINDOW_TESTS: "1"
         run: |
           rc=0
           mkdir -p "$RUNNER_TEMP/intro-shots"
           (cd internal/ui && CLACK_INTRO_PREVIEW_BIN="$GITHUB_WORKSPACE/build/Clack.exe" LOGIN_SHOTS_DIR="$RUNNER_TEMP/intro-shots" "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 7m -test.run '^(TestIntroSlackPreview|TestIntroPreviewPluginHome|TestIntroPreviewQuit|TestIntroPreviewWindowGone)$') || rc=1
-          (cd third_party/gioui.org/app && "$RUNNER_TEMP/app.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestHideAndRaise|TestHideWithoutDriver|TestCaretBlinkFromOS|TestOptionKeepsHiddenAndMinimized|TestInvalidateWhileHandling|^TestStartHidden$') || rc=1
-          # Separate desktop.test.exe invocations so tray/taskbar process-global state stays isolated.
-          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run 'TestNotifyIconDataSize|TestTrayBalloon|TestPutUTF16|TestTraySessionEnd') || rc=1
-          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestTrayIconFromICO|TestTrayMenuItems|TestTrayShell|TestJumpList|TestFocusAssistRead|TestLaunchOnLoginRunValue|TestFitCenteredLikeSlack|TestFocusAssistOnLikeSlack|TestFocusAssistActiveCachesLikeSlack)$') || rc=1
-          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestTaskbar|TestSystemIdleTime|TestBadge|TestLanczos|TestSetAppIconWindows') || rc=1
-          (cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 7m -test.run '^(TestCloseToTrayWindow|TestCloseToTray|TestRunFromTrayRow|TestDrainIdleRunsPosted|TestTrayWindow|TestTrayStateLikeSlack|TestTrayIconFollowsUnreads|TestTrayMenuLikeSlack|TestLaunchOnLoginTrayAndPrefs|TestJumpListLikeSlack|TestAppActions|TestResetWindow|TestStartHiddenLikeSlack|TestSoundPlaybackHoldsTheSound|TestTaskbarWindow|TestTaskbarOverlayFollowsCount|TestFlashOnNotification|TestCloseKeepsAppInTaskbar|TestWindowsAppearancePref|TestTitleDockTaskbarAgreeLikeSlack)$') || rc=1
+          (cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowQuietFrames$') || rc=1
           exit $rc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -1259,22 +1259,20 @@ jobs:
           CLACK_WHEEL_PROBE: "1"
           CLACK_BENCH_GPU: "1"
         run: cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 8m -test.run '^TestWheelFrameProbe$'
-      - name: middle-click autoscroll, Clack's toasts, quiet frames, and ring seams (precompiled ui.test)
+      - name: middle-click autoscroll, Clack's toasts, and ring seams (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
           CLACK_PIXEL_TESTS: "1"
-          CLACK_REAL_WINDOW_TESTS: "1"
           CLACK_WINDOWS_AUTOSCROLL_TESTS: "1"
           CLACK_WINDOWS_TOAST_TESTS: "1"
         run: |
           rc=0
           cd internal/ui
-          # TestRingSeam is pure offscreen pixel work and runs in parallel with real-window autoscroll/toast/quiet tests.
+          # TestRingSeam is pure offscreen pixel work and runs in parallel with real-window autoscroll/toast tests.
           "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRingSeam' & p_ring=$!
           "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestAutoscrollWindow|TestAutoscrollInClack)$' || rc=1
           "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestWindowsToast' || rc=1
-          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^TestRealWindowQuietFrames$' || rc=1
           wait "$p_ring" || rc=1
           exit $rc
       - name: partial frames' memory on a 1918x1080 window (TestRealWindowMemory)

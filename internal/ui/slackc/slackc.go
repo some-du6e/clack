@@ -690,9 +690,19 @@ func keyString(v any) string {
 func dropRoot(in *inst, b Bridge) {
 	rootsMu.Lock()
 	delete(roots, in.root)
+	in.raw = nil
 	rootsMu.Unlock()
 	releaseSlots(in.slots)
-	in.view.Close()
+	if in.view != nil {
+		in.view.Close()
+		in.view = nil
+	}
+	in.tree.Store(nil)
+	in.slots = nil
+	in.prefixes = nil
+	in.pbuf = nil
+	in.hmsg = nil
+	in.draws = nil
 	if b != nil {
 		b.Unmount(in.root)
 	}

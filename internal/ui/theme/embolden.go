@@ -75,8 +75,8 @@ type runGlyph struct {
 // runs. Bounded by count only, a session's message words filled it with
 // 1,500 runs of up to 80 KB each, 117 MB.
 const (
-	maxRuns     = 1500
-	maxRunBytes = 16 << 20
+	maxRuns     = 600
+	maxRunBytes = 4 << 20
 )
 
 func registerShaperFaces(sh *text.Shaper, faces []*gtfont.Face) {
