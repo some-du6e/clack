@@ -125,6 +125,7 @@ func TestMountTasksAreBounded(t *testing.T) {
 	if got := r.rt.NewestTask() - before; got != 4 {
 		t.Errorf("%d renders queued %d tasks, want 4", n, got)
 	}
+	r.rt.Post(func(*jsrt.Ctx) {}) // the last task above has room left: nothing joins it past this
 	before = r.rt.NewestTask()
 	big := []byte(`{"label":"` + strings.Repeat("y", mountBytesPerTask-1000) + `"}`)
 	b.Render(7201, "MessageText", big)
