@@ -1393,6 +1393,22 @@
       try { __clack.nativeActivate(el._native); } catch (err) { jr.reportError(err); }
     }
   };
+  // Whether anything on target's path, window included, handles type: a DOM
+  // listener, an on<type> property or a React prop, capture or not. For the
+  // events that say the pointer crossed a box: six for each row a scroll or
+  // the pointer moves past, and hardly ever does anything listen.
+  const crossings = new Set(['mouseenter', 'mouseleave', 'mouseover', 'mouseout', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout']);
+  const heard = (target, type) => {
+    const on = 'on' + type, capture = type + 'capture';
+    let last = null;
+    for (let n = target; n; n = n._parentForEvents ? n._parentForEvents() : null) {
+      const l = n[kListeners], h = n._h;
+      if ((l && l.has(type)) || (h && (h[type] || h[capture])) || typeof n[on] === 'function') return true;
+      last = n;
+      if (n === G) break;
+    }
+    return last !== G && ((G[kListeners] && G[kListeners].has(type)) || typeof G[on] === 'function');
+  };
   __clack.dispatch = (k, e) => {
     const target = e && e.native ? nativeLink(e.native) : k ? byK(k) : document;
     if (!target) return { defaultPrevented: false, propagationStopped: false };
@@ -1417,6 +1433,7 @@
     if (type === 'focus') { focusElement(target === document ? null : target); return { defaultPrevented: false, propagationStopped: false }; }
     if (type === 'blur') { if (activeEl === target || target === document) focusElement(null); return { defaultPrevented: false, propagationStopped: false }; }
     if (type === 'mouseenter') hovered = target;
+    if (crossings.has(type) && !heard(target, type)) return { defaultPrevented: false, propagationStopped: false };
     const init = Object.assign({}, e, { bubbles: !nonBubbling.has(type), cancelable: !/^(mouseenter|mouseleave|pointerenter|pointerleave|scroll|input)$/.test(type), composed: true, view: G });
     delete init.target; delete init.rects; delete init.type; delete init.native;
     if (type === 'scroll' && e.scrollTop != null) { target.scrollTop = e.scrollTop; target.scrollLeft = e.scrollLeft ?? target.scrollLeft; }
