@@ -98,19 +98,19 @@ func TestFilterNamesMPIMCollationAndConcurrentWriter(t *testing.T) {
 	close(done)
 	wg.Wait()
 
-	wantOpen := []string{"user1", "user2", "user10"}
+	wantOpen := []string{"User 1", "User 2", "User 10"}
 	if got := snap.FilterNames.Members["G1"]; !reflect.DeepEqual(got, wantOpen) {
 		t.Fatalf("open MPIM members = %v, want %v", got, wantOpen)
 	}
-	if got := snap.FilterNames.Names["G1"]; got != "user1,user2,user10" {
-		t.Fatalf("open MPIM name = %q, want %q", got, "user1,user2,user10")
+	if got := snap.FilterNames.Names["G1"]; got != "User 1,User 2,User 10" {
+		t.Fatalf("open MPIM name = %q, want %q", got, "User 1,User 2,User 10")
 	}
-	wantClosed := []string{"user2", "user10"}
+	wantClosed := []string{"User 2", "User 10"}
 	if got := snap.FilterNames.ClosedMembers["G2"]; !reflect.DeepEqual(got, wantClosed) {
 		t.Fatalf("closed MPIM members = %v, want %v", got, wantClosed)
 	}
-	if got := snap.FilterNames.ClosedNames["G2"]; got != "user2,user10" {
-		t.Fatalf("closed MPIM name = %q, want %q", got, "user2,user10")
+	if got := snap.FilterNames.ClosedNames["G2"]; got != "User 2,User 10" {
+		t.Fatalf("closed MPIM name = %q, want %q", got, "User 2,User 10")
 	}
 }
 
