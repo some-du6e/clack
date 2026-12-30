@@ -808,12 +808,11 @@ jobs:
           CLACK_WINDOWS_WER_TESTS=1 go test -count=1 -v -timeout 5m ./internal/applog ./internal/awake ./internal/ui/screenlock ./internal/ui/globalkey & p1=$!
           CLACK_WINDOWS_ASSOC_TESTS=1 go test -count=1 -v -timeout 5m -run 'TestRegistryMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|TestMarkDownloadedWindows|TestZoneIdentifier|TestCleanFileNameLimits' ./internal/slack ./internal/core & p2=$!
           CGO_ENABLED=0 go test -count=1 -v -timeout 5m -run '^(TestResetPointers|TestHoverResetPointers)$' gioui.org/io/input gioui.org/gesture & p3=$!
-          CGO_ENABLED=0 CLACK_PIXEL_TESTS=1 go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui & p4=$!
-          for p in $p_app $p_comp $p_pop $p_rc $p_desk $p1 $p2 $p3 $p4; do wait "$p" || rc=1; done
+          for p in $p_app $p_comp $p_pop $p_rc $p_desk $p1 $p2 $p3; do wait "$p" || rc=1; done
           # Run jsrt STW latency test without parallel compile contention.
           go test -count=1 -v -timeout 5m -run 'TestWasm|TestReserv' ./internal/jsrt || rc=1
           exit $rc
-      - name: clipboard paste, copy image, rich copy (real clipboard)
+      - name: clipboard paste, copy image, rich copy, and quote paste (real clipboard)
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -823,6 +822,7 @@ jobs:
           (cd internal/ui/composer && "$RUNNER_TEMP/composer.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run 'TestWinClipboard|TestDIBToPNG|TestParseHDROP|TestRichCopy|TestClipMalformed|TestPasteIntoQuote|TestTextyDocLines|TestThreadComposerTopMargin') || rc=1
           (cd internal/ui/popups && "$RUNNER_TEMP/popups.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestWinCopyImageRoundTrip$') || rc=1
           (cd internal/ui/richclip && "$RUNNER_TEMP/richclip.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run 'TestWinRichCopy|TestEncodeCustom|TestCFHTML|TestClipMalformed') || rc=1
+          (cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestWinQuotePaste$') || rc=1
           exit $rc
       - name: OS drops, keys, title bar, bounds, double clicks, Gio clipboard (precompiled app.test)
         if: ${{ !cancelled() }}
@@ -893,7 +893,7 @@ jobs:
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test.exe") || rc=1
           (cd internal/ui/theme && "$RUNNER_TEMP/theme.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFrameCostSeams$') || rc=1
           exit $rc
-      - name: toasts and tray/taskbar (desktop)
+      - name: toasts, tray/taskbar (desktop), and inspect/huddle pixel units
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -909,6 +909,8 @@ jobs:
           rc=0
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestToast') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestTrayIconFromICO|TestTrayMenuItems|TestTrayShell|TestJumpList|TestFocusAssistRead|TestLaunchOnLoginRunValue|TestFitCenteredLikeSlack|TestFocusAssistOnLikeSlack|TestFocusAssistActiveCachesLikeSlack)$') || rc=1
+          # Run inspect timing/pixel tests cleanly without parallel compile contention.
+          go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui || rc=1
           exit $rc
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
@@ -1359,24 +1361,19 @@ jobs:
           # Compile all test binaries in one go invocation before starting MF
           # real-time playback so compilation doesn't starve decode timers.
           go test -c -o "$RUNNER_TEMP/" ./internal/ui ./internal/media/mf ./internal/media ./internal/media/goaudio || exit 1
-          (cd internal/media && "$RUNNER_TEMP/media.test.exe" -test.v -test.count=1 -test.timeout 5m) || rc=1
-          (cd internal/media/goaudio && "$RUNNER_TEMP/goaudio.test.exe" -test.v -test.count=1 -test.timeout 5m) || rc=1
+          (cd internal/media && "$RUNNER_TEMP/media.test.exe" -test.v -test.count=1 -test.timeout 5m) & p_med=$!
+          (cd internal/media/goaudio && "$RUNNER_TEMP/goaudio.test.exe" -test.v -test.count=1 -test.timeout 5m) & p_ga=$!
+          for p in $p_med $p_ga; do wait "$p" || rc=1; done
           # Run MF tests in one sequential process so two Media Foundation cold starts never contend.
           (cd internal/media/mf && "$RUNNER_TEMP/mf.test.exe" -test.v -test.count=1 -test.timeout 6m) || rc=1
           exit $rc
-      - name: inline video player and quote paste on the real window (precompiled ui.test)
+      - name: inline video player on the real window (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
           CLACK_MEDIA_TESTS: "1"
           CLACK_REAL_WINDOW_TESTS: "1"
-          CLACK_WINDOWS_CLIPBOARD_TESTS: "1"
-        run: |
-          rc=0
-          cd internal/ui
-          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestRealWindowVideoFrames$' || rc=1
-          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestWinQuotePaste$' || rc=1
-          exit $rc
+        run: cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestRealWindowVideoFrames$'
       - name: crashes Windows recorded (on failure)
         if: ${{ failure() }}
         shell: pwsh
