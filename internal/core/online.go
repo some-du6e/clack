@@ -32,6 +32,7 @@ package core
 import (
 	"log"
 	"net"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -182,6 +183,9 @@ func (a *App) setClientOnline(on bool) {
 // probeInterfaces reports an interface that is up and running, not
 // loopback, with an address that isn't link-local.
 func probeInterfaces() bool {
+	if runtime.GOOS == "js" {
+		return true // js/wasm exposes no OS network interfaces
+	}
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return true // nothing to go on: don't claim offline

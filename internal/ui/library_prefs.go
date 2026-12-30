@@ -45,8 +45,12 @@ func pluginLibURL() string {
 }
 
 // pluginLib is the shared Library (no I/O until the Library tab opens);
-// nil when the Library is turned off.
+// nil when the Library is turned off (or in offline demo mode without an
+// explicit CLACK_PLUGIN_LIBRARY override).
 func (a *App) pluginLib() *pluginlib.Library {
+	if a.opts.Demo != "" && strings.TrimSpace(os.Getenv("CLACK_PLUGIN_LIBRARY")) == "" {
+		return nil
+	}
 	u := pluginLibURL()
 	if u == "" {
 		return nil
@@ -273,6 +277,10 @@ func (v *libraryPage) load(force bool) {
 	a := v.a
 	lib := a.pluginLib()
 	if lib == nil {
+		if a.opts.Demo != "" && strings.TrimSpace(os.Getenv("CLACK_PLUGIN_LIBRARY")) == "" {
+			v.loadErr = ""
+			return
+		}
 		v.loadErr = "The plugin library is turned off (CLACK_PLUGIN_LIBRARY=off)."
 		return
 	}

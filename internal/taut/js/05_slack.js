@@ -2125,24 +2125,42 @@ T.huddleAction = (a) => {
 // enqueueHuddleToast's content can be a React element (HuddleActivity's names): Clack's
 // toast is text, so the element is rendered once, off-screen, for its text, as the
 // arguments cross into Go (after every plugin's wrap).
-function huddleToastText(options) {
-  const el = options?.content
-  if (!el || typeof el !== 'object' || !G.React?.isValidElement?.(el)) return options
+function renderToastElementText(el) {
+  if (typeof el === 'string') return el
+  if (typeof el === 'number') return String(el)
+  if (!el || typeof el !== 'object') return ''
   let text = ''
   try {
     const RD = G.__jr?.require?.('react-dom')
     const box = G.document?.createElement?.('div')
     if (RD && box) {
-      RD.render(el, box)
+      const node = G.React?.isValidElement?.(el) ? el : G.React?.createElement?.('span', null, el)
+      RD.render(node, box)
       text = String(box.textContent ?? '').replace(/\s+/g, ' ').trim()
       RD.unmountComponentAtNode(box)
     }
   } catch (err) {
-    warn('a huddle toast could not be rendered', err)
+    warn('a toast could not be rendered', err)
   }
-  return { ...options, content: text }
+  return text
+}
+function huddleToastText(options) {
+  const el = options?.content
+  if (!el || typeof el !== 'object' || !G.React?.isValidElement?.(el)) return options
+  return { ...options, content: renderToastElementText(el) }
+}
+function toastArgs(options) {
+  if (!options || typeof options !== 'object') return options
+  const el = options.element
+  if (!el || typeof el !== 'object' || !G.React?.isValidElement?.(el)) return options
+  const target = el.props?.children !== undefined ? el.props.children : el
+  const out = { ...options, content: renderToastElementText(target) }
+  if (out.duration == null && el.props?.duration != null) out.duration = el.props.duration
+  delete out.element
+  return out
 }
 NATIVE_ARGS.enqueueHuddleToast = ([options, ...rest]) => [huddleToastText(options), ...rest]
+NATIVE_ARGS.enqueueToast = ([options, ...rest]) => [toastArgs(options), ...rest]
 const getActiveHuddleCallId = withMeta('getActiveHuddleCallId', () => activeHuddle.get()?.callId)
 const getActiveHuddleChannelId = withMeta('getActiveHuddleChannelId', () => activeHuddle.get()?.channelId)
 const sendReactionMessage = withMeta('sendReactionMessage', (payload) => ({ type: 'SEND_REACTION_MESSAGE', payload }))

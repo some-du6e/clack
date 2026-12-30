@@ -237,6 +237,7 @@ func demoMain(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	svc := core.New(c, store.New(cacheDir))
+	svc.PinNetwork()
 	a.Attach(svc, cacheDir)
 	// "Sign out" in the demo leads to a sign-in screen that only says so
 	a.SetLoginHandler(func(slack.SignInInput) error {

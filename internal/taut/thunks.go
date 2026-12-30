@@ -74,6 +74,9 @@ var ThunkCatalogue = []ThunkSpec{
 	{"openPrefsModal", "{activeSection?}", "ui (shell)", "opening Preferences"},
 	{"upsertEmoji", "[{name, value, updated}]", "taut", "adding emoji on this client only (core.UpsertEmoji)"},
 	{"enqueueHuddleToast", "{content, svgIconProps, duration}", "ui (toasts)", "a huddle toast"},
+	{"enqueueToast", "{element, …}", "ui (toasts)", "a toast notification"},
+	{"getSubscribed", "{channelId, threadTs}", "taut", "checking whether a thread is followed (subscriptions.thread.get)"},
+	{"updateThreadSubscription", "{channelId, ts, subscribed, messageContainerType?}", "taut", "following or unfollowing a thread (core.SubscribeThread)"},
 	{"maybeFetchBackgrounds", "{huddleId}", "ui/huddleui (themes)", "huddle themes (huddles.listBackgrounds) into huddlesCanvas.backgrounds"},
 	{"startEventLog", "{}", "ui/views (huddles)", "huddle event log"},
 	{"stopEventLog", "{}", "ui/views (huddles)", "huddle event log"},
@@ -737,6 +740,39 @@ func (tt *thunkTable) installDefaults() {
 		"enqueueHuddleToast": func(ctx context.Context, a []json.RawMessage) (any, error) {
 			t.toast(argObj(a))
 			return nil, nil
+		},
+		"enqueueToast": func(ctx context.Context, a []json.RawMessage) (any, error) {
+			t.toast(argObj(a))
+			return nil, nil
+		},
+		"getSubscribed": func(ctx context.Context, a []json.RawMessage) (any, error) {
+			o := argObj(a)
+			ch := firstNonEmpty(o.str("channelId"), o.str("channel"))
+			ts := firstNonEmpty(o.str("threadTs"), o.str("ts"))
+			sub, err := t.app.ThreadSubscribed(ctx, ch, ts)
+			if err != nil {
+				return nil, err
+			}
+			t.mirror.invalidate("threadSub")
+			t.mirror.send()
+			subs := []string{}
+			if sub {
+				subs = []string{ts}
+			}
+			return map[string]any{"ok": true, "subscriptions": subs}, nil
+		},
+		"updateThreadSubscription": func(ctx context.Context, a []json.RawMessage) (any, error) {
+			o := argObj(a)
+			ch := firstNonEmpty(o.str("channelId"), o.str("channel"))
+			ts := firstNonEmpty(o.str("ts"), o.str("threadTs"))
+			var sub bool
+			_ = json.Unmarshal(o["subscribed"], &sub)
+			if err := t.app.SubscribeThread(ctx, ch, ts, sub); err != nil {
+				return nil, err
+			}
+			t.mirror.invalidate("threadSub")
+			t.mirror.send()
+			return map[string]any{"ok": true}, nil
 		},
 		"apiCall":          app().apiCall,
 		"apiCallExpedited": app().apiCall,

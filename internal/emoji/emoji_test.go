@@ -393,3 +393,22 @@ func TestMatchUnicode(t *testing.T) {
 		}
 	}
 }
+
+func TestUnicodeFromStem(t *testing.T) {
+	for _, c := range []struct {
+		stem string
+		want string
+	}{
+		{"1f600", "😀"},
+		{"1f44d-1f3fd", "👍🏽"},
+		{"2764-fe0f", "❤️"},
+		{"1f937-200d-2640-fe0f", "🤷‍♀️"},
+		{"0031-fe0f-20e3", "1️⃣"},
+		{"1fae8", "🫨"},
+		{"", ""},
+	} {
+		if got := UnicodeFromStem(c.stem); got != c.want {
+			t.Errorf("UnicodeFromStem(%q) = %q (%x), want %q (%x)", c.stem, got, []rune(got), c.want, []rune(c.want))
+		}
+	}
+}
