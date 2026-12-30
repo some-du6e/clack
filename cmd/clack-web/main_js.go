@@ -103,7 +103,7 @@ func main() {
 	first := true
 	a := ui.New(ui.Options{ConfigDir: dir, Started: started,
 		Demo:    "Quillfeather Paper Co. and everyone in it are made up. Nothing here connects to Slack.",
-		SignOut: func() {},
+		SignOut: func() error { return nil },
 		OnWindowEvent: func(e event.Event) {
 			if _, ok := e.(app.FrameEvent); !ok {
 				return
