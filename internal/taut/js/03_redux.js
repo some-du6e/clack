@@ -675,6 +675,8 @@ const THUNK_CHANGES = {
   maybePersistPendingFileData: ['pendingFileUploads', 'files'],
   editFileApi: ['pendingFileUploads', 'files'],
   maybeFetchBackgrounds: ['huddlesCanvas'],
+  getSubscribed: ['threadSub'],
+  updateThreadSubscription: ['threadSub'],
 }
 
 /** per thunk, what its arguments become before they cross into Go (after every plugin's wrap) */

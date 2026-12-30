@@ -1592,3 +1592,49 @@ func testFromDraftSlugs(t *testing.T) {
 		t.Fatalf("elements = %v\nwant %v", got, want)
 	}
 }
+
+// Slick's Unsubscribe plugin reads state.threadSub["<channel>-<ts>"].subscribed,
+// dispatches getSubscribed when absent, toggles via updateThreadSubscription,
+// and reports feedback through enqueueToast with a Toast element.
+func TestThreadSubscriptionThunks(t *testing.T) {
+	h := newHarness(t)
+	const ch, ts = "C0GENERAL1", "1700000002.000200"
+	const key = ch + "-" + ts
+	h.api.set("subscriptions.thread.get", map[string]any{"ok": true, "subscriptions": []string{ts}})
+	h.api.set("subscriptions.thread.remove", map[string]any{"ok": true})
+	h.api.set("subscriptions.thread.add", map[string]any{"ok": true})
+
+	var states []any
+	h.jsInto(`const out = []
+		const key = `+fmt.Sprintf("%q", key)+`
+		out.push(T.redux.getRawState().threadSub?.[key]?.subscribed ?? null)
+		await T.redux.dispatchThunk('getSubscribed', { channelId: `+fmt.Sprintf("%q", ch)+`, threadTs: `+fmt.Sprintf("%q", ts)+` })
+		out.push(T.redux.getRawState().threadSub?.[key]?.subscribed ?? null)
+		await T.redux.dispatchThunk('updateThreadSubscription', { channelId: `+fmt.Sprintf("%q", ch)+`, ts: `+fmt.Sprintf("%q", ts)+`, subscribed: false, messageContainerType: 'thread' })
+		out.push(T.redux.getRawState().threadSub?.[key]?.subscribed ?? null)
+		await T.redux.dispatchThunk('updateThreadSubscription', { channelId: `+fmt.Sprintf("%q", ch)+`, ts: `+fmt.Sprintf("%q", ts)+`, subscribed: true, messageContainerType: 'thread' })
+		out.push(T.redux.getRawState().threadSub?.[key]?.subscribed ?? null)
+		const Toast = T.getComponent('Toast')
+		await T.redux.dispatchThunk('enqueueToast', { element: React.createElement(Toast, { duration: 4000 }, 'Turned off notifications for replies.') })
+		return out`, &states)
+
+	want := []any{nil, true, false, true}
+	if !reflect.DeepEqual(states, want) {
+		t.Fatalf("threadSub states = %v, want %v", states, want)
+	}
+	if got := h.api.called("subscriptions.thread.get"); len(got) != 1 || got[0].Get("channel") != ch || got[0].Get("thread_ts") != ts {
+		t.Errorf("subscriptions.thread.get calls = %v", got)
+	}
+	if got := h.api.called("subscriptions.thread.remove"); len(got) != 1 || got[0].Get("channel") != ch || got[0].Get("thread_ts") != ts {
+		t.Errorf("subscriptions.thread.remove calls = %v", got)
+	}
+	if got := h.api.called("subscriptions.thread.add"); len(got) != 1 || got[0].Get("channel") != ch || got[0].Get("thread_ts") != ts {
+		t.Errorf("subscriptions.thread.add calls = %v", got)
+	}
+	h.ui.mu.Lock()
+	toasts := slices.Clone(h.ui.toasts)
+	h.ui.mu.Unlock()
+	if len(toasts) == 0 || !strings.Contains(toasts[len(toasts)-1], "Turned off notifications for replies.") {
+		t.Errorf("toasts = %v, want Turned off notifications for replies.", toasts)
+	}
+}

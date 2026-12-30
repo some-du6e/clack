@@ -127,7 +127,7 @@ var entMethods = map[string]bool{
 	"activity.feed": true, "activity.views": true, "saved.list": true, "saved.add": true, "saved.delete": true,
 	"saved.update": true, "later.list": true, "client.dms": true, "drafts.list": true, "client.init": true,
 	"client.channels": true, "users.prefs.get": true, "users.prefs.set": true, "users.prefs.setNotifications": true,
-	"subscriptions.thread.getView": true, "subscriptions.thread.add": true, "subscriptions.thread.remove": true,
+	"subscriptions.thread.get": true, "subscriptions.thread.getView": true, "subscriptions.thread.add": true, "subscriptions.thread.remove": true,
 	"subscriptions.thread.mark": true, "messages.list": true, "search.modules.people": true,
 	"search.modules.channels": true, "search.modules.messages": true, "search.modules.files": true,
 	"commands.list": true, "client.appCommands": true,

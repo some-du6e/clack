@@ -718,6 +718,8 @@ func (m *mirror) onEvent(ev core.Event) {
 		m.invalidate("prefs")
 		m.invalidate("userPrefs")
 		m.invalidate("mutedChannels")
+	case "thread_subscription":
+		m.invalidate("threadSub")
 	case "huddle":
 		m.noteHuddle(ev)
 	case "draft":
@@ -1279,7 +1281,22 @@ func (m *mirror) get(slice, key string) any {
 			out[id] = map[string]bool{"isMember": true}
 		}
 		return out
-	case "huddles", "messagesMeta", "threadSub":
+	case "threadSub":
+		subs := a.S.AllThreadSubs()
+		out := make(map[string]any, len(subs))
+		for k, sub := range subs {
+			ch, ts, ok := strings.Cut(k, "/")
+			if !ok {
+				continue
+			}
+			entry := map[string]any{"subscribed": sub.Subscribed}
+			if sub.LastRead != "" {
+				entry["lastRead"] = sub.LastRead
+			}
+			out[ch+"-"+ts] = entry
+		}
+		return out
+	case "huddles", "messagesMeta":
 		return map[string]any{}
 	}
 	return nil

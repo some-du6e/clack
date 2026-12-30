@@ -69,6 +69,21 @@ func (s *Store) ThreadSub(ch, ts string) (ThreadSub, bool) {
 	return r.ThreadSub, ok
 }
 
+// AllThreadSubs returns a copy of every remembered thread subscription,
+// keyed by "channel/ts".
+func (s *Store) AllThreadSubs() map[string]ThreadSub {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.subs) == 0 {
+		return nil
+	}
+	out := make(map[string]ThreadSub, len(s.subs))
+	for k, r := range s.subs {
+		out[k] = r.ThreadSub
+	}
+	return out
+}
+
 // ThreadSubOf is what a root reads: ch/ts's subscription, else the copy
 // m's own fields.
 func (s *Store) ThreadSubOf(ch string, m *slack.Message) ThreadSub {

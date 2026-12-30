@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -657,6 +658,20 @@ func (a *App) UpdateSaved(ctx context.Context, ch, ts string, u SavedUpdate) err
 		})
 	}
 	return nil
+}
+
+// ThreadSubscribed asks Slack whether the viewer follows threadTS in ch
+// (subscriptions.thread.get) and records the answer in the store.
+func (a *App) ThreadSubscribed(ctx context.Context, ch, threadTS string) (bool, error) {
+	var res struct {
+		Subscriptions []string `json:"subscriptions"`
+	}
+	if err := a.C.Call(ctx, "subscriptions.thread.get", url.Values{"channel": {ch}, "thread_ts": {threadTS}}, &res); err != nil {
+		return false, err
+	}
+	sub := slices.Contains(res.Subscriptions, threadTS)
+	a.S.SetThreadSub(ch, threadTS, func(s *store.ThreadSub) { s.Subscribed = sub })
+	return sub, nil
 }
 
 // SubscribeThread follows or unfollows a thread.
