@@ -92,6 +92,9 @@ var (
 	once      sync.Once
 	sets      [2]*set // [0] the 16.0 set, [1] the 17.0 one (the embedded table)
 	skinCodes = map[string]string{"2": "1F3FB", "3": "1F3FC", "4": "1F3FD", "5": "1F3FE", "6": "1F3FF"}
+
+	stemUniOnce sync.Once
+	stemUni     map[string]string // lower-case image stem -> Unicode emoji text
 )
 
 // set is one of Slack's standard emoji tables, parsed.
@@ -380,4 +383,41 @@ func StandardUnicode(name string) string {
 		return e.Image
 	}
 	return ""
+}
+
+// UnicodeFromStem returns the Unicode emoji string for a Slack standard
+// emoji image stem (e.g. "1f44d-1f3fd", "2764-fe0f", "2764"). It prefers
+// the full presentation form from Slack's standard table (including VS16
+// where needed for color emoji presentation) and falls back to decoding
+// the hyphen-separated hex code points.
+func UnicodeFromStem(stem string) string {
+	stem = strings.ToLower(strings.TrimSpace(stem))
+	if stem == "" {
+		return ""
+	}
+	stemUniOnce.Do(func() {
+		once.Do(load)
+		stemUni = make(map[string]string, len(sets[1].list)*2)
+		for _, e := range sets[1].list {
+			txt := unicodeText(e.Uni)
+			if txt == "" {
+				continue
+			}
+			if e.Image != "" {
+				stemUni[strings.ToLower(e.Image)] = txt
+			}
+			if e.Uni != "" {
+				stemUni[strings.ToLower(e.Uni)] = txt
+			}
+			for _, img := range e.Skins {
+				if img != "" {
+					stemUni[strings.ToLower(img)] = unicodeText(img)
+				}
+			}
+		}
+	})
+	if s, ok := stemUni[stem]; ok {
+		return s
+	}
+	return unicodeText(stem)
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/color"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -577,6 +578,11 @@ func (pp *pluginsPage) layout(gtx layout.Context) layout.Dimensions {
 			return layout.Dimensions{Size: image.Pt(sz.X, f.y)}
 		})
 	}
+	if a.opts.Demo != "" && runtime.GOOS == "js" {
+		return page(func(f *flow) {
+			pp.taut.muted(f, "Plugins aren't available in the browser demo. Download "+AppName+" for desktop to install Taut and Slick plugins.")
+		})
+	}
 	if a.Taut() == nil && a.Slick() == nil {
 		return page(func(f *flow) { pp.taut.muted(f, "Plugins start once "+AppName+" has signed in to Slack.") })
 	}
@@ -803,6 +809,9 @@ func (pp *pluginsPage) head(f *flow, items []*pluginItem, fs []slick.Filter) {
 		p.notice(f, v.loadErr, true)
 	case v.ix == nil && v.loading:
 		p.hint(f, "Loading plugins…")
+		f.gap(16)
+	case v.ix == nil && p.a.opts.Demo != "" && p.a.pluginLib() == nil:
+		p.hint(f, "The plugin library isn't available in offline demo mode.")
 		f.gap(16)
 	}
 }
