@@ -28,7 +28,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const site = join(dirname(fileURLToPath(import.meta.url)), '..');
-const { values: opt, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' } } });
+const { values: opt, positionals } = parseArgs({ allowPositionals: true, options: { out: { type: 'string' }, trace: { type: 'string' } } });
 const dist = resolve(positionals[0] ?? join(site, 'dist'));
 const out = resolve(opt.out ?? join(site, 'demo-test'));
 const W = 1280, H = 800;
@@ -203,6 +203,23 @@ async function run() {
   await sleep(1500);
   await shot('3-sent');
   report.memory.sent = await mem();
+  if (opt.trace) {
+    // Exercise a few more interactive surfaces so the PGO profile captures common UI code.
+    await click(150, 260); // sidebar channel click
+    await sleep(600);
+    await click(150, 290); // another channel
+    await sleep(600);
+    await click(520, 18); // top search bar
+    await sleep(500);
+    for (const type of ['keyDown', 'keyUp']) {
+      await s('Input.dispatchKeyEvent', { type, key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+    }
+    await sleep(400);
+    const traceJson = await ev('JSON.stringify(clackDemo.trace ? clackDemo.trace() : null)');
+    if (!traceJson || traceJson === 'null') throw new Error('--trace requested but instance has no wasmshake instrumentation exports');
+    writeFileSync(resolve(opt.trace), traceJson + '\n');
+    console.log(`demo-test: wrote wasmshake trace to ${opt.trace}`);
+  }
   if (await ev('document.querySelector(".card.stopped") !== null')) throw new Error('the program stopped');
   // the program's parts: bytes, and from the first request to the last byte
   report.wasm = await ev(`(() => {

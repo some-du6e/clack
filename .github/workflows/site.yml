@@ -227,10 +227,31 @@ jobs:
       - name: the site, with the demo's page
         working-directory: site
         run: node build.mjs --strict --pages
-      - name: the demo's program (GOOS=js GOARCH=wasm)
+      - name: install wasmshake (v0.10.0 linux-x64, pinned SHA256)
         run: |
-          set -o pipefail # demo-pack's failures, through tee
-          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w -X main.version=$(git rev-parse --short HEAD)" -o site/dist/demo/main.wasm ./cmd/clack-web
+          set -euo pipefail
+          curl -fsSL https://github.com/sudo-kw/wasmshake/releases/download/v0.10.0/wasmshake-v0.10.0-linux-x64.tar.gz -o /tmp/wasmshake.tar.gz
+          echo "6743a0b4d285a5d03cc0cb064be7d847334d5a9146dfccdabd5c3afd014e1397  /tmp/wasmshake.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/wasmshake.tar.gz -C /tmp
+          find /tmp -maxdepth 3 -name wasmshake -type f -exec install -m 0755 {} /usr/local/bin/wasmshake \;
+          wasmshake --version || true
+      - name: the demo's program (GOOS=js GOARCH=wasm + wasmshake)
+        run: |
+          set -euo pipefail
+          # Build keeping the wasm "name" custom section so wasmshake bloat & PGO runtime retention can inspect it;
+          # wasmshake --strip-custom strips all custom sections from the shipped binary.
+          GOOS=js GOARCH=wasm go build -trimpath -ldflags="-X main.version=$(git rev-parse --short HEAD)" -o /tmp/clack-raw.wasm ./cmd/clack-web
+          # Instrument + capture a real browser execution trace in headless Chrome for PGO shaking.
+          wasmshake instrument /tmp/clack-raw.wasm -o /tmp/clack-inst.wasm --quiet
+          mkdir -p /tmp/inst-dist
+          cp -r site/dist/. /tmp/inst-dist/
+          cp /tmp/clack-inst.wasm /tmp/inst-dist/demo/main.wasm
+          cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" /tmp/inst-dist/demo/
+          cp "$(go env GOROOT)/LICENSE" /tmp/inst-dist/demo/go-LICENSE
+          node site/tools/demo-pack.mjs /tmp/inst-dist/demo "$(git rev-parse --short HEAD)" > /dev/null
+          node site/tools/demo-test.mjs /tmp/inst-dist --out /tmp/inst-test --trace /tmp/clack-trace.json
+          # Shake (and report static vs PGO split vs PGO trap sizes).
+          node site/tools/demo-shake.mjs --bin wasmshake --in /tmp/clack-raw.wasm --out site/dist/demo/main.wasm --trace /tmp/clack-trace.json --mode static
           cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" site/dist/demo/
           # wasm_exec.js's licence: demo-pack puts it beside it, p/<hash>/LICENSE
           cp "$(go env GOROOT)/LICENSE" site/dist/demo/go-LICENSE

@@ -95,7 +95,25 @@
     runtime.env = { HOME: '/home/demo', USER: 'demo' };
     const { instance } = await WebAssembly.instantiateStreaming(
       new Response(counted, { headers: { 'Content-Type': 'application/wasm' } }), runtime.importObject);
-    if (demo.probe) demo.memory = () => instance.exports.mem.buffer.byteLength;
+    if (demo.probe) {
+      demo.memory = () => instance.exports.mem.buffer.byteLength;
+      demo.trace = () => {
+        const exp = instance.exports;
+        if (typeof exp.__wasmshake_num_funcs !== 'function' || typeof exp.__wasmshake_get_mask !== 'function') return null;
+        const numFuncs = Number(exp.__wasmshake_num_funcs());
+        const executed = [];
+        const words = Math.ceil(numFuncs / 32);
+        for (let w = 0; w < words; w++) {
+          let bits = Number(exp.__wasmshake_get_mask(w)) >>> 0;
+          if (!bits) continue;
+          const base = w * 32;
+          for (let b = 0; b < 32 && base + b < numFuncs; b++) {
+            if (bits & (1 << b)) executed.push(base + b);
+          }
+        }
+        return { definedFuncs: numFuncs, executed_funcs: executed };
+      };
+    }
     bar.removeAttribute('value'); // indeterminate while it starts
     bar.removeAttribute('aria-valuetext');
     show('Starting Clack');
