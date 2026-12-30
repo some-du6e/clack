@@ -933,3 +933,39 @@ func (v *View) targetValue(t *box) (string, bool) {
 	}
 	return "", false
 }
+
+// SearchInputValue returns the current value and aria-label of the first
+// <input type="search"> rendered inside a mounted patched component root
+// matching name and $key (UI goroutine only).
+func SearchInputValue(name, key string) (val, ariaLabel string, ok bool) {
+	for k, in := range insts {
+		if k.name != name || k.key != key || in.view == nil || in.tree.Load() == nil {
+			continue
+		}
+		v := in.view
+		var found *box
+		var walk func(bs []*box)
+		walk = func(bs []*box) {
+			for _, b := range bs {
+				if found != nil {
+					return
+				}
+				if b.repl == rInput && b.n != nil {
+					if t, _ := b.n.AttrString("type"); strings.EqualFold(t, "search") {
+						found = b
+						return
+					}
+				}
+				walk(b.kids)
+			}
+		}
+		walk(v.top)
+		if found == nil {
+			return "", "", false
+		}
+		val, _ = v.targetValue(found)
+		ariaLabel, _ = found.n.AttrString("aria-label")
+		return val, ariaLabel, true
+	}
+	return "", "", false
+}

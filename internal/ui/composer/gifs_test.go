@@ -51,6 +51,7 @@ func TestGif(t *testing.T) {
 	t.Run("GifSelectionLikeSlack", subGifSelectionLikeSlack)
 	t.Run("GifAttachmentsLikeEwsX", subGifAttachmentsLikeEwsX)
 	t.Run("GifGoesToDraftLikeSlack", subGifGoesToDraftLikeSlack)
+	t.Run("GifWithFilesSharesTogether", subGifWithFilesSharesTogether)
 }
 
 // xVsA GifListItem: with giphy_fixed_width the payload is the gif and
@@ -177,6 +178,45 @@ func subGifGoesToDraftLikeSlack(t *testing.T) {
 	want := testGif("a").Selected(giphyFixedWidth(app)).OriginalGifURL
 	if atts[0].Blocks[0]["image_url"] != want || atts[0].Blocks[0]["is_animated"] != true {
 		t.Errorf("first GIF %v, want %s", atts[0].Blocks[0], want)
+	}
+}
+
+// Sending a draft with both attached files and a picked GIF shares them in one
+// files.share call carrying attachments (Slack's sendDraftFiles 5ANO / bw5L),
+// clearing both from the composer.
+func subGifWithFilesSharesTogether(t *testing.T) {
+	app, fs := fakeslackApp(t)
+	app.SetTeamPrefs(map[string]json.RawMessage{"allow_native_gif_picker": json.RawMessage("true")})
+	stubTyping(t)
+	h := &gifTestHost{ovHost: &ovHost{slickHost: &slickHost{app: app, th: theme.New(false)}}}
+	c := freshComposer(t, h)
+
+	c.AttachFile("synth.png", imgSynthPNG(t, 40, 30))
+	waitUntil(t, "file prepared", func() bool { return c.att.Len() == 1 })
+	c.att.addGif(testGif("combo").Selected(giphyFixedWidth(app)))
+	c.ed.InsertText("synthetic caption")
+	c.submit()
+
+	if c.att.Len() != 0 || c.att.gifCount() != 0 {
+		t.Fatalf("composer still holds files=%d gifs=%d after submit", c.att.Len(), c.att.gifCount())
+	}
+	waitUntil(t, "files.share with gif", func() bool { return len(fs.Shared()) == 1 })
+	if n := fs.CallCount("chat.postMessage"); n != 0 {
+		t.Fatalf("got %d chat.postMessage calls, want 0 (should go via files.share)", n)
+	}
+	sh := fs.Shared()[0]
+	if len(sh.IDs) != 1 {
+		t.Fatalf("files.share IDs = %v, want 1 file", sh.IDs)
+	}
+	var atts []struct {
+		Blocks []map[string]any `json:"blocks"`
+	}
+	if err := json.Unmarshal(sh.Attachments, &atts); err != nil || len(atts) != 1 {
+		t.Fatalf("files.share attachments = %q (%v)", string(sh.Attachments), err)
+	}
+	want := testGif("combo").Selected(giphyFixedWidth(app)).OriginalGifURL
+	if atts[0].Blocks[0]["image_url"] != want || atts[0].Blocks[0]["is_animated"] != true {
+		t.Errorf("files.share GIF block = %v, want %s", atts[0].Blocks[0], want)
 	}
 }
 

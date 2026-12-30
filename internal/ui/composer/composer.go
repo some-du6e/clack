@@ -1666,10 +1666,10 @@ func (c *Composer) submit() {
 		return
 	}
 
-	if c.att.Len() == 0 && !o.command {
-		// prepareAndSendMessage: the draft's GIFs as EwsX attachments.
-		// With files they wait in the draft: Clack shares files with
-		// files.share, which takes no attachments.
+	if !o.command {
+		// prepareAndSendMessage: the draft's GIFs as EwsX attachments (on
+		// chat.postMessage, or on files.share when files are attached, matching
+		// Slack's sendDraftFiles 5ANO / bw5L).
 		o.gifs = c.att.takeGifs()
 		o.attachments = gifAttachments(o.gifs, gifPickerOn(c.api.a))
 	}
@@ -1994,7 +1994,7 @@ func (j *sendJob) deliver(ctx context.Context, ch, ts, text string, blocks json.
 			// (no jumpToTimestamp there), then the uploads and files.share
 			j.sent("", true)
 		}
-		err := sendFiles(ctx, j.api, ch, ts, comment, blocks, broadcast, j.prepared, j.pending, j.raw)
+		err := sendFiles(ctx, j.api, ch, ts, comment, blocks, broadcast, j.prepared, j.pending, j.raw, j.o.attachments)
 		j.posted.Store(err == nil)
 		return err
 	}

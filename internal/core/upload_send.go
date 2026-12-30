@@ -522,6 +522,10 @@ func (a *App) startPlaceholder(ctx context.Context, o UploadOpts, raws []*Pendin
 	}
 	local := slack.Message{Type: "message", TS: ph.ts, User: self, Text: "", ThreadTS: o.ThreadTS, ClientMsgID: cid,
 		Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != "", IsPending: true}
+	if len(o.Attachments) > 0 && string(o.Attachments) != "null" {
+		local.RawAttachments = append(json.RawMessage(nil), o.Attachments...)
+		_ = json.Unmarshal(o.Attachments, &local.Attachments)
+	}
 	if len(o.Blocks) == 0 {
 		local.Text = o.Comment
 	}

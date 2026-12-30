@@ -667,6 +667,7 @@ func (c *Composer) inputProps() slackc.Props {
 	if c.edit != nil {
 		p["enableScheduleSendButton"] = false
 		p["enableMentionButton"] = false
+		p["enableGifPicker"] = false
 	}
 	if c.field != nil {
 		// RichTextInputElement's WysiwygContainer: enableEmojiButton,

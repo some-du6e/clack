@@ -376,7 +376,7 @@ type gifHost interface {
 // and GIFs" with the GIF picker): picked GIFs go into the draft.
 func (c *Composer) openEmojiPicker(anchor image.Rectangle) {
 	onPick := func(name string) { c.InsertEmoji(name) }
-	if gh, ok := c.h.(gifHost); ok && gifPickerOn(c.api.a) {
+	if gh, ok := c.h.(gifHost); ok && gifPickerOn(c.api.a) && c.edit == nil {
 		gh.OpenEmojiGifPicker(image.Rectangle{Min: anchor.Min, Max: anchor.Min}, onPick, c.pickGif, false)
 		return
 	}

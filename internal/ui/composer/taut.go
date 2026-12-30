@@ -306,7 +306,11 @@ func postMessage(ctx context.Context, api coreAPI, ch, ts, text string, blocks j
 // (files.share with the message's blocks, reason send_composer_message):
 // prepared ones (uploaded at attach) by id, raw ones through uploadFiles.
 // An empty message (comment "") shares the files alone.
-func sendFiles(ctx context.Context, api coreAPI, ch, ts, comment string, blocks json.RawMessage, broadcast bool, prepared []core.PreparedUpload, pending []*core.PendingFile, raw []core.UploadFile) error {
+func sendFiles(ctx context.Context, api coreAPI, ch, ts, comment string, blocks json.RawMessage, broadcast bool, prepared []core.PreparedUpload, pending []*core.PendingFile, raw []core.UploadFile, attachments ...json.RawMessage) error {
+	var atts json.RawMessage
+	if len(attachments) > 0 {
+		atts = attachments[0]
+	}
 	if comment != "" {
 		comment, blocks = transformBlocks(ctx, comment, blocks)
 	} else {
@@ -337,7 +341,7 @@ func sendFiles(ctx context.Context, api coreAPI, ch, ts, comment string, blocks 
 			}
 			_, err := taut.Dispatch(ctx, t, thUploadFiles, uploadFilesArgs{Files: files, ChannelID: ch, ThreadTs: ts, InitialComment: comment, FileIDs: ids},
 				func(ctx context.Context, a uploadFilesArgs) (any, error) {
-					o := core.UploadOpts{Channel: a.ChannelID, ThreadTS: a.ThreadTs, Comment: a.InitialComment, Broadcast: broadcast}
+					o := core.UploadOpts{Channel: a.ChannelID, ThreadTS: a.ThreadTs, Comment: a.InitialComment, Broadcast: broadcast, Attachments: atts}
 					if a.InitialComment == comment {
 						o.Blocks = blocks // a plugin that rewrites the comment sends it as text
 					}
@@ -355,7 +359,7 @@ func sendFiles(ctx context.Context, api coreAPI, ch, ts, comment string, blocks 
 			return err
 		}
 	}
-	_, err := api.upload(ctx, core.UploadOpts{Channel: ch, ThreadTS: ts, Comment: comment, Blocks: blocks, Broadcast: broadcast,
+	_, err := api.upload(ctx, core.UploadOpts{Channel: ch, ThreadTS: ts, Comment: comment, Blocks: blocks, Attachments: atts, Broadcast: broadcast,
 		Files: raw, Prepared: prepared, Pending: pending})
 	return err
 }

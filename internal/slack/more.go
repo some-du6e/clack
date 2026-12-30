@@ -894,6 +894,7 @@ type ShareOpts struct {
 	ThreadTS    string
 	Broadcast   bool
 	Blocks      json.RawMessage // the composer's rich_text blocks
+	Attachments json.RawMessage // draft GIF attachments (bw5L files.share)
 	Comment     string          // plain text, sent only without Blocks
 	ClientMsgID string
 }
@@ -917,6 +918,9 @@ func (c *Client) ShareFiles(ctx context.Context, o ShareOpts) error {
 		p.Set("blocks", string(o.Blocks))
 	} else if strings.TrimSpace(o.Comment) != "" {
 		p.Set("comment", o.Comment)
+	}
+	if len(o.Attachments) > 0 && string(o.Attachments) != "null" {
+		p.Set("attachments", string(o.Attachments))
 	}
 	return c.Call(ctx, "files.share", p, nil)
 }

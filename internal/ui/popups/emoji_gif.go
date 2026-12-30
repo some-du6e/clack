@@ -4,8 +4,10 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gioui.org/io/key"
 	"gioui.org/layout"
@@ -65,6 +67,16 @@ type gifPanel struct {
 	rowFn layout.ListElement
 	viewH int
 	clear widget.Clickable // the no-results' Clear Search
+
+	// Plugin-patched GifPicker (BetterGifs) state: keeps the search text
+	// intact when switching between a plugin provider (Tenor/KLIPY) and
+	// Slack's native Giphy picker (<Original>).
+	keyGen      int
+	drewNative  bool
+	wasNative   bool
+	wasFav      bool
+	pluginQuery string
+	pluginSeen  bool
 }
 
 type gifResult struct {
@@ -427,6 +439,18 @@ func gifItemProps(g Gif) slackc.Props {
 	}
 }
 
+// gifPickerKey is the stable $key for this picker's GifPicker boundary.
+func (p *EmojiPicker) gifPickerKey() string {
+	k := p.key
+	if k == "" {
+		k = "gif-picker"
+	}
+	if p.gif.keyGen == 0 {
+		return k + ":gif"
+	}
+	return k + ":gif:" + strconv.Itoa(p.gif.keyGen)
+}
+
 // layoutGifPicker draws the GIF tab through Slack's GifPicker (the
 // picker's body below the tabs): {onGifSelected(event, payload),
 // onClosed(event), emojiSearchQuery}. A plugin that replaces it (BetterGifs)
@@ -434,19 +458,64 @@ func gifItemProps(g Gif) slackc.Props {
 // tile.
 func (p *EmojiPicker) layoutGifPicker(gtx layout.Context, th *theme.Theme, cl *Colors, sz image.Point) {
 	top := dp(gtx, epTopH)
+	g := &p.gif
+	g.drewNative = false
+	key := p.gifPickerKey()
 	at(gtx, image.Pt(0, top), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Exact(image.Pt(sz.X, maxInt(0, sz.Y-top)))
-		return slackc.RenderLazy(gtx, "GifPicker", p.gifPickerProps, func(gtx layout.Context, _ slackc.Props) layout.Dimensions {
+		return slackc.RenderLazy(gtx, "GifPicker", p.gifPickerProps, func(gtx layout.Context, orig slackc.Props) layout.Dimensions {
+			if orig != nil {
+				g.drewNative = true
+				if !g.wasNative && !g.wasFav && g.pluginSeen && g.pluginQuery != g.typed {
+					g.ed.SetText(g.pluginQuery)
+					n := utf8.RuneCountInString(g.pluginQuery)
+					g.ed.SetCaret(n, n)
+					g.typed, g.due = g.pluginQuery, gtx.Now
+				}
+			}
 			defer op.Offset(image.Pt(0, -top)).Push(gtx.Ops).Pop()
 			p.layoutGif(gtx, th, cl, sz)
 			return layout.Dimensions{Size: image.Pt(sz.X, maxInt(0, sz.Y-top))}
 		})
 	})
+	if !slackc.Patched("GifPicker") {
+		return
+	}
+	if g.drewNative {
+		g.wasNative = true
+		g.wasFav = false
+		return
+	}
+	val, aria, ok := slackc.SearchInputValue("GifPicker", key)
+	if !ok {
+		return // awaiting JS tree; keep previous transition state
+	}
+	if strings.Contains(strings.ToLower(aria), "favorite") {
+		g.wasFav = true
+		g.wasNative = false
+		return
+	}
+	trimmed := strings.TrimSpace(val)
+	if g.wasNative && trimmed != g.typed {
+		// Switched from native Giphy to a plugin provider (Tenor/KLIPY):
+		// remount so the plugin seeds its search input from emojiSearchQuery.
+		g.keyGen++
+		g.pluginQuery = g.typed
+		g.pluginSeen = true
+		g.wasNative = false
+		g.wasFav = false
+		gtx.Execute(op.InvalidateCmd{})
+		return
+	}
+	g.pluginQuery = trimmed
+	g.pluginSeen = true
+	g.wasNative = false
+	g.wasFav = false
 }
 
 func (p *EmojiPicker) gifPickerProps() slackc.Props {
 	return slackc.Props{
-		"$key":             "gif-picker",
+		"$key":             p.gifPickerKey(),
 		"emojiSearchQuery": p.gif.typed,
 		"onClosed":         func(any) {},
 		"onGifSelected": func(args ...any) {

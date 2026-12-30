@@ -389,7 +389,7 @@ func (a *App) Upload(ctx context.Context, o UploadOpts) ([]UploadedFile, error) 
 	}
 	log.Printf("upload: sharing %d file(s) as %s", len(ids), cid[:8])
 	err := a.C.ShareFiles(ctx, slack.ShareOpts{Files: ids, Channel: o.Channel, ThreadTS: o.ThreadTS, Broadcast: o.Broadcast,
-		Blocks: o.Blocks, Comment: o.Comment, ClientMsgID: cid})
+		Blocks: o.Blocks, Attachments: o.Attachments, Comment: o.Comment, ClientMsgID: cid})
 	if err != nil {
 		var se *slack.Error
 		if ph != nil && !errors.As(err, &se) && a.sharedAnyway(o.Channel, o.ThreadTS, cid) {

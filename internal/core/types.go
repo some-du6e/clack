@@ -504,6 +504,7 @@ type UploadOpts struct {
 	Channel, ThreadTS, Comment string
 	Broadcast                  bool             // a thread reply also sent to the channel
 	Blocks                     json.RawMessage  // the message's rich_text blocks (Comment is then unused)
+	Attachments                json.RawMessage  // draft GIF attachments (files.share)
 	Files                      []UploadFile     // uploaded now
 	Prepared                   []PreparedUpload // uploaded earlier with PrepareUpload
 	// Pending are attached files whose eager upload may still run: the

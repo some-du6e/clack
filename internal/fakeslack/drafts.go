@@ -93,6 +93,7 @@ type SharedFiles struct {
 	Channel, ThreadTS, Comment string
 	IDs, Titles                []string
 	Blocks                     json.RawMessage
+	Attachments                json.RawMessage
 	Broadcast                  string // as sent ("" when absent)
 	ClientMsgID                string
 	Args                       url.Values // everything files.share got
@@ -424,6 +425,9 @@ func (s *Server) handleDrafts(method string, f url.Values) (any, bool) {
 		if b := f.Get("blocks"); b != "" {
 			sh.Blocks = json.RawMessage(b)
 		}
+		if at := f.Get("attachments"); at != "" {
+			sh.Attachments = json.RawMessage(at)
+		}
 		var objs []any
 		for _, id := range ids {
 			up := s.files[id]
@@ -515,6 +519,9 @@ func (s *Server) postShare(sh SharedFiles, files []any) {
 	}
 	if len(sh.Blocks) > 0 {
 		msg["blocks"] = sh.Blocks
+	}
+	if len(sh.Attachments) > 0 {
+		msg["attachments"] = sh.Attachments
 	}
 	if sh.ThreadTS != "" {
 		msg["thread_ts"] = sh.ThreadTS
