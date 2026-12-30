@@ -1584,3 +1584,42 @@ func TestTooltipChildAsSlacksDOM(t *testing.T) {
 		return nil
 	})
 }
+
+// TestNestedNativeSeesScopeMaxHeight guards against sub-scopes inheriting the
+// outer View's maxH: when a patched composer lays out its editor child via
+// LayoutElement with a tighter Max.Y than the outer View, the editor native
+// must receive the sub-scope's Max.Y so it scrolls and clips instead of
+// painting past the composer footer.
+func TestNestedNativeSeesScopeMaxHeight(t *testing.T) {
+	var seen []int
+	RegisterHost(func(gtx layout.Context, h *Host) layout.Dimensions {
+		seen = append(seen, gtx.Constraints.Max.Y)
+		wantH := min(350, gtx.Constraints.Max.Y)
+		return layout.Dimensions{Size: image.Pt(200, wantH)}
+	}, "TestTallEditor")
+	withStyles(t, func(n *Node, s *css.Style) {})
+	windowSize = image.Pt(1000, 800)
+	v := NewView(1)
+	var childDims layout.Dimensions
+	box := func(gtx layout.Context, p Props) layout.Dimensions {
+		if e, ok := PropChildren(p); ok {
+			cg := gtx
+			cg.Constraints = layout.Constraints{Max: image.Pt(300, 200)}
+			childDims = LayoutElement(cg, e)
+		}
+		return layout.Dimensions{Size: image.Pt(300, childDims.Size.Y+80)}
+	}
+	nodes := mustTree(t, `{"t":"div","k":1,"c":[{"t":"@","n":"Box","k":2,"c":[{"t":"@","n":"TestTallEditor","k":3}]}]}`)
+	v.Layout(testGtx(400, 600), nodes, "Box", nil, box)
+	if len(seen) == 0 {
+		t.Fatal("nested native never ran")
+	}
+	for i, got := range seen {
+		if got != 200 {
+			t.Errorf("call %d: nested native saw Max.Y=%d, want 200 (sub-scope constraint, not outer View maxH=600)", i, got)
+		}
+	}
+	if childDims.Size.Y != 200 {
+		t.Errorf("childDims.Size.Y = %d, want 200", childDims.Size.Y)
+	}
+}

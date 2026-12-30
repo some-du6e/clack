@@ -761,6 +761,14 @@ func (v *View) layoutNative(b *box, cw, ch, avail, lo, hi, hlo, hhi float32, c l
 	} else {
 		cs.Min.Y = ceilI(hlo)
 		mh := v.maxH
+		if b.scope != nil {
+			mh = b.scope.gtx.Constraints.Max.Y
+		}
+		if mh < 1<<24 {
+			if vp := ceilI(b.vpad()); vp > 0 {
+				mh = max(mh-vp, 0)
+			}
+		}
 		if c.cbH >= 0 && b.st.Height.Kind == css.LenFixed {
 			mh = ceilI(c.cbH)
 		}
