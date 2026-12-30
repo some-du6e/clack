@@ -8,11 +8,23 @@
 
 const OBJ_KEYS = new Set(['toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString', 'constructor', '__proto__'])
 
+// Per-slice LRU limits for LazyMap.entries so long sessions browsing many
+// channels/users don't retain every fetched message bucket or member in
+// QuickJS heap forever (which caused 65-100 MiB JS heaps and ~1s GC pauses).
+// Plugin overrides (this.overrides) are never evicted.
+const LAZY_MAP_MAX = {
+  messages: 16,
+  channelHistory: 32,
+  files: 256,
+}
+const LAZY_MAP_DEFAULT_MAX = 512
+
 /** an id-keyed slice whose entries are fetched from Go on first read */
 class LazyMap {
   constructor(name) {
     this.name = name
-    this.entries = new Map() // key → value, or null when Go has none
+    this.max = LAZY_MAP_MAX[name] ?? LAZY_MAP_DEFAULT_MAX
+    this.entries = new Map() // key → value, or null when Go has none (LRU order)
     this.keys = null
     this.target = {}
     this.overrides = new Map()
@@ -60,7 +72,14 @@ class LazyMap {
     this.proxy = new Proxy(this.target, this.handler)
   }
   entry(key) {
-    if (this.entries.has(key)) return this.entries.get(key)
+    if (this.entries.has(key)) {
+      const v = this.entries.get(key)
+      if (this.entries.size > this.max / 2) {
+        this.entries.delete(key)
+        this.entries.set(key, v)
+      }
+      return v
+    }
     let v = null
     try {
       v = go('get', this.name, key) ?? null
@@ -71,7 +90,16 @@ class LazyMap {
     // a channel's messages keep their timestamps on the prototype too, like Slack's
     if (this.name === 'messages' && v !== null && typeof v === 'object' && !Array.isArray(v)) v = withKeyProto(v)
     this.entries.set(key, v)
+    this.trim()
     return v
+  }
+  trim() {
+    if (this.entries.size <= this.max) return
+    for (const k of this.entries.keys()) {
+      if (this.entries.size <= this.max) break
+      if (this.overrides.has(k)) continue
+      this.entries.delete(k)
+    }
   }
   allKeys() {
     if (!this.keys) {

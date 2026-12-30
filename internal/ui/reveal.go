@@ -79,6 +79,7 @@ const (
 type revealState struct {
 	inRun       bool
 	done        bool
+	doneAtomic  atomic.Bool  // true once revealFrame finished: noteDelivery stops tracking roots
 	dataAt      time.Time    // boot data and the channel header in: pluginCap counts from here
 	lastDeliver atomic.Int64 // unix ns of the last plugin tree delivery (taut_wire.go)
 	deliveries  atomic.Int64 // plugin tree deliveries before the reveal
@@ -190,6 +191,8 @@ func (a *App) revealFrame() bool {
 			return true
 		})
 		applog.Mark("reveal", fmt.Sprintf("%s; %d plugin deliveries from %d roots (most: root %d, %d)", why, n, roots, busiest, most))
+		a.rv.doneAtomic.Store(true)
+		a.rv.roots.Clear()
 		a.sw.lastChange = now
 		return false
 	}
@@ -278,6 +281,9 @@ func (a *App) revealed() bool { return !a.rv.inRun || a.rv.done }
 func (a *App) noteDelivery(root uint64) {
 	a.rv.lastDeliver.Store(time.Now().UnixNano())
 	a.rv.deliveries.Add(1)
+	if a.rv.doneAtomic.Load() {
+		return
+	}
 	v, _ := a.rv.roots.LoadOrStore(root, new(atomic.Int64))
 	v.(*atomic.Int64).Add(1)
 }

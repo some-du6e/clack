@@ -90,7 +90,8 @@ type App struct {
 	// prefsMu orders every change to the raw prefs: a change copies them,
 	// sets its keys and installs the copy, and two at once lost one of
 	// them (mergePrefs, installPrefs).
-	prefsMu sync.Mutex
+	prefsMu      sync.Mutex
+	globalNotify atomic.Pointer[globalNotifyCache]
 
 	presSeen     map[string]time.Time
 	lastPresSent []string    // last presence_sub IDs sent on the current connection
@@ -1571,6 +1572,36 @@ func (a *App) OwnTeam() Team {
 // that must never block, like the plugins' state mirror on the JS thread;
 // core emits "booted" when Boot's data is in.
 func (a *App) SnapshotNow() Snapshot { return a.snapshotNow() }
+
+// SectionsNow returns only the ordered sidebar sections from what core
+// holds now, without waiting for Boot and without building filterNames,
+// sidebarUsers, counts or threads. If RecentSnapshot's cache is warm it
+// returns its sections directly.
+func (a *App) SectionsNow() []Section {
+	r := &a.recent
+	r.mu.Lock()
+	if r.ok && r.built == r.gen && time.Since(r.at) < recentSnapTTL {
+		secs := r.snap.Sections
+		r.mu.Unlock()
+		return secs
+	}
+	r.mu.Unlock()
+	a.S.RLock()
+	cs := make([]*slack.Conversation, 0, len(a.S.Convs))
+	for _, c := range a.S.Convs {
+		cs = append(cs, c)
+	}
+	a.S.RUnlock()
+	if c, ok := a.selectedExt(); ok {
+		cs = append(cs, c)
+	}
+	convs := make([]Conv, 0, len(cs))
+	for _, c := range cs {
+		convs = append(convs, a.convOf(c, false))
+	}
+	slices.SortFunc(convs, func(a, b Conv) int { return cmp.Compare(a.Name, b.Name) })
+	return a.sections(convs)
+}
 
 // snapshotNow is Snapshot from what the store holds now.
 func (a *App) snapshotNow() Snapshot {

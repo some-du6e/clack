@@ -108,8 +108,10 @@ func (a *App) canvasViews(file string) []*canvasview.View {
 		add(p)
 	}
 	if m, ok := canvasTabs.Load(a); ok {
-		for _, v := range m.(map[string]*canvasview.View) {
-			add(v)
+		if c, ok := m.(*canvasTabCache); ok {
+			for _, v := range c.views {
+				add(v)
+			}
 		}
 	}
 	return out

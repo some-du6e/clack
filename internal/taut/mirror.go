@@ -1972,15 +1972,15 @@ func (m *mirror) userPrefs() map[string]any {
 }
 
 func (m *mirror) sections() map[string]any {
-	snap := m.t.app.SnapshotNow() // never wait for boot on the JS thread
+	secs := m.t.app.SectionsNow() // never wait for boot or rebuild filterNames on the JS thread
 	byID := map[string]any{}
 	ids := map[string][]string{}
 	byChannel := map[string][]string{}
-	ordered := make([]any, 0, len(snap.Sections))
-	for i, s := range snap.Sections {
+	ordered := make([]any, 0, len(secs))
+	for i, s := range secs {
 		next := ""
-		if i+1 < len(snap.Sections) {
-			next = snap.Sections[i+1].ID
+		if i+1 < len(secs) {
+			next = secs[i+1].ID
 		}
 		e := map[string]any{"id": s.ID, "type": s.Type, "name": s.Name, "emoji": s.Emoji, "nextChannelSectionId": next}
 		byID[s.ID] = e

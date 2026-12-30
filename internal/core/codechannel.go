@@ -13,6 +13,7 @@ package core
 // and changes arrive as channel_updated {updates: {properties: …}}.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -130,7 +131,7 @@ type codeProps struct {
 // code channel (Slack's aK5v.$n: a record channel whose record_type is
 // "agent_channel" or whose record_id starts with "AC:").
 func ParseCodeChannel(props json.RawMessage) *CodeChannel {
-	if len(props) == 0 {
+	if len(props) == 0 || !bytes.Contains(props, []byte("record_channel")) {
 		return nil
 	}
 	var p codeProps

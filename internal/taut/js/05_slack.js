@@ -225,8 +225,25 @@ T.actionable = (ch, ts) => {
   return m ? encode(asActionable(m)) : null
 }
 
+const METADATA_CACHE_MAX = 2048
 const metadataKnown = new Map()
 const metadataPending = new Map()
+function rememberMetadata(key, val) {
+  metadataKnown.delete(key)
+  metadataKnown.set(key, val)
+  if (metadataKnown.size > METADATA_CACHE_MAX) {
+    const oldest = metadataKnown.keys().next().value
+    if (oldest !== undefined) metadataKnown.delete(oldest)
+  }
+}
+function rememberMetadataFailed(key) {
+  metadataFailed.delete(key)
+  metadataFailed.add(key)
+  if (metadataFailed.size > METADATA_CACHE_MAX) {
+    const oldest = metadataFailed.values().next().value
+    if (oldest !== undefined) metadataFailed.delete(oldest)
+  }
+}
 /** a mirrored message carries its metadata already (core loads history with include_all_metadata) */
 function storedMetadata(ch, ts) {
   const m = getRawMessage(ch, ts)
@@ -244,14 +261,14 @@ function fetchMessageMetadata(ch, ts, signal) {
   if (!p) {
     p = Promise.resolve(go('messageMetadata', ch, ts)).then(
       (md) => {
-        metadataKnown.set(key, md ?? null)
+        rememberMetadata(key, md ?? null)
         metadataPending.delete(key)
         refreshSoon()
         return md ?? null
       },
       (err) => {
         metadataPending.delete(key)
-        metadataFailed.add(key)
+        rememberMetadataFailed(key)
         throw err
       }
     )

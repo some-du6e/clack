@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log"
@@ -371,14 +372,38 @@ func (a *App) Pref(name string) (json.RawMessage, bool) {
 // prefs (ia_theme, …) come back as the JSON text Slack stores.
 func (a *App) PrefString(name string) string {
 	v, _ := a.Pref(name)
-	var s string
-	if json.Unmarshal(v, &s) == nil {
-		return s
+	return parsePrefString(v)
+}
+
+func parsePrefString(v json.RawMessage) string {
+	b := bytes.TrimSpace(v)
+	if len(b) == 0 {
+		return ""
 	}
-	if len(v) > 0 && (v[0] == '{' || v[0] == '[') {
+	if b[0] == '"' && len(b) >= 2 && b[len(b)-1] == '"' {
+		in := b[1 : len(b)-1]
+		if simpleJSONString(in) {
+			return string(in)
+		}
+		var s string
+		if json.Unmarshal(b, &s) == nil {
+			return s
+		}
+		return ""
+	}
+	if v[0] == '{' || v[0] == '[' {
 		return string(v)
 	}
 	return ""
+}
+
+func simpleJSONString(in []byte) bool {
+	for _, c := range in {
+		if c < 0x20 || c == '\\' || c == '"' {
+			return false
+		}
+	}
+	return true
 }
 
 // PrefBool is a boolean pref (def when absent). Slack sends some as 0/1
@@ -397,12 +422,24 @@ func (a *App) PrefInt(name string, def int) int {
 	if !ok {
 		return def
 	}
+	b := bytes.TrimSpace(v)
+	if len(b) == 0 {
+		return def
+	}
+	if n, ok := parseJSONIntBytes(b); ok {
+		return n
+	}
+	if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+		if n, ok := parseJSONIntBytes(b[1 : len(b)-1]); ok {
+			return n
+		}
+	}
 	var n float64
-	if json.Unmarshal(v, &n) == nil {
+	if json.Unmarshal(b, &n) == nil {
 		return int(n)
 	}
 	var s string
-	if json.Unmarshal(v, &s) == nil {
+	if json.Unmarshal(b, &s) == nil {
 		if i, err := strconv.Atoi(s); err == nil {
 			return i
 		}
@@ -410,17 +447,56 @@ func (a *App) PrefInt(name string, def int) int {
 	return def
 }
 
+// parseJSONIntBytes parses a plain base-10 integer without allocating.
+// Values with fractional parts, exponents or >18 digits fall back to json.Unmarshal.
+func parseJSONIntBytes(b []byte) (int, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	neg := false
+	if b[0] == '-' {
+		neg = true
+		b = b[1:]
+	}
+	if len(b) == 0 || len(b) > 18 {
+		return 0, false
+	}
+	if len(b) > 1 && b[0] == '0' {
+		return 0, false
+	}
+	var n int64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	if neg {
+		n = -n
+	}
+	return int(n), true
+}
+
 func prefTruthy(v json.RawMessage, def bool) bool {
-	var b bool
-	if json.Unmarshal(v, &b) == nil {
-		return b
+	b := bytes.TrimSpace(v)
+	switch string(b) {
+	case "true", "1", `"true"`, `"1"`:
+		return true
+	case "false", "0", `"false"`, `"0"`, `""`:
+		return false
+	case "", "null":
+		return def
+	}
+	var bv bool
+	if json.Unmarshal(b, &bv) == nil {
+		return bv
 	}
 	var n float64
-	if json.Unmarshal(v, &n) == nil {
+	if json.Unmarshal(b, &n) == nil {
 		return n != 0
 	}
 	var s string
-	if json.Unmarshal(v, &s) == nil {
+	if json.Unmarshal(b, &s) == nil {
 		switch s {
 		case "true", "1":
 			return true

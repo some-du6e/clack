@@ -355,7 +355,7 @@ func (a *App) filterNames(convs []Conv, secs []Section, counts map[string]Count)
 		}
 		return ""
 	}
-	others := func(c *Conv) []string {
+	othersRaw := func(c *Conv) []string {
 		out := make([]string, 0, len(c.Members))
 		for _, m := range c.Members {
 			if m == self {
@@ -364,9 +364,6 @@ func (a *App) filterNames(convs []Conv, secs []Section, counts map[string]Count)
 			if name := member(m); name != "" {
 				out = append(out, name)
 			}
-		}
-		if len(out) > 1 {
-			qjubSortStrings(out)
 		}
 		return out
 	}
@@ -383,6 +380,12 @@ func (a *App) filterNames(convs []Conv, secs []Section, counts map[string]Count)
 			inSection[id] = true
 		}
 	}
+	type pendingMPIM struct {
+		id     string
+		ms     []string
+		prefix string
+	}
+	var pendingInSec []pendingMPIM
 	var closedCandidates []int
 	for id := range inSection {
 		idx, ok := byID[id]
@@ -394,15 +397,14 @@ func (a *App) filterNames(convs []Conv, secs []Section, counts map[string]Count)
 		case "im":
 			n.Names[id] = member(c.User)
 		case "mpim":
-			ms := others(c)
-			n.Members[id] = ms
-			joined := strings.Join(ms, ",")
+			ms := othersRaw(c)
+			var prefix string
 			if mpdmNaming {
 				if raw := convsMap[id]; raw != nil && raw.IsMPIM && raw.Name != "" && raw.HasCustomMpdmName() && (!raw.IsExtShared || scMpdmNaming) {
-					joined = raw.Name + " " + joined
+					prefix = raw.Name
 				}
 			}
-			n.Names[id] = joined
+			pendingInSec = append(pendingInSec, pendingMPIM{id: id, ms: ms, prefix: prefix})
 		default:
 			n.Names[id] = c.Name
 		}
@@ -414,6 +416,20 @@ func (a *App) filterNames(convs []Conv, secs []Section, counts map[string]Count)
 		}
 	}
 	a.S.RUnlock()
+	// Sort MPIM member names after releasing a.S.RLock: qjubSortStrings
+	// takes qjub.mu and runs x/text/collate, which otherwise stalled
+	// Store writers (NoteAdded) and blocked every reader behind them.
+	for _, p := range pendingInSec {
+		if len(p.ms) > 1 {
+			qjubSortStrings(p.ms)
+		}
+		n.Members[p.id] = p.ms
+		joined := strings.Join(p.ms, ",")
+		if p.prefix != "" {
+			joined = p.prefix + " " + joined
+		}
+		n.Names[p.id] = joined
+	}
 	for _, idx := range closedCandidates {
 		c := &convs[idx]
 		if !a.closedDM(c.ID) {
@@ -421,15 +437,25 @@ func (a *App) filterNames(convs []Conv, secs []Section, counts map[string]Count)
 		}
 		n.Closed = append(n.Closed, c.ID)
 		a.S.RLock()
+		var imName string
+		var ms []string
 		if c.Kind == "im" {
-			if name := member(c.User); name != "" {
-				n.ClosedNames[c.ID] = name
+			imName = member(c.User)
+		} else {
+			ms = othersRaw(c)
+		}
+		a.S.RUnlock()
+		if c.Kind == "im" {
+			if imName != "" {
+				n.ClosedNames[c.ID] = imName
 			}
-		} else if ms := others(c); len(ms) > 0 {
+		} else if len(ms) > 0 {
+			if len(ms) > 1 {
+				qjubSortStrings(ms)
+			}
 			n.ClosedMembers[c.ID] = ms
 			n.ClosedNames[c.ID] = strings.Join(ms, ",")
 		}
-		a.S.RUnlock()
 	}
 	for id, cnt := range counts {
 		if cnt.LastRead != "" {

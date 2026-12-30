@@ -40,17 +40,32 @@ func (a *App) SetMultiplePrefs(ctx context.Context, kv map[string]any) error {
 	return nil
 }
 
+type globalNotifyCache struct {
+	raw    []byte
+	global map[string]json.RawMessage
+}
+
 // GlobalNotifyPref is one of the global notification prefs Slack keeps in
 // users.prefs all_notifications_prefs.global (global_desktop,
 // global_keywords, threads_everything, no_text_in_notifications,
 // push_idle_wait, …).
 func (a *App) GlobalNotifyPref(name string) (json.RawMessage, bool) {
+	raw, ok := a.Pref("all_notifications_prefs")
+	if !ok || len(raw) == 0 {
+		return nil, false
+	}
+	if c := a.globalNotify.Load(); c != nil && bytes.Equal(c.raw, raw) {
+		v, ok := c.global[name]
+		return v, ok
+	}
 	var n struct {
 		Global map[string]json.RawMessage `json:"global"`
 	}
-	if json.Unmarshal([]byte(a.PrefString("all_notifications_prefs")), &n) != nil {
-		return nil, false
+	if s := parsePrefString(raw); s != "" {
+		_ = json.Unmarshal([]byte(s), &n)
 	}
+	rawCopy := append([]byte(nil), raw...)
+	a.globalNotify.Store(&globalNotifyCache{raw: rawCopy, global: n.Global})
 	v, ok := n.Global[name]
 	return v, ok
 }

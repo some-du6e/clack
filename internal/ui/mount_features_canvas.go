@@ -50,8 +50,31 @@ func canvasRouteID(r Route) string {
 	return id
 }
 
-// canvasTabs caches each channel's canvas tab views (per App).
-var canvasTabs sync.Map // *App -> map[string]*canvasview.View (UI goroutine only)
+// canvasTabs caches each channel's canvas tab views (per App), bounded LRU.
+var canvasTabs sync.Map // *App -> *canvasTabCache (UI goroutine only)
+
+const maxCanvasTabs = 8
+
+type canvasTabCache struct {
+	views map[string]*canvasview.View
+	order []string // oldest -> newest
+}
+
+func (c *canvasTabCache) touch(key string) {
+	for i, k := range c.order {
+		if k == key {
+			copy(c.order[i:], c.order[i+1:])
+			c.order[len(c.order)-1] = key
+			return
+		}
+	}
+	c.order = append(c.order, key)
+	for len(c.order) > maxCanvasTabs {
+		old := c.order[0]
+		c.order = c.order[1:]
+		delete(c.views, old)
+	}
+}
 
 func (a *App) newCanvasView(id string, mode canvasview.Mode) *canvasview.View {
 	canvasview.SetCopy(func(h canvasview.Host, s string) {
@@ -166,17 +189,18 @@ func (a *App) canvasTabView(ch string) View {
 		return nil
 	}
 	m, _ := canvasTabs.Load(a)
-	views, _ := m.(map[string]*canvasview.View)
-	if views == nil {
-		views = map[string]*canvasview.View{}
-		canvasTabs.Store(a, views)
+	cache, _ := m.(*canvasTabCache)
+	if cache == nil {
+		cache = &canvasTabCache{views: map[string]*canvasview.View{}}
+		canvasTabs.Store(a, cache)
 	}
 	key := ch + "/" + tabs[i].fileID
-	v := views[key]
+	v := cache.views[key]
 	if v == nil {
 		v = a.newCanvasView(tabs[i].fileID, canvasview.Tab)
-		views[key] = v
+		cache.views[key] = v
 	}
+	cache.touch(key)
 	return v
 }
 
