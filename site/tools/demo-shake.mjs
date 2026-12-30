@@ -127,28 +127,38 @@ try {
 
     if (opt.mode === 'split') {
       const splitDir = opt['split-dir'] ? resolve(opt['split-dir']) : join(work, 'split');
-      rmSync(splitDir, { recursive: true, force: true });
-      mkdirSync(splitDir, { recursive: true });
-      execFileSync(bin, [
-        'split', inPath,
-        `--profile=${mergedTracePath}`,
-        `--clusters=${opt.clusters}`,
-        `--split-dir=${splitDir}`,
-        '--icf=safe', '--opt', '--strip-custom', '--quiet',
-      ], { stdio: 'inherit' });
-      const manifest = JSON.parse(readFileSync(join(splitDir, 'manifest.json'), 'utf8'));
-      const primaryFile = manifest.primary || 'primary.wasm';
-      const primaryPath = join(splitDir, primaryFile);
+      const V8_SYNC_LIMIT = 8 * 1024 * 1024;
+      let clusters = Number(opt.clusters) || 32;
+      let manifest, primaryPath, maxChunk = Infinity, totalColdRaw = 0;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        rmSync(splitDir, { recursive: true, force: true });
+        mkdirSync(splitDir, { recursive: true });
+        execFileSync(bin, [
+          'split', inPath,
+          `--profile=${mergedTracePath}`,
+          `--clusters=${clusters}`,
+          `--split-dir=${splitDir}`,
+          '--icf=safe', '--opt', '--strip-custom', '--quiet',
+        ], { stdio: 'inherit' });
+        manifest = JSON.parse(readFileSync(join(splitDir, 'manifest.json'), 'utf8'));
+        const primaryFile = manifest.primary || 'primary.wasm';
+        primaryPath = join(splitDir, primaryFile);
+        maxChunk = 0;
+        totalColdRaw = 0;
+        for (const ch of manifest.chunks || []) {
+          const sz = statSync(join(splitDir, ch.file)).size;
+          totalColdRaw += sz;
+          if (sz > maxChunk) maxChunk = sz;
+        }
+        console.log(`Multi-split (clusters=${clusters}): ${(manifest.chunks || []).length} chunks, total cold ${mb(totalColdRaw)}, max chunk ${mb(maxChunk)} (V8 sync limit 8.00 MB)`);
+        if (maxChunk < V8_SYNC_LIMIT - 256 * 1024) break;
+        clusters = Math.round(clusters * 1.6);
+      }
+      if (maxChunk >= V8_SYNC_LIMIT) {
+        throw new Error(`largest cold chunk (${mb(maxChunk)}) exceeds V8 8 MiB sync compilation limit`);
+      }
       const pSz = sizeOf(primaryPath);
       rows.push([`PGO multi-split primary (${(manifest.chunks || []).length} lazy chunks)`, pSz, pct(orig.brotli, pSz.brotli)]);
-      let maxChunk = 0;
-      let totalColdRaw = 0;
-      for (const ch of manifest.chunks || []) {
-        const sz = statSync(join(splitDir, ch.file)).size;
-        totalColdRaw += sz;
-        if (sz > maxChunk) maxChunk = sz;
-      }
-      console.log(`Multi-split: ${(manifest.chunks || []).length} chunks, total cold ${mb(totalColdRaw)}, max chunk ${mb(maxChunk)} (V8 sync limit 8.00 MB)`);
       chosen = primaryPath;
     }
   }
