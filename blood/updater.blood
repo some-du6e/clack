@@ -119,19 +119,45 @@ pub fn parse_sha256sum(sums: str, asset: str) -> str {
     ""
 }
 
-priv fn run_proc(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+priv fn run_proc_stop(program: str, args: Vec<str>, stop: std.sync.Channel<u8>) -> (bool, str) needs { std.sys.Process } {
+    if stop.is_closed() { return (false, "") }
     try {
         let cmd = std.sys.command(program)
         for a in args { std.sys.arg(mut cmd, a) }
         let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
-        let out = child.close()?
-        if out.status is .Code { code } {
-            if code == 0u8 { return (true, out.stdout.clone()) }
+        child.close_stdin()
+        let buf = std.bytes.Bytes.new()
+        loop {
+            if stop.is_closed() {
+                child.abort()
+                return (false, "")
+            }
+            let n = try {
+                child.read_stdout_within(mut buf, 100_000_000u64)?
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue
+                e => {
+                    child.abort()
+                    fail e
+                }
+            }
+            if n == 0u64 { break }
+        }
+        let status = child.close_exit()?
+        if status is .Code { code } {
+            if code == 0u8 { return (true, std.sys.decode_utf8_lossy(buf.into_vec())) }
         }
         (false, "")
     } catch {
         std.sys.IoError { .. } => (false, "")
     }
+}
+
+priv fn run_proc(program: str, args: Vec<str>) -> (bool, str) needs { std.sys.Process } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = run_proc_stop(program, args, stop)
+    std.sync.Channel.release(move stop)
+    out
 }
 
 /// Computes the lowercase SHA-256 of the file at `path` using system `shasum` / `sha256sum`.
@@ -149,20 +175,20 @@ pub fn file_sha256(path: str) -> str needs { std.sys.Process } {
     ""
 }
 
-priv fn fetch_text(url: str, max_secs: str) -> str needs { std.sys.Process } fails { SlackError } {
+priv fn fetch_text_stop(url: str, max_secs: str, stop: std.sync.Channel<u8>) -> str needs { std.sys.Process } fails { SlackError } {
     if !update_url_allowed(url) {
         fail SlackError { why: "Refusing update URL that isn't https." }
     }
-    let (ok, stdout) = run_proc("curl", ["-fsSL", "--max-time", max_secs.clone(), "--user-agent", USER_AGENT.clone(), url.clone()])
+    let (ok, stdout) = run_proc_stop("curl", ["-fsSL", "--max-time", max_secs.clone(), "--user-agent", USER_AGENT.clone(), url.clone()], stop)
     if !ok { fail SlackError { why: "Couldn't check for Blood updates." } }
     stdout
 }
 
-priv fn download_file(url: str, dst: str) needs { std.sys.Process } fails { SlackError } {
+priv fn download_file_stop(url: str, dst: str, stop: std.sync.Channel<u8>) needs { std.sys.Process } fails { SlackError } {
     if !update_url_allowed(url) {
         fail SlackError { why: "Refusing update URL that isn't https." }
     }
-    let (ok, _) = run_proc("curl", ["-fsSL", "--max-time", "300", "--user-agent", USER_AGENT.clone(), "-o", dst.clone(), url.clone()])
+    let (ok, _) = run_proc_stop("curl", ["-fsSL", "--max-time", "300", "--user-agent", USER_AGENT.clone(), "-o", dst.clone(), url.clone()], stop)
     if !ok { fail SlackError { why: "Couldn't download the Blood update." } }
 }
 
@@ -188,25 +214,33 @@ priv fn run_chmod_x(path: str) -> bool needs { std.sys.Process } {
 
 /// Compares the cached binary's SHA-256 against `blood-latest/SHA256SUMS.txt`.
 /// Returns the newer digest when an update is available, or "" when current or unmanaged.
-pub fn check_for_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process } {
-    if cfg_dir.is_empty() || !update_url_allowed(base_url) { return "" }
+pub fn check_for_update_stop(cfg_dir: str, base_url: str, stop: std.sync.Channel<u8>) -> str needs { std.sys.Process } {
+    if stop.is_closed() || cfg_dir.is_empty() || !update_url_allowed(base_url) { return "" }
     let have = file_sha256(installed_binary_path(cfg_dir))
-    if !is_hex64(have) { return "" }
-    let sums = fetch_text("$base_url/SHA256SUMS.txt", "12") catch { SlackError { .. } => return "" }
+    if !is_hex64(have) || stop.is_closed() { return "" }
+    let sums = fetch_text_stop("$base_url/SHA256SUMS.txt", "12", stop) catch { SlackError { .. } => return "" }
     let want = parse_sha256sum(sums, update_binary_asset())
     if want.is_empty() || want == have { return "" }
     want
 }
 
+pub fn check_for_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = check_for_update_stop(cfg_dir, base_url, stop)
+    std.sync.Channel.release(move stop)
+    out
+}
+
 /// Downloads, verifies, and atomically installs the latest `blood-latest` build into `cfg_dir/blood`.
 /// Returns the path to relaunch (`Clack Blood.app` on macOS, `clack-blood` on Linux).
-pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process } fails { SlackError } {
+pub fn apply_update_stop(cfg_dir: str, base_url: str, stop: std.sync.Channel<u8>) -> str needs { std.sys.Process } fails { SlackError } {
+    if stop.is_closed() { fail SlackError { why: "Cancelled." } }
     if cfg_dir.is_empty() { fail SlackError { why: "No config directory for Blood update." } }
     let blood_dir = "$cfg_dir/blood"
     if !run_mkdir(blood_dir) {
         fail SlackError { why: "Couldn't create Blood update folder." }
     }
-    let sums = fetch_text("$base_url/SHA256SUMS.txt", "15")?
+    let sums = fetch_text_stop("$base_url/SHA256SUMS.txt", "15", stop)?
     let bin_asset = update_binary_asset()
     let bin_want = parse_sha256sum(sums, bin_asset)
     if bin_want.is_empty() {
@@ -222,7 +256,7 @@ pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process 
         let stage = "$blood_dir/update-stage"
         run_rm_rf(pkg_part)
         run_rm_rf(stage)
-        download_file("$base_url/$BLOOD_APP_ASSET", pkg_part)?
+        download_file_stop("$base_url/$BLOOD_APP_ASSET", pkg_part, stop)?
         if file_sha256(pkg_part) != pkg_want {
             run_rm_rf(pkg_part)
             fail SlackError { why: "Downloaded Blood bundle failed its checksum." }
@@ -263,12 +297,12 @@ pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process 
     let lib_part = "$blood_dir/$BLOOD_WGPU_ASSET.part"
     run_rm_rf(bin_part)
     run_rm_rf(lib_part)
-    download_file("$base_url/$BLOOD_WGPU_ASSET", lib_part)?
+    download_file_stop("$base_url/$BLOOD_WGPU_ASSET", lib_part, stop)?
     if file_sha256(lib_part) != lib_want {
         run_rm_rf(lib_part)
         fail SlackError { why: "Downloaded renderer library failed its checksum." }
     }
-    download_file("$base_url/$bin_asset", bin_part)?
+    download_file_stop("$base_url/$bin_asset", bin_part, stop)?
     if file_sha256(bin_part) != bin_want || !run_chmod_x(bin_part) {
         run_rm_rf(bin_part)
         run_rm_rf(lib_part)
@@ -283,4 +317,18 @@ pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process 
         fail SlackError { why: "Couldn't replace the installed Blood binary." }
     }
     bin_dst
+}
+
+pub fn apply_update(cfg_dir: str, base_url: str) -> str needs { std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = try {
+        apply_update_stop(cfg_dir, base_url, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    out
 }

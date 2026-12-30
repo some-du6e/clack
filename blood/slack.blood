@@ -276,7 +276,27 @@ fn save_cookies(c: Creds) needs { std.sys.Fs } fails { SlackError } {
     }
 }
 
+/// Maximum DM partner `users.info` lookups performed during initial connect.
+/// Large workspaces can have hundreds of DMs; blocking `Connect` on all of them
+/// stalls startup for minutes and trips Slack's rate limits.
+pub const CONNECT_DM_LOOKUPS: u64 = 8
+
 priv fn run_curl(config: str) -> str needs { std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = try {
+        run_curl_stop(config, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    out
+}
+
+priv fn run_curl_stop(config: str, stop: std.sync.Channel<u8>) -> str needs { std.sys.Process } fails { SlackError } {
+    if stop.is_closed() { fail SlackError { why: "Cancelled." } }
     try {
         let cmd = std.sys.command("curl")
         std.sys.arg(mut cmd, "-q")
@@ -287,9 +307,27 @@ priv fn run_curl(config: str) -> str needs { std.sys.Process } fails { SlackErro
             child.abort()
             fail SlackError { why: "Couldn't run curl, which clack-blood needs to reach Slack." }
         }
-        let out = child.close()?
-        if out.status is .Code { code } {
-            if code == 0u8 { return out.stdout.clone() }
+        child.close_stdin()
+        let buf = std.bytes.Bytes.new()
+        loop {
+            if stop.is_closed() {
+                child.abort()
+                fail SlackError { why: "Cancelled." }
+            }
+            let n = try {
+                child.read_stdout_within(mut buf, 100_000_000u64)?
+            } catch {
+                std.sys.IoError { kind: .TimedOut, .. } => continue
+                e => {
+                    child.abort()
+                    fail e
+                }
+            }
+            if n == 0u64 { break }
+        }
+        let status = child.close_exit()?
+        if status is .Code { code } {
+            if code == 0u8 { return std.sys.decode_utf8_lossy(buf.into_vec()) }
         }
         fail SlackError { why: "Couldn't reach Slack." }
     } catch {
@@ -383,9 +421,9 @@ pub fn post_error_text(code: str) -> str {
 
 /// One Web API call and Slack's answer to it, `ok` or not. `ent` sends it to the Grid host with
 /// the org token.
-priv fn ask(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+priv fn ask_stop(mut c: Creds, method: str, params: Vec<str>, ent: bool, stop: std.sync.Channel<u8>) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     let cfg = api_form_config(c, method, params, ent)
-    let raw = run_curl(cfg)?
+    let raw = run_curl_stop(cfg, stop)?
     let (head, body) = split_response(raw)
     if head.is_empty() && body.is_empty() {
         fail SlackError { why: "Slack sent no response." }
@@ -398,9 +436,23 @@ priv fn ask(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.
     }
 }
 
-/// One Web API read: `ask`, failing when Slack says no.
-priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
-    let doc = ask(mut c, method, params, ent)?
+priv fn ask(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let doc = try {
+        ask_stop(mut c, method, params, ent, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    doc
+}
+
+/// One Web API read: `ask_stop`, failing when Slack says no.
+priv fn call_stop(mut c: Creds, method: str, params: Vec<str>, ent: bool, stop: std.sync.Channel<u8>) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = ask_stop(mut c, method, params, ent, stop)?
     if !jbool(doc, "ok") {
         let code = jstr(doc, "error")
         fail SlackError { why: "$method: $code" }
@@ -408,14 +460,42 @@ priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json
     doc
 }
 
+priv fn call(mut c: Creds, method: str, params: Vec<str>, ent: bool) -> std.json.Value needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let doc = try {
+        call_stop(mut c, method, params, ent, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    doc
+}
+
 /// `chat.postMessage`: sends `text` to `channel`, into `thread` when it names one, and returns
 /// the new message's `ts`. On a Slack error the failure reads as a sentence
 /// (`Couldn't send: ...`).
-pub fn post_message(mut c: Creds, channel: str, thread: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+pub fn post_message_stop(mut c: Creds, channel: str, thread: str, text: str, stop: std.sync.Channel<u8>) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     if channel.is_empty() { fail SlackError { why: "No conversation is open." } }
     if text.trim().is_empty() { fail SlackError { why: "Type something first." } }
-    let doc = ask(mut c, "chat.postMessage", post_params(channel, thread, text), true)?
+    let doc = ask_stop(mut c, "chat.postMessage", post_params(channel, thread, text), true, stop)?
     parse_post_reply(doc)?
+}
+
+pub fn post_message(mut c: Creds, channel: str, thread: str, text: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let ts = try {
+        post_message_stop(mut c, channel, thread, text, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    ts
 }
 
 /// What `reactions.add` or `reactions.remove` answered. Fails with a sentence unless the
@@ -428,16 +508,43 @@ pub fn check_react_reply(doc: std.json.Value) fails { SlackError } {
 }
 
 /// `reactions.add` or `reactions.remove` for `name` on the message at `ts`.
-pub fn react(mut c: Creds, channel: str, ts: str, name: str, add: bool) needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
-    let doc = ask(mut c, reaction_method(add), reaction_params(channel, ts, name), true)?
+pub fn react_stop(mut c: Creds, channel: str, ts: str, name: str, add: bool, stop: std.sync.Channel<u8>) needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = ask_stop(mut c, reaction_method(add), reaction_params(channel, ts, name), true, stop)?
     check_react_reply(doc)?
 }
 
+pub fn react(mut c: Creds, channel: str, ts: str, name: str, add: bool) needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    try {
+        react_stop(mut c, channel, ts, name, add, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+}
+
 /// `auth.test`: the signed-in workspace's name and your user id.
-pub fn signed_in(mut c: Creds) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
-    let doc = call(mut c, "auth.test", [], false)?
+pub fn signed_in_stop(mut c: Creds, stop: std.sync.Channel<u8>) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = call_stop(mut c, "auth.test", [], false, stop)?
     let user = jstr(doc, "user_id")
     (jstr(doc, "team"), if user.is_empty() { c.user_id.clone() } else { user })
+}
+
+pub fn signed_in(mut c: Creds) -> (str, str) needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let res = try {
+        signed_in_stop(mut c, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    res
 }
 
 /// The kind Slack gives a conversation object. `is_im` / `is_mpim` win when present;
@@ -486,30 +593,53 @@ pub fn parse_channels(doc: std.json.Value, mut out: Vec<Channel>) -> str {
 }
 
 /// The conversations you're in (channels, private channels and DMs), channels first by
-/// name, then DMs by their partner's name once `label_dms` has run. Stops at ten pages.
-pub fn conversations(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+/// name, then DMs by their partner's name once `label_dms` has run. Stops at five pages
+/// (up to 5,000 conversations at `limit=1000`).
+pub fn conversations_stop(mut c: Creds, stop: std.sync.Channel<u8>) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     let out: Vec<Channel> = []
     let cursor: str = ""
-    for _ in 0..10u64 {
-        let params: Vec<str> = ["types=public_channel,private_channel,im,mpim", "exclude_archived=true", "limit=200"]
+    for _ in 0..5u64 {
+        if stop.is_closed() { fail SlackError { why: "Cancelled." } }
+        let params: Vec<str> = ["types=public_channel,private_channel,im,mpim", "exclude_archived=true", "limit=1000"]
         if !cursor.is_empty() { params.push("cursor=$cursor") }
-        let doc = call(mut c, "users.conversations", params, false)?
+        let doc = call_stop(mut c, "users.conversations", params, false, stop)?
         cursor = parse_channels(doc, mut out)
         if cursor.is_empty() { break }
     }
     out
 }
 
-/// Gives every DM its partner's display name (`name`), looking each person up once. Keeps
-/// the names in `names` for the message decoder.
-pub fn label_dms(mut c: Creds, move list: Vec<Channel>, mut names: Map<str, str>) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } {
+pub fn conversations(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = try {
+        conversations_stop(mut c, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    out
+}
+
+/// Gives DMs their partner's display name (`name`), looking up at most `most` uncached people
+/// so large workspaces with hundreds of DMs never block startup on serial `users.info` calls.
+/// Keeps the names in `names` for the message decoder and seeds `#channel` names there too.
+pub fn label_dms_bounded(mut c: Creds, move list: Vec<Channel>, mut names: Map<str, str>, most: u64, stop: std.sync.Channel<u8>) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } {
     let n = list.len()
+    let lookups: u64 = 0
     for i in 0..n {
+        if !list[i].is_dm() && !list[i].id.is_empty() && !list[i].name.is_empty() {
+            names.insert("#${list[i].id}", list[i].name.clone())
+            continue
+        }
         if list[i].kind == "im" && !list[i].user.is_empty() {
             let user = list[i].user.clone()
-            if !names.contains(user) {
+            if !names.contains(user) && !stop.is_closed() && lookups < most {
+                lookups += 1
                 let id = user.clone()
-                let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
+                let found = try { user_name_stop(mut c, id, stop)? } catch { SlackError { .. } => id.clone() }
                 names.insert(id, found)
             }
             if names.lookup(user) is .Some(label) {
@@ -536,11 +666,35 @@ pub fn label_dms(mut c: Creds, move list: Vec<Channel>, mut names: Map<str, str>
     list
 }
 
+/// Gives DMs their partner's display name (`name`), capped at `CONNECT_DM_LOOKUPS` lookups.
+pub fn label_dms(mut c: Creds, move list: Vec<Channel>, mut names: Map<str, str>) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = label_dms_bounded(mut c, move list, mut names, CONNECT_DM_LOOKUPS, stop)
+    std.sync.Channel.release(move stop)
+    out
+}
+
+/// Every conversation, sorted with channels first and DMs named (up to `CONNECT_DM_LOOKUPS`),
+/// sharing `names` with the caller's worker cache.
+pub fn channels_with_names(mut c: Creds, mut names: Map<str, str>, stop: std.sync.Channel<u8>) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let list = conversations_stop(mut c, stop)?
+    label_dms_bounded(mut c, move list, mut names, CONNECT_DM_LOOKUPS, stop)
+}
+
 /// Every conversation, sorted with channels first and DMs named after their partners.
 pub fn channels(mut c: Creds) -> Vec<Channel> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     let names: Map<str, str> = Map.new()
-    let list = conversations(mut c)?
-    label_dms(mut c, move list, mut names)
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = try {
+        channels_with_names(mut c, mut names, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    out
 }
 
 /// Slack's `<...>` references and three entities as plain text. Kept for callers that only
@@ -593,8 +747,8 @@ pub fn parse_messages(doc: std.json.Value) -> Vec<Message> {
     parse_messages_with(doc, Names.new())
 }
 
-priv fn user_name(mut c: Creds, id: str) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
-    let doc = call(mut c, "users.info", ["user=$id"], false)?
+priv fn user_name_stop(mut c: Creds, id: str, stop: std.sync.Channel<u8>) -> str needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = call_stop(mut c, "users.info", ["user=$id"], false, stop)?
     let .Some(user) = doc.get_view("user") else { return id.clone() }
     if user.get_view("profile") is .Some(profile) {
         let display = jstr(profile, "display_name")
@@ -609,16 +763,17 @@ priv fn user_name(mut c: Creds, id: str) -> str needs { std.sys.Fs, std.sys.Proc
 /// and keeps them in memory only; a burst of strangers past that is named on a later load.
 /// `names` is shared with `conversations` so DM partners and message mentions resolve from the
 /// same cache.
-priv fn named_messages(mut c: Creds, doc: std.json.Value, most: u64, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } {
+priv fn named_messages_stop(mut c: Creds, doc: std.json.Value, most: u64, mut names: Map<str, str>, stop: std.sync.Channel<u8>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } {
     let lookups: u64 = 0
     if doc.get_view("messages") is .Some(list) {
         for i in 0..list.len() {
+            if stop.is_closed() { break }
             let .Some(m) = list.at_view(i) else { continue }
             let user = jstr(m, "user")
             if user.is_empty() || names.contains(user) || lookups >= most { continue }
             lookups += 1
             let id = user.clone()
-            let found = try { user_name(mut c, id)? } catch { SlackError { .. } => id.clone() }
+            let found = try { user_name_stop(mut c, id, stop)? } catch { SlackError { .. } => id.clone() }
             names.insert(id, found)
         }
     }
@@ -672,20 +827,48 @@ pub fn history_params(channel: str, before: str) -> Vec<str> {
 }
 
 /// A page of `channel`: the latest messages, or those just older than `before`.
-pub fn history_page(mut c: Creds, channel: str, before: str, mut names: Map<str, str>) -> Page needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
-    let doc = call(mut c, "conversations.history", history_params(channel, before), true)?
+pub fn history_page_stop(mut c: Creds, channel: str, before: str, mut names: Map<str, str>, stop: std.sync.Channel<u8>) -> Page needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let doc = call_stop(mut c, "conversations.history", history_params(channel, before), true, stop)?
     let more = page_has_more(doc)
-    Page { messages: named_messages(mut c, doc, 12, mut names), has_more: more }
+    Page { messages: named_messages_stop(mut c, doc, 12, mut names, stop), has_more: more }
+}
+
+pub fn history_page(mut c: Creds, channel: str, before: str, mut names: Map<str, str>) -> Page needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let page = try {
+        history_page_stop(mut c, channel, before, mut names, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    page
 }
 
 /// `conversations.history` after `oldest`, oldest first: the messages that arrived since the
 /// last poll. `inclusive=false` keeps the message at `oldest` itself out, so nothing repeats.
 /// Returns [] when there is nothing new or `oldest` is empty (the first load does a full read).
-pub fn history_since(mut c: Creds, channel: str, oldest: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+pub fn history_since_stop(mut c: Creds, channel: str, oldest: str, mut names: Map<str, str>, stop: std.sync.Channel<u8>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     if oldest.is_empty() { return [] }
     let params: Vec<str> = ["channel=$channel", "limit=200", "oldest=$oldest", "inclusive=false"]
-    let doc = call(mut c, "conversations.history", params, true)?
-    named_messages(mut c, doc, 4, mut names)
+    let doc = call_stop(mut c, "conversations.history", params, true, stop)?
+    named_messages_stop(mut c, doc, 4, mut names, stop)
+}
+
+pub fn history_since(mut c: Creds, channel: str, oldest: str, mut names: Map<str, str>) -> Vec<Message> needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let out = try {
+        history_since_stop(mut c, channel, oldest, mut names, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    out
 }
 
 /// The form fields of `conversations.replies` for the thread at `ts`: all of it, or with
@@ -703,14 +886,29 @@ pub fn replies_params(channel: str, ts: str, since: str, cursor: str) -> Vec<str
 /// The thread at `ts`, parent first, with authors named. Slack puts the parent on every page,
 /// with `since` too, so one copy is kept. Stops at five pages, with `has_more` set; the next poll
 /// goes on from there.
-pub fn thread_replies(mut c: Creds, channel: str, ts: str, since: str, mut names: Map<str, str>) -> Page needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+pub fn thread_replies_stop(mut c: Creds, channel: str, ts: str, since: str, mut names: Map<str, str>, stop: std.sync.Channel<u8>) -> Page needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     let out: Vec<Message> = []
     let cursor: str = ""
     for _ in 0..5u64 {
-        let doc = call(mut c, "conversations.replies", replies_params(channel, ts, since, cursor), true)?
-        let _ = merge_newer(mut out, named_messages(mut c, doc, 12, mut names))
+        if stop.is_closed() { fail SlackError { why: "Cancelled." } }
+        let doc = call_stop(mut c, "conversations.replies", replies_params(channel, ts, since, cursor), true, stop)?
+        let _ = merge_newer(mut out, named_messages_stop(mut c, doc, 12, mut names, stop))
         cursor = next_cursor(doc)
         if cursor.is_empty() { break }
     }
     Page { messages: out, has_more: !cursor.is_empty() }
+}
+
+pub fn thread_replies(mut c: Creds, channel: str, ts: str, since: str, mut names: Map<str, str>) -> Page needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    let page = try {
+        thread_replies_stop(mut c, channel, ts, since, mut names, stop)?
+    } catch {
+        e => {
+            std.sync.Channel.release(move stop)
+            fail e
+        }
+    }
+    std.sync.Channel.release(move stop)
+    page
 }

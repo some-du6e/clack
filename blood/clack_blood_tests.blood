@@ -884,3 +884,40 @@ test "the Load older button shows above the first message only when there is mor
         assert w.rect_of(button) is .None
     }
 }
+
+test "serve_until stops without draining queued requests once stop closes" {
+    provide { std.sys.Host } {
+        let requests = std.sync.Channel.unbounded<Request>()
+        let replies = std.sync.Channel.unbounded<Reply>()
+        let stop = std.sync.Channel.unbounded<u8>()
+        let _ = requests.send(Request.Connect { creds: "/nonexistent/creds.json" })
+        let _ = requests.send(Request.CheckUpdate { config_dir: "/nonexistent", base_url: "https://example.com" })
+        stop.close()
+        serve_until(requests, replies, stop)
+        assert replies.try_recv() is .Err(_)
+        std.sync.Channel.release(move stop)
+        std.sync.Channel.release(move requests)
+        std.sync.Channel.release(move replies)
+    }
+}
+
+test "label_dms_bounded seeds channel names, reuses cached DM names, and respects lookup cap" {
+    provide { std.sys.Host } {
+        let c = parse_creds("creds.json", CREDS)?
+        let names: Map<str, str> = Map.new()
+        names.insert("U001", "Ada")
+        let list: Vec<Channel> = [
+            Channel { id: "D002", name: "U002", private: false, kind: "im", user: "U002" }
+            Channel { id: "C001", name: "general", private: false, kind: "channel" }
+            Channel { id: "D001", name: "U001", private: false, kind: "im", user: "U001" }
+        ]
+        let stop = std.sync.Channel.unbounded<u8>()
+        let out = label_dms_bounded(mut c, move list, mut names, 0u64, stop)
+        std.sync.Channel.release(move stop)
+        assert out.len() == 3
+        assert out[0].id == "C001" && out[0].name == "general"
+        assert out[1].id == "D001" && out[1].name == "Ada"
+        assert out[2].id == "D002" && out[2].name == "U002"
+        assert names.lookup("#C001") is .Some("general")
+    }
+}

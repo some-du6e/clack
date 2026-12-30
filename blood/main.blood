@@ -114,9 +114,9 @@ priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Chann
     if !demo {
         s.config_dir = cfg_dir
         s.update_url = update_base_url()
-        update(mut s, Msg.CheckUpdate)
     }
     let opened = false
+    let initial_update_checked = demo
     let loaded_at = std.sys.Clock.now()
     let polled_at = std.sys.Clock.now()
     let checked_at = std.sys.Clock.now()
@@ -144,7 +144,12 @@ priv fn window_loop(requests: std.sync.Channel<Request>, replies: std.sync.Chann
             r.invalidate(ui.app.MAIN)
         }
         let now = std.sys.Clock.now()
-        if !demo && !s.updating && now - checked_at >= UPDATE_CHECK_NS {
+        if !demo && !initial_update_checked && s.connected && !s.busy && !s.updating {
+            initial_update_checked = true
+            checked_at = now
+            update(mut s, Msg.CheckUpdate)
+            r.invalidate(ui.app.MAIN)
+        } else if !demo && initial_update_checked && !s.updating && now - checked_at >= UPDATE_CHECK_NS {
             checked_at = now
             update(mut s, Msg.CheckUpdate)
             r.invalidate(ui.app.MAIN)
@@ -184,13 +189,16 @@ priv fn smoke(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Rep
 priv fn run(headless: bool, demo: bool) -> u8 needs { ui.WindowHost, std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let requests = std.sync.Channel.unbounded<Request>()
     let replies = std.sync.Channel.unbounded<Reply>()
+    let stop = std.sync.Channel.unbounded<u8>()
     let code = scope {
-        let worker = fork { serve(requests, replies) }
+        let worker = fork { serve_until(requests, replies, stop) }
         let result = if headless { smoke(requests, replies) } else { window_loop(requests, replies, demo) }
+        stop.close()
         requests.close()
         worker.join_ok()
         result
     }
+    std.sync.Channel.release(move stop)
     std.sync.Channel.release(move requests)
     std.sync.Channel.release(move replies)
     code

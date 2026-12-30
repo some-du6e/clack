@@ -53,25 +53,25 @@ priv fn need_session(session: Vec<Creds>) fails { SlackError } {
     if session.is_empty() { fail SlackError { why: "Not connected." } }
 }
 
-priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) -> Reply needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
+priv fn answer_stop(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>, stop: std.sync.Channel<u8>) -> Reply needs { std.sys.Fs, std.sys.Process } fails { SlackError } {
     match req {
         .Connect { creds: path } => {
             let creds = load_creds(path)?
-            let (team, me) = signed_in(mut creds)?
-            let list = channels(mut creds)?
+            let (team, me) = signed_in_stop(mut creds, stop)?
+            let list = channels_with_names(mut creds, mut names, stop)?
             session.clear()
             session.push(move creds)
             Reply.Connected { team, channels: list, me }
         }
         .History { channel } => {
             need_session(session)?
-            let page = history_page(mut session[0], channel, "", mut names)?
+            let page = history_page_stop(mut session[0], channel, "", mut names, stop)?
             Reply.History { channel: channel.clone(), messages: page.messages, has_more: page.has_more }
         }
         .Older { channel, before } => {
             let page = try {
                 need_session(session)?
-                history_page(mut session[0], channel, before, mut names)?
+                history_page_stop(mut session[0], channel, before, mut names, stop)?
             } catch {
                 SlackError { why } => return Reply.OlderFailed { channel: channel.clone(), why: why.clone() }
             }
@@ -79,13 +79,13 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
         }
         .Since { channel, since } => {
             need_session(session)?
-            let messages = history_since(mut session[0], channel, since, mut names)?
+            let messages = history_since_stop(mut session[0], channel, since, mut names, stop)?
             Reply.Newer { channel: channel.clone(), messages }
         }
         .Thread { channel, ts, since } => {
             let page = try {
                 need_session(session)?
-                thread_replies(mut session[0], channel, ts, since, mut names)?
+                thread_replies_stop(mut session[0], channel, ts, since, mut names, stop)?
             } catch {
                 SlackError { why } => return Reply.ThreadFailed { channel: channel.clone(), ts: ts.clone(), why: why.clone() }
             }
@@ -94,7 +94,7 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
         .Post { channel, thread, text } => {
             let sent = try {
                 need_session(session)?
-                post_message(mut session[0], channel, thread, text)?
+                post_message_stop(mut session[0], channel, thread, text, stop)?
             } catch {
                 SlackError { why } => return Reply.PostFailed { channel: channel.clone(), why: why.clone(), thread: thread.clone() }
             }
@@ -103,7 +103,7 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
         .React { channel, ts, name, add } => {
             let why = try {
                 need_session(session)?
-                react(mut session[0], channel, ts, name, add)?
+                react_stop(mut session[0], channel, ts, name, add, stop)?
                 ""
             } catch {
                 SlackError { why } => why.clone()
@@ -111,12 +111,12 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
             Reply.Reacted { done: Toggle { channel: channel.clone(), ts: ts.clone(), name: name.clone(), add: add }, why }
         }
         .CheckUpdate { config_dir, base_url } => {
-            let digest = check_for_update(config_dir, base_url)
+            let digest = check_for_update_stop(config_dir, base_url, stop)
             Reply.UpdateAvailable { digest }
         }
         .ApplyUpdate { config_dir, base_url } => {
             let launch = try {
-                apply_update(config_dir, base_url)?
+                apply_update_stop(config_dir, base_url, stop)?
             } catch {
                 SlackError { why } => return Reply.UpdateFailed { why: why.clone() }
             }
@@ -125,17 +125,28 @@ priv fn answer(req: Request, mut session: Vec<Creds>, mut names: Map<str, str>) 
     }
 }
 
-/// Serves requests until `requests` closes.
-pub fn serve(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { std.sys.Fs, std.sys.Process } {
+/// Serves requests until `stop` closes (aborting any in-flight subprocess without draining
+/// remaining queued requests) or `requests` closes.
+pub fn serve_until(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>, stop: std.sync.Channel<u8>) needs { std.sys.Fs, std.sys.Process } {
     let session: Vec<Creds> = []
     let names: Map<str, str> = Map.new()
     loop {
+        if stop.is_closed() { break }
         let req = try { requests.recv()? } catch { std.sync.ChannelClosed { .. } => break }
+        if stop.is_closed() { break }
         let reply = try {
-            answer(req, mut session, mut names)?
+            answer_stop(req, mut session, mut names, stop)?
         } catch {
             SlackError { why } => Reply.Failed { why: why.clone() }
         }
+        if stop.is_closed() { break }
         let _ = replies.send(move reply)
     }
+}
+
+/// Serves requests until `requests` closes.
+pub fn serve(requests: std.sync.Channel<Request>, replies: std.sync.Channel<Reply>) needs { std.sys.Fs, std.sys.Process } {
+    let stop = std.sync.Channel.unbounded<u8>()
+    serve_until(requests, replies, stop)
+    std.sync.Channel.release(move stop)
 }
