@@ -52,7 +52,7 @@
   // landed while this one loaded
   class Updated extends Error {}
 
-  async function run({ wasm: size, brotli, parts }) {
+  async function run({ wasm: size, brotli, parts, chunks = [] }) {
     go.hidden = true;
     show(`Downloading Clack · about ${mb(brotli)} MB`);
     // the parts one after another as one stream, counted (decompressed, as
@@ -93,8 +93,60 @@
     const runtime = new Go();
     runtime.argv = ['clack-web'];
     runtime.env = { HOME: '/home/demo', USER: 'demo' };
+    const chunksById = new Map(chunks.map((c) => [c.id, c]));
+    const compiledChunks = new Map();
+    const loadedChunks = new Set();
+    let primaryInstance = null;
+    const loadChunkSync = (id) => {
+      const cid = Number(id);
+      if (loadedChunks.has(cid)) return;
+      const meta = chunksById.get(cid);
+      if (!meta) throw new Error(`unknown wasmshake cold chunk ${cid}`);
+      let mod = compiledChunks.get(cid);
+      if (!mod) {
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', meta.file, false);
+        xhr.overrideMimeType('text/plain; charset=x-user-defined');
+        xhr.send();
+        if (xhr.status === 404) throw new Updated();
+        if (xhr.status < 200 || xhr.status >= 300) throw new Error(`${meta.file}: HTTP ${xhr.status}`);
+        const s = xhr.responseText;
+        const bytes = new Uint8Array(s.length);
+        for (let k = 0; k < s.length; k++) bytes[k] = s.charCodeAt(k) & 0xff;
+        mod = new WebAssembly.Module(bytes);
+        compiledChunks.set(cid, mod);
+      }
+      new WebAssembly.Instance(mod, { ...runtime.importObject, __ws_prim: primaryInstance.exports });
+      loadedChunks.add(cid);
+    };
+    const imports = chunks.length
+      ? { ...runtime.importObject, __ws_split: { load: loadChunkSync } }
+      : runtime.importObject;
     const { instance } = await WebAssembly.instantiateStreaming(
-      new Response(counted, { headers: { 'Content-Type': 'application/wasm' } }), runtime.importObject);
+      new Response(counted, { headers: { 'Content-Type': 'application/wasm' } }), imports);
+    primaryInstance = instance;
+    if (chunks.length) {
+      const origReady = demo.ready;
+      demo.ready = () => {
+        origReady();
+        // Background-compile cold chunks after first frame so later cold calls
+        // instantiate synchronously in ~3ms without network latency.
+        (async () => {
+          let idx = 0;
+          const worker = async () => {
+            while (idx < chunks.length) {
+              const ch = chunks[idx++];
+              if (compiledChunks.has(ch.id) || loadedChunks.has(ch.id)) continue;
+              try {
+                const mod = await WebAssembly.compileStreaming(fetch(ch.file));
+                compiledChunks.set(ch.id, mod);
+              } catch { /* sync fallback on demand */ }
+            }
+          };
+          await Promise.all([worker(), worker()]);
+        })();
+      };
+    }
     if (demo.probe) {
       demo.memory = () => instance.exports.mem.buffer.byteLength;
       demo.trace = () => {

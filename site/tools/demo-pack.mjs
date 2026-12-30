@@ -30,7 +30,14 @@ const SCRIPTS = ['wasm_exec.js', 'fs.js', 'boot.js'];
 
 const rawArgs = process.argv.slice(2);
 const fast = rawArgs.includes('--fast');
-const [dir, commit = ''] = rawArgs.filter((a) => a !== '--fast');
+let chunksDir = '';
+const pos = [];
+for (let i = 0; i < rawArgs.length; i++) {
+  if (rawArgs[i] === '--fast') continue;
+  if (rawArgs[i] === '--chunks' && i + 1 < rawArgs.length) { chunksDir = rawArgs[++i]; continue; }
+  pos.push(rawArgs[i]);
+}
+const [dir, commit = ''] = pos;
 if (!dir) {
   console.error('usage: node tools/demo-pack.mjs <dist/demo> [commit]');
   process.exit(2);
@@ -40,8 +47,15 @@ if (!existsSync(join(dir, 'go-LICENSE'))) {
   process.exit(1);
 }
 const wasm = readFileSync(join(dir, 'main.wasm'));
+const chunkInputs = [];
+if (chunksDir) {
+  const man = JSON.parse(readFileSync(join(chunksDir, 'manifest.json'), 'utf8'));
+  for (const ch of man.chunks || []) {
+    chunkInputs.push({ id: ch.id, name: ch.name, data: readFileSync(join(chunksDir, ch.file)) });
+  }
+}
 const h = createHash('sha256');
-for (const b of [wasm, ...SCRIPTS.map((f) => readFileSync(join(dir, f)))]) h.update(b).update('\0');
+for (const b of [wasm, ...chunkInputs.map((c) => c.data), ...SCRIPTS.map((f) => readFileSync(join(dir, f)))]) h.update(b).update('\0');
 const hash = h.digest('hex').slice(0, 12);
 const p = `p/${hash}`;
 mkdirSync(join(dir, p), { recursive: true });
@@ -51,6 +65,12 @@ for (let at = 0, i = 0; at < wasm.length; at += PART, i++) {
   const b = wasm.subarray(at, Math.min(at + PART, wasm.length));
   writeFileSync(join(dir, file), b);
   parts.push({ file, size: b.length });
+}
+const chunks = [];
+for (const ch of chunkInputs) {
+  const file = `${p}/c.${ch.id}.wasm`;
+  writeFileSync(join(dir, file), ch.data);
+  chunks.push({ id: ch.id, file, size: ch.data.length });
 }
 rmSync(join(dir, 'main.wasm'));
 for (const f of SCRIPTS) renameSync(join(dir, f), join(dir, p, f));
@@ -64,7 +84,7 @@ const size = (b) => fast
       brotli: brotliCompressSync(b, { params: { [zc.BROTLI_PARAM_QUALITY]: 11, [zc.BROTLI_PARAM_LGWIN]: 24, [zc.BROTLI_PARAM_SIZE_HINT]: b.length } }).length,
     };
 const w = size(wasm);
-const build = { wasm: w.raw, gzip: w.gzip, brotli: w.brotli, hash, parts, commit };
+const build = { wasm: w.raw, gzip: w.gzip, brotli: w.brotli, hash, parts, ...(chunks.length ? { chunks } : {}), commit };
 writeFileSync(join(dir, 'build.json'), JSON.stringify(build) + '\n');
 
 // the page: its scripts under p/<hash>/, and the manifest inline

@@ -253,12 +253,12 @@ jobs:
           cp "$(go env GOROOT)/LICENSE" /tmp/inst-dist/demo/go-LICENSE
           node site/tools/demo-pack.mjs --fast /tmp/inst-dist/demo "$(git rev-parse --short HEAD)" > /dev/null
           node site/tools/demo-test.mjs /tmp/inst-dist --out site/demo-test/inst --trace /tmp/clack-trace.json
-          # Shake (and report static vs PGO split vs PGO trap sizes).
-          node site/tools/demo-shake.mjs --bin wasmshake --in /tmp/clack-raw.wasm --out site/dist/demo/main.wasm --trace /tmp/clack-trace.json --mode static
+          # Shake into hot primary + 16 small lazy cold chunks (<8 MiB each for V8 sync instantiation).
+          node site/tools/demo-shake.mjs --bin wasmshake --in /tmp/clack-raw.wasm --out site/dist/demo/main.wasm --trace /tmp/clack-trace.json --mode split --split-dir /tmp/clack-split --clusters 16
           cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" site/dist/demo/
           # wasm_exec.js's licence: demo-pack puts it beside it, p/<hash>/LICENSE
           cp "$(go env GOROOT)/LICENSE" site/dist/demo/go-LICENSE
-          node site/tools/demo-pack.mjs site/dist/demo "$(git rev-parse --short HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
+          node site/tools/demo-pack.mjs --chunks /tmp/clack-split site/dist/demo "$(git rev-parse --short HEAD)" | tee -a "$GITHUB_STEP_SUMMARY"
       # the licence texts of everything main.wasm links or embeds, Go's own
       # (wasm_exec.js) first, beside LICENSE.txt and THIRD_PARTY_NOTICES.txt
       - name: the demo's licence texts (tools/licenses.py)

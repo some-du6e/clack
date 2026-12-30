@@ -1,13 +1,15 @@
 #!/usr/bin/env node
-// Runs wasmshake on cmd/clack-web's main.wasm, reporting bloat and comparing
-// original vs static shake vs profile-guided split/trap (when --trace is given).
+// Runs wasmshake on cmd/clack-web's main.wasm, reporting bloat and building
+// either a static shake or a profile-guided multi-chunk lazy split (when
+// --trace and --split-dir are given).
 //
-//   node site/tools/demo-shake.mjs --bin <wasmshake> --in <raw.wasm> --out <out.wasm> [--trace <trace.json>] [--mode static|split|trap]
+//   node site/tools/demo-shake.mjs --bin <wasmshake> --in <raw.wasm> --out <out.wasm> \
+//     [--trace <trace.json>] [--mode static|split] [--split-dir <dir>] [--clusters 16]
 //
 // Node built-ins only.
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -18,13 +20,14 @@ const { values: opt } = parseArgs({
     bin: { type: 'string', default: 'wasmshake' },
     in: { type: 'string' },
     out: { type: 'string' },
-    secondary: { type: 'string' },
     trace: { type: 'string' },
-    mode: { type: 'string', default: 'static' },
+    mode: { type: 'string', default: 'split' },
+    'split-dir': { type: 'string' },
+    clusters: { type: 'string', default: '16' },
   },
 });
 if (!opt.in || !opt.out) {
-  console.error('usage: demo-shake.mjs --in <raw.wasm> --out <out.wasm> [--bin wasmshake] [--trace trace.json] [--mode static|split|trap] [--secondary cold.wasm]');
+  console.error('usage: demo-shake.mjs --in <raw.wasm> --out <out.wasm> [--bin wasmshake] [--trace trace.json] [--mode static|split] [--split-dir dir] [--clusters 16]');
   process.exit(2);
 }
 
@@ -93,9 +96,9 @@ function funcNames(buf) {
 
 const work = mkdtempSync(join(tmpdir(), 'clack-wasmshake-'));
 try {
-  console.log('=== wasmshake bloat (top 25) ===');
+  console.log('=== wasmshake bloat (top 15) ===');
   try {
-    console.log(execFileSync(bin, ['bloat', inPath, '--top=25'], { encoding: 'utf8' }));
+    console.log(execFileSync(bin, ['bloat', inPath, '--top=15'], { encoding: 'utf8' }));
   } catch (e) {
     console.log(`bloat skipped: ${e.message}`);
   }
@@ -103,10 +106,12 @@ try {
   const orig = sizeOf(inPath);
   const rows = [['original (with names)', orig, '—']];
 
+  // Note: omit --trim-data-zeros on Go binaries; splitting Go's data segment at
+  // every 16-byte zero run creates ~976k segments, exceeding V8's 100k limit.
   const staticPath = join(work, 'static.wasm');
-  execFileSync(bin, ['shake', inPath, '-o', staticPath, '--icf=safe', '--trim-data-zeros', '--opt', '--strip-custom', '--quiet'], { stdio: 'inherit' });
+  execFileSync(bin, ['shake', inPath, '-o', staticPath, '--icf=safe', '--opt', '--strip-custom', '--quiet'], { stdio: 'inherit' });
   const statSz = sizeOf(staticPath);
-  rows.push(['static shake (--icf=safe --trim-data-zeros --opt --strip-custom)', statSz, pct(orig.brotli, statSz.brotli)]);
+  rows.push(['static shake (--icf=safe --opt --strip-custom)', statSz, pct(orig.brotli, statSz.brotli)]);
 
   let chosen = staticPath;
   if (opt.trace) {
@@ -120,44 +125,31 @@ try {
     writeFileSync(mergedTracePath, JSON.stringify({ ...rawTrace, executed_funcs: merged }) + '\n');
     console.log(`PGO trace: ${(rawTrace.executed_funcs || []).length} / ${rawTrace.definedFuncs} executed, ${merged.length} kept (with ${kept.length} Go runtime funcs)`);
 
-    const splitPrim = join(work, 'split.primary.wasm');
-    const splitSec = join(work, 'split.secondary.wasm');
-    try {
+    if (opt.mode === 'split') {
+      const splitDir = opt['split-dir'] ? resolve(opt['split-dir']) : join(work, 'split');
+      rmSync(splitDir, { recursive: true, force: true });
+      mkdirSync(splitDir, { recursive: true });
       execFileSync(bin, [
-        'shake', inPath, '-o', splitPrim,
-        `--profile=${mergedTracePath}`, '--on-cold=split', `--split-out=${splitSec}`,
-        '--icf=safe', '--trim-data-zeros', '--opt', '--strip-custom', '--quiet',
+        'split', inPath,
+        `--profile=${mergedTracePath}`,
+        `--clusters=${opt.clusters}`,
+        `--split-dir=${splitDir}`,
+        '--icf=safe', '--opt', '--strip-custom', '--quiet',
       ], { stdio: 'inherit' });
-      const pSz = sizeOf(splitPrim);
-      const sSz = sizeOf(splitSec);
-      rows.push(['PGO split primary (initial download)', pSz, pct(orig.brotli, pSz.brotli)]);
-      rows.push(['PGO split secondary (lazy cold chunk)', sSz, pct(orig.brotli, sSz.brotli)]);
-      try {
-        const v = execFileSync(bin, ['verify-shake', inPath, splitPrim, `--secondary=${splitSec}`], { encoding: 'utf8' });
-        console.log('verify-shake (split):', v.trim());
-      } catch (e) {
-        console.log('verify-shake (split) warning:', e.stdout?.toString() || e.message);
+      const manifest = JSON.parse(readFileSync(join(splitDir, 'manifest.json'), 'utf8'));
+      const primaryFile = manifest.primary || 'primary.wasm';
+      const primaryPath = join(splitDir, primaryFile);
+      const pSz = sizeOf(primaryPath);
+      rows.push([`PGO multi-split primary (${(manifest.chunks || []).length} lazy chunks)`, pSz, pct(orig.brotli, pSz.brotli)]);
+      let maxChunk = 0;
+      let totalColdRaw = 0;
+      for (const ch of manifest.chunks || []) {
+        const sz = statSync(join(splitDir, ch.file)).size;
+        totalColdRaw += sz;
+        if (sz > maxChunk) maxChunk = sz;
       }
-      if (opt.mode === 'split') {
-        chosen = splitPrim;
-        if (opt.secondary) copyFileSync(splitSec, resolve(opt.secondary));
-      }
-    } catch (e) {
-      console.error('PGO split failed:', e.message);
-    }
-
-    const trapPath = join(work, 'pgo.trap.wasm');
-    try {
-      execFileSync(bin, [
-        'shake', inPath, '-o', trapPath,
-        `--profile=${mergedTracePath}`, '--on-cold=trap', '--prune-indirect-by-sig',
-        '--icf=safe', '--trim-data-zeros', '--opt', '--strip-custom', '--quiet',
-      ], { stdio: 'inherit' });
-      const tSz = sizeOf(trapPath);
-      rows.push(['PGO trap (cold funcs stripped)', tSz, pct(orig.brotli, tSz.brotli)]);
-      if (opt.mode === 'trap') chosen = trapPath;
-    } catch (e) {
-      console.error('PGO trap failed:', e.message);
+      console.log(`Multi-split: ${(manifest.chunks || []).length} chunks, total cold ${mb(totalColdRaw)}, max chunk ${mb(maxChunk)} (V8 sync limit 8.00 MB)`);
+      chosen = primaryPath;
     }
   }
 
@@ -165,7 +157,7 @@ try {
   const md = [
     '### wasmshake size report',
     '',
-    '| variant | raw | gzip -9 | brotli 11 | brotli Δ |',
+    '| variant | raw | gzip -6 | brotli -6 | brotli Δ |',
     '|---|---:|---:|---:|---:|',
     ...rows.map(([label, sz, delta]) => `| ${label} | ${mb(sz.raw)} | ${mb(sz.gzip)} | ${mb(sz.brotli)} | ${delta} |`),
     '',

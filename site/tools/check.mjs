@@ -141,6 +141,13 @@ function demoProgram() {
     if (size > 25 * 1024 * 1024) err(`--demo: ${q.file} is over 25 MiB`);
     sum += size;
   }
+  for (const q of b.chunks || []) {
+    const f = join(dist, 'demo', q.file);
+    if (!new RegExp(`^${p}/c\\.\\d+\\.wasm$`).test(q.file) || !existsSync(f)) { err(`--demo: the manifest names cold chunk ${q.file}, which isn't in the build under ${p}/`); continue; }
+    const size = statSync(f).size;
+    if (size !== q.size) err(`--demo: ${q.file} is ${size} bytes, the manifest says ${q.size}`);
+    if (size > 25 * 1024 * 1024) err(`--demo: ${q.file} is over 25 MiB`);
+  }
   if (!b.parts || !b.parts.length || sum !== b.wasm) err(`--demo: the manifest's parts add up to ${sum} bytes, not its ${b.wasm}`);
   for (const f of ['wasm_exec.js', 'fs.js', 'boot.js']) {
     if (!page.includes(`<script src="${p}/${f}"></script>`)) err(`--demo: demo/index.html doesn't load ${p}/${f}`);
@@ -161,7 +168,9 @@ function demoProgram() {
   }
   // nothing else: whatever is in demo/ gets published
   const allowed = new Set(['demo/index.html', 'demo/build.json', 'demo/LICENSE.txt', 'demo/THIRD_PARTY_NOTICES.txt',
-    'demo/THIRD_PARTY_LICENSES.txt', 'demo/tested.json', ...(b.parts || []).map((q) => `demo/${q.file}`),
+    'demo/THIRD_PARTY_LICENSES.txt', 'demo/tested.json',
+    ...(b.parts || []).map((q) => `demo/${q.file}`),
+    ...(b.chunks || []).map((q) => `demo/${q.file}`),
     ...['wasm_exec.js', 'fs.js', 'boot.js', 'LICENSE'].map((f) => `demo/${p}/${f}`)]);
   for (const f of files.map((f) => f.split(sep).join('/')).filter((f) => f.startsWith('demo/'))) {
     if (!allowed.has(f)) err(`--demo: ${f} isn't part of the packed demo (only the site-demo artifact's files go in dist/demo/)`);
