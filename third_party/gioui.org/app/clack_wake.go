@@ -12,15 +12,17 @@ import "time"
 // concurrent use.
 func (w *Window) Wake() {
 	w.invMu.Lock()
-	defer w.invMu.Unlock()
 	if w.mayInvalidate {
 		w.mayInvalidate = false
-		w.driver.Invalidate()
+		d := w.driver
+		w.invMu.Unlock()
+		d.Invalidate()
 		return
 	}
 	if w.driver != nil {
 		w.invalidateMissed = true // a wake-up of its own (patch 26)
 	}
+	w.invMu.Unlock()
 }
 
 // askOwedFrame asks for the frame of the Invalidates made so far, if there

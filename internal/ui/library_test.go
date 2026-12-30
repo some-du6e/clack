@@ -155,26 +155,19 @@ return { id: "NoTrack", capabilities: [] };
 		return libGroup{}
 	}
 
-	// one row per plugin: the pairs read from the sources, and the bench's
-	// (Click to Load's ids differ); related plugins that aren't one keep
-	// their rows
+	// one row per plugin: every pair in pluginlib.Pairs plus same-name pairs
 	for _, p := range []struct{ taut, slick string }{
 		{"NoTrack", "NoTrack"}, {"AnonymizeFilenames", "AnonymiseFileNames"}, {"PrivateChannel", "PrivateChannelMapper"},
 		{"RealMarkdown", "NotShitMarkdown"}, {"IdvStatus", "HcaStatus"}, {"BringBackSlackbot", "CustomSlackbot"},
+		{"FasterSlack", "Snappy"}, {"HuddleActivity", "HuddleMuteDetector"}, {"NativeAtChannel", "bChannel"},
 		{"ClearURLs", "ClearURLs"}, {"ClickToLoad", "Click2Load"},
 	} {
 		if g, h := rowOf(pluginlib.Taut, p.taut), rowOf(pluginlib.Slick, p.slick); len(g.Entries) != 2 || libKey(g.first()) != libKey(h.first()) {
 			t.Errorf("Taut's %s and Slick's %s: row %s and row %s, want one row with both", p.taut, p.slick, desc(g), desc(h))
 		}
 	}
-	for _, k := range []string{"taut/NativeAtChannel", "slick/bChannel", "taut/FasterSlack", "slick/Snappy", "taut/HuddleActivity", "slick/HuddleMuteDetector"} {
-		sys, id, _ := strings.Cut(k, "/")
-		if g := rowOf(sys, id); len(g.Entries) != 1 {
-			t.Errorf("%s shares a row: %s", k, desc(g))
-		}
-	}
-	if n := len(lp.allGroups()); n != 65 {
-		t.Errorf("%d library rows, want 65: the published 96 entries, 31 plugins of them in both systems", n)
+	if n := len(lp.allGroups()); n != 62 {
+		t.Errorf("%d library rows, want 62: the published 96 entries, 34 plugins of them in both systems", n)
 	}
 
 	// No Tracking / No Track: both work fully in Clack, so the bench's pick,
