@@ -262,10 +262,12 @@ type convResult = struct {
 	Channel slack.Conversation `json:"channel"`
 }
 
-// Rename renames a channel (needs permission; Slack lowercases the name).
+// Rename renames a channel (needs permission; Slack lowercases the name):
+// renameChannelApi's setChannelRename (seHs, wqjU A7), conversations.rename
+// {channel, name, validate: true}.
 func (a *App) Rename(ctx context.Context, ch, name string) error {
 	var res convResult
-	if err := a.C.Call(ctx, "conversations.rename", url.Values{"channel": {ch}, "name": {name}}, &res); err != nil {
+	if err := a.C.Call(ctx, "conversations.rename", url.Values{"channel": {ch}, "name": {name}, "validate": {"true"}}, &res); err != nil {
 		return err
 	}
 	a.convChanged(ctx, ch, &res)
@@ -281,6 +283,34 @@ func (a *App) SetPurpose(ctx context.Context, ch, purpose string) error {
 		return err
 	}
 	a.refreshConv(ctx, ch)
+	return nil
+}
+
+// SubmitChannelPurpose is submitChannelPurpose's call (boot-shared uqxK):
+// conversations.setPurpose with name_tagging and its reason, for a
+// description already cleaned the way the Edit description dialog does
+// (composer.TextyInput.Submit).
+func (a *App) SubmitChannelPurpose(ctx context.Context, ch, purpose string) error {
+	var res convResult
+	err := a.C.Call(ctx, "conversations.setPurpose", url.Values{"channel": {ch}, "purpose": {purpose},
+		"name_tagging": {"true"}, "reason": {"submitChannelPurpose"}}, &res)
+	if err != nil {
+		return err
+	}
+	a.refreshConv(ctx, ch)
+	return nil
+}
+
+// SubmitChannelTopic is submitChannelTopic's call (boot-shared s0VR):
+// conversations.setTopic with its reason, for a topic already cleaned the
+// way the Edit topic dialog does (composer.TextyInput.Submit).
+func (a *App) SubmitChannelTopic(ctx context.Context, ch, topic string) error {
+	var res convResult
+	err := a.C.Call(ctx, "conversations.setTopic", url.Values{"channel": {ch}, "topic": {topic}, "reason": {"submitChannelTopic"}}, &res)
+	if err != nil {
+		return err
+	}
+	a.convChanged(ctx, ch, &res)
 	return nil
 }
 
@@ -514,12 +544,20 @@ type savedRaw struct {
 	DateDue       int64  `json:"date_due"`
 	DateCompleted int64  `json:"date_completed"`
 	IsArchived    bool   `json:"is_archived"`
+	// a list record's, a canvas section's and a list field's parts of the
+	// item's key (getIdForSavedItem), and a reminder's or a section's
+	// description (a Later reminder's text: getSavedReminderContent)
+	RecordID    string `json:"record_id"`
+	SectionID   string `json:"section_id"`
+	ColumnID    string `json:"column_id"`
+	Description string `json:"description"`
 }
 
 func savedItemOf(it *savedRaw) SavedItem {
 	v := SavedItem{ItemID: it.ItemID, ItemType: it.ItemType, TS: it.TS, State: firstNonEmpty(it.TodoState, it.State),
 		TodoState: it.TodoState, Progress: it.State, DateCreated: it.DateCreated, DateDue: it.DateDue,
-		DateCompleted: it.DateCompleted, Archived: it.IsArchived}
+		DateCompleted: it.DateCompleted, Archived: it.IsArchived,
+		RecordID: it.RecordID, SectionID: it.SectionID, ColumnID: it.ColumnID, Description: it.Description}
 	if it.ItemType == "message" {
 		v.Channel = it.ItemID
 	}
@@ -531,13 +569,25 @@ func savedItemOf(it *savedRaw) SavedItem {
 // MarkActivityRead marks activity items read.
 func (a *App) MarkActivityRead(ctx context.Context, items ...ActivityItem) error {
 	for _, it := range items {
-		if err := a.C.Call(ctx, "activity.markRead", url.Values{"type": {it.Type}, "feed_ts": {it.FeedTS}, "key": {it.Key}}, nil); err != nil {
+		p := url.Values{"type": {it.Type}, "feed_ts": {it.FeedTS}, "key": {it.Key}}
+		if activityMarkReadTS[it.Type] {
+			p.Set("ts", it.FeedTS) // the formatted item's ts is its feed_ts (/29I)
+		}
+		if err := a.C.Call(ctx, "activity.markRead", p, nil); err != nil {
 			return err
 		}
 		a.decActivityBadges([]ActivityItem{it}) // the rail's badge (activity_badges.go)
 	}
 	return nil
 }
+
+// activityMarkReadTS are the types whose activity.markRead names a ts too
+// (getActivityMarkReadArgs, gantry module d,q3,u).
+var activityMarkReadTS = map[string]bool{"dm": true, "calendar_upcoming_event": true, "external_channel_invite": true,
+	"external_dm_invite": true, "list_record_assigned": true, "list_record_edited": true, "list_todo_notification": true,
+	"list_approval_reviewed": true, "list_user_mentioned": true, "list_approval_request": true, "saved_reminder": true,
+	"shared_workspace_invite": true, "team_joiner_invite": true, "generic_system_alert": true,
+	"prejoin_dm_welcome_party_alert": true}
 
 // MarkActivityUnread marks activity items unread.
 func (a *App) MarkActivityUnread(ctx context.Context, items ...ActivityItem) error {
@@ -650,10 +700,7 @@ func (a *App) SetActivityDensity(ctx context.Context, dense bool) (saved bool, e
 // MarkAllActivityRead marks every unread item of a view read. It tries
 // activity.markAllRead and falls back to marking each unread item.
 func (a *App) MarkAllActivityRead(ctx context.Context, view string) error {
-	types := activityTypes[view]
-	if types == "" {
-		types = activityTypes["all"]
-	}
+	types := a.activityFeedTypes(view, "")
 	if err := a.C.Call(ctx, "activity.markAllRead", url.Values{"types": {types}}, nil); err == nil {
 		return nil
 	}
@@ -672,7 +719,10 @@ func (a *App) MarkAllActivityRead(ctx context.Context, view string) error {
 
 // ---- realtime: saved, activity, tabs, thread subscriptions, stars ----
 
-func (a *App) onSavedEvent(ctx context.Context, typ string, raw json.RawMessage) {
+// noteSavedEvent is a saved event's store writes (the event pump): a
+// message's, a file's or a list record's saved state and its metadata. It
+// returns the item the event names.
+func (a *App) noteSavedEvent(typ string, raw json.RawMessage) SavedItem {
 	var e struct {
 		Saved savedRaw `json:"saved"`
 	}
@@ -695,13 +745,30 @@ func (a *App) onSavedEvent(ctx context.Context, typ string, raw json.RawMessage)
 			a.markSaved(it.Channel, it.TS, false)
 		}
 	}
+	return it
+}
+
+// announceSaved is a saved event's message lookup and its "saved" event
+// (off the event pump, in order with the saved events before it). A
+// saved_due is a Later reminder coming due (handleSavedDue, boot-render):
+// the item is held and its message looked up as for any saved event, and
+// its "saved" event (Name "due") is the one the UI notifies from
+// (shouldShowNotificationForSavedItem, ui/notify_saved.go).
+func (a *App) announceSaved(ctx context.Context, typ string, raw json.RawMessage, it SavedItem) {
+	if typ == "saved_due" && it.Channel != "" {
+		// handleSavedDue looks the conversation up before the message and
+		// before shouldShowNotificationForSavedItem asks for it (channelIds:
+		// [itemId], reason "handleSavedDue"): one nothing looked up this
+		// session (a channel the viewer isn't in) was skipped (3)
+		a.ResolveConv(ctx, it.Channel)
+	}
 	if typ != "saved_deleted" && it.Channel != "" {
 		got := a.hydrate(ctx, map[string][]string{it.Channel: {it.TS}})
 		if m, ok := got[savedKey(it.Channel, it.TS)]; ok {
 			it.Msg = a.messagePtr(it.Channel, &m)
 		}
 	}
-	name := map[string]string{"saved_added": "add", "saved_updated": "update", "saved_deleted": "delete"}[typ]
+	name := map[string]string{"saved_added": "add", "saved_updated": "update", "saved_deleted": "delete", "saved_due": "due"}[typ]
 	a.emit(Event{Type: "saved", Name: name, Channel: it.Channel, TS: it.TS, Saved: &it, Raw: raw})
 }
 
@@ -722,7 +789,23 @@ var activityLiveTypes = []string{"thread_v2", "at_user", "at_user_group", "at_ch
 	"list_approval_reviewed", "bot_dm_bundle", "saved_reminder", "dm", "channel", "mpdm", "generic_system_alert",
 	"prejoin_dm_welcome_party_alert"}
 
-func activityLiveType(t string) bool { return slices.Contains(activityLiveTypes, t) }
+// activityLiveTypesV1 is activityUpdatedV1's allow-list (boot-shared Gfjq
+// `et`, build 66e72b57ade1): V2's without dm, channel and mpdm, the
+// conversations' own entries, which only the inbox shows.
+var activityLiveTypesV1 = slices.DeleteFunc(slices.Clone(activityLiveTypes), func(t string) bool {
+	return t == "dm" || t == "channel" || t == "mpdm"
+})
+
+// activityLiveType reports whether a realtime activity_updated of entry
+// type t reaches the stores: handleActivityRTMEvent runs activityUpdatedV2
+// with the activity inbox and activityUpdatedV1 without it, each with its
+// own list.
+func (a *App) activityLiveType(t string) bool {
+	if a.ActivityInbox() {
+		return slices.Contains(activityLiveTypes, t)
+	}
+	return slices.Contains(activityLiveTypesV1, t)
+}
 
 // onActivityEvent is an activity event's work, on the activity queue
 // (activity_later.go); seq is MessageChangeSeq when the socket brought it
@@ -735,10 +818,13 @@ func (a *App) onActivityEvent(ctx context.Context, raw json.RawMessage, seq uint
 	}
 	_ = json.Unmarshal(raw, &e)
 	ev := Event{Type: "activity", Name: e.Subtype, ID: firstNonEmpty(e.Key, e.Entry.Key), Raw: raw}
-	if e.Subtype == "activity_updated" && !activityLiveType(e.Entry.Item.Type) {
-		// activityUpdatedV2: "received invalid activity_updated event with
-		// entryType …", dropped before any store sees it
+	if e.Subtype == "activity_updated" && !a.activityLiveType(e.Entry.Item.Type) {
+		// activityUpdatedV2 (V1): "received invalid activity_updated event
+		// with entryType …", dropped before any store sees it; its
+		// breakthrough still counts, as handleActivityRTMEvent's check
+		// follows the update whatever it did
 		log.Printf("activity: dropped an activity_updated %q entry", e.Entry.Item.Type)
+		a.activityBreakthrough(e.Entry)
 		return
 	}
 	if e.Entry.Key != "" || e.Entry.Item.Type != "" {
@@ -750,6 +836,83 @@ func (a *App) onActivityEvent(ctx context.Context, raw json.RawMessage, seq uint
 		}
 	}
 	a.emit(ev)
+	if e.Subtype == "activity_updated" {
+		a.activityBreakthrough(e.Entry)
+	}
+}
+
+// activityBreakthrough is handleActivityRTMEvent's is_breakthrough: an
+// entry that breaks through focus mode adds its conversation to the
+// silent sidebar's DND overrides (addDndOverrideChannel, while
+// isSilentSidebarActive: the UI checks that, ui/focus_mode.go), so its
+// row is bold and badged again. The conversation is the formatter's
+// channelId (activityFormatChannel), read off the entry with no fetch.
+func (a *App) activityBreakthrough(e activityRaw) {
+	if !e.IsBreakthrough {
+		return
+	}
+	if ch := activityFormatChannel(&e); ch != "" {
+		a.emit(Event{Type: "activity_breakthrough", Channel: ch})
+	}
+}
+
+// activityFormatChannel is YfTA W's channelId (build 66e72b57ade1), the
+// entry's conversation as handleActivityRTMEvent's breakthrough reads it:
+// "" for the types it formats without one (invites from outside, lists,
+// saved reminders, calendar events, system alerts) and the ones it
+// doesn't format (bot_dm and thread_reply are null; mpdm and any other
+// type is "unknown item type").
+func activityFormatChannel(e *activityRaw) string {
+	it := &e.Item
+	msg := func(m *msgRef) string {
+		if m == nil {
+			return ""
+		}
+		return m.Channel
+	}
+	pay := func(p *actPayload) string {
+		if p == nil {
+			return ""
+		}
+		return p.ChannelID
+	}
+	latest := func(en *actEntry) string {
+		if en == nil {
+			return ""
+		}
+		return msg(en.LatestMessage)
+	}
+	switch it.Type {
+	case "at_user", "at_user_group", "at_channel", "at_everyone", "keyword", "internal_channel_invite", "message_reaction":
+		return msg(it.Message)
+	case "quietly_added_to_channel":
+		return pay(it.QuietlyAdded)
+	case "unjoined_channel_mention":
+		return pay(it.Unjoined)
+	case "code_review_requested":
+		return pay(it.CodeReview)
+	case "team_joiner_invite":
+		return pay(it.TeamJoiner)
+	case "prejoin_dm_welcome_party_alert":
+		return pay(it.Prejoin)
+	}
+	b := it.BundleInfo
+	if b == nil {
+		return ""
+	}
+	switch it.Type {
+	case "bot_dm_bundle":
+		return msg(b.Payload.Message)
+	case "dm":
+		return latest(b.Payload.DMEntry)
+	case "channel":
+		return latest(b.Payload.ChannelEntry)
+	case "thread_v2":
+		if t := b.Payload.ThreadEntry; t != nil {
+			return t.ChannelID
+		}
+	}
+	return ""
 }
 
 func (a *App) onThreadSubscription(raw json.RawMessage, on bool) {
@@ -792,6 +955,19 @@ func (a *App) onThreadMarked(raw json.RawMessage) {
 	}
 	_ = json.Unmarshal(raw, &e)
 	a.setThreadLastRead(e.Subscription.Channel, e.Subscription.ThreadTS, e.Subscription.LastRead)
+	// threadMarked's updateActivitiesUnreadState: the reply bars' items of
+	// the thread up to its new last read go (channel_thread_activity.go)
+	a.threadActivityRead(e.Subscription.Channel, e.Subscription.ThreadTS, e.Subscription.LastRead)
+	a.emitThreadRead(e.Subscription.Channel, e.Subscription.ThreadTS, e.Subscription.LastRead)
+}
+
+// emitThreadRead tells the Activity view that thread ch/threadTS is read up
+// to lastRead: updateUnreadActivityItemByThreadKey (client-boot tsND), which
+// marks the thread's unread items read at once, before any activity_updated.
+func (a *App) emitThreadRead(ch, threadTS, lastRead string) {
+	if ch != "" && threadTS != "" && lastRead != "" {
+		a.emit(Event{Type: "thread_read", Channel: ch, ThreadTS: threadTS, TS: lastRead, BadgesGen: a.ActivityBadgesGen()})
+	}
 }
 
 // setThreadLastRead records a thread's last read reply (Slack's

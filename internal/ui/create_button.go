@@ -119,7 +119,7 @@ func (a *App) createButton(gtx layout.Context, org image.Point, cs int) layout.D
 		off := (cs - gtx.Dp(20)) / 2
 		r := op.Affine(f32.Affine2D{}.Rotate(ctr, float32(rot*math.Pi/180))).Push(gtx.Ops)
 		at(gtx, image.Pt(off, off), image.Pt(cs, cs), func(gtx layout.Context) layout.Dimensions {
-			return icons.Get("plus")(gtx, 20, fg)
+			return icons.DrawOn("plus", gtx, 20, fg, bg)
 		})
 		r.Pop()
 		return layout.Dimensions{Size: image.Pt(cs, cs)}

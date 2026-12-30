@@ -11,10 +11,19 @@ import (
 	"time"
 )
 
-// TestChargeLimit: a budget takes exactly what fits, an over-charge takes
+func TestBudget(t *testing.T) {
+	t.Run("ChargeLimit", testChargeLimit)
+	t.Run("BusyIsNotOver", testBusyIsNotOver)
+	t.Run("PoolNeverPassesLimit", testPoolNeverPassesLimit)
+	t.Run("ReserveForSmall", testReserveForSmall)
+	t.Run("SubBudgets", testSubBudgets)
+	t.Run("LocalDrawsNothing", testLocalDrawsNothing)
+}
+
+// testChargeLimit: a budget takes exactly what fits, an over-charge takes
 // nothing (so a smaller one can still succeed), and a nil budget allows
 // nothing.
-func TestChargeLimit(t *testing.T) {
+func testChargeLimit(t *testing.T) {
 	if err := (*Budget)(nil).Charge(1); !errors.Is(err, ErrBudget) {
 		t.Errorf("a nil budget's charge: %v, want ErrBudget", err)
 	}
@@ -36,12 +45,12 @@ func TestChargeLimit(t *testing.T) {
 	}
 }
 
-// TestBusyIsNotOver: a charge the pool can't cover because another budget
+// testBusyIsNotOver: a charge the pool can't cover because another budget
 // holds the memory is ErrBusy, not ErrBudget, and succeeds once that budget
 // is released; one past the budget's own limit is ErrBudget whatever the
 // pool holds. Make take always succeed and the first check fails; make it
 // report over-limit and the second does.
-func TestBusyIsNotOver(t *testing.T) {
+func testBusyIsNotOver(t *testing.T) {
 	p := NewPool(100, 0, 1000) // every budget here is small: none takes the big slot
 	a := New(p, 100)
 	if err := a.Charge(80); err != nil {
@@ -68,7 +77,7 @@ func TestBusyIsNotOver(t *testing.T) {
 	}
 }
 
-// TestPoolNeverPassesLimit: budgets charging from many goroutines at once
+// testPoolNeverPassesLimit: budgets charging from many goroutines at once
 // never hold more than the pool's limit together (Peak), however the
 // charges interleave, and the pool is empty once they're all released.
 // Each goroutine wants up to a quarter of the pool and holds it (yielding
@@ -76,7 +85,7 @@ func TestBusyIsNotOver(t *testing.T) {
 // the pool's Used and Peak must never pass its limit, and it empties once
 // they all release. Remove take's limit check and the overlap pushes the
 // peak past the pool.
-func TestPoolNeverPassesLimit(t *testing.T) {
+func testPoolNeverPassesLimit(t *testing.T) {
 	const limit = 16 << 10
 	p := NewPool(limit, 0, 0)
 	var wg sync.WaitGroup
@@ -115,10 +124,10 @@ func TestPoolNeverPassesLimit(t *testing.T) {
 	t.Logf("%d charges were busy (the pool contended)", busy.Load())
 }
 
-// TestReserveForSmall: with big budgets holding all but the reserve, a
+// testReserveForSmall: with big budgets holding all but the reserve, a
 // small budget still gets its memory from the reserve, and a big one
 // doesn't.
-func TestReserveForSmall(t *testing.T) {
+func testReserveForSmall(t *testing.T) {
 	p := NewPool(100, 20, 10)
 	big := New(p, 100)
 	if big.Limit() != 80 {
@@ -144,11 +153,11 @@ func TestReserveForSmall(t *testing.T) {
 	}
 }
 
-// TestSubBudgets: a child charges its parent and the pool, under its own
+// testSubBudgets: a child charges its parent and the pool, under its own
 // limit too; releasing it gives back only its own; releasing the parent
 // first takes the child's with it, and the child's release after does
 // nothing more.
-func TestSubBudgets(t *testing.T) {
+func testSubBudgets(t *testing.T) {
 	p := NewPool(1000, 0, 0)
 	parent := New(p, 1000)
 	if err := parent.Charge(100); err != nil {
@@ -185,8 +194,8 @@ func TestSubBudgets(t *testing.T) {
 	}
 }
 
-// TestLocalDrawsNothing: a local budget's charges never touch a pool.
-func TestLocalDrawsNothing(t *testing.T) {
+// testLocalDrawsNothing: a local budget's charges never touch a pool.
+func testLocalDrawsNothing(t *testing.T) {
 	b := NewLocal(1 << 30)
 	if err := b.Charge(1 << 29); err != nil {
 		t.Fatal(err)

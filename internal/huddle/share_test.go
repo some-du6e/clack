@@ -12,6 +12,13 @@ import (
 	"github.com/thesyncim/goh264"
 )
 
+func TestShare(t *testing.T) {
+	t.Run("ShareFailures", testShareFailures)
+	t.Run("ShareSources", testShareSources)
+	t.Run("ShareScalesForThePCMEncoder", testShareScalesForThePCMEncoder)
+	t.Run("ScreenPixels", testScreenPixels)
+}
+
 // TestFakeScreenShare shares the test screen against the fake Chime: a
 // second attendee joins with "#content" on its id and join token,
 // subscribes DUPLEX with the audio and screen send streams and nothing to
@@ -180,8 +187,8 @@ func TestFakeScreenShare(t *testing.T) {
 	}
 }
 
-// TestShareFailures: a capture that can't open maps to Slack's alerts.
-func TestShareFailures(t *testing.T) {
+// testShareFailures: a capture that can't open maps to Slack's alerts.
+func testShareFailures(t *testing.T) {
 	clip, err := os.ReadFile("testdata/testsrc-320x180.h264")
 	if err != nil {
 		t.Fatal(err)
@@ -221,9 +228,9 @@ func TestShareFailures(t *testing.T) {
 	}
 }
 
-// TestShareSources: the test backend's picker sources, Stage Manager's
+// testShareSources: the test backend's picker sources, Stage Manager's
 // pseudo-windows dropped and ids normalized as Slack's mTT/ and aOZQ do.
-func TestShareSources(t *testing.T) {
+func testShareSources(t *testing.T) {
 	t.Setenv("CLACK_HUDDLE_TESTSCREEN", "1280x720")
 	l, err := ListShareSources(ShareScreen)
 	if err != nil || len(l) != 1 {
@@ -263,9 +270,9 @@ func (stubShares) Open(ShareSource, bool, func(string, ...any)) (ScreenCapture, 
 }
 func (stubShares) SystemAudio() bool { return false }
 
-// TestShareScalesForThePCMEncoder: without an OS encoder a screen bigger
+// testShareScalesForThePCMEncoder: without an OS encoder a screen bigger
 // than the pure-Go encoder takes is scaled down to fit, not dropped.
-func TestShareScalesForThePCMEncoder(t *testing.T) {
+func testShareScalesForThePCMEncoder(t *testing.T) {
 	old := newHWEncoders
 	newHWEncoders = nil
 	defer func() { newHWEncoders = old }()
@@ -300,8 +307,8 @@ func (c *captureTrack) write(au []byte, _ time.Duration) error {
 	return nil
 }
 
-// TestScreenPixels: thumbnails, RGB to NV12 and back, and scaling.
-func TestScreenPixels(t *testing.T) {
+// testScreenPixels: thumbnails, RGB to NV12 and back, and scaling.
+func testScreenPixels(t *testing.T) {
 	for _, c := range []struct{ w, h, bw, bh, ww, wh int }{
 		{1920, 1080, 346, 260, 346, 194},
 		{1000, 2000, 346, 260, 130, 260},

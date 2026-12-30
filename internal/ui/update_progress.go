@@ -88,14 +88,14 @@ func updateMenuProgress(p UpdateProgress) string {
 }
 
 // updSizePair is "12.1 of 35.6 MB", or "300 of 900 KB" under a megabyte, in
-// Clack's binary units (attHumanSize, sizeText).
+// Clack's binary units (attHumanSize, sizeText), its spaces unbreakable.
 func updSizePair(done, total int64) string {
 	const k, m = 1024, 1024 * 1024
 	done = min(max(done, 0), total)
 	if total < m {
-		return fmt.Sprintf("%d of %d KB", (done+k/2)/k, (total+k/2)/k)
+		return fmt.Sprintf("%d\u00a0of\u00a0%d\u00a0KB", (done+k/2)/k, (total+k/2)/k)
 	}
-	return fmt.Sprintf("%.1f of %.1f MB", float64(done)/m, float64(total)/m)
+	return fmt.Sprintf("%.1f\u00a0of\u00a0%.1f\u00a0MB", float64(done)/m, float64(total)/m)
 }
 
 // updSize is one size: "512 KB", "12.1 MB".

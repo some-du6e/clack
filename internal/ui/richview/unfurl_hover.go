@@ -133,6 +133,7 @@ func (v *View) reportPreview(c *hovercard.Controller, st *Style, h Handler) {
 	}
 	cd := &v.d.cards[i]
 	c.ReportPreview(k, v.preview(cd, st, h), cd.wrap, v.ptr)
+	c.ReportSide(k, v.side[k]) // its Popover's side
 }
 
 // pressPreview is a press on a card with a hover card: HoverCardTrigger's
@@ -370,7 +371,7 @@ func (l *lay) hoverMedia(a *richtext.Attachment, x, y, w int) int {
 	case a.VideoHTML && a.Thumb != nil:
 		img = a.Thumb // AttachmentVideo's poster
 	}
-	if img == nil || !thumbOnly(a) && !mediaExpanded() {
+	if img == nil || !thumbOnly(a) && !l.mediaShown(a) {
 		return l.dp(12)
 	}
 	top := y + l.dp(12)
@@ -546,6 +547,7 @@ func (v *View) drawRails(gtx layout.Context, st *Style) {
 			col = st.Palette.Text3 // content-sec
 		}
 		paintIconAt(gtx.Ops, "times-small", rm.r, col)
+		v.removeTip(gtx, st, i)
 	}
 }
 

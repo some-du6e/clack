@@ -53,6 +53,30 @@ func attachmentsFor(key string, h Host) *attachments {
 	return a
 }
 
+// ForgetCore drops what the package keeps of a finished session: its
+// conversations' attachments (attStore: each holds its Host and core, and
+// a later session starts afresh anyway). Each kept the session reachable
+// after a sign-out or a switch; in internal/ui's tests, most finished
+// tests' Apps (ci-speed-3, a heap dump's commonest root).
+func ForgetCore(c *core.App) {
+	attStore.Lock()
+	for k, a := range attStore.m {
+		if a.core == c {
+			delete(attStore.m, k)
+		}
+	}
+	attStore.Unlock()
+	forgetLive(c)  // its open composers (liveComposers)
+	forgetLater(c) // what it queued for the UI (restoreQ)
+	drafts.Lock()
+	clear(drafts.m)
+	drafts.Unlock()
+	serverDraftIDs.Range(func(k, _ any) bool {
+		serverDraftIDs.Delete(k)
+		return true
+	})
+}
+
 // storedFiles reports whether key's conversation has files attached
 // (HasDraft).
 func storedFiles(key string) bool {
@@ -99,6 +123,15 @@ func (a *attachments) draftFileIDs() []string {
 // uploaded. Files already attached are skipped. It doesn't notify: the
 // draft it came from already has them.
 func (a *attachments) restoreFiles(fs []core.DraftFile) {
+	// each named file's type before the lock: the server's mimetype, else
+	// the type Chromium gives its name (an id-only file's comes with
+	// files.info, metaDone)
+	types := make([]string, len(fs))
+	for i, f := range fs {
+		if f.Name != "" || f.Title != "" {
+			types[i] = firstNonEmpty(f.Mimetype, attFileType(attCleanName(firstNonEmpty(f.Name, f.Title, f.ID)), ""))
+		}
+	}
 	a.mu.Lock()
 	have := map[string]bool{}
 	for _, c := range a.chips {
@@ -107,22 +140,55 @@ func (a *attachments) restoreFiles(fs []core.DraftFile) {
 		}
 	}
 	added := false
-	for _, f := range fs {
+	var load []*attChip
+	for i, f := range fs {
 		if f.ID == "" || have[f.ID] || len(a.chips) >= attMaxFiles {
 			continue
 		}
 		name := attCleanName(firstNonEmpty(f.Name, f.Title, f.ID))
 		title := firstNonEmpty(f.Title, name)
 		c := &attChip{id: int(attNextID.Add(1)), name: name, title: title, kind: attKindOf(name, nil), thumbURL: f.Thumb,
-			prepared: &core.PreparedUpload{ID: f.ID, Name: name, Title: title, Size: f.Size}}
-		if f.Thumb != "" {
+			prepared: &core.PreparedUpload{ID: f.ID, Name: name, Title: title, Size: f.Size}, ftype: types[i]}
+		if f.PrettyType != "" {
+			c.kind.Label = f.PrettyType // PendingFile's getFileTypeDescription
+		}
+		switch {
+		case f.File != nil:
+			// the store's file (draftComposerFiles): its icon goes by its
+			// filetype; DraftImageFile for an image (fileIsImage), and
+			// DraftVideoFile's poster for a playable video (attach_media.go).
+			// The chip's own copy: the player may write to it.
+			sf := *f.File
+			c.server = &sf
+			switch {
+			case sf.IsImage:
+				if c.thumbURL == "" && sf.Thumb != nil {
+					c.thumbURL = sf.Thumb.URL
+				}
+				c.kind.Image = c.thumbURL != ""
+			case sf.IsVideo:
+				c.thumbURL = ""
+				if sf.Thumb != nil {
+					c.thumbURL = sf.Thumb.URL
+				}
+			}
+		case f.Thumb != "":
 			c.kind.Image = true // Slack made a thumbnail: draw it like the image it is
+		}
+		if f.Name == "" && f.Title == "" {
+			// the draft named the file by id alone: the store has no
+			// file to show yet (draft_meta.go)
+			c.loading = true
+			load = append(load, c)
 		}
 		a.chips = append(a.chips, c)
 		have[f.ID] = true
 		added = true
 	}
 	a.mu.Unlock()
+	for _, c := range load {
+		go a.loadMeta(c)
+	}
 	if added {
 		a.h.Invalidate()
 		pendingChanged()

@@ -8,13 +8,17 @@ package popups
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/some-du6e/clack/internal/acrank"
+	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/richtext"
 )
 
 // ---- fuzzy matching ----
@@ -22,7 +26,7 @@ import (
 // Match tiers, best first.
 const (
 	srNone      = iota // no match
-	srSubseq           // all query runes appear in order
+	srSubseq           // the query jumps between words ("dt" in "design-team")
 	srSubstr           // contiguous match inside a word
 	srWordStart        // a later word starts with the query
 	srPrefix           // the name starts with the query
@@ -45,47 +49,167 @@ func srSep(r rune) bool {
 	return r == ' ' || r == '-' || r == '_' || r == '.' || r == '/' || r == ',' || r == '(' || r == ')' || r == '@' || r == '#'
 }
 
+// srMatcher matches one query against many names.
+type srMatcher struct {
+	m    []rune            // the query, folded
+	fz   *acrank.Matcher   // Slack's FuzzyMatcher for the whole query
+	subs []*acrank.Matcher // one per word of a several-word query (group DMs)
+}
+
+// srFuzzyLimit is the Searcher's fuzzyLimit: a match may jump to the start
+// of another word three times.
+const srFuzzyLimit = 3
+
+func newSRMatcher(q string) *srMatcher {
+	q = strings.TrimSpace(q)
+	o := acrank.MatcherOpts{FuzzyLimit: srFuzzyLimit, FuzzyJumpLimit: 20, FuzzyCJK: true}
+	x := &srMatcher{m: srFold(q), fz: acrank.NewMatcher(q, o)}
+	if subs := srSubQueries(q); len(subs) > 1 {
+		for _, s := range subs {
+			x.subs = append(x.subs, acrank.NewMatcher(s, o))
+		}
+	}
+	return x
+}
+
 // srMatch scores name against q (case-insensitive) and returns the tier
 // and the matched byte range [start, end) in name for bolding (start ==
 // end when the match is not contiguous).
-func srMatch(name, q string) (tier, start, end int) {
-	q = strings.TrimSpace(q)
-	if q == "" || name == "" {
-		return srNone, 0, 0
+func srMatch(name, q string) (tier, start, end int) { return newSRMatcher(q).match(name) }
+
+// match is srMatch for x's query. What isn't contiguous matches only as
+// Slack's Searcher has it (acrank's FuzzyMatcher: word by word, "dt" in
+// "design-team"). Letters merely somewhere in order don't: a five-letter
+// word is that in most long names.
+func (x *srMatcher) match(name string) (tier, start, end int) {
+	if tier, start, end = x.contiguous(name); tier != srNone {
+		return tier, start, end
 	}
-	n, m := srFold(name), srFold(q)
-	if len(m) > len(n) {
-		return srNone, 0, 0
+	return x.fuzzy(name), 0, 0
+}
+
+// fuzzy is name's tier by Slack's matcher: a score of 0 is a prefix but
+// for its separators and accents ("hack club" in "hack-club-ops").
+func (x *srMatcher) fuzzy(name string) int {
+	if len(x.m) == 0 || name == "" {
+		return srNone
 	}
-	idx := srRuneIndex(n, m)
-	if idx >= 0 {
-		bs, be := srByteRange(name, idx, idx+len(m))
-		switch {
-		case idx == 0 && len(m) == len(n):
-			return srExact, bs, be
-		case idx == 0:
-			return srPrefix, bs, be
+	if x.lacks(name) {
+		return srNone
+	}
+	switch s := x.fz.NormalizeAndScore(name); {
+	case s == 0:
+		return srPrefix
+	case s <= srFuzzyLimit:
+		return srSubseq
+	}
+	return srNone
+}
+
+// lacks is a cheap test ahead of the matcher (every cached person goes
+// through it on each keystroke): name is ASCII and misses one of the
+// query's letters.
+func (x *srMatcher) lacks(name string) bool {
+	var has [utf8.RuneSelf]bool
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		if c >= utf8.RuneSelf {
+			return false
 		}
-		// is there a word start match anywhere (not only the first hit)?
-		for i := idx; i >= 0 && i <= len(n)-len(m); i = srRuneIndexFrom(n, m, i+1) {
-			if srSep(n[i-1]) {
-				bs, be := srByteRange(name, i, i+len(m))
-				return srWordStart, bs, be
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		has[c] = true
+	}
+	for _, r := range x.m {
+		if r < utf8.RuneSelf && (r >= 'a' && r <= 'z' || r >= '0' && r <= '9') && !has[r] {
+			return true
+		}
+	}
+	return false
+}
+
+// contiguous finds the query as it is in name.
+func (x *srMatcher) contiguous(name string) (tier, start, end int) {
+	m := x.m
+	if len(m) == 0 || name == "" {
+		return srNone, 0, 0
+	}
+	n := srFold(name)
+	idx := srRuneIndex(n, m)
+	if idx < 0 {
+		return srNone, 0, 0
+	}
+	bs, be := srByteRange(name, idx, idx+len(m))
+	switch {
+	case idx == 0 && len(m) == len(n):
+		return srExact, bs, be
+	case idx == 0:
+		return srPrefix, bs, be
+	}
+	// is there a word start match anywhere (not only the first hit)?
+	for i := idx; i >= 0 && i <= len(n)-len(m); i = srRuneIndexFrom(n, m, i+1) {
+		if srSep(n[i-1]) {
+			bs, be := srByteRange(name, i, i+len(m))
+			return srWordStart, bs, be
+		}
+	}
+	return srSubstr, bs, be
+}
+
+// mpim is a group DM's fuzzy tier (filterMpims): the query, or each of its
+// words, must match one member, never letters gathered across several.
+func (x *srMatcher) mpim(c *srCand) int {
+	parts := append(strings.Split(c.Name, ", "), c.Keys...)
+	best := srNone
+	for _, s := range parts {
+		best = max(best, min(x.fuzzy(s), srSubseq))
+	}
+	if best != srNone || len(x.subs) == 0 {
+		return best
+	}
+	for _, sub := range x.subs {
+		if !slices.ContainsFunc(parts, func(s string) bool { return sub.NormalizeAndScore(s) <= srFuzzyLimit }) {
+			return srNone
+		}
+	}
+	return srSubseq
+}
+
+// srBoldRanges are the byte ranges of title a file's or canvas's row
+// bolds for q: every occurrence of the query, else of its words.
+func srBoldRanges(title, q string) [][2]int {
+	n := srFold(title)
+	find := func(terms []string) [][2]int {
+		hit := make([]bool, len(n)+1)
+		for _, t := range terms {
+			m := srFold(t)
+			for i := srRuneIndex(n, m); i >= 0; i = srRuneIndexFrom(n, m, i+len(m)) {
+				for k := range m {
+					hit[i+k] = true
+				}
 			}
 		}
-		return srSubstr, bs, be
-	}
-	// subsequence
-	j := 0
-	for _, r := range n {
-		if j < len(m) && r == m[j] {
-			j++
+		var out [][2]int
+		for i := 0; i < len(n); i++ {
+			if !hit[i] {
+				continue
+			}
+			j := i
+			for hit[j] {
+				j++
+			}
+			s, e := srByteRange(title, i, j)
+			out = append(out, [2]int{s, e})
+			i = j
 		}
+		return out
 	}
-	if j == len(m) {
-		return srSubseq, 0, 0
+	q = strings.TrimSpace(strings.ReplaceAll(q, `"`, ""))
+	if out := find([]string{q}); out != nil {
+		return out
 	}
-	return srNone, 0, 0
+	return find(strings.Fields(q))
 }
 
 func srRuneIndex(s, sub []rune) int { return srRuneIndexFrom(s, sub, 0) }
@@ -144,9 +268,10 @@ type srCand struct {
 	Handle string // extra match key (user handle)
 	ConvK  string // conversation kind: channel | private | im | mpim
 	Avatar string
-	Boost  int    // unread / mention / recent bonus
-	Note   string // display-only secondary text (not matched)
-	Remote bool   // came from a directory search
+	Boost  int        // unread / mention / recent bonus
+	Note   string     // display-only secondary text (not matched)
+	Remote bool       // came from a directory search
+	File   *core.File // srKFile: its type picks the row's icon
 	// group DMs: every member (the tile draws the first other one) and
 	// extra match keys (members' real names and handles; their display
 	// names are already in Name).
@@ -155,26 +280,33 @@ type srCand struct {
 
 	// set by srRank
 	Tier         int
-	Bold0, Bold1 int // bold byte range in Name
+	Bold0, Bold1 int      // bold byte range in Name
+	Bolds        [][2]int // srKFile: every bold range (srBoldRanges)
 }
 
-// srScore matches c against q over all its keys.
-func srScore(c *srCand, q string) {
-	t, s, e := srMatch(c.Name, q)
-	c.Tier, c.Bold0, c.Bold1 = t, s, e
-	srScoreKey(c, c.Alt, q)
-	srScoreKey(c, c.Handle, q)
+// score matches c against the query over all its keys.
+func (x *srMatcher) score(c *srCand) {
+	if c.ConvK == "mpim" {
+		c.Tier, c.Bold0, c.Bold1 = x.contiguous(c.Name)
+		if c.Tier == srNone {
+			c.Tier = x.mpim(c)
+		}
+	} else {
+		c.Tier, c.Bold0, c.Bold1 = x.match(c.Name)
+	}
+	x.scoreKey(c, c.Alt)
+	x.scoreKey(c, c.Handle)
 	for _, k := range c.Keys {
-		srScoreKey(c, k, q)
+		x.scoreKey(c, k)
 	}
 }
 
-// srScoreKey raises c's tier when the secondary key k matches q better.
-func srScoreKey(c *srCand, k, q string) {
+// scoreKey raises c's tier when the secondary key k matches better.
+func (x *srMatcher) scoreKey(c *srCand, k string) {
 	if k == "" {
 		return
 	}
-	if t2, _, _ := srMatch(k, q); t2 > c.Tier {
+	if t2, _, _ := x.match(k); t2 > c.Tier {
 		// a match on a secondary key ranks a notch lower than the same
 		// match on the name.
 		if t2 > srSubseq {
@@ -216,15 +348,16 @@ func srMpdmNames(name, self string) []string {
 }
 
 // srRank returns the candidates matching q, best first: tier (exact >
-// prefix > word prefix > substring > subsequence), then boost, then
+// prefix > word prefix > substring > word by word), then boost, then
 // shorter names, then alphabetical. keepAll keeps non-matching candidates
 // (server-side directory hits) at the lowest tier. At most limit results
 // (limit <= 0: all).
 func srRank(cands []srCand, q string, limit int, keepAll bool) []srCand {
 	out := make([]srCand, 0, minInt(len(cands), 64))
+	x := newSRMatcher(q)
 	for i := range cands {
 		c := cands[i]
-		srScore(&c, q)
+		x.score(&c)
 		if c.Tier == srNone {
 			if !keepAll {
 				continue
@@ -252,9 +385,12 @@ func srRank(cands []srCand, q string, limit int, keepAll bool) []srCand {
 	return out
 }
 
-// srMerge appends remote candidates that are not already present (same
-// user, or a DM with that user, or the same channel) after local ones,
-// keeping at most total and reserving up to reserve slots for remote hits.
+// srMerge joins the remote candidates (the directory's and the files) that
+// aren't in local already (the same user, a DM with them, the same
+// channel) with the local ones, the better match first, as the Searcher
+// sorts them together; equal matches keep local before remote. At most
+// total stay, reserve of them remote if they match as well as the local
+// ones they replace.
 func srMerge(local, remote []srCand, total, reserve int) []srCand {
 	seen := make(map[string]bool, len(local)+len(remote))
 	for _, c := range local {
@@ -263,27 +399,54 @@ func srMerge(local, remote []srCand, total, reserve int) []srCand {
 			seen[c.Conv] = true
 		}
 	}
-	var extra []srCand
+	type item struct {
+		c      srCand
+		remote bool
+	}
+	all := make([]item, 0, len(local)+len(remote))
+	for _, c := range local {
+		all = append(all, item{c: c})
+	}
 	for _, c := range remote {
 		if seen[c.ID] || (c.Conv != "" && seen[c.Conv]) {
 			continue
 		}
 		seen[c.ID] = true
-		extra = append(extra, c)
+		all = append(all, item{c, true})
 	}
-	keep := total - minInt(reserve, len(extra))
-	if keep < 0 {
-		keep = 0
-	}
-	if len(local) > keep {
-		local = local[:keep]
-	}
-	out := append([]srCand(nil), local...)
-	for _, c := range extra {
-		if len(out) >= total {
-			break
+	sort.SliceStable(all, func(i, j int) bool { return all[i].c.Tier > all[j].c.Tier })
+	total = max(total, 0)
+	if len(all) > total {
+		kept, rest := all[:total:total], all[total:]
+		n := 0
+		for _, it := range kept {
+			if it.remote {
+				n++
+			}
 		}
-		out = append(out, c)
+		for _, it := range rest {
+			if n >= reserve {
+				break
+			}
+			if !it.remote {
+				continue
+			}
+			// the last local one gives its place up
+			i := len(kept) - 1
+			for i >= 0 && kept[i].remote {
+				i--
+			}
+			if i < 0 || kept[i].c.Tier > it.c.Tier {
+				break
+			}
+			kept = append(append(kept[:i:i], kept[i+1:]...), it)
+			n++
+		}
+		all = kept
+	}
+	out := make([]srCand, len(all))
+	for i := range all {
+		out[i] = all[i].c
 	}
 	return out
 }
@@ -588,6 +751,10 @@ func srDateLabel(after, before, on string, now time.Time) string {
 type srSeg struct {
 	Text string
 	Hit  bool
+	// Mention is a mention slug (srMentionOther / srMentionSelf), drawn
+	// in Slack's mention colours and never split (search_popover.go)
+	Mention uint8
+	Style   richtext.Style // srRunStyles
 }
 
 func srWordRune(r rune) bool {
@@ -780,6 +947,15 @@ func srRecents() (convs, queries []string) {
 	return append([]string(nil), srRecentConvs...), append([]string(nil), srRecentQs...)
 }
 
+// ResetSearchRecents forgets the in-memory recent conversations, queries and
+// places lists so isolated sessions (such as demo tests) do not inherit IDs
+// from an earlier workspace in the same process.
+func ResetSearchRecents() {
+	srMu.Lock()
+	srRecentConvs, srRecentQs, srPlaces, srCurrent = nil, nil, map[string]srPlace{}, ""
+	srMu.Unlock()
+}
+
 // srShortDay is the compact time on quick-switcher message cards
 // ("Today", "Yesterday", "Nov 3rd", "Nov 3rd, 2024").
 func srShortDay(t, now time.Time) string {
@@ -892,4 +1068,172 @@ func srApplyExactNameRules(cands []srCand, group string, facts func(srCand) srEx
 func srRetainExactNames(kept, pool []srCand, group string, limit int, facts func(srCand) srExactFacts) []srCand {
 	return acrank.RetainExactNames(kept, pool, group, limit, func(c srCand) acrank.ExactFacts { return facts(c).acrank() },
 		func(a, b srCand) bool { return a.ID == b.ID || (a.Conv != "" && a.Conv == b.Conv) })
+}
+
+// ---- the results page's title ----
+
+// srTitleQuery is the title's query: Slack's SearchQuery (client-boot
+// pYM5, CDN build a09b625d90aa) fromString(query).toDisplayString(),
+// every token's display joined by spaces:
+//
+//   - a member (<@U…>) is MemberQuerySuggestionToken's "@" and the
+//     mention name (getMentionPrefCompliantMemberNameById: the display
+//     name, or the real name under the mention pref; the id while the
+//     member is unknown), a user group (<!subteam^S…|@handle>) "@handle";
+//   - a channel (<#C…|name>) is ChannelQuerySuggestionToken's channel
+//     name with its "#" (getChannelName, privateChannelUseHashSign), a
+//     DM's "@" and the partner's name;
+//   - from:, to:, with:, creator: (MemberFilterQuerySuggestionToken) and
+//     in: (InQuerySuggestionToken) show "modifier:" and their member's or
+//     channel's display; the other modifiers (has:, is:, before:, …) and
+//     words as typed;
+//   - a "phrase" keeps its quotes, its <@U…> and <#C…> resolved
+//     (_resolveDisplayPhrase).
+//
+// The search box shows a query through toTextyOps instead
+// (srDisplayQuery: "in:general", no hash).
+func srTitleQuery(h Host, q string) string {
+	toks := srTokens(q)
+	out := make([]string, 0, len(toks))
+	for _, t := range toks {
+		out = append(out, srDisplayToken(h, t))
+	}
+	return strings.Join(out, " ")
+}
+
+func srDisplayToken(h Host, t string) string {
+	if strings.HasPrefix(t, `"`) || strings.HasPrefix(t, `-"`) {
+		return srDisplayPhrase(h, t)
+	}
+	if d, ok := srDisplayRef(h, t); ok {
+		return d
+	}
+	neg := len(t) > 1 && t[0] == '-'
+	body := t
+	if neg {
+		body = t[1:]
+	}
+	k, val, ok := strings.Cut(body, ":")
+	if !ok || val == "" || !srModKeys[strings.ToLower(k)] {
+		return t
+	}
+	switch strings.ToLower(k) {
+	case "in", "from", "to", "with", "creator":
+		if d, ok := srDisplayRef(h, val); ok {
+			return t[:len(t)-len(val)] + d
+		}
+	}
+	return t
+}
+
+// srDisplayRef is a member, user group or channel token's display, ok
+// false for anything else.
+func srDisplayRef(h Host, v string) (string, bool) {
+	if len(v) < 4 || v[0] != '<' || v[len(v)-1] != '>' {
+		return "", false
+	}
+	in := v[1 : len(v)-1]
+	label := ""
+	if i := strings.IndexByte(in, '|'); i >= 0 {
+		in, label = in[:i], in[i+1:]
+	}
+	switch {
+	case strings.HasPrefix(in, "!subteam^"):
+		if label != "" {
+			return "@" + strings.TrimPrefix(label, "@"), true
+		}
+		return "@" + strings.TrimPrefix(in, "!subteam^"), true
+	case strings.HasPrefix(in, "@"):
+		return "@" + srMemberDisplay(h, in[1:]), true
+	case strings.HasPrefix(in, "#"):
+		return srChannelDisplay(h, in[1:], label), true
+	}
+	return "", false
+}
+
+// srMemberDisplay is getMentionPrefCompliantMemberNameById for id: the id
+// itself while the member is unknown.
+func srMemberDisplay(h Host, id string) string {
+	u, ok := lookupUser(h, id)
+	if !ok {
+		return id
+	}
+	real := false
+	if c := h.Core(); c != nil {
+		real = c.RealNamesInMentions()
+	}
+	// getPrefCompliantMemberNamePure: the real name under the pref, else
+	// the display name, else the real name
+	if !real && u.DisplayName != "" {
+		return u.DisplayName
+	}
+	if u.RealName != "" {
+		return u.RealName
+	}
+	return userName(u)
+}
+
+// srChannelDisplay is ChannelQuerySuggestionToken's toDisplayString for
+// channel id (label: the token's own name): getChannelName with the hash
+// for public and private channels, a DM's partner, else "#" and the
+// label.
+func srChannelDisplay(h Host, id, label string) string {
+	if c := h.Core(); c != nil {
+		ref := c.ConvRef(id)
+		switch {
+		case ref.Kind == "im" && ref.User != "":
+			return "@" + srMemberDisplay(h, ref.User)
+		case ref.Name != "":
+			return "#" + ref.Name
+		}
+	}
+	return "#" + label
+}
+
+// srDisplayPhrase is PhraseQuerySuggestionToken's display: the phrase in
+// its quotes, its member and channel references resolved (an unknown
+// member stays as typed).
+func srDisplayPhrase(h Host, t string) string {
+	var b strings.Builder
+	for len(t) > 0 {
+		i := strings.IndexByte(t, '<')
+		if i < 0 {
+			b.WriteString(t)
+			break
+		}
+		b.WriteString(t[:i])
+		j := strings.IndexByte(t[i:], '>')
+		if j < 0 {
+			b.WriteString(t[i:])
+			break
+		}
+		ref := t[i : i+j+1]
+		inner := ref[1 : len(ref)-1]
+		switch {
+		case strings.HasPrefix(inner, "@U") || strings.HasPrefix(inner, "@W"):
+			id := strings.SplitN(inner[1:], "|", 2)[0]
+			if _, ok := lookupUser(h, id); ok {
+				b.WriteString("@" + srMemberDisplay(h, id))
+			} else {
+				b.WriteString(ref)
+			}
+		case strings.HasPrefix(inner, "#"):
+			id, label, _ := strings.Cut(inner[1:], "|")
+			name := label
+			if c := h.Core(); c != nil {
+				if n := c.ConvRef(id).Name; n != "" {
+					name = n
+				}
+			}
+			if name != "" {
+				b.WriteString("#" + name)
+			} else {
+				b.WriteString(ref)
+			}
+		default:
+			b.WriteString(ref)
+		}
+		t = t[i+j+1:]
+	}
+	return b.String()
 }

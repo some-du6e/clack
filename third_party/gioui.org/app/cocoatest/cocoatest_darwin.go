@@ -34,11 +34,14 @@ typedef struct {
 void cocoatest_state(uintptr_t view, cocoatest_window *s);
 int cocoatest_hit(uintptr_t view, CGFloat x, CGFloat y, char *cls, int n);
 void cocoatest_post_mouse(uintptr_t view, int down, CGFloat x, CGFloat y, int clicks);
+void cocoatest_post_button(uintptr_t view, int button, int down, CGFloat x, CGFloat y, int clicks);
+void cocoatest_post_moved(uintptr_t view, CGFloat x, CGFloat y);
 void cocoatest_press(uintptr_t view, int button);
 void cocoatest_order_front(uintptr_t view);
 void cocoatest_set_double_click(const char *v);
 int cocoatest_reopen(int visible, int *handled);
 void cocoatest_post_did_become_active(void);
+void cocoatest_terminate(void);
 int cocoatest_key_equivalent(const char *key, int mods);
 void cocoatest_on_main(uintptr_t h);
 void cocoatest_track(uintptr_t view);
@@ -55,6 +58,7 @@ void cocoatest_cover(void);
 void cocoatest_uncover(void);
 void cocoatest_post_workspace(int note);
 int cocoatest_drawable_timeout(uintptr_t view);
+int cocoatest_drawable_count(uintptr_t view);
 void cocoatest_hold_drawables(void);
 void cocoatest_release_drawables(void);
 int cocoatest_held_calls(void);
@@ -175,6 +179,30 @@ func PostMouse(view uintptr, down bool, x, y float64, clicks int) {
 	C.cocoatest_post_mouse(C.uintptr_t(view), cint(down), C.CGFloat(x), C.CGFloat(y), C.int(clicks))
 }
 
+// MouseButton is a mouse button for PostButton.
+type MouseButton int
+
+const (
+	LeftButton MouseButton = iota
+	RightButton
+	OtherButton
+)
+
+// PostButton queues a press (down) or release of mouse button b at (x,
+// y), window points from the top left, with the click count, for the run
+// loop to deliver through NSApp sendEvent: (rightMouseDown: and the
+// others). Posted events change no button's state in [NSEvent
+// pressedMouseButtons]. Main thread.
+func PostButton(view uintptr, b MouseButton, down bool, x, y float64, clicks int) {
+	C.cocoatest_post_button(C.uintptr_t(view), C.int(b), cint(down), C.CGFloat(x), C.CGFloat(y), C.int(clicks))
+}
+
+// PostMoved queues a mouseMoved: at (x, y), window points from the top
+// left: the pointer moving with no button down. Main thread.
+func PostMoved(view uintptr, x, y float64) {
+	C.cocoatest_post_moved(C.uintptr_t(view), C.CGFloat(x), C.CGFloat(y))
+}
+
 // Press clicks one of the window's standard buttons (performClick:), as
 // a click on it does. Main thread.
 func Press(view uintptr, b Button) { C.cocoatest_press(C.uintptr_t(view), C.int(b)) }
@@ -205,6 +233,14 @@ func Reopen(hasVisibleWindows bool) (ret, handled bool) {
 	r := C.cocoatest_reopen(cint(hasVisibleWindows), &h)
 	return r != 0, h != 0
 }
+
+// Terminate sends NSApp terminate:, as the Dock's Quit, log out, restart
+// and a quit Apple Event do, from the main run loop (a perform the main
+// queue schedules, so the main queue stays free while terminate: waits),
+// and returns at once: while the app delegate answers NSTerminateLater
+// (Gio patch 58) AppKit's terminate: doesn't return until the app
+// replies. Any goroutine.
+func Terminate() { C.cocoatest_terminate() }
 
 // PostDidBecomeActive posts NSApplicationDidBecomeActiveNotification, as
 // AppKit does when the app comes to the front (⌘Tab, the Dock). Main
@@ -355,6 +391,12 @@ func PostWorkspace(n WorkspaceNote) { C.cocoatest_post_workspace(C.int(n)) }
 func DrawableTimeout(view uintptr) (timeout, metal bool) {
 	r := C.cocoatest_drawable_timeout(C.uintptr_t(view))
 	return r == 1, r >= 0
+}
+
+// DrawableCount is the view's CAMetalLayer's maximumDrawableCount (-1: the
+// layer isn't a CAMetalLayer). Main thread.
+func DrawableCount(view uintptr) int {
+	return int(C.cocoatest_drawable_count(C.uintptr_t(view)))
 }
 
 // HoldDrawables makes every CAMetalLayer answer nextDrawable as it does

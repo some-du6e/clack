@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/some-du6e/clack/internal/slack"
 )
 
 // SafeURL returns u (trimmed) if its scheme is safe to open, else "".
@@ -84,8 +86,15 @@ func formatDate(t time.Time, f string, now time.Time) string {
 		return f
 	}
 	o := t.Format("January ") + ordinal(t.Day())
-	long := t.Format("Monday, ") + o + t.Format(", 2006")
-	date := o + t.Format(", 2006")
+	// excludeYearHelper: {date}, {date_long} and their pretty forms leave
+	// the year out for a date within 182 days of now (262,080 minutes
+	// either way)
+	year := t.Format(", 2006")
+	if d := t.Sub(now); d > -262080*time.Minute && d < 262080*time.Minute {
+		year = ""
+	}
+	long := t.Format("Monday, ") + o + year
+	date := o + year
 	short := t.Format("Jan 2, 2006")
 	rel := relativeDay(t, now)
 	var b strings.Builder
@@ -227,4 +236,14 @@ func tsSeconds(raw []byte) int64 {
 	}
 	n, _ := strconv.ParseInt(s, 10, 64)
 	return n
+}
+
+// videoPoster is the poster VideoControlsOverlay draws, thumb_video_ts ??
+// thumb_video: Slack's code uses thumb_video_ts as an image URL (the API
+// docs call it a timestamp), so it's taken only when it's an https URL.
+func videoPoster(f *slack.File) string {
+	if u, err := url.Parse(strings.TrimSpace(f.ThumbVideoTS)); err == nil && strings.EqualFold(u.Scheme, "https") && u.Host != "" {
+		return strings.TrimSpace(f.ThumbVideoTS)
+	}
+	return f.ThumbVideo
 }

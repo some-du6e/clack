@@ -89,8 +89,10 @@ func sectionOfType(a *App, typ string) *sbSection {
 
 // Every section type's ⋯ and right-click menus, item for item, as Slack's
 // templates build them for an account with filter_dormant_channels,
-// sidebar_section_search, add_channels_channel_sections_slackathon,
-// mute_channel_edu and dm_recency_sort_rollout (the test account's groups).
+// sidebar_section_search, mute_channel_edu and dm_recency_sort_rollout
+// (the test account's groups). Manage conversations is in every group:
+// Slack dropped add_channels_channel_sections_slackathon (Ng9S
+// getManageConversationsMenuItem, build 8f19be21ed7e; 2026-11-21 drift).
 func TestSectionMenuTemplates(t *testing.T) {
 	e, _ := sectionEnv(t)
 	a := e.a
@@ -165,6 +167,13 @@ func TestSectionMenuTemplates(t *testing.T) {
 		t.Errorf("DM Sort ▸ %s", got)
 	}
 
+	// the dropped gate forced off changes nothing
+	a.Core().SetExperimentGroup("add_channels_channel_sections_slackathon", "off")
+	if got := menuShape(menuFind(t, a.sectionContextItems(custom), "Manage section").Sub); !strings.Contains(got, "Manage conversations") {
+		t.Errorf("add_channels_channel_sections_slackathon off hid Manage conversations: %s", got)
+	}
+	a.Core().ClearExperimentGroup("add_channels_channel_sections_slackathon")
+
 	// without filter_dormant_channels: Slack's older labels
 	a.Core().SetExperimentGroup("filter_dormant_channels", "off")
 	if got := menuShape(menuFind(t, a.sectionMenuItems(custom), "Filter").Sub); got != "All ✓ | Unreads only | Mentions only" {
@@ -213,8 +222,13 @@ func channelSectionsPrefUI(t *testing.T, fs *fakeslack.Server) map[string]map[st
 	return out
 }
 
+func TestSectionMenuCases(t *testing.T) {
+	t.Run("Actions", testSectionMenuActions)
+	t.Run("Shots", testSectionMenuShots)
+}
+
 // Every item does what Slack's does, against the fake.
-func TestSectionMenuActions(t *testing.T) {
+func testSectionMenuActions(t *testing.T) {
 	e, fs := sectionEnv(t)
 	a := e.a
 	custom := func() *sbSection { return a.sectionByID("L0FAKE02") }
@@ -458,7 +472,7 @@ func TestSectionMenuActions(t *testing.T) {
 
 // With SECTION_MENU_SHOTS_DIR set (the section-menus workflow, under xvfb)
 // the menus and modals are rendered and saved.
-func TestSectionMenuShots(t *testing.T) {
+func testSectionMenuShots(t *testing.T) {
 	dir := os.Getenv("SECTION_MENU_SHOTS_DIR")
 	if dir == "" {
 		t.Skip("SECTION_MENU_SHOTS_DIR not set")

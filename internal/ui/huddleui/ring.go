@@ -14,6 +14,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/huddle"
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
+	"github.com/some-du6e/clack/internal/taut"
 )
 
 // The invite sound. Slack's playHuddleInviteSound (client-boot ws4B) plays
@@ -73,6 +74,53 @@ func SoundLabel(v string) string {
 	return ""
 }
 
+// SoundURL is the CDN URL of one of Slack's sounds by its pref value
+// ("knock_brush.mp3" → .../knock_brush-ac2b6e8.mp3), the url Slack's sound
+// playback (Ofe8 play) is handed; "" for "none" and names Slack doesn't
+// ship.
+func SoundURL(file string) string {
+	if cdn, ok := slackSounds[file]; ok {
+		return slackSoundCDN + cdn
+	}
+	return ""
+}
+
+// SoundBytes is the file behind one of Slack's CDN sound URLs (what
+// SoundURL makes, or another sound of the build's by its hashed name), from
+// Clack's cache or the CDN without a cookie; ok is false for any other URL.
+func SoundBytes(url string) ([]byte, bool) {
+	file, ok := strings.CutPrefix(url, slackSoundCDN)
+	if !ok || strings.ContainsAny(file, "?#") {
+		return nil, false
+	}
+	b, err := soundBytes(file)
+	return b, err == nil
+}
+
+// Hooked is the pref value ("knock_brush.mp3") of the Slack sound behind
+// one of Slack's CDN sound URLs when PlayHook (tests) is set: a page
+// element playing it (Slack's sound playback on the plugins' page) hands
+// the hook each sound it plays, as Clack's own path does. ok is false
+// without the hook or for any other URL.
+func Hooked(url string) (pref string, ok bool) {
+	if PlayHook == nil {
+		return "", false
+	}
+	return SoundPref(url)
+}
+
+// SoundPref is the pref value ("knock_brush.mp3") of the Slack sound
+// behind one of Slack's CDN sound URLs (SoundURL's); ok is false for any
+// other URL.
+func SoundPref(url string) (pref string, ok bool) {
+	for pref, cdn := range slackSounds {
+		if url == slackSoundCDN+cdn {
+			return pref, true
+		}
+	}
+	return "", false
+}
+
 // PlayHook, when set (tests), gets every sound PlaySlackSound would play
 // instead of the speakers.
 var PlayHook func(file string)
@@ -102,9 +150,33 @@ func PlaySlackSound(file string) {
 	}()
 }
 
+// PlayCDNSound plays one of Slack's CDN sounds once by its file name (the
+// clip recorder's "pop_v2-86c5be3.mp3", cfKp uY), as Ofe8's play does:
+// the default output, no loop. PlayHook gets it instead when set. Any
+// goroutine; returns at once.
+func PlayCDNSound(cdn string) {
+	if h := PlayHook; h != nil {
+		h(cdn)
+		return
+	}
+	go func() {
+		pcm, err := loadSound(cdn)
+		if err != nil {
+			log.Printf("sound %s: %v", cdn, err)
+			return
+		}
+		if err := huddle.PlaySound(pcm, nil, log.Printf); err != nil {
+			log.Printf("sound %s: %v", cdn, err)
+		}
+	}()
+}
+
 type ringState struct {
 	mu   sync.Mutex
 	stop chan struct{}
+	// page is the sound playing on the plugins' page, and on its runtime
+	page string
+	on   *taut.Taut
 }
 
 // InviteSound is the file an invite would ring with now ("" = silent):
@@ -121,12 +193,43 @@ func (c *Controller) InviteSound() string {
 	return f
 }
 
-// ringInvite plays the invite sound once. Callers checked DND and that
-// you're not in a huddle.
-func (c *Controller) ringInvite() {
+// ringInvite plays the invite sound once, through Slack's
+// playHuddleInviteSound thunk, so plugins may drop or silence it. Slack
+// passes it nothing; Clack names the invite, so a rule about its
+// conversation reaches the ring too. Callers checked DND and that you're
+// not in a huddle.
+func (c *Controller) ringInvite(inv *incoming) {
 	file := c.InviteSound()
 	if file == "" {
 		return
+	}
+	stop := make(chan struct{})
+	c.ring.mu.Lock()
+	c.stopRingLocked()
+	c.ring.stop = stop
+	c.ring.mu.Unlock()
+	tt := c.taut()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	args := map[string]any{"channelId": inv.Channel, "userId": inv.Sender, "callId": inv.Call}
+	_, err := taut.Dispatch(ctx, tt, "playHuddleInviteSound", args, func(_ context.Context, out map[string]any) (any, error) {
+		if silent, _ := out["silent"].(bool); !silent {
+			c.playRing(tt, file, stop)
+		}
+		return nil, nil
+	})
+	if err != nil {
+		log.Printf("huddle: playHuddleInviteSound: %v", err)
+	}
+}
+
+// playRing plays file until stop closes: on the plugins' page while they
+// run, where a plugin may swap the sound (CustomSounds), else natively.
+func (c *Controller) playRing(tt *taut.Taut, file string, stop chan struct{}) {
+	c.ring.mu.Lock()
+	defer c.ring.mu.Unlock()
+	if c.ring.stop != stop {
+		return // answered or replaced meanwhile
 	}
 	if c.Ring != nil {
 		c.Ring(file)
@@ -136,13 +239,10 @@ func (c *Controller) ringInvite() {
 	if !ok {
 		return
 	}
-	stop := make(chan struct{})
-	c.ring.mu.Lock()
-	if c.ring.stop != nil {
-		close(c.ring.stop)
+	if url := SoundURL(file); tt != nil && tt.PlaySound(url) {
+		c.ring.page, c.ring.on = url, tt
+		return
 	}
-	c.ring.stop = stop
-	c.ring.mu.Unlock()
 	go func() {
 		pcm, err := loadSound(cdn)
 		if err != nil {
@@ -164,11 +264,19 @@ func (c *Controller) ringInvite() {
 // invite stop it).
 func (c *Controller) stopRing() {
 	c.ring.mu.Lock()
+	c.stopRingLocked()
+	c.ring.mu.Unlock()
+}
+
+func (c *Controller) stopRingLocked() {
 	if c.ring.stop != nil {
 		close(c.ring.stop)
 		c.ring.stop = nil
 	}
-	c.ring.mu.Unlock()
+	if c.ring.page != "" {
+		c.ring.on.StopSound(c.ring.page)
+		c.ring.page, c.ring.on = "", nil
+	}
 }
 
 var sounds struct {

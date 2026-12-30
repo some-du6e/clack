@@ -42,7 +42,9 @@ type model struct {
 	HomeCount         int
 	ChannelHighlights int
 
-	threadsUnread bool
+	// the sidebar's Threads link (core ThreadsLink): bold, and its badge
+	threadsUnread  bool
+	threadMentions int
 }
 
 type sbSection struct {
@@ -65,9 +67,15 @@ type sbSection struct {
 }
 
 type convInfo struct {
-	TopicSpans     []richtext.Span // first line of the parsed topic
-	ID, Name, Kind string          // channel | private | im | mpim | app
-	User           string          // im partner
+	TopicSpans []richtext.Span // first line of the parsed topic
+	// the parsed topic, and what it was parsed from (topicBlocks)
+	topicDoc       []richtext.Block
+	topicRaw       string
+	topicEmoji     uint64
+	topicParsed    bool
+	statusCode     string // the DM partner's status emoji's code (":name:")
+	ID, Name, Kind string // channel | private | im | mpim | app
+	User           string // im partner
 	Avatar         string
 	Topic          string
 	NumMembers     int

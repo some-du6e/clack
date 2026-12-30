@@ -43,10 +43,13 @@ const (
 )
 
 type fakeSlack struct {
-	srv   *httptest.Server
-	mu    sync.Mutex
-	fail  map[string]string // method -> Slack error code to answer with
-	calls []struct {
+	srv  *httptest.Server
+	mu   sync.Mutex
+	fail map[string]string // method -> Slack error code to answer with
+	// answer is method -> the JSON body to answer with (instead of
+	// {"ok":true})
+	answer map[string]string
+	calls  []struct {
 		method string
 		form   url.Values
 	}
@@ -65,7 +68,7 @@ func (f *fakeSlack) called(method string) []url.Values {
 }
 
 func newTestApp(t testing.TB) (*core.App, *fakeSlack) {
-	f := &fakeSlack{fail: map[string]string{}}
+	f := &fakeSlack{fail: map[string]string{}, answer: map[string]string{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseMultipartForm(8 << 20)
 		f.mu.Lock()
@@ -74,10 +77,15 @@ func newTestApp(t testing.TB) (*core.App, *fakeSlack) {
 			form   url.Values
 		}{strings.TrimPrefix(r.URL.Path, "/api/"), r.Form})
 		code := f.fail[strings.TrimPrefix(r.URL.Path, "/api/")]
+		body := f.answer[strings.TrimPrefix(r.URL.Path, "/api/")]
 		f.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		if code != "" {
 			_, _ = w.Write([]byte(`{"ok":false,"error":"` + code + `"}`))
+			return
+		}
+		if body != "" {
+			_, _ = w.Write([]byte(body))
 			return
 		}
 		_, _ = w.Write([]byte(`{"ok":true}`))
@@ -218,11 +226,16 @@ func listFrame(t testing.TB) func() {
 }
 
 // With a plugin system attached but nothing patched, a frame costs the
-// same as without one: no JS engine, no extra allocations.
+// same as without one: no JS engine, no extra allocations. Each side is
+// the fewest of five counts: testing.AllocsPerRun counts the whole
+// process's allocations, so a burst elsewhere (a goroutine an earlier test
+// left, the runtime) during one count raises its integer mean (51 vs 50,
+// topic-edit-mentions' full-test, run 44828300746), and a frame's own
+// allocations are in every count.
 func TestTautZeroCost(t *testing.T) {
 	SetTaut(nil)
 	f := listFrame(t)
-	base := testing.AllocsPerRun(100, f)
+	base := fewestAllocs(f)
 
 	app, _ := newTestApp(t)
 	tt := newTaut(t, app, taut.UIHooks{})
@@ -231,7 +244,7 @@ func TestTautZeroCost(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		f()
 	}
-	with := testing.AllocsPerRun(100, f)
+	with := fewestAllocs(f)
 	t.Logf("list frame: %v allocs without taut, %v with taut and no plugins", base, with)
 	if with > base {
 		t.Errorf("an idle plugin system costs %v allocs/frame (none: %v)", with, base)
@@ -239,6 +252,16 @@ func TestTautZeroCost(t *testing.T) {
 	if tt.Started() {
 		t.Error("the JS engine started without an enabled plugin")
 	}
+}
+
+// fewestAllocs is the fewest allocations a call of f made, over five
+// counts of testing.AllocsPerRun(100, f).
+func fewestAllocs(f func()) float64 {
+	least := testing.AllocsPerRun(100, f)
+	for range 4 {
+		least = min(least, testing.AllocsPerRun(100, f))
+	}
+	return least
 }
 
 func BenchmarkListFrame(b *testing.B) {
@@ -420,7 +443,26 @@ func pluginEnv(t *testing.T) (*core.App, *fakeSlack, *taut.Taut, *pluginUI, core
 	return app, api, tt, u, coreHost{app: app, th: theme.New(false)}
 }
 
-func TestPluginCensorship(t *testing.T) {
+// Taut plugins against the message list.
+func TestPluginTautRecipes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"Censorship", testPluginCensorship},
+		{"ShutUpSlackbot", testPluginShutUpSlackbot},
+		{"BringBackSlackbot", testPluginBringBackSlackbot},
+		{"UserPronouns", testPluginUserPronouns},
+		{"WhoReacted", testPluginWhoReacted},
+		{"ShowSendingBot", testPluginShowSendingBot},
+		{"ThreadSenderSiblings", testPluginThreadSenderSiblings},
+		{"MessageMentionBlocks", testPluginMessageMentionBlocks},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testPluginCensorship(t *testing.T) {
 	code := pluginFile(t, "Censorship")
 	_, _, tt, _, h := pluginEnv(t)
 	install(t, tt, code)
@@ -436,7 +478,7 @@ func TestPluginCensorship(t *testing.T) {
 	}
 }
 
-func TestPluginShutUpSlackbot(t *testing.T) {
+func testPluginShutUpSlackbot(t *testing.T) {
 	code := pluginFile(t, "ShutUpSlackbot")
 	app, api, tt, _, h := pluginEnv(t)
 	install(t, tt, code)
@@ -463,20 +505,35 @@ func TestPluginShutUpSlackbot(t *testing.T) {
 	})
 }
 
-func TestPluginBringBackSlackbot(t *testing.T) {
+// Slackbot's custom responses lose their subtype and draw as Slackbot's
+// own messages; another sender's message with that subtype keeps it.
+func testPluginBringBackSlackbot(t *testing.T) {
+	const ch, tsResponse, tsOther = "C0CRESP", "1700000900.000100", "1700008100.000100"
 	code := pluginFile(t, "BringBackSlackbot")
-	_, _, tt, _, h := pluginEnv(t)
+	app, _, tt, _, h := pluginEnv(t)
+	app.S.PutConv(slack.Conversation{ID: ch, Name: "custom-responses", IsChannel: true, IsMember: true, NumMembers: 3})
+	app.S.SetLatest(ch, []slack.Message{
+		{Type: "message", TS: tsResponse, User: tBot, Subtype: core.SubtypeSlackbotResponse, Text: "a synthetic custom response"},
+		{Type: "message", TS: tsOther, User: "UALICE", Subtype: core.SubtypeSlackbotResponse, Text: "a synthetic message"},
+	}, false)
 	install(t, tt, code)
-	v := NewChannelView(h, tGen)
+	v := NewChannelView(h, ch)
 	v.Preview = true
-	f := frameFn(v)
-	until(t, 5*time.Second, "the forced experiment, list still drawing", f, func() bool {
-		raw, ok := tt.View("experiments", "reskin_custom_responses")
-		return ok && strings.Contains(string(raw), `"off"`) && len(v.s.rows) >= 3
+	tint := colorsFor(h.th).CustomTint
+	until(t, 5*time.Second, "the custom response drawn as Slackbot's", frameFn(v), func() bool {
+		r, o := v.s.rows[tsResponse], v.s.rows[tsOther]
+		return r != nil && o != nil && !r.m.SlackbotCustomResponse() && !r.custom &&
+			r.nameShown == "Slackbot" && r.bgDrawn != tint
 	})
+	if r := v.s.rows[tsResponse]; !r.src.CustomResponse() {
+		t.Errorf("the source message changed: subtype %q", r.src.Subtype)
+	}
+	if o := v.s.rows[tsOther]; !o.m.SlackbotCustomResponse() {
+		t.Errorf("someone else's message lost its subtype: %q", o.m.Subtype)
+	}
 }
 
-func TestPluginUserPronouns(t *testing.T) {
+func testPluginUserPronouns(t *testing.T) {
 	code := pluginFile(t, "UserPronouns")
 	_, _, tt, u, h := pluginEnv(t)
 	install(t, tt, code)
@@ -531,7 +588,7 @@ func TestPluginUserPronouns(t *testing.T) {
 	}
 }
 
-func TestPluginWhoReacted(t *testing.T) {
+func testPluginWhoReacted(t *testing.T) {
 	code := pluginFile(t, "WhoReacted")
 	_, _, tt, u, h := pluginEnv(t)
 	install(t, tt, code)
@@ -560,12 +617,12 @@ func TestPluginWhoReacted(t *testing.T) {
 	}
 }
 
-// TestPluginShowSendingBot: Taut's ShowSendingBot provides the message at
+// testPluginShowSendingBot: Taut's ShowSendingBot provides the message at
 // MessageBackground and reads it in its MessageKitGutter patch. The gutter
 // is its own slackc root drawn by the background's native, mounted as a
 // portal under it, so the context reaches a grouped row's compact gutter
 // like in Slack's single tree.
-func TestPluginShowSendingBot(t *testing.T) {
+func testPluginShowSendingBot(t *testing.T) {
 	code := pluginFile(t, "ShowSendingBot")
 	app, _, tt, u, h := pluginEnv(t)
 	const ch = "C0BOTPOSTS"

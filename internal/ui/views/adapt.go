@@ -13,20 +13,32 @@ import (
 	"time"
 
 	"gioui.org/op"
-	"gioui.org/op/clip"
 	"gioui.org/text"
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/openurl"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 )
 
 // icon draws a named vector icon from internal/ui/icons.
 func (b *base) icon(gtx C, name string, size unit.Dp, col color.NRGBA) D {
+	if iconDrawn != nil {
+		iconDrawn(name)
+	}
 	return icons.Get(name)(gtx, size, col)
 }
+
+// iconDrawn and emojiDrawn, when set (tests, UI goroutine), see every icon
+// b.icon draws and every emoji image b.emojiImg draws (its URL and pixel
+// size): what one row drew, not what it described.
+var (
+	iconDrawn  func(name string)
+	emojiDrawn func(url string, px int)
+)
 
 // body draws a document as plain text (for docs without a message key,
 // e.g. drafts) clipped to maxLines (0 = all). Prefer msgBody for messages.
@@ -58,10 +70,16 @@ func previewWith(m *core.Message, plain func(richtext.Doc) string) string {
 // (richview's MemberRead): "@name", nothing for a member the store can't
 // name yet (BaseMissingMember's bar adds no text; the lookup asks, and
 // "names" draws it again), never the "@U…" the doc was built with. An id
-// that isn't a member's keeps the parsed text, as MemberSlug draws it.
+// that isn't a member's keeps the parsed text, as MemberSlug draws it. A
+// message slug reads its label the same way (richview.SlugText: the
+// linked message's sender, as SimpleMessagePreview's MessageMention
+// reads it).
 func (b *base) plainText(d richtext.Doc) string { return richtext.PlainTextWith(d, b.mentionText) }
 
 func (b *base) mentionText(s richtext.Span) (string, bool) {
+	if s.Kind == richtext.MessageMention {
+		return richview.SlugText(s)
+	}
 	if s.Kind != richtext.User || !core.LooksLikeMemberID(s.ID) {
 		return "", false
 	}
@@ -335,6 +353,10 @@ type richEntry struct {
 	v   *richview.View
 	ver string
 	at  time.Time // the frame it was laid out in last (gtx.Now)
+	// ctx sees the context presses on the body (content_menu.go)
+	ctx bodyTag
+	// hand is the body's hand over it in a clickable row (handBody)
+	hand bodyTag
 }
 
 // richCache keeps one richview.View per message for a view.
@@ -362,12 +384,14 @@ func (b *base) msgBodyLive(gtx C, m *core.Message, compact, muted bool, maxLines
 	}
 	orig := m
 	m = b.viewMsg(m)
+	patched := m != orig
+	m, emo := b.lateEmoji(m)
 	if len(m.Doc.Blocks) == 0 {
 		return b.body(gtx, m.Doc, m.Text, maxLines)
 	}
 	key := m.Channel + "/" + m.TS
-	ver := b.msgVerOf(m)
-	if m != orig {
+	ver := b.msgVerOf(m) + emo
+	if patched {
 		ver += ":p" // a plugin's view of it: never the source's layout
 	}
 	// muted (read Activity rows) only dims the body: mentions keep their
@@ -376,15 +400,19 @@ func (b *base) msgBodyLive(gtx C, m *core.Message, compact, muted bool, maxLines
 	// starred_message block contexts: long sections truncate.
 	// "(edited)": shouldDisplayAsEdited (none on an app's message)
 	o := richview.Options{Edited: m.DisplaysEdited(), Compact: compact, Muted: m.System, Secondary: muted && !m.System,
-		Channel: m.Channel, TS: m.TS, Truncate: true}
+		Channel: m.Channel, TS: m.TS, Truncate: true, ViewContext: b.viewCtx, Sender: m.User}
 	if live {
 		o.Elements = b.liveElements(m)
+		o.Media = b.mediaFor(orig) // a lone video plays in place (media.go)
 	}
 	return b.richDoc(gtx, key, ver, m.Doc, o, maxLines)
 }
 
 // richDoc draws any document under a stable key.
 func (b *base) richDoc(gtx C, key, ver string, doc richtext.Doc, o richview.Options, maxLines int) D {
+	if maxLines > 0 && o.MaxLines == 0 {
+		o.MaxLines = maxLines
+	}
 	if b.rich == nil {
 		b.rich = richCache{}
 	}
@@ -402,8 +430,13 @@ func (b *base) richDoc(gtx C, key, ver string, doc richtext.Doc, o richview.Opti
 		e.v.SetOptions(o)
 	}
 	e.at = gtx.Now
+	b.notePress(gtx, e)
 	if maxLines <= 0 {
-		return e.v.Layout(gtx, b.style(), hostHandler{b.h})
+		rec := op.Record(gtx.Ops)
+		d := e.v.Layout(gtx, b.style(), hostHandler{b.h})
+		bodyParent(gtx, &e.ctx, d.Size, rec.Stop())
+		b.handOver(gtx, e, d.Size)
+		return d
 	}
 	lh := 22
 	if o.Compact {
@@ -420,16 +453,41 @@ func (b *base) richDoc(gtx C, key, ver string, doc richtext.Doc, o richview.Opti
 			d.Baseline = max(0, d.Size.Y-top)
 		}
 	}
-	st := clip.Rect{Max: d.Size}.Push(gtx.Ops)
-	call.Add(gtx.Ops)
-	st.Pop()
+	bodyParent(gtx, &e.ctx, d.Size, call) // clipped to the lines shown
+	b.handOver(gtx, e, d.Size)
 	return d
 }
 
 // hostHandler routes richview clicks to the Host.
 type hostHandler struct{ h Host }
 
-func (hh hostHandler) OpenURL(u string) {
+func (hh hostHandler) OpenURL(u string) { hh.follow(u, false) }
+
+// OpenMrkdwnLink is a mrkdwn or rich_text link's click (richview's
+// MrkdwnLinkHandler: BaseMrkdwnLink opens a thread's parent in its
+// thread).
+func (hh hostHandler) OpenMrkdwnLink(u, _ string) { hh.follow(u, true) }
+
+// OpenMessageMention is a message_mention pill's click: MessageMention's
+// jumpToMessage with the pill's own ids.
+func (hh hostHandler) OpenMessageMention(ch, ts, thread, u string) {
+	if mj, ok := hh.h.(interface{ JumpToMessage(ch, ts, thread string) }); ok {
+		mj.JumpToMessage(ch, ts, thread)
+		return
+	}
+	hh.follow(u, false)
+}
+
+// follow is Slack's Link click for a link in a view (the ui root's
+// FollowLink: a slack: link to handleDeepLink, a permalink through
+// openPermalink), else the browser.
+func (hh hostHandler) follow(u string, openRoot bool) {
+	if lf, ok := hh.h.(interface{ FollowLink(string, bool) bool }); ok {
+		if !lf.FollowLink(u, openRoot) {
+			go func() { _ = openurl.Open(u) }()
+		}
+		return
+	}
 	if o, ok := hh.h.(interface{ OpenURL(string) }); ok {
 		o.OpenURL(u)
 		return
@@ -445,14 +503,97 @@ func (hh hostHandler) OpenUsergroup(id string, at image.Point) {
 	}
 }
 func (hh hostHandler) OpenImage(img richtext.Image) { hh.h.OpenLightbox(img, core.Message{}) }
+
+// DownloadImageFile is an image's AttachmentImageActions Download: the
+// image's Slack file.
+func (hh hostHandler) DownloadImageFile(f *richtext.File) {
+	if ph, ok := hh.h.(popups.Host); ok && f != nil {
+		popups.DownloadFile(ph, f)
+	}
+}
+
+// ImageMenu is an image's AttachmentImageActions More actions: Copy
+// link, Hide image.
+func (hh hostHandler) ImageMenu(href, key string, btn image.Rectangle, closed func()) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		ph.ShowOverlay(popups.NewImageActionsMenu(ph, popups.ActionAnchor(btn, false), href, key, closed))
+	} else if closed != nil {
+		closed()
+	}
+}
+
+// The image hover group's Download and More actions: without these a
+// view's images would lose them with no test going red.
+var (
+	_ richview.ImageDownloadHandler = hostHandler{}
+	_ richview.ImageMenuHandler     = hostHandler{}
+)
+
+// ChartAction is a data_visualization block's More actions: its menu.
+func (hh hostHandler) ChartAction(dv *richtext.DataViz, btn image.Rectangle, window bool) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		if mn := popups.NewChartMenu(ph, popups.ActionAnchor(btn, window), dv); mn != nil {
+			ph.ShowOverlay(mn)
+		}
+	}
+}
+
+// ContactCardAction is a contact card's action.
+func (hh hostHandler) ContactCardAction(act string, c *richtext.ContactCard, _ image.Rectangle, _ bool) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		popups.ContactCardAction(ph, act, c)
+	}
+}
+
+// SharePromptSend is a share_prompt's Send to {agentName}.
+func (hh hostHandler) SharePromptSend(p *richtext.SharePrompt) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		popups.SharePromptSend(ph, p)
+	}
+}
+
+// EventAction is an event card's action.
+func (hh hostHandler) EventAction(act string, ev *richtext.Event, ch, ts string, btn image.Rectangle, window bool) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		popups.EventAction(ph, act, ev, ch, ts, popups.ActionAnchor(btn, window))
+	}
+}
+
+// TimelineSources is a timeline section's "(Sources)": its sources modal.
+func (hh hostHandler) TimelineSources(sec *richtext.TimelineSection, _ image.Rectangle) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		popups.OpenTimelineSources(ph, sec)
+	}
+}
+
+// DataTableAction is a data_table's header button or column header.
+func (hh hostHandler) DataTableAction(act string, c *richview.TableControl, btn image.Rectangle) {
+	if ph, ok := hh.h.(popups.Host); ok {
+		popups.DataTableAction(ph, act, c, popups.ActionAnchor(btn, c.Window))
+	}
+}
 func (hh hostHandler) OpenFile(f *richtext.File) {
 	if f != nil && f.Thumb != nil && f.IsImage {
 		hh.h.OpenLightbox(*f.Thumb, core.Message{})
 		return
 	}
-	if f != nil {
-		openFile(hh.h, fileFromRich(f)) // files.go
+	if f == nil {
+		return
 	}
+	it := fileFromRich(f)
+	if it.isCanvas() || it.isList() || (it.isImage() && it.URL != "") {
+		openFile(hh.h, it) // files.go: the canvas, list and image viewers
+		return
+	}
+	// a message's file (FILE_ATTACHED_TO_MESSAGE): handleFileContainerClick
+	// as the message list has it (popups.OpenFileCard): a hosted .exe or
+	// zip downloads in the app, never in the browser
+	ph, _ := hh.h.(popups.Host)
+	popups.OpenFileCardWith(f, func(u string) { hh.follow(u, false) }, func(f *richtext.File) {
+		if ph != nil {
+			popups.DownloadFile(ph, f)
+		}
+	}, func(f *richtext.File) bool { return ph != nil && popups.ViewFile(ph, f) })
 }
 
 // Button is a click on a Block Kit element richview drew itself: only a

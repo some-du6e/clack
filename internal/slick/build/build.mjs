@@ -21,7 +21,7 @@ import { createRequire } from 'node:module';
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [slickRoot, outDir, ...only] = process.argv.slice(2);
 if (!slickRoot || !outDir) {
@@ -53,10 +53,17 @@ const slickExternal = {
   },
 };
 
+// Asset imports, inlined: Slick's own page loaders over these, so an asset
+// kind Slick adds (.webp, Slick #575) works in both halves, and at a Slick
+// ref from before it did.
+const pageOptions = await pageBuildOptions({});
+const loader = { '.gif': 'dataurl', '.ico': 'binary', '.png': 'dataurl', '.webp': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl', '.txt': 'text', ...pageOptions.loader };
+
 async function pageBuild(dir, id) {
   const entry = ['index.tsx', 'index.ts'].map((f) => path.join(dir, f)).find((f) => existsSync(f));
   const { outputFiles } = await build({
-    ...(await pageBuildOptions({})),
+    ...pageOptions,
+    loader,
     absWorkingDir: dir,
     entryPoints: [entry],
     format: 'cjs',
@@ -66,6 +73,18 @@ async function pageBuild(dir, id) {
   const code = wrap('__slickPlugins', outputFiles[0].text);
   await writeFile(path.join(out, `${id}.js`), `// slick-plugin ${JSON.stringify({ id })}\n${code}\n//# sourceURL=slick:///plugins/${id}.js\n`);
 }
+
+// Slick's own app icon, its desktop build's branding (src/desktop/appIcon.ts
+// defaultAppIcon: the icon a main half puts back, CustomAppIcon's on stop
+// and for its "Slick" design in the system appearance), is the host app's:
+// here Clack's, so a main half never leaves Slick's logo on Clack's window.
+const clackIcon = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'assets', 'icon', 'clack-512.png');
+const hostBranding = {
+  name: 'clack-host-branding',
+  setup(b) {
+    b.onResolve({ filter: /(^|[\\/])assets[\\/](desktop-dev\.png|desktop-linux[\\/]512\.png)$/ }, () => ({ path: clackIcon }));
+  },
+};
 
 async function mainBuild(dir, id) {
   const { outputFiles } = await build({
@@ -78,9 +97,18 @@ async function mainBuild(dir, id) {
     target: 'es2022',
     minify: false,
     external: ['electron'],
-    loader: { '.gif': 'dataurl', '.png': 'dataurl', '.svg': 'dataurl', '.woff2': 'dataurl', '.txt': 'text' },
-    define: { __SLICK_VERSION__: '"clack"', __SLICK_BUILD__: '0', __SLICK_LOADER__: '"electron"' },
-    plugins: [slickExternal, ...pagePlugins.filter((p) => p.name !== 'slick-shared-alias')],
+    loader,
+    define: {
+      __SLICK_VERSION__: '"clack"',
+      __SLICK_BUILD__: '0',
+      __SLICK_LOADER__: '"electron"',
+      // a CommonJS bundle has no import.meta (esbuild leaves it {}): a main
+      // half that looks for a file beside itself finds none
+      'import.meta.url': '"file:///slick/main.js"',
+      'import.meta.dirname': '"/slick"',
+      'import.meta.filename': '"/slick/main.js"',
+    },
+    plugins: [slickExternal, hostBranding, ...pagePlugins.filter((p) => p.name !== 'slick-shared-alias')],
   });
   // Node's globals, from the host (a main half runs in Electron's main process)
   const globals = 'var process = require("node:process"), Buffer = require("node:buffer").Buffer;\n';

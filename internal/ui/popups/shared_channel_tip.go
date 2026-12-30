@@ -8,6 +8,7 @@ import (
 	"gioui.org/layout"
 	"gioui.org/unit"
 
+	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -93,7 +94,7 @@ func sharedTipBox(gtx layout.Context, h Host, th *theme.Theme, teams []SharedTea
 	}
 	rowW := n * (icon + gap) // each child's margin-right 4px, the last's too
 	tc, td := record(loose(gtx, image.Pt(maxW, 1<<20)), func(gtx layout.Context) layout.Dimensions {
-		return para(gtx, th, 13, 18, theme.Bold, cl.TooltipText, msg, 0)
+		return para(gtx, th, 13, 13*1.25, theme.Bold, cl.TooltipText, msg, 0)
 	})
 	w := max(rowW, td.Size.X)
 	rowTop := padY + dp(gtx, 4)
@@ -125,7 +126,8 @@ func sharedTipBox(gtx layout.Context, h Host, th *theme.Theme, teams []SharedTea
 // sharedTeamIcon is BaseTeamIcon (KITx) at size dp: the icon's image with
 // .c-team_icon's radius (clamp(4px, min(22.222%, 12px), 12px)) and its
 // inset 1px #00000014 ring, or the default icon: the team's initials (bold,
-// size/1.8) on foreground_max_solid.
+// size/1.8) on foreground_max_solid. A team not read yet has no name: the
+// empty square, as BaseTeamIcon draws one it has no props for.
 func sharedTeamIcon(gtx layout.Context, h Host, th *theme.Theme, t SharedTeam, pt image.Point, size float32) {
 	px := dp(gtx, size)
 	r := image.Rectangle{Min: pt, Max: pt.Add(image.Pt(px, px))}
@@ -137,12 +139,17 @@ func sharedTeamIcon(gtx layout.Context, h Host, th *theme.Theme, t SharedTeam, p
 			return
 		}
 	}
-	rrect(gtx, r, rad, rgb(0x616061))
-	if in := pfInitials(t.Name); in != "" {
+	// .c-team_icon--default: inverted_foreground on foreground_max_solid
+	// (dark on light grey in dark mode)
+	vars := css.SlackVars(th.Dark)
+	bg, _ := css.ParseColor("rgb(" + vars["--sk_foreground_max_solid"] + ")")
+	fg, _ := css.ParseColor("rgb(" + vars["--sk_inverted_foreground"] + ")")
+	rrect(gtx, r, rad, bg)
+	if in := teamInitials(t.Name); in != "" {
 		at(gtx, pt, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Exact(r.Size())
 			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, float32(math.Round(float64(size)/1.8)), theme.Bold, rgb(0xffffff), in)
+				return text(gtx, th, float32(math.Round(float64(size)/1.8)), theme.Bold, fg, in)
 			})
 		})
 	}

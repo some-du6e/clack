@@ -345,7 +345,7 @@ func trPaint(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string, emb, 
 	sh.LayoutString(text.Parameters{
 		Font: o.Font, PxPerEm: fixed.I(gtx.Sp(o.Size)), MaxLines: o.MaxLines, Truncator: "…",
 		Alignment: o.Align, WrapPolicy: o.Wrap, MaxWidth: cs.Max.X, MinWidth: cs.Min.X,
-		Locale: gtx.Locale, LineHeight: fixed.I(gtx.Sp(o.LineHeight)),
+		Locale: gtx.Locale, LineHeight: fixed.I(gtx.Sp(lineHeightOr(o.LineHeight, o.Size))), LineHeightScale: 1,
 	}, txt)
 	var line []text.Glyph
 	for g, ok := sh.NextGlyph(); ok; g, ok = sh.NextGlyph() {

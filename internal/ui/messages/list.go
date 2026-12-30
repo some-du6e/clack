@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"image"
 	"image/color"
+	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/f32"
@@ -27,6 +29,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
@@ -49,6 +52,12 @@ const (
 	// ends with space.150 (24px) above the composer, space.100 (16px)
 	// while the channel's context bar shows (getBottomSpacerHeight).
 	itBottom
+	// itInput is the thread list's "input" row (getThreadRowsAndKeys,
+	// boot-shared eTbq): its last row once the slice reaches the thread's
+	// end, the reply box. It is as tall as the box the host lays out
+	// (SetInputHeight), which the host draws where the row is (InputRow),
+	// so the box scrolls with the replies as Slack's does.
+	itInput
 )
 
 type item struct {
@@ -64,6 +73,7 @@ type item struct {
 // toolbar buttons, in the real 2026 order for this account.
 const (
 	tbAddReact = iota
+	tbJump
 	tbReply
 	tbForward
 	tbTodo
@@ -72,18 +82,28 @@ const (
 	tbCount
 )
 
-var tbTips = [tbCount]string{"Add reaction…", "Reply in thread", "Forward message…", "Add to-do", "Add to list…", "More actions"} // aria-labels of the live 2026 client
-var tbIcons = [tbCount]string{"add-reaction", "comment-lines", "forward-msg", "todo-add", "list-add", "kebab"}
+var tbTips = [tbCount]string{"Add reaction…", "Open in channel", "Reply in thread", "Forward message…", "Add to-do", "Add to list…", "More actions"} // aria-labels of the live 2026 client
+
+var tbIcons = [tbCount]string{"add-reaction", "arrow-right", "comment-lines", "forward-msg", "todo-add", "list-add", "kebab"}
 
 // listState is the per-conversation UI state shared by channel and thread
 // views. It is cached across view instances (UI goroutine only), so
 // switching back to a conversation keeps its rows and scroll position.
 type listState struct {
-	hb     *hub
-	m      *model
-	thread bool
-	ch     string
-	ts     string // thread ts
+	irec introRec   // the DM foreword's header data (intro_rec.go)
+	fw   imForeword // the DM foreword's widgets (foreword.go)
+	hb   *hub
+	m    *model // what the list shows: chm, or its window
+	// chm is a channel list's conversation model (the newest messages,
+	// every list's); win is the window it shows instead, its own (hub.go
+	// newWindow), nil when it shows chm
+	chm, win *model
+	// highlightReq is the message the list was last asked to highlight
+	// (Highlight), whether or not it holds it
+	highlightReq string
+	thread       bool
+	ch           string
+	ts           string // thread ts
 	// container is the view container the list is in ("" main, "split";
 	// see stateIn)
 	container string
@@ -100,13 +120,25 @@ type listState struct {
 
 	list     layout.List
 	contentH int // total item height when all items fit (see layoutList)
-	heights  []int
-	pos      []int // y of visible items (valid where heights > 0 this frame)
-	visible  [2]int
+	// inputOn: the host draws the thread's reply box in its "input" row
+	// (ThreadView.SetInputRow), inputH the box's height this frame
+	// (SetInputHeight); inputY is where the last layout put the row, under
+	// the list's top (size.Y when the row was below the list)
+	inputOn        bool
+	inputH, inputY int
+	heights        []int
+	pos            []int // y of visible items (valid where heights > 0 this frame)
+	visible        [2]int
 
 	openLastRead string // the "New" line position, fixed while open
 	opened       bool
 	thr          threadRead // the thread pane's read state (thread_unread.go)
+	// rootHandedOn: the thread's root turned out to be a reply and the
+	// Host was told (ReplyRootRedirector); cleared each time the pane
+	// opens again (ThreadView.Reopen) and when the list lets go of its
+	// messages (releaseEvicted)
+	rootHandedOn bool
+	tl           threadList // the thread list's paging (thread_load.go)
 	positioned   bool
 	markedTS     string
 	lastMark     time.Time
@@ -115,6 +147,11 @@ type listState struct {
 	pointerIn bool
 	ctx       ctxPress // this frame's context-menu press (context.go)
 	hoverIdx  int
+	// hovKey is the row the pointer hovers, as of hovAt; until hovHeld a
+	// scroll keeps it there (hoverScrollHold)
+	hovKey  string
+	hovAt   f32.Point
+	hovHeld time.Time
 	// laid is the message rows the last layout put on screen, by key:
 	// the hover is found in them (layoutList), so a rebuild that moved
 	// items to other indices since (older messages paged in above, a day
@@ -137,33 +174,110 @@ type listState struct {
 	tip     string
 	tipRect image.Rectangle
 	tipItem int
-	tipG    groupTip  // the hovered pill's ReactionTip (reaction_tip.go)
-	tipKey  string    // which pill (item key + name), to time the delay
-	tipAt   time.Time // when the pointer reached it
+	tipG    groupTip // the hovered pill's ReactionTip (reaction_tip.go)
+	tipKey  string   // which pill (item key + name), to time the delay
+	tipGen  uint64   // the TooltipManager generation its hover began in (theme.HideTooltips)
+	// the hover bar's button under the pointer and the TooltipManager
+	// generation it came in (theme.HideTooltips)
+	tbTipKey string
+	tbTipGen uint64
+	tipAt    time.Time // when the pointer reached it
+
+	// the hovered sender status's tooltip (status_tip.go): its content,
+	// the icon's box in list coordinates, the row (item) and since when
+	stOn   bool
+	stTip  statusTip
+	stRect image.Rectangle
+	stItem int
+	stKey  string
+	stGen  uint64
+	stAt   time.Time
 
 	lastTyping time.Time
 
+	// mountLoaded: the pane loaded its thread since it was shown
+	// (ThreadsFlexpane's initializing cleared: HidesComposer)
+	mountLoaded bool
+
+	// the open inline editor (one per list, as Slack's messageEditWindow
+	// holds one per window) and its message: its row draws it, and a row
+	// made again for the message (a jump's window and back, a rebuild)
+	// takes it back, with what was typed (keepEdit)
+	edit           *composer.Composer
+	editCh, editTS string
+
 	noMark      bool
-	unreadSeen  bool         // the "New" line (or no line at all) has been on screen
+	unreadSeen  bool         // the "New" line has been visible (unreadLineVisible)
 	pane        slackc.Props // $pane for components in a thread pane
 	inj         injState     // plugin-injected messages
 	pend        pendingEdit  // an edit waiting for taut's actionable message
 	viewsOn     bool         // rows may show plugin views
+	openHold                 // the skeleton over rows the plugins haven't answered for (open_hold.go)
 	openUnread  bool         // the server said "unread" when the view opened (e.g. marked unread)
-	jumpPages   int
-	origin      image.Point // view origin in window coordinates
-	size        image.Point // the list's size in the last frame
+	jumpPages   int          // pages a day pill's "Jump to…" loaded (banners.go)
+	aroundFor   string       // the jump the window around was loaded for (loadAround)
+	origin      image.Point  // view origin in window coordinates
+	size        image.Point  // the list's size in the last frame
 	lastOlder   time.Time
+	lastNewer   time.Time
 	highlight   string
 	highlightAt time.Time
+	// hlSeen: the highlighted row has been drawn (its unmount ends the
+	// flash: MessageBackground's componentWillUnmount); hlRestart: the
+	// placement starts the flash (not a repeat jump to a ts still flashing,
+	// whose highlight prop never turns from false to true)
+	hlSeen, hlRestart bool
 	// find in thread (thread_find.go): the highlight words (the query of
 	// the last results), the current result and the result flashing
 	findWords, findTS string
 	findFlash         string
 	findFlashAt       time.Time
 	sel               selection
+	editFromInput     string // the message Up in the conversation's empty input edits (editLast), until its editor opens
 	sb                scrollbar
-	pendingJump       string
+	// sbCall is the scrollbar the last layout recorded for the host to
+	// draw after its reply box (sbDeferred until it does), in the frame at
+	// sbAt (a call is only good in the frame that recorded it)
+	sbCall      op.CallOp
+	sbDeferred  bool
+	sbAt        time.Time
+	pendingJump string
+	// jumpLazy: the pending jump is highlightRoot's (highlightLazy) or a
+	// re-highlight in an open thread pane: a message whose top is already
+	// on screen isn't scrolled to
+	jumpLazy bool
+	// jumpExact: the pending thread jump is a plugin's jumpToReply, which
+	// puts that very message at the top
+	jumpExact bool
+	// hid: what plugins' patches took out of the list's channelHistory
+	// (Slick's HideResolved, a help channel's resolved tickets), and
+	// histOK whether taut's answer for it is as of the latest change Go
+	// made (a jump's highlight): a jump waits for it (historyHidden)
+	hid    *taut.Hidden
+	histOK bool
+	// thrOpening: the thread pane just opened (ThreadView.Reopen), so a jump
+	// starts it at getThreadStartPosition's message
+	thrOpening bool
+	// thrMark: the scrollmark the pane saved as it unmounted (CloseThread),
+	// for its first positioning (threadStartPosition)
+	thrMark threadMark
+	// place is a jump's placement, made in the next layout: the item keyed
+	// place.key place.off under the list's top (placeJump). Nothing holds
+	// it there after: Slack's anchor drops at its own scroll's echo, and
+	// AnchorLayout's own anchoring keeps the row on the anchor line.
+	place jumpPlace
+	// the anchor line under the list's top and STICKY_EPSILON, px, as the
+	// last layout had them (lineOff)
+	linePx, stickyPx int
+	// endGap is how far the content ran on past the list's bottom in the
+	// last layout: 0 at its end, math.MaxInt32 when its last item wasn't
+	// laid out
+	endGap int
+	// handAsked: a window that met the newest messages asked the
+	// conversation's model to read them again (handOver); handWant is the
+	// first of its reads that began after the join
+	handAsked bool
+	handWant  uint64
 	// sendCID is the client_msg_id of the viewer's message from the
 	// composer beside the list, which the list jumps to once it's in
 	// (ChannelView.JumpToOwnSend); sendAt is when it went out.
@@ -175,6 +289,13 @@ type listState struct {
 	laidOut   bool
 	laidPos   layout.Position
 	laidBuilt uint64
+	laidAt    time.Time      // the frame (gtx.Now) of that layout, or of its ops drawn again since (keep.go)
+	keptFrom  time.Time      // the frame of that layout itself
+	laidH     int            // its height (setContainerHeight)
+	pageH     int            // a PageUp's or PageDown's scroll, px (pageKey)
+	tailH     map[string]int // the last tailItems items' heights as last laid out, by key (gapToEnd)
+	measH     map[string]int // every item's height as last laid out, by key (the heightCache olderAhead reads)
+	dayCalls  []dayCall      // the day dividers' pills this layout drew, for overlays to place
 	// preparedAt is the frame (gtx.Now) prepare synced the list for:
 	// layoutList draws that copy and doesn't sync again in that frame
 	preparedAt time.Time
@@ -186,6 +307,7 @@ type listState struct {
 	tbSize  image.Point
 	tbAt    int             // tbRow's MessageActions position (actionsAt)
 	tbHov   int             // hovered toolbar button, -1 none
+	tbHold  toolbarHold     // the popover a toolbar button opened, holding its row's hover
 	tbBtns  []int           // the buttons tbRow's toolbar has, in order (actions_rules.go)
 	tbLabel [tbCount]string // their labels (aria-label and tooltip) for tbRow
 	tbQAs   [tbCount]string // … and data-qa
@@ -202,6 +324,8 @@ type listState struct {
 	// the floating banners and the day pills' menu (banners.go)
 	ub          unreadBannerState
 	pendingDate time.Time                    // jumpToTimestamp's time, paged back to
+	dateFor     string                       // the date jump's ts a window was opened around (pendingDateJump)
+	own         [2]string                    // the model's first and last message, before plugins' injected ones (ends)
 	dayReq      *dayMenuReq                  // a day pill clicked this frame
 	dayBtns     map[string]*widget.Clickable // the dividers' pills, by day
 	stickyDay   widget.Clickable             // the sticky pill
@@ -245,8 +369,12 @@ func sweepRows(now time.Time) {
 		if s.releaseEvicted() {
 			continue
 		}
+		// a big row of a list on screen goes in releaseBigRows, after its
+		// layout (a list drawn no frame for a second still shows it: the
+		// sweep runs before layout, and released it to lay it out again)
+		away := !s.onScreen()
 		for _, r := range s.rows {
-			if r.rv != nil && r.edit == nil && now.Sub(r.drawn) > rowIdle {
+			if r.rv != nil && r.edit == nil && (now.Sub(r.drawn) > rowIdle || away && now.Sub(r.drawn) > bigRowIdle && r.rv.PlainLen() >= bigRowText) {
 				// the trees' msgs it remembered and laid over its message
 				// (slackc's sweep has let their roots go, and a remount
 				// hands the natives none until JS draws them again): not
@@ -284,6 +412,8 @@ func (s *listState) releaseEvicted() bool {
 	s.snap.rev = 0
 	s.list.Position = layout.Position{}
 	s.positioned, s.laidOut = false, false
+	s.place, s.pendingJump, s.laid = jumpPlace{}, "", s.laid[:0]
+	s.rootHandedOn = false // a reply-rooted pane hands on again when it next loads
 	return true
 }
 
@@ -300,6 +430,53 @@ func (s *listState) onScreen() bool {
 	return false
 }
 
+// forgottenCores counts ForgetCore's calls; the next list drawn lets go
+// of the forgotten sessions' lists (dropForgottenLists).
+var forgottenCores atomic.Uint64
+
+// droppedAt is forgottenCores when the lists were last swept (UI goroutine).
+var droppedAt uint64
+
+// dropForgottenLists lets go of the lists, and the last-drawn slots, whose
+// hub is no longer its core's: a session ForgetCore let go of. The lists
+// are the UI goroutine's and ForgetCore runs on a session's stop, so the
+// next list drawn does it. Each kept its hub, and through it the session
+// and its App, reachable until another list took its key (ci-speed-3:
+// listCache held more finished tests' Apps than any root but one).
+func dropForgottenLists() {
+	n := forgottenCores.Load()
+	if n == droppedAt {
+		return
+	}
+	droppedAt = n
+	var hostCore *core.App
+	if lastHost != nil {
+		hostCore = lastHost.Core()
+	}
+	hubsMu.Lock()
+	defer hubsMu.Unlock()
+	stale := func(s *listState) bool { return s != nil && s.hb != nil && hubs[s.hb.app] != s.hb }
+	for k, s := range listCache {
+		if stale(s) {
+			delete(listCache, k)
+		}
+	}
+	if stale(lastChannel) {
+		lastChannel = nil
+	}
+	if stale(lastThread) {
+		lastThread = nil
+	}
+	for k, p := range paneLast {
+		if p != nil && stale(*p) {
+			delete(paneLast, k)
+		}
+	}
+	if _, ok := hubs[hostCore]; lastHost != nil && !ok {
+		lastHost = nil
+	}
+}
+
 // lastHost is the Host of the last message list drawn. Host components
 // (drawn inside plugin trees, possibly outside any list) reach core and
 // the popups through it; nil until a list has been drawn.
@@ -312,6 +489,7 @@ func stateFor(h Host, ch, ts string) *listState { return stateIn(h, ch, ts, "") 
 // rows, scroll position and inline editors over the shared conversation
 // model, so the same conversation can be open in both.
 func stateIn(h Host, ch, ts, pane string) *listState {
+	dropForgottenLists()
 	key := ch
 	if ts != "" {
 		key = ch + "/" + ts
@@ -329,6 +507,7 @@ func stateIn(h Host, ch, ts, pane string) *listState {
 		s.m = hb.threadModel(ch, ts)
 	} else {
 		s.m = hb.channel(ch)
+		s.chm = s.m
 	}
 	s.list.Axis = layout.Vertical
 	s.list.ScrollToEnd = true
@@ -337,23 +516,174 @@ func stateIn(h Host, ch, ts, pane string) *listState {
 	// still keeps to its end once the thread outgrows it (Gio patch 45)
 	s.list.StartAligned = ts != ""
 	if len(listCache) > 2*maxModels {
-		for k := range listCache {
-			delete(listCache, k)
-			break
-		}
+		evictList()
 	}
 	listCache[key] = s
 	return s
+}
+
+// evictList lets the least recently drawn list go from the cache: one
+// that isn't on screen and drew in neither of the latest frames, and only
+// its window goes (dropWindow: it takes no more live changes). Its view
+// may still be mounted in the ui root's LRU; drawn again, the list takes
+// its window back (adopt). Map order picked any list, the one on screen
+// too, and its window stopped taking reactions, edits and deletes.
+func evictList() {
+	victim, at := "", time.Time{}
+	for k, s := range listCache {
+		if s.onScreen() || s.mounted() {
+			continue
+		}
+		if victim == "" || s.laidAt.Before(at) {
+			victim, at = k, s.laidAt
+		}
+	}
+	if old := listCache[victim]; old != nil {
+		old.hb.dropWindow(old.win)
+		delete(listCache, victim)
+	}
+}
+
+// ensure is the list's load. A channel list opened at a message the
+// conversation hasn't loaded (its newest messages aren't loaded or
+// loading, and core's don't reach it) loads only the window around it:
+// Slack's pane mounted at startTs requests around it, two calls, never
+// the newest page first. Else its model's load (ensureLoaded).
+func (s *listState) ensure() {
+	if !s.thread && s.chm != nil && s.win == nil && s.pendingJump != "" && s.aroundFor != s.pendingJump {
+		s.chm.mu.Lock()
+		cold := !s.chm.loaded && !s.chm.loading
+		s.chm.mu.Unlock()
+		if app := s.hb.app; cold && app != nil && !app.S.TimelineHolds(s.ch, s.pendingJump) {
+			s.aroundFor = s.pendingJump
+			s.openWindow(s.pendingJump)
+			return
+		}
+	}
+	s.hb.ensureLoaded(s.m)
+}
+
+// openWindow shows the window around message ts in the list: a window
+// model of its own (the conversation's model, every list's, keeps the
+// newest messages), loaded from the window core holds that has it, else
+// Slack's two calls (hub.loadWindow). The list draws it as it lands.
+func (s *listState) openWindow(ts string) {
+	if s.chm == nil { // a channel list from stateIn only
+		return
+	}
+	s.hb.dropWindow(s.win)
+	w := s.hb.newWindow(s.ch)
+	s.win = w
+	s.useModel(w)
+	s.place, s.handAsked = jumpPlace{}, false
+	s.hb.loadWindow(w, ts)
+}
+
+// reloadAt is where the list's window reloads when the list takes it back
+// (adopt): the message on the anchor line when the list last drew, so
+// the reader's rows come back, else the window's first message.
+func (s *listState) reloadAt() string {
+	key, _ := s.lineRow(s.linePx)
+	ts := strings.TrimPrefix(key, "g") // a group row: its first message
+	w := s.win
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if ts != "" && w.find(ts) >= 0 {
+		return ts
+	}
+	if len(w.msgs) > 0 {
+		return w.msgs[0].m.TS
+	}
+	return s.aroundFor
+}
+
+// leaveWindow shows the conversation's newest messages again (its model,
+// which took every live message meanwhile).
+func (s *listState) leaveWindow() {
+	if s.win == nil {
+		return
+	}
+	s.hb.dropWindow(s.win)
+	s.win = nil
+	s.useModel(s.chm)
+	// the newest messages: the list keeps to their end from now on, so a
+	// Position{} written for them (jumpToLatest, Entered) is their end in
+	// the next sync too (its stick test reads the value from before it)
+	s.list.ScrollToEnd = true
+	s.handAsked = false
+	s.hb.ensureLoaded(s.m)
+}
+
+// jumpToLatest is the pane's jumpToMostRecent (ArchivesBanner's "Latest
+// messages", a send): jumpToTimestamp({ts: null}), which clears the
+// channel's scrollmark, so the conversation's newest messages show, at
+// their end.
+func (s *listState) jumpToLatest() {
+	if s.win == nil {
+		return
+	}
+	s.leaveWindow()
+	s.pendingJump, s.aroundFor, s.place = "", "", jumpPlace{}
+	s.list.Position = layout.Position{BeforeEnd: false}
+	s.stopScroll()
+	s.positioned = true
+}
+
+// handOver: the window met the conversation's newest messages and core
+// joined it to their timeline, so the list shows them, read again from
+// core (Slack's union of the two slices, in the state the pane reads).
+// The window stays on screen until the conversation's model has read
+// them in a read begun after the join (one in flight then began before
+// it, and a failed one holds nothing: the window stays until a later read
+// lands), then the rebuild keeps the reader's row where it was, or a
+// pending jump places its message. Reports whether it went.
+func (s *listState) handOver() bool {
+	m := s.chm
+	m.mu.Lock()
+	if !s.handAsked {
+		s.handAsked = true
+		s.handWant = m.readGen + 1 // the next read: it begins after the join
+	}
+	ok, idle := m.readOK >= s.handWant, !m.loading
+	m.mu.Unlock()
+	if ok {
+		s.leaveWindow()
+		return true
+	}
+	if idle {
+		s.hb.refresh(m) // starts the read, unless it's backing off a failure
+	}
+	return false
+}
+
+// newestHold reports whether the conversation's newest messages hold ts
+// (loaded from its first message on, or its whole history).
+func (s *listState) newestHold(ts string) bool {
+	m := s.chm
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loaded && len(m.msgs) > 0 && (!m.hasMore || !tsLess(ts, m.msgs[0].m.TS))
 }
 
 // prepare is layoutList's load and sync, earlier in the frame at frame
 // (ThreadView.Prepare): what the ui root decides from the list before it
 // lays the list out (the reply box) is then what the list draws.
 func (s *listState) prepare(h Host, frame time.Time) {
+	s.endUnmountedFlash()
 	s.adopt(frame)
-	s.hb.ensureLoaded(s.m)
+	s.ensure()
 	s.sync(h, time.Now())
 	s.preparedAt = frame
+}
+
+// endUnmountedFlash ends a jump's flash whose list missed a frame since
+// its row was drawn: off screen, its rows unmounted, and Slack's
+// MessageBackground clears the highlight on unmount. Before the frame
+// marks the list drawn (adopt).
+func (s *listState) endUnmountedFlash() {
+	if latest, before := s.hb.latestFrames(); s.hlSeen && s.laidOut && !s.laidAt.Equal(latest) && !s.laidAt.Equal(before) {
+		s.highlight, s.hlSeen = "", false
+	}
 }
 
 // adopt marks the list's model drawn in the frame at (the hub's eviction
@@ -370,14 +700,53 @@ func (s *listState) prepare(h Host, frame time.Time) {
 // model's entries again, with the caches keyed on those numbers (its view
 // read, its huddle, its hidden-sender check), and evictions count from
 // the new model's own.
+//
+// A list showing a jump's window draws the window (its own model) and
+// keeps the conversation's model the hub's too (chm, which takes the live
+// messages it goes back to). A list the cache let go (evictList) and a
+// view still draws is cached again, and takes its window back.
 func (s *listState) adopt(at time.Time) {
-	m := s.hb.markDrawn(s.m, at)
-	if m == s.m {
+	if _, ok := listCache[s.paneID]; !ok && s.paneID != "" {
+		listCache[s.paneID] = s // unless a new list took its key
+	}
+	if s.win != nil {
+		if s.hb.wantsWindowBack(s.win) {
+			s.hb.takeBackWindow(s.win, s.reloadAt())
+		}
+		s.hb.markDrawn(s.win, at)
+		if s.chm != nil {
+			s.chm = s.hb.markDrawn(s.chm, at)
+		}
 		return
 	}
+	m := s.hb.markDrawn(s.m, at)
+	if s.chm == s.m && s.chm != nil {
+		s.chm = m
+	}
+	if m != s.m {
+		s.useModel(m)
+	}
+}
+
+// useModel has the list draw model m: the one the hub made for the
+// conversation meanwhile (adopt), a jump's window (openWindow), or the
+// conversation's model again (leaveWindow). Revisions count per model, a
+// window's from its own first load as much as a new model's, so a row
+// could hold the number m gave its message's copy and skip that copy:
+// every row takes m's entries again, with the caches keyed on those
+// numbers (its view read, its huddle, its hidden-sender check). And
+// evictions count from m's own: switched to a window with the
+// conversation's count of evictions, a list that had let its rows go for
+// one let them go again the first time the sweep found it off screen (the
+// window, never evicted, counted none), and lost its place and its jump.
+func (s *listState) useModel(m *model) {
 	s.m, s.snap.rev = m, 0
 	for _, r := range s.rows {
 		r.rev, r.viewRev, r.viewConv = 0, 0, 0
+		// a viewed row's first ready read compares JS's view (turned): one
+		// that changed while the list was off the model (an edit the
+		// dropped model missed, a nickname) otherwise stayed drawn
+		r.viewReady = false
 		r.hmOK, r.hidChecked = false, false
 	}
 	m.mu.Lock()
@@ -406,6 +775,11 @@ func (s *listState) sync(h Host, now time.Time) {
 		}
 	}
 	s.viewsOn = views
+	// and what a patch of channelHistory took out (the list draws core's
+	// messages; Slack's draws that history)
+	if hid := s.historyHidden(t); hid != s.hid {
+		s.hid, s.snap.rev = hid, 0
+	}
 	// system messages follow system_messages_redesign_m1 (system.go): a new
 	// group re-reads the snapshot and rebuilds the rows; an actor's name
 	// arriving rebuilds the system rows
@@ -432,17 +806,43 @@ func (s *listState) sync(h Host, now time.Time) {
 		s.snap.rev = 0
 	}
 	changed := s.m.snapshot(&s.snap)
+	if s.snap.loaded {
+		s.mountLoaded = true
+	}
+	handed := false
+	if s.win != nil && s.m == s.win && s.snap.merged && s.handOver() {
+		changed, handed = s.m.snapshot(&s.snap), true
+	}
+	if changed {
+		s.own = [2]string{}
+		if n := len(s.snap.msgs); n > 0 {
+			s.own = [2]string{s.snap.msgs[0].m.TS, s.snap.msgs[n-1].m.TS}
+		}
+	}
+	// stickToBottom is reachedEnd (MessageList.componentDidUpdate): a
+	// window short of the newest messages never keeps to its end, so a
+	// newer page lands under the reader rather than pulling the list on.
+	// componentDidUpdate sets it after the children's setKeys (AEjl:1163),
+	// so the keys' change in this sync reads the flag from before
+	// (wasEnd): the page that meets the newest messages lands under the
+	// reader too, and only later changes stick.
+	wasEnd := s.list.ScrollToEnd
+	// a thread's slice short of the thread's end never keeps to its end
+	// either (thread_load.go: setStickToBottom(reachedEnd)), so a newer
+	// page lands under the reader; kept there, the list read page after
+	// page on its own
+	s.list.ScrollToEnd = !s.snap.newestMissing && (!s.thread || s.snap.th.reachedEnd)
+	if changed && len(s.inj.msgs) > 0 {
+		s.mergeInjected()
+	}
 	if changed {
 		s.sysUsers, s.sysHidden = s.hb.usersRev(), hk
 		s.sysMissing = s.adjustSystem(h, sysOn)
 	}
-	if changed && len(s.inj.msgs) > 0 {
-		s.mergeInjected()
+	if changed && s.hid.Len() > 0 {
+		s.dropHidden()
 	}
-	if s.snap.jump != "" {
-		s.highlight, s.highlightAt = s.snap.jump, now
-		s.pendingJump, s.snap.jump = s.snap.jump, ""
-	}
+	s.takeJump(now)
 	if m := s.pend.take(); m != nil {
 		s.openEdit(h, *m)
 	}
@@ -475,16 +875,35 @@ func (s *listState) sync(h Host, now time.Time) {
 		s.placeJump(now)
 		return
 	}
-	// Scroll anchoring: remember the first visible message and its y (not
-	// while a jump is pending: it places the list itself)
-	anchorTS, anchorY := "", 0
-	if s.list.Position.BeforeEnd && s.positioned && s.pendingJump == "" {
-		for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
-			if s.items[i].kind == itMsg && i < len(s.pos) {
-				// items still index the previous snapshot; key is the ts
-				anchorTS, anchorY = s.items[i].key, s.pos[i]
-				break
+	// AnchorLayout.setKeys (client-boot dxC+): as items come and go the
+	// row on the anchor line keeps its place (findAnchor: the first row
+	// ending below the line that's still there), and a list within
+	// STICKY_EPSILON of its end stays at its end while it shows the newest
+	// messages (stickToBottom). A window short of the newest never sticks,
+	// and one handed over keeps its row even at its end (the window's end
+	// isn't the newest messages'). Not while a jump is pending or placed:
+	// it places the list itself.
+	var anchors []laidRow
+	stick, keep := false, false
+	// a place written since the last layout (the page keys, the
+	// scrollbar, ScrollPx) is where the list is: the last layout's rows
+	// on the line are where it was, and keeping one there took the list
+	// back. Its first item keeps the place, by key ("" with the place at
+	// the end: drawn back from the new last item).
+	written, writtenKey := false, ""
+	if s.laidOut && s.positioned && s.pendingJump == "" && s.place.key == "" {
+		p := s.list.Position
+		switch {
+		case !handed && wasEnd && (!p.BeforeEnd || s.gapNow() <= s.stickyPx):
+			stick = true
+		case !samePos(p, s.laidPos):
+			written, keep = true, true
+			if p.First < len(s.items) {
+				writtenKey = s.items[max(0, p.First)].key
 			}
+		default:
+			anchors = s.lineRows(s.linePx) // items still index the previous snapshot; the key is the ts
+			keep = true
 		}
 	}
 	s.build(h, now)
@@ -492,9 +911,32 @@ func (s *listState) sync(h Host, now time.Time) {
 	s.built = s.snap.rev
 	s.dayKey = dk
 	s.dense = dense
-	if i := s.anchorItem(anchorTS); i >= 0 {
-		s.list.Position.First = i
-		s.list.Position.Offset = -anchorY
+	anchored := false
+	if written {
+		if writtenKey == "" {
+			s.list.Position.First, anchored = len(s.items), true
+		} else if i := s.itemOfKey(writtenKey); i >= 0 {
+			s.list.Position.First, anchored = i, true
+		}
+		s.list.Position.BeforeEnd = true
+	}
+	if !stick {
+		// findAnchor: the first of the rows from the line down that's
+		// still there keeps its place (a row deleted off the line: the one
+		// after it, where the rows above would have moved down)
+		for _, a := range anchors {
+			if i := s.anchorItem(a.key); i >= 0 {
+				s.list.Position, anchored = layout.Position{BeforeEnd: true, First: i, Offset: -a.y}, true
+				break
+			}
+		}
+	}
+	if stick {
+		s.list.Position = layout.Position{} // bracketScrollTop(Infinity)
+	} else if !anchored && keep {
+		// no row on the line came through: the list keeps its place, where
+		// Gio would take one at its end to the new end (ScrollToEnd)
+		s.list.Position.BeforeEnd = true
 	}
 	s.placeJump(now)
 	// Confirmed sends keep their row (and its layout) under the real ts.
@@ -527,6 +969,7 @@ func (s *listState) sync(h Host, now time.Time) {
 			delete(s.rows, ts)
 		}
 	}
+	s.dropDeletedEdit(live)
 }
 
 // anchorItem is the item now showing the message keyed key, -1 if none.
@@ -577,7 +1020,9 @@ func (s *listState) build(h Host, now time.Time) {
 	s.items = s.items[:0]
 	msgs := s.snap.msgs
 	if !s.thread {
-		if s.snap.older || (s.snap.hasMore && len(msgs) > 0) {
+		// s.own: a page the patches hid entirely (dropHidden) has older
+		// pages before it all the same
+		if s.snap.older || (s.snap.hasMore && (len(msgs) > 0 || s.own[0] != "")) {
 			s.items = append(s.items, item{kind: itLoading, key: "loading"})
 		} else if s.snap.loaded {
 			s.items = append(s.items, item{kind: itIntro, key: "intro"})
@@ -592,6 +1037,11 @@ func (s *listState) build(h Host, now time.Time) {
 	unreadPlaced := false
 	if s.thread {
 		s.decideThreadRead()
+		// getThreadRowsAndKeys' "loading-start-<first reply>" row over a
+		// slice short of the thread's start (thread_load.go)
+		if len(msgs) > 0 && s.snap.loaded && !s.snap.th.reachedStart {
+			s.items = append(s.items, item{kind: itLoading, key: "loading-start-" + msgs[0].m.TS})
+		}
 	}
 	for i := 0; i < len(msgs); i++ {
 		m := &msgs[i].m
@@ -642,9 +1092,12 @@ func (s *listState) build(h Host, now time.Time) {
 			header = true
 		}
 		// Consecutive joins (or leaves) collapse into one summary row.
+		// Slack's compute_rollups (boot-shared) folds across day boundaries
+		// onto the first message's timestamp, so no empty day dividers appear
+		// between consecutive joins.
 		if jk := joinKind(m); jk != 0 && !s.thread {
 			k := i + 1
-			for k < len(msgs) && joinKind(&msgs[k].m) == jk && sameDay(tsTime(msgs[k].m.TS), t) &&
+			for k < len(msgs) && joinKind(&msgs[k].m) == jk &&
 				(s.openLastRead == "" || tsLess(s.openLastRead, m.TS) == tsLess(s.openLastRead, msgs[k].m.TS)) {
 				k++
 			}
@@ -655,20 +1108,38 @@ func (s *listState) build(h Host, now time.Time) {
 				}
 				s.items = append(s.items, item{kind: itMsg, idx: k - 1, header: true, key: "g" + m.TS, group: g})
 				i = k - 1
-				prev, prevT = &msgs[i].m, tsTime(msgs[i].m.TS)
+				prev, prevT = &msgs[i].m, t
 				continue
 			}
 		}
 		s.items = append(s.items, item{kind: itMsg, idx: i, header: header, key: m.TS})
 		prev, prevT = m, t
 	}
-	if !s.thread && s.snap.loaded { // reachedEnd: Clack always holds the newest page
+	// getListProps: the bottom spacer only at reachedEnd (a window short of
+	// the newest messages has none), and the loading spinner at the end
+	// while its newer page is out (isLoading, !isLoadingOlder, !reachedEnd)
+	if !s.thread && s.snap.loaded && !s.snap.newestMissing {
 		s.items = append(s.items, item{kind: itBottom, key: "bottomSpacer"})
 	}
-	if s.thread && !s.snap.loaded && len(msgs) > 0 && s.snap.err == nil {
+	if !s.thread && s.snap.newer {
+		s.items = append(s.items, item{kind: itLoading, key: "loading-newer"})
+	}
+	if s.thread && len(msgs) > 0 && (!s.snap.loaded && s.snap.err == nil ||
+		s.snap.loaded && !s.snap.th.reachedEnd && !s.snap.th.prevReachedEnd && !s.snap.th.endGap) {
 		// getThreadRowsAndKeys' "loading-end" row: some messages are in
-		// (the root, a live reply) before the replies are (thread.go)
+		// (the root, a live reply) before the replies are (thread.go), or
+		// the slice stops short of the thread's end (thread_load.go). A
+		// pane that was at the end when a slow connect made it stale keeps
+		// the reply box (endGap) until its read past the old end lands,
+		// even once a reply the socket brought makes the store's slice for
+		// it no longer the last (prevReachedEnd false): it may hold what's
+		// being typed
 		s.items = append(s.items, item{kind: itLoading, key: "loading-end"})
+	} else if s.thread && len(msgs) > 0 && s.inputOn {
+		// getThreadRowsAndKeys' "input" row in its place: the reply box,
+		// one of the list's rows, scrolled with it (a host that draws the
+		// box elsewhere, or a footer instead, has none)
+		s.items = append(s.items, item{kind: itInput, key: "input"})
 	}
 	if cap(s.heights) < len(s.items) {
 		s.heights = make([]int, len(s.items), len(s.items)+64)
@@ -716,6 +1187,50 @@ func (s *listState) newestItem() int {
 	return -1
 }
 
+// unreadLineVisible is MessagePane.isUnreadLineVisible (client-boot-shared):
+// !isLoading && (!isGhostLastRead && getUnreadLinePlacement() === 2 ||
+// !unreadCount && reachedEnd && isAtBottom). MessageList's placement is 2
+// for its divider in view, and only a slice that holds the divider has one
+// (getListProps' unreadIndex: canShowUnreadDivider, the slice's first
+// message at or before the last read or its start reached, and the first
+// unread in the slice); without it the placement is 1 or 3. So a jump's
+// window that ends before the last read, or starts after it, never shows
+// the line, and the newest messages it goes back to aren't marked read
+// for it. Where the slice holds the first unread but the list draws no
+// line (only the viewer's own sends after it, nothing read above), the
+// first unread's row stands for it. A thread's list keeps its markers'
+// rule (thread_unread.go), and a conversation without a read cursor its
+// own: no line to wait for. The ghost last read (the line kept after a
+// mark) needs no case: its conversation is read.
+func (s *listState) unreadLineVisible(h Host, atBottom bool) bool {
+	ui := s.unreadIndex()
+	inView := func(i int) bool { return i >= s.visible[0] && i < s.visible[1] }
+	lr := s.openLastRead
+	if s.thread || lr == "" {
+		return ui < 0 || inView(ui)
+	}
+	if s.snap.loading {
+		return false
+	}
+	first, last, ok := s.ends()
+	if ok && tsLess(lr, last) && (!s.snap.hasMore || !tsLess(lr, first)) {
+		if ui < 0 {
+			for i, it := range s.items {
+				if it.kind == itMsg && it.idx < len(s.snap.msgs) && tsLess(lr, s.snap.msgs[it.idx].m.TS) {
+					ui = i
+					break
+				}
+			}
+		}
+		return ui >= 0 && inView(ui)
+	}
+	unread := false
+	if app := h.Core(); app != nil {
+		unread = app.Count(s.ch).Unread
+	}
+	return !unread && !s.snap.newestMissing && atBottom
+}
+
 // unreadIndex returns the item index of the "New" line, or -1.
 func (s *listState) unreadIndex() int {
 	for i, it := range s.items {
@@ -733,11 +1248,18 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	st := styleFor(h)
 	now := time.Now()
 	lastHost = h
+	// the scrollbar call DrawScrollbar draws is this layout's only (an
+	// early return records none)
+	s.sbDeferred = false
 	if gtx.Now.IsZero() || !gtx.Now.Equal(s.preparedAt) { // else prepare did, this frame
+		s.endUnmountedFlash()
 		s.adopt(gtx.Now)
-		s.hb.ensureLoaded(s.m)
+		s.ensure()
 		s.sync(h, now)
 	}
+	s.keptFrom = gtx.Now
+	s.hb.noteKept(s.m, time.Time{})
+	s.noteShown(gtx.Now) // open_hold.go
 	s.placeSendJump(gtx, now)
 	sweepRows(now)
 	size := gtx.Constraints.Max
@@ -745,6 +1267,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 
 	// view-level pointer tracking (ancestor of every row)
 	area := clip.Rect(image.Rectangle{Max: size}).Push(gtx.Ops)
+	keepmove.Moves(gtx, s, s)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: s, Kinds: pointer.Move | pointer.Drag | pointer.Press | pointer.Release | pointer.Enter | pointer.Leave | pointer.Cancel})
 		if !ok {
@@ -768,6 +1291,21 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	s.kbKeys(gtx, h)
 	event.Op(gtx.Ops, s)
 
+	if root := s.replyRoot(); root != "" {
+		// the thread was opened with a reply's ts: never drawn as its
+		// root, the pane is handed on to the reply's thread and stays
+		// loading meanwhile (ReplyRootRedirector)
+		if !s.rootHandedOn {
+			s.rootHandedOn = true
+			if r, ok := h.(ReplyRootRedirector); ok {
+				r.ReplyAsThreadRoot(s.ch, s.ts, root)
+			}
+		}
+		s.flexpaneLoading(gtx, h, c, size)
+		area.Pop()
+		return layout.Dimensions{Size: size}
+	}
+
 	if !s.snap.loaded && len(s.snap.msgs) == 0 {
 		if s.thread && s.threadPending(gtx, h, c, size) { // FlexpaneLoading, ThreadsError (thread.go)
 			area.Pop()
@@ -776,13 +1314,7 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		if s.snap.err != nil && !s.snap.loading {
 			s.layoutLoadError(gtx, h, c, size)
 		} else {
-			y := size.Y
-			for i := 0; y > 0; i++ {
-				gg := gtx
-				gg.Constraints = layout.Exact(image.Pt(size.X, dp(gtx, 60)))
-				y -= dp(gtx, 60)
-				at(gtx, 0, y, func(gtx layout.Context) layout.Dimensions { return skeleton(gg, c, i) })
-			}
+			skeletonRows(gtx, c, size)
 		}
 		area.Pop()
 		return layout.Dimensions{Size: size}
@@ -791,18 +1323,29 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	if s.thread {
 		s.pendAt = time.Time{}
 		s.checkThreadUnreads(gtx, h, now) // thread_unread.go
+		s.placeThreadJump(now)            // after the thread's last read is known
 	}
-	// first positioning: at the unread line if there are many unread
+	// first positioning: a conversation opens at its newest messages,
+	// however many are unread. determineTimestamps adds no startTs with
+	// Mark as read's default prefs (client-boot eCxs, dYJr gives one only
+	// with start_scroll_at_oldest and mark_msgs_read_immediately), so the
+	// pane anchors at the end (dxC+ getOffsetForKey(null)); the unread
+	// banner jumps up to the "New" line. A thread opens at
+	// getThreadStartPosition's message.
 	if !s.positioned && s.snap.loaded {
 		s.positioned = true
 		if s.thread {
 			// getThreadStartPosition: the first unread reply, the reply
 			// last read to, or the root (thread_unread.go)
 			s.list.Position = s.threadStartPosition(gtx, "")
-		} else if u := s.unreadIndex(); u >= 0 && len(s.items)-u > 12 {
-			s.list.Position = layout.Position{BeforeEnd: true, First: max(0, u-1)}
+			if s.highlight != "" && s.hlRestart && !s.hlSeen {
+				// a jump's highlight no row drew before its last list
+				// went (a thread switch, CloseThread): the row flashes
+				// from the start as this list places it
+				s.highlightAt = now
+			}
 		} else {
-			s.list.Position = layout.Position{}
+			s.toEnd()
 		}
 	}
 
@@ -811,21 +1354,21 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	// the row stays hovered over it), found by key in this frame's items
 	s.hoverIdx = -1
 	if s.pointerIn {
-		p := image.Pt(int(s.pointer.X), int(s.pointer.Y))
-		key := ""
-		if s.tbKey != "" && p.In(s.tbRect) {
-			key = s.tbKey
-		} else {
-			for _, r := range s.laid {
-				if p.Y >= r.y && p.Y < r.y+r.h {
-					key = r.key
-					break
-				}
-			}
+		// under a pointer that rests, the hover waits for the scroll's end,
+		// as Chromium's does (ScrollableArea::OnScrollFinished marks it
+		// dirty): each row passing under it drew hovered, mounted a toolbar
+		// and rendered again in JS under a plugin's patch, only to be left
+		if s.pointer != s.hovAt || !gtx.Now.Before(s.hovHeld) {
+			s.hovKey, s.hovAt = s.hoverKey(s.pointer), s.pointer
 		}
-		if i, ok := s.sel.keyIdx[key]; ok && key != "" {
+		if i, ok := s.sel.keyIdx[s.hovKey]; ok && s.hovKey != "" {
 			s.hoverIdx = i
 		}
+	} else {
+		s.hovKey, s.hovHeld = "", time.Time{}
+	}
+	if i, ok := s.tbHold.row(s); ok {
+		s.hoverIdx = i // a popover the row's toolbar opened holds its hover
 	}
 	if k := s.kbIndex(); k >= 0 {
 		s.hoverIdx = k // the keyboard-selected message draws as hovered
@@ -833,20 +1376,63 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 
 	// the wheel over the message actions (toolbar_scroll.go)
 	actD := s.actionsScroll(gtx)
-
-	// The anchor: the first message wholly on screen last frame, while
-	// nothing has moved the list since (no rebuild, no jump).
-	akey, ay := "", 0
-	if s.laidOut && s.built == s.laidBuilt && samePos(s.list.Position, s.laidPos) && s.list.Position.BeforeEnd {
-		for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
-			if s.items[i].kind == itMsg && s.pos[i] >= 0 {
-				akey, ay = s.items[i].key, s.pos[i]
-				break
-			}
+	line := s.lineOff(gtx)
+	if s.place.key != "" {
+		// a jump's placement: a programmatic scroll, which ends the
+		// reader's running one (Chromium cancels a wheel animation or a
+		// fling on a scrollTop write)
+		if i := s.itemOfKey(s.place.key); i >= 0 {
+			s.list.Position = layout.Position{BeforeEnd: true, First: i, Offset: -gtx.Dp(s.place.off)}
+			s.list.StopScroll()
+			s.actScroll.Stop()
 		}
+		s.place = jumpPlace{}
+	}
+
+	// setContainerHeight (dxC+): the list's height changed (the composer
+	// grew a line, the window resized) while it was within STICKY_EPSILON
+	// of the newest messages' end: it stays at the end; else it keeps its
+	// top (Gio keeps First and Offset)
+	if s.laidOut && size.Y != s.laidH && s.list.ScrollToEnd && s.list.Position.BeforeEnd && s.endGap <= s.stickyPx &&
+		samePos(s.list.Position, s.laidPos) {
+		s.list.Position = layout.Position{}
+	}
+	// a page for PageUp and PageDown (getPageHeight)
+	s.pageH = size.Y - gtx.Dp(21)
+
+	// AnchorLayout.setHeight (dxC+): a row above the anchor line that
+	// grows or shrinks moves the list by as much, so the row on the line
+	// stays where it was (the reader's own scrolling in this frame aside:
+	// ScrollDelta); a list within 2px of its end (STICKY_EPSILON_SETHEIGHT)
+	// that shows the newest messages stays at its end instead. Only while
+	// nothing else moved the list since the last layout (a placement, the
+	// keys, the scrollbar: they say where it is).
+	akey, ay, nearEnd := "", 0, false
+	if s.laidOut && s.built == s.laidBuilt && samePos(s.list.Position, s.laidPos) && (s.list.Position.BeforeEnd || !s.list.ScrollToEnd) {
+		akey, ay = s.lineRow(line)
+		nearEnd = s.list.ScrollToEnd && s.endGap <= gtx.Dp(2)
 	}
 	for i := range s.heights {
 		s.heights[i] = 0
+	}
+	if len(s.tailH) > 4*tailItems || s.tailH == nil {
+		// the last items' heights only: keys of items no longer last go
+		keep := make(map[string]int, tailItems)
+		for i := max(0, len(s.items)-tailItems); i < len(s.items); i++ {
+			if h, ok := s.tailH[s.items[i].key]; ok {
+				keep[s.items[i].key] = h
+			}
+		}
+		s.tailH = keep
+	}
+	if s.measH == nil || len(s.measH) > 2*len(s.items)+256 {
+		keep := make(map[string]int, len(s.items))
+		for _, it := range s.items {
+			if h, ok := s.measH[it.key]; ok {
+				keep[it.key] = h
+			}
+		}
+		s.measH = keep
 	}
 	selfID := ""
 	if h.Core() != nil {
@@ -865,34 +1451,72 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	s.activeTS = activeThreadIn(h, s.ch, s.thread)
 	s.origin, s.size = origin, size
 	s.tip = ""
+	s.stOn = false
 	ls := listClass.Enter(gtx, 0, 0)
 	defer ls.Leave()
 	lay := func() op.CallOp {
 		m := op.Record(gtx.Ops)
+		s.dayCalls = s.dayCalls[:0]
 		s.list.Layout(gtx, len(s.items), func(gtx layout.Context, i int) layout.Dimensions {
+			rc.edge, rc.edgeBottom = s.itemEdge(i)
+			rc.viewH = size.Y
 			d := s.layoutItem(gtx, h, rc, i)
+			rc.viewH = 0
 			s.heights[i] = d.Size.Y
+			s.measH[s.items[i].key] = d.Size.Y
+			if i >= len(s.items)-tailItems {
+				s.tailH[s.items[i].key] = d.Size.Y
+			}
 			return d
 		})
 		return m.Stop()
 	}
-	before := s.list.Position
+	s.viewWaits = 0
+	awaiting := slackc.Awaiting()
 	call := lay()
-	// Nothing scrolled, yet the anchor moved: a row above it changed height
-	// (a channel name or a picture arriving, a plugin's tree). Keep what
-	// the reader is looking at where it was, in this frame: lay out again
+	// The row on the line moved by more than the reader scrolled: a row
+	// above it changed height (a channel name or a picture arriving, a
+	// plugin's tree). Keep it where it was, in this frame: lay out again
 	// with the offset corrected and draw only that.
-	if akey != "" && samePos(s.list.Position, before) {
-		if y, ok := s.yOfKey(akey, size.Y); ok && y != ay {
+	if akey != "" {
+		d := s.list.ScrollDelta()
+		if y, ok := s.yOfKey(akey, size.Y); ok && y != ay-d {
 			for i := range s.heights {
 				s.heights[i] = 0
 			}
-			s.list.Position.Offset += y - ay
+			if nearEnd && d == 0 {
+				s.list.Position = layout.Position{} // within 2px of the end: it stays at the end
+			} else {
+				s.list.Position.Offset += y - (ay - d)
+			}
+			call = lay()
+		} else if p := s.list.Position; nearEnd && d == 0 && p.First+p.Count >= len(s.items) && -p.OffsetLast > gtx.Dp(2) {
+			// setHeight sticks before any row's compensation
+			// (shouldStickToBottom(n, 2)): a row below the line that grew
+			// left the list short of its end
+			for i := range s.heights {
+				s.heights[i] = 0
+			}
+			s.list.Position = layout.Position{}
 			call = lay()
 		}
 	}
-	call.Add(gtx.Ops)
-	s.laidOut, s.laidPos, s.laidBuilt = true, s.list.Position, s.built
+	if s.holdOpen(gtx, now, slackc.Awaiting() != awaiting) {
+		skeletonRows(gtx, c, size) // the rows are laid out and mounted, not shown
+	} else {
+		call.Add(gtx.Ops)
+	}
+	s.endGap = s.gapToEnd(s.list.Position)
+	s.laidOut, s.laidPos, s.laidBuilt, s.laidAt, s.laidH = true, s.list.Position, s.built, gtx.Now, size.Y
+	if s.thread && s.snap.loaded {
+		s.thrOpening = false // the pane shows its thread: a jump now is a re-highlight
+	}
+	if s.pointerIn && (s.list.ScrollDelta() != 0 || actD != 0) {
+		s.hovHeld = gtx.Now.Add(hoverScrollHold)
+		gtx.Execute(op.InvalidateCmd{At: s.hovHeld})
+	}
+	s.releaseBigRows(gtx.Now)
+	defer s.pageSelect() // after the positions below (kbnav.go)
 	s.actionsScrollEnd(actD)
 
 	// positions of visible items
@@ -908,56 +1532,129 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 		y += s.heights[i]
 		s.visible[1] = i + 1
 	}
-	// contentH is the total item height when every item was laid out (the
-	// ui root puts a short thread's reply box under it), else 0.
+	if s.thread {
+		s.noteTop(gtx.Now)
+	}
+	s.kbWheelBlur(gtx, size) // after the positions: the selected row's (kbnav.go)
+	// MessageBackground's componentWillUnmount: the highlighted row leaving
+	// the drawn rows (scrolled out of the virtual list) ends its flash
+	if s.highlight != "" {
+		drawn := false
+		for _, r := range s.laid {
+			if r.key == s.highlight {
+				drawn = true
+				break
+			}
+		}
+		switch {
+		case drawn:
+			s.hlSeen = true
+		case s.hlSeen:
+			s.highlight, s.hlSeen = "", false
+		}
+	}
+	// where the thread's "input" row is: the host draws the reply box
+	// there, below the list (clipped away) when the row is out of view
+	s.inputY = size.Y
+	in := len(s.items) - 1
+	hasInput := in >= 0 && s.items[in].kind == itInput
+	if hasInput && in >= s.visible[0] && in < s.visible[1] {
+		s.inputY = s.pos[in]
+	}
+	// contentH is the total item height when every item was laid out, the
+	// reply box's row aside (a short thread ends there), else 0.
 	s.contentH = 0
 	if p.First == 0 && s.visible[1] == len(s.items) {
 		s.contentH = y + p.Offset
+		if hasInput {
+			s.contentH -= s.heights[in]
+		}
 	}
-	if !s.unreadSeen && s.opened {
-		ui := s.unreadIndex()
-		s.unreadSeen = ui < 0 || (ui >= s.visible[0] && ui < s.visible[1])
+	if !s.unreadSeen && s.opened && !s.held {
+		s.unreadSeen = s.unreadLineVisible(h, !p.BeforeEnd)
 	}
 
 	s.updateUnreadThreads(h)
-	s.contextMenu(h, origin)
-	s.overlays(gtx, h, rc, size)
-	s.layoutScrollbar(gtx, c, size, now)
+	if s.held {
+		s.ctx = ctxPress{} // a press on the skeleton opens no row's menu
+	} else {
+		s.contextMenu(h, origin)
+		s.overlays(gtx, h, rc, size)
+	}
+	if s.held {
+		// no scrollbar over the skeleton
+	} else if s.thread && s.inputOn {
+		// the host draws the reply box in the list's "input" row, and the
+		// scrollbar goes after it (ThreadView.DrawScrollbar): Slack's
+		// thread pane is one scroll container, its scrollbar above every
+		// row, the input's too
+		m := op.Record(gtx.Ops)
+		s.layoutScrollbar(gtx, c, size, now)
+		s.sbCall, s.sbDeferred, s.sbAt = m.Stop(), true, gtx.Now
+	} else {
+		s.layoutScrollbar(gtx, c, size, now)
+	}
 	area.Pop()
+	s.reportMedia() // the video tiles' share on screen (file_rects.go)
 
-	// jumping to a message older than what's loaded: page back until found
-	// (bounded), then sync() positions on it.
-	if s.pendingJump != "" && !s.thread && s.snap.loaded && !s.snap.older {
-		if s.snap.hasMore && len(s.snap.msgs) > 0 && tsLess(s.pendingJump, s.snap.msgs[0].m.TS) && s.jumpPages < 20 && now.Sub(s.lastOlder) > 300*time.Millisecond {
-			// a page refused (a dropped model's reload still out) counts
-			// for nothing: the jump pages from the reloaded window
-			if s.hb.loadOlder(s.m) {
-				s.jumpPages++
-				s.lastOlder = now
-			}
-		} else if !s.snap.hasMore || s.jumpPages >= 20 {
-			s.pendingJump = "" // not in this conversation (or too far back)
+	// jumping to a message what the list shows doesn't reach: Slack's pane
+	// at startTs shows the slice holding it (windows.go): older than its
+	// start (or past a window's end), the window around it, once
+	// (openWindow), the conversation's newest messages when they hold it;
+	// sync() places it, or the first message after it, once they cover it
+	// (placeJump). One whose window gave way has nowhere to land.
+	// an older page out (olderAhead's prefetch) doesn't hold the jump: the
+	// window it opens turns that page away when it lands (hub.loadOlder)
+	if s.pendingJump != "" && !s.thread && s.snap.loaded && !s.snap.loading && s.snap.around == "" {
+		first, last, ok := s.ends()
+		older := ok && s.snap.hasMore && tsLess(s.pendingJump, first)
+		newer := s.win != nil && ok && tsLess(last, s.pendingJump)
+		switch {
+		case newer && s.newestHold(s.pendingJump):
+			s.leaveWindow() // the conversation's newest messages hold it
+		case (older || newer) && s.aroundFor != s.pendingJump:
+			s.aroundFor = s.pendingJump
+			s.openWindow(s.pendingJump)
+		case (older || newer) && s.win == nil && s.built == s.snap.rev:
+			// its window gave way (it failed, or came back empty) and the
+			// newest messages don't reach it: nothing to land on
+			s.pendingJump = ""
 		}
 	}
 	if s.pendingJump != "" && s.thread && s.snap.loaded && !s.snap.loading && s.built == s.snap.rev {
-		// a thread loads whole (ThreadView.JumpTo): sync() placed the
-		// jump if the thread holds it, so it isn't coming
+		// the slice the jump moved the pane to is in (ThreadView.JumpTo,
+		// thread_load.go): sync() placed the jump if the slice holds it,
+		// so it isn't coming
 		s.pendingJump = ""
 	}
 	s.pendingDateJump(now) // a day pill's "Jump to…" (banners.go)
-	// infinite scroll up
-	if !s.thread && p.First <= 2 && s.snap.hasMore && !s.snap.older && s.snap.loaded && now.Sub(s.lastOlder) > time.Second {
+	if s.thread {
+		s.threadPaging(gtx, h, size, now) // pages before and after the slice (thread_load.go)
+	}
+	// infinite scroll up, ahead of the reader (olderAhead)
+	if !s.thread && s.snap.hasMore && !s.snap.older && s.snap.loaded && now.Sub(s.lastOlder) > time.Second && s.olderAhead(gtx, size) {
 		if s.hb.loadOlder(s.m) {
 			s.lastOlder = now
 		}
+	}
+	// a window short of the newest message: its end in view loads the
+	// next page (requestNewer)
+	if !s.thread && s.snap.newestMissing && !s.snap.newer && s.snap.around == "" && s.snap.loaded &&
+		s.visible[1] >= len(s.items)-2 && now.Sub(s.lastNewer) > time.Second {
+		s.lastNewer = now
+		s.hb.loadNewer(s.m)
 	}
 	// Mark as read: mark_msgs_read_immediately marks as soon as the
 	// conversation shows; Slack's default leaves unseen messages unread,
 	// so the newest must be on screen and the "New" line must have been.
 	pf := uipref.Get()
 	seen := pf.MarkReadImmediately || (!p.BeforeEnd && s.unreadSeen)
-	if !s.thread && !s.noMark && s.snap.loaded && seen && len(s.snap.msgs) > 0 {
-		latest := s.snap.msgs[len(s.snap.msgs)-1].m.TS
+	// a window short of the newest message never marks read: its last
+	// message isn't the conversation's
+	if !s.thread && !s.held && !s.noMark && s.snap.loaded && !s.snap.newestMissing && seen && s.own[1] != "" {
+		// the loaded slice's last real message: a newest message a
+		// plugin's patch hides (dropHidden) is read with the rest
+		latest := s.own[1]
 		app := h.Core()
 		if latest != s.markedTS && app != nil && tsLess(app.Count(s.ch).LastRead, latest) && now.Sub(s.lastMark) > 1500*time.Millisecond {
 			s.markedTS, s.lastMark = latest, now
@@ -974,8 +1671,81 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 	return layout.Dimensions{Size: size}
 }
 
+// itemEdge is where the list is about to put item i on screen, as its
+// Layout asks for it: an item at or after Position.First goes under the
+// ones laid out from First on, so its top is known; one before First
+// (the list filling the space above it) goes over First, so its bottom
+// is. A row hands it to its text (row.bodyWindow).
+func (s *listState) itemEdge(i int) (edge int, bottom bool) {
+	p := s.list.Position
+	if i < p.First {
+		return -p.Offset, true
+	}
+	y := -p.Offset
+	for j := p.First; j < i && j < len(s.heights); j++ {
+		y += s.heights[j]
+	}
+	return y, false
+}
+
+// A row whose text is large (a message of hundreds of thousands of
+// characters, richview giant.go) gives its layout back once it hasn't
+// been drawn for bigRowIdle, not rowIdle: such a layout is megabytes, and
+// Slack's virtual list unmounts a row as soon as it leaves the screen
+// and its overscan (half a screen each side: ftxy overscanRatio .5). Laid
+// out again, it costs tens of milliseconds.
+const (
+	bigRowText = 64 << 10
+	bigRowIdle = time.Second
+)
+
+// releaseBigRows releases the large layouts of rows off screen (unless a
+// selection may span them: copy reads their text).
+func (s *listState) releaseBigRows(now time.Time) {
+	if _, _, _, _, ok := s.ordered(); ok {
+		return
+	}
+	for _, r := range s.rows {
+		if r.rv != nil && r.edit == nil && now.Sub(r.drawn) > bigRowIdle && r.rv.PlainLen() >= bigRowText {
+			r.rv.Release()
+		}
+	}
+}
+
 // laidRow is a message row as a layout put it on screen: its item's key,
 // its top and height in the list.
+// hoverScrollHold is how long after a scroll's last step the hover follows
+// what came under a resting pointer.
+const hoverScrollHold = 100 * time.Millisecond
+
+// hoverKey is the key of the message p hovers in the last frame ("": none):
+// the one whose toolbar p is on, else the one under it.
+func (s *listState) hoverKey(at f32.Point) string {
+	p := image.Pt(int(at.X), int(at.Y))
+	if s.tbKey != "" && p.In(s.tbRect) {
+		return s.tbKey
+	}
+	for _, r := range s.laid {
+		if p.Y >= r.y && p.Y < r.y+r.h {
+			return r.key
+		}
+	}
+	return ""
+}
+
+// KeepMove: a move over the message drawn hovered changes nothing for the
+// list (keepmove; what is in the row answers for itself).
+func (s *listState) KeepMove(e pointer.Event) bool {
+	if e.Kind != pointer.Move || !s.pointerIn || s.sel.dragging {
+		return false
+	}
+	drawn := ""
+	if s.hoverIdx >= 0 && s.hoverIdx < len(s.items) {
+		drawn = s.items[s.hoverIdx].key
+	}
+	return s.hoverKey(e.Position) == drawn
+}
+
 type laidRow struct {
 	key  string
 	y, h int
@@ -1017,28 +1787,30 @@ func (s *listState) react(h Host, r *row, name string, add bool, self string) {
 		s.reactNow(h, app, key, name, add, self)
 		return
 	}
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		// Slack: the reaction button dispatches changeReactionFromUserAction,
-		// whose native submits submitAddOrRemoveReaction (plugins may wrap
-		// either; with none this is just core.React).
-		_, err := taut.Dispatch(ctx, tautOf(), "changeReactionFromUserAction", rxnUserArgs{Key: key, Name: name, Add: &add},
-			func(ctx context.Context, a rxnUserArgs) (any, error) {
-				on := !s.hasOwnReaction(a.Key, a.Name)
-				if a.Add != nil {
-					on = *a.Add
-				}
-				if on && !a.SkipFrecencyRecord {
-					// recordEmojiFrecencyEvent {emojiName, text: ""}
-					app.RecordEmojiFrecency(a.Name, "")
-				}
-				return s.submitReaction(ctx, h, app, a.Key, a.Name, on, self)
-			})
-		if err != nil {
-			h.Toast("Couldn't update reaction")
-		}
-	}()
+	// Slack: the reaction button dispatches changeReactionFromUserAction,
+	// whose native submits submitAddOrRemoveReaction (plugins may wrap
+	// either; with none this is just core.React). The click's: its JS
+	// call is queued now, on the UI goroutine, on the user's lane
+	// (UserAction, DispatchThen), so a plugin click after it can't go
+	// ahead (OwlMode reads its mode in the reaction's patch).
+	ctx, cancel := context.WithTimeout(taut.UserAction(context.Background()), 20*time.Second)
+	taut.DispatchThen(ctx, tautOf(), "changeReactionFromUserAction", rxnUserArgs{Key: key, Name: name, Add: &add},
+		func(ctx context.Context, a rxnUserArgs) (any, error) {
+			on := !s.hasOwnReaction(a.Key, a.Name)
+			if a.Add != nil {
+				on = *a.Add
+			}
+			if on && !a.SkipFrecencyRecord {
+				// recordEmojiFrecencyEvent {emojiName, text: ""}
+				app.RecordEmojiFrecency(a.Name, "")
+			}
+			return s.submitReaction(ctx, h, app, a.Key, a.Name, on, self)
+		}, func(_ any, err error) {
+			cancel()
+			if err != nil {
+				h.Toast("Couldn't update reaction")
+			}
+		})
 }
 
 // reactNow is a pill's click with neither reaction thunk wrapped:
@@ -1193,6 +1965,9 @@ func (s *listState) layoutItemContent(gtx layout.Context, h Host, rc *rowCtx, i 
 		return s.threadSeparator(gtx, h, c, it, w, rc.now)
 	case itBottom:
 		return layout.Dimensions{Size: image.Pt(w, dp(gtx, s.bottomSpacerH(h)))}
+	case itInput:
+		// the reply box's room: the host draws the box there (InputRow)
+		return layout.Dimensions{Size: image.Pt(w, max(s.inputH, 0))}
 	}
 	e := &s.snap.msgs[it.idx]
 	if len(it.group) > 0 {
@@ -1203,11 +1978,18 @@ func (s *listState) layoutItemContent(gtx layout.Context, h Host, rc *rowCtx, i 
 	if !ok {
 		r = newListRow(e, s.thread)
 		s.rows[it.key] = r
+		s.keepEdit(it.key, r)
 	} else if len(it.group) > 0 && r.rev != e.rev {
 		r.set(e)
 	}
 	if s.viewsOn && len(it.group) == 0 {
 		s.applyView(tautOf(), r, rc.now)
+		if r.viewAwait && !r.viewed && r.edit == nil && !r.m.Pending && !r.m.Failed {
+			s.viewWaits++ // draws its source: JS hasn't answered for it
+		}
+		if !r.heldTil.IsZero() {
+			gtx.Execute(op.InvalidateCmd{At: r.heldTil}) // the hold's end draws core's copy if JS hasn't answered
+		}
 	}
 	r.rv.External = true
 	r.drawn = rc.now
@@ -1224,11 +2006,8 @@ func (s *listState) layoutItemContent(gtx layout.Context, h Host, rc *rowCtx, i 
 	rc.hiddenUser, rc.unhidden = hiddenSender(h, &e.m, s.ch)
 	rc.highlight = 0
 	if s.highlight == e.m.TS {
-		if el := rc.now.Sub(s.highlightAt); el < 4*time.Second {
-			rc.highlight = 1
-			if el > 2*time.Second {
-				rc.highlight = float32(4*time.Second-el) / float32(2*time.Second)
-			}
+		if el := rc.now.Sub(s.highlightAt); el < highlightFor {
+			rc.highlight = highlightAlpha(el)
 			gtx.Execute(op.InvalidateCmd{})
 		}
 	}
@@ -1256,15 +2035,35 @@ func (s *listState) layoutItemContent(gtx layout.Context, h Host, rc *rowCtx, i 
 		r.rv.SetOptions(r.rvOpts())
 	}
 	gtx.Constraints.Min.X = w
+	r.statusDrawn = false
+	r.tsTip.begin() // a time this frame doesn't draw holds no hover (popups.TimeLink.Begin)
+	r.compactTip.begin()
 	d := r.layout(gtx, rc)
+	// the sender status's tooltip: the icon's box is where the pointer
+	// is, back by its place in the icon
+	if rc.hovered && r.statusDrawn && r.statusHov {
+		p := image.Pt(int(s.pointer.X-r.statusPt.X), int(s.pointer.Y-r.statusPt.Y))
+		s.stOn, s.stItem, s.stRect = true, i, image.Rectangle{Min: p, Max: p.Add(r.statusSize)}
+		if s.items[i].key != s.stKey {
+			s.stKey, s.stAt, s.stGen = s.items[i].key, rc.now, theme.TipGen()
+		}
+		s.stTip = r.statusTipFor(rc.now)
+	}
 	// hover tooltip for reaction pills
 	if rc.hovered {
 		for k := range r.pills {
-			if k < len(r.reactRects) && k < len(r.groups) && r.pills[k].btn.Hovered() {
+			if k < len(r.reactRects) && k < len(r.groups) && r.pills[k].btn.Hovered() && !r.reactOff { // a disabled pill (canReact) has no tip
 				s.tipRect = r.reactRects[k] // row-local; positioned in overlays
+				if s.tipRect.Empty() {
+					// a plugin's bar child holding several pills: the
+					// pill is where the pointer is, back by its place on it
+					pl := r.pills[k]
+					p := image.Pt(int(s.pointer.X-pl.pt.X), int(s.pointer.Y-pl.pt.Y)-s.pos[i])
+					s.tipRect = image.Rectangle{Min: p, Max: p.Add(pl.ptSize)}
+				}
 				s.tipItem = i
 				if key := s.items[i].key + "\x00" + r.groups[k].name; key != s.tipKey {
-					s.tipKey, s.tipAt = key, rc.now
+					s.tipKey, s.tipAt, s.tipGen = key, rc.now, theme.TipGen()
 				}
 				// ReactionTip mounts once the tooltip shows, and its
 				// TooltipMemberName reads the reactors (getMemberById,
@@ -1350,10 +2149,37 @@ func (s *listState) dayDivider(gtx layout.Context, h Host, c *colors, i int, day
 		btn = &widget.Clickable{}
 		s.dayBtns[key] = btn
 	}
-	if pr, clicked := s.dayPill(gtx, h, c, btn, dayLabel(day, now), w/2, (hh-dp(gtx, mt.dayPillH))/2); clicked {
+	// the pill is drawn by overlays, over the rows (its z-index 2 against
+	// .c-message__actions' 1), unless it's the one stuck to the list's top
+	m := op.Record(gtx.Ops)
+	pr, clicked := s.dayPill(gtx, h, c, btn, dayLabel(day, now), w/2, (hh-dp(gtx, mt.dayPillH))/2)
+	if clicked {
 		s.dayReq = &dayMenuReq{day: day, item: i, r: pr}
 	}
+	s.dayCalls = append(s.dayCalls, dayCall{item: i, call: m.Stop(), r: pr})
 	return layout.Dimensions{Size: image.Pt(w, hh)}
+}
+
+// dayCall is a day divider's pill, in the divider's coordinates.
+type dayCall struct {
+	item int
+	call op.CallOp
+	r    image.Rectangle // the pill
+}
+
+// dayPillWheel is the list's wheel over a day pill drawn over it
+// (toolbar_scroll.go's actScroll): Slack's pill is inside the scroller, so
+// a wheel over it scrolls the pane. Only the pill's own box takes input
+// (its label is pointer-events: none, the 28px pill pointer-events: all;
+// its ring and shadow aren't hit): r is that box in list coordinates. The
+// area passes everything on to what is under it, the pill's button for a
+// click, so it only adds the wheel. Call it after the pill is drawn.
+func (s *listState) dayPillWheel(gtx layout.Context, r image.Rectangle) {
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	st := clip.Rect(r).Push(gtx.Ops)
+	s.actScroll.Add(gtx.Ops)
+	st.Pop()
+	pass.Pop()
 }
 
 func (s *listState) intro(gtx layout.Context, h Host, c *colors, w int) layout.Dimensions {
@@ -1376,6 +2202,17 @@ func (s *listState) intro(gtx layout.Context, h Host, c *colors, w int) layout.D
 	}
 	title := "#" + name
 	sub := "This is the very beginning of the #" + name + " channel."
+	if kind == "im" {
+		// BaseImForeword (foreword.go), but for Slackbot's DM and a member
+		// the store doesn't hold yet
+		if app := h.Core(); app != nil {
+			if cv, ok := app.Conv(s.ch); ok {
+				if d, ok := s.imForewordLayout(gtx, h, c, w, cv); ok {
+					return d
+				}
+			}
+		}
+	}
 	if kind == "im" || kind == "mpim" {
 		title = name
 		sub = "This conversation is just between you and " + name + "."
@@ -1393,20 +2230,64 @@ func (s *listState) intro(gtx layout.Context, h Host, c *colors, w int) layout.D
 	}
 	d = at(gtx, px, y, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Max.X = w - 2*px
-		return label(gtx, th, textStyle{size: 15, col: c.Text2, lineH: 22}, sub)
+		return wrapLabel(gtx, th, textStyle{size: 15, col: c.Text2, lineH: 22}, sub)
 	})
 	y += d.Size.Y
 	if agent != "" {
 		y += dp(gtx, 4)
 		d = at(gtx, px, y, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints.Max.X = w - 2*px
-			return label(gtx, th, textStyle{size: 12, col: c.Text3, lineH: 18},
+			return wrapLabel(gtx, th, textStyle{size: 12, col: c.Text3, lineH: 18},
 				"Content shared here is also processed by "+agent+" according to its terms. "+agent+" uses AI and can make mistakes.")
 		})
 		y += d.Size.Y
 	}
 	y += dp(gtx, 16)
 	return layout.Dimensions{Size: image.Pt(w, y)}
+}
+
+// olderAhead is BaseDynamicList.loadMore's loadPre test (boot-shared
+// akeQ, build 2c4b2e38fc70), run after every update of Slack's message
+// list: the rows it renders reach scrollTop - height*overscanRatio (the
+// virtual list's 0.5) above the viewport, and once the first of them
+// starts less than 400px from the list's top the older page is asked for,
+// while the reader still has half a pane and more to scroll. A row the
+// list hasn't measured counts as its heightCache's DEFAULT_HEIGHT
+// (getMessageListLayout: 80px for the "light" messages theme, Clean, and
+// 60 for "dense", Compact; not the colour mode).
+//
+// That first row starts under 400px exactly when scrollTop - height/2 is
+// short of E, the end of the last row starting under 400px: so only the
+// rows to E and the content over the viewport up to E + height/2 are
+// walked, not every row loaded.
+func (s *listState) olderAhead(gtx layout.Context, size image.Point) bool {
+	p := s.list.Position
+	def := dp(gtx, 80)
+	if uipref.Get().Dense {
+		def = dp(gtx, 60)
+	}
+	rowH := func(i int) int {
+		if i >= p.First && i < len(s.heights) && s.heights[i] > 0 {
+			return s.heights[i]
+		}
+		if hh, ok := s.measH[s.items[i].key]; ok && hh > 0 {
+			return hh
+		}
+		return def
+	}
+	edge := dp(gtx, 400)
+	end := 0 // E
+	for i := 0; i < len(s.items) && end < edge; i++ {
+		end += rowH(i)
+	}
+	limit := end + size.Y/2
+	above := p.Offset // the content over the viewport's top
+	for i := 0; i < min(p.First, len(s.items)); i++ {
+		if above += rowH(i); above >= limit {
+			return false
+		}
+	}
+	return above < limit
 }
 
 // overlays draws the hover toolbar, the sticky day pill, tooltips and the
@@ -1416,7 +2297,11 @@ func (s *listState) overlays(gtx layout.Context, h Host, rc *rowCtx, size image.
 	th := h.Theme()
 	defer clip.Rect(image.Rectangle{Max: size}).Push(gtx.Ops).Pop()
 
-	// sticky day pill
+	// sticky day pill: Slack's label is position: sticky inside its
+	// divider, one pill that stays at the list's top while its day is
+	// there (the divider's own pill until it would pass the top, then
+	// the same pill, stuck, pushed up by the next day's)
+	stuck, stickyAt, stickyDay := -1, 0, time.Time{}
 	if !s.thread {
 		top := s.visible[0]
 		d := -1
@@ -1439,10 +2324,7 @@ func (s *listState) overlays(gtx layout.Context, h Host, rc *rowCtx, size image.
 						break
 					}
 				}
-				day := s.items[d].day
-				if pr, clicked := s.dayPill(gtx, h, c, &s.stickyDay, dayLabel(day, rc.now), size.X/2, pillY); clicked {
-					s.dayReq = &dayMenuReq{day: day, item: -1, r: pr}
-				}
+				stuck, stickyAt, stickyDay = d, pillY, s.items[d].day
 			}
 		}
 	}
@@ -1454,7 +2336,10 @@ func (s *listState) overlays(gtx layout.Context, h Host, rc *rowCtx, size image.
 	if rc.persist {
 		s.persistentActions(gtx, h, rc, size)
 	} else if s.hoverIdx >= s.visible[0] && s.hoverIdx < s.visible[1] && s.hoverIdx < len(s.items) && s.items[s.hoverIdx].kind == itMsg {
-		if r := s.rows[s.items[s.hoverIdx].key]; r != nil && !s.sel.dragging && r.edit == nil && len(s.items[s.hoverIdx].group) == 0 && !r.m.Pending && !r.m.Failed && !r.m.Tombstone {
+		if r := s.rows[s.items[s.hoverIdx].key]; r != nil && !s.sel.dragging && r.edit == nil && len(s.items[s.hoverIdx].group) == 0 && popups.ToolbarShown(h.Core(), &r.m) {
+			// shouldRenderActions: none on a temporary (pending, failed
+			// or client-made ephemeral) message; a tombstone and a
+			// server ephemeral have one (popups/actions_rules.go)
 			s.toolbar(gtx, h, rc, r, s.hoverIdx, size)
 		}
 	}
@@ -1462,9 +2347,36 @@ func (s *listState) overlays(gtx layout.Context, h Host, rc *rowCtx, size image.
 		s.tilt = toolbarTilt{}
 	}
 
+	// the day pills, over the rows and their hover toolbars
+	// (.c-message_list__day_divider__label__pill's z-index 2, 201 in the
+	// older client, against .c-message__actions' 1)
+	for _, dc := range s.dayCalls {
+		if dc.item == stuck || dc.item < s.visible[0] || dc.item >= s.visible[1] || dc.item >= len(s.pos) {
+			continue // the stuck one is drawn at the top below; one off screen isn't drawn
+		}
+		t := op.Offset(image.Pt(0, s.pos[dc.item])).Push(gtx.Ops)
+		dc.call.Add(gtx.Ops)
+		t.Pop()
+		s.dayPillWheel(gtx, dc.r.Add(image.Pt(0, s.pos[dc.item])))
+	}
+	if stuck >= 0 {
+		// the stuck pill's place, before it's drawn: its rect at stickyAt
+		m := op.Record(gtx.Ops)
+		pr, clicked := s.dayPill(gtx, h, c, &s.stickyDay, dayLabel(stickyDay, rc.now), size.X/2, stickyAt)
+		call := m.Stop()
+		if clicked {
+			s.dayReq = &dayMenuReq{day: stickyDay, item: -1, r: pr}
+		}
+		call.Add(gtx.Ops)
+		s.dayPillWheel(gtx, pr)
+	}
+
 	// reaction tooltip
 	if s.tip == "" {
 		s.tipKey = ""
+	} else if s.tipGen != theme.TipGen() {
+		// HideTooltips (Escape, a menu or modal opening): hidden until the
+		// pointer leaves the pill
 	} else if s.tipItem >= s.visible[0] && s.tipItem < s.visible[1] {
 		if wait := s.tipAt.Add(reactionTipDelay); rc.now.Before(wait) {
 			gtx.Execute(op.InvalidateCmd{At: wait})
@@ -1473,6 +2385,21 @@ func (s *listState) overlays(gtx layout.Context, h Host, rc *rowCtx, size image.
 			// deferred: the tip may reach past the pane, over the sidebar
 			m := op.Record(gtx.Ops)
 			reactionGroupTooltip(gtx, h, th, c, &s.tipG, r, theme.WindowBounds(s.origin))
+			op.Defer(gtx.Ops, m.Stop())
+		}
+	}
+
+	// the sender status's tooltip (BaseTooltip's 150 ms)
+	if !s.stOn {
+		s.stKey = ""
+	} else if s.stGen != theme.TipGen() {
+		// hidden (HideTooltips) until the pointer leaves the icon
+	} else if s.stItem >= s.visible[0] && s.stItem < s.visible[1] {
+		if wait := s.stAt.Add(statusTipDelay); rc.now.Before(wait) {
+			gtx.Execute(op.InvalidateCmd{At: wait})
+		} else {
+			m := op.Record(gtx.Ops)
+			statusTooltip(gtx, h, th, c, s.stTip, s.stRect, theme.WindowBounds(s.origin))
 			op.Defer(gtx.Ops, m.Stop())
 		}
 	}
@@ -1556,11 +2483,8 @@ func (s *listState) toolbar(gtx layout.Context, h Host, rc *rowCtx, r *row, idx 
 	y := s.pos[idx] + dp(gtx, actionsTop[at])
 	s.tbRow, s.tbSize, s.tbHov, s.tbAt = r, size, -1, at
 	s.tilt.mount(r)
-	s.quick.prepare(h, s.ch, r)
+	s.quick.prepare(h, s.ch, r, s.thread) // quickReactionsShown
 	s.prepareButtons(h.Core(), r)
-	if !reactable(h.Core(), r, s.thread) { // canAddReaction; ThreadRootCanvas: no quick reactions
-		s.quick.names = s.quick.names[:0]
-	}
 	// message_actions_truncate (L2dv calculateResponsiveActions): the
 	// quick reactions go when the toolbar with them is wider than the
 	// message from its left edge to the toolbar's right edge
@@ -1600,9 +2524,16 @@ func (s *listState) toolbar(gtx layout.Context, h Host, rc *rowCtx, r *row, idx 
 		key, tip, cx = "b"+strconv.Itoa(i), s.tbLabel[i], x+pad+(len(s.quick.names)+slot)*bs+bs/2
 		s.tip = ""
 	}
-	if a := s.tilt.tipAlpha(gtx, key); a > 0 {
+	if key != s.tbTipKey {
+		s.tbTipKey, s.tbTipGen = key, theme.TipGen()
+	}
+	if a := s.tilt.tipAlpha(gtx, key); a > 0 && s.tbTipGen == theme.TipGen() { // hidden (HideTooltips) until the pointer leaves the button
 		btn := image.Rect(cx-bs/2, y+pad, cx-bs/2+bs, y+pad+bs)
+		// deferred: BaseTooltip is a body portal, over the header past the
+		// list's top (its clip), as the reaction and status tips are
+		m := op.Record(gtx.Ops)
 		tooltip(gtx, th, c, tip, btn, theme.WindowBounds(s.origin), a)
+		op.Defer(gtx.Ops, m.Stop())
 	}
 }
 
@@ -1643,36 +2574,67 @@ func (s *listState) actionsAt(idx int, dense bool) int {
 	return actsDefault
 }
 
-// prepareButtons picks r's toolbar buttons and their labels: the thread
-// and share actions follow Slack's rules (actions_rules.go), the rest are
-// always there.
+// prepareButtons picks r's toolbar buttons and their labels
+// (toolbarButtons).
 func (s *listState) prepareButtons(app *core.App, r *row) {
-	s.tbBtns = s.tbBtns[:0]
-	s.tbLabel, s.tbQAs = tbTips, tbQA
+	s.tbBtns, s.tbLabel, s.tbQAs = toolbarButtons(app, &r.src, s.thread, s.tbBtns)
+}
+
+// toolbarButtons picks m's toolbar buttons, in order, with each one's
+// label and data-qa, each by Slack's rule for it (actions_rules.go,
+// popups/actions_rules.go): an ephemeral message keeps ⋮ alone. thread:
+// the list is the thread pane. The answer reuses btns.
+// TestMessageActionsLikeSlack holds it to Slack's own toolbar.
+func toolbarButtons(app *core.App, m *core.Message, thread bool, btns []int) (_ []int, label, qa [tbCount]string) {
+	btns = btns[:0]
+	label, qa = tbTips, tbQA
 	for i := 0; i < tbCount; i++ {
 		switch i {
+		case tbJump:
+			if !thread || m.TS == "" || threadRoot(m) != m.TS || m.Ephemeral || m.Pending || m.Failed {
+				continue
+			}
 		case tbReply:
-			l := replyLabel(app, &r.src, s.thread)
+			l := replyLabel(app, m, thread)
 			if l == "" {
 				continue
 			}
-			s.tbLabel[i] = l
+			label[i] = l
 		case tbForward:
-			l, qa, ok := shareAction(app, &r.src, s.thread)
+			l, q, ok := shareAction(app, m, thread)
 			if !ok {
 				continue
 			}
-			s.tbLabel[i], s.tbQAs[i] = l, qa
+			label[i], qa[i] = l, q
 		case tbTodo:
-			s.tbLabel[i] = todoAction(app, &r.src).Label // Yoyn: "Complete to-do" on a to-do
+			if popups.SaveInTodoSlot(app) { // later_todos off: aHFc's later in the slot
+				if !popups.SaveShown(app, m) {
+					continue
+				}
+				label[i] = popups.SaveActionFor(app, m).Label
+				break
+			}
+			if !popups.TodoShown(app, m) { // on3u: none on an ephemeral or automated message
+				continue
+			}
+			label[i] = todoAction(app, m).Label // Yoyn: "Complete to-do" on a to-do
+		case tbList:
+			if !popups.AddToListShown(app, m) { // shouldShowAddToList: !is_ephemeral
+				continue
+			}
+		case tbMore:
+			if !popups.MoreShown(app, m) { // isOnlyDeletableHere
+				continue
+			}
 		case tbAddReact:
-			if !reactable(app, r, s.thread) {
+			if !reactable(app, m, thread) {
 				continue
 			}
 		}
-		s.tbLabel[i] = tbTip(i, s.tbLabel[i])
-		s.tbBtns = append(s.tbBtns, i)
+		label[i] = tbTip(i, label[i])
+		btns = append(btns, i)
 	}
+	return btns, label, qa
 }
 
 func (s *listState) actionsProps() slackc.Props {
@@ -1743,7 +2705,11 @@ func (s *listState) toolbarButton(gtx layout.Context, i int) layout.Dimensions {
 	m := r.src
 	btn := &s.tb[i]
 	var todo popups.TodoAction
-	if i == tbTodo {
+	saveSlot := i == tbTodo && popups.SaveInTodoSlot(app)
+	if saveSlot {
+		sa := popups.SaveActionFor(app, &m) // the slot's later (bookmark, or bookmark-filled when saved)
+		todo = popups.TodoAction{Label: sa.Label, MenuIcon: sa.Icon, HoverIcon: sa.Icon}
+	} else if i == tbTodo {
 		todo = todoAction(app, &m)
 	}
 	if btn.Clicked(gtx) {
@@ -1751,12 +2717,25 @@ func (s *listState) toolbarButton(gtx layout.Context, i int) layout.Dimensions {
 		switch i {
 		case tbAddReact:
 			_ = rc
-			h.ShowOverlay(popups.NewReactionPicker(h, anchor, m.Channel, m.TS, m.ThreadTS, nil))
+			o := popups.NewReactionPicker(h, anchor, m.Channel, m.TS, m.ThreadTS, nil)
+			holdHover(s, o)
+			h.ShowOverlay(o)
+		case tbJump:
+			h.Navigate("c/" + m.Channel + "/m/" + m.TS)
 		case tbReply:
+			// RwAt.onComment: the comment thunk with threadTs =
+			// msg.thread_ts, so the key is the thread's even for a
+			// broadcast reply, and its box takes the focus as it mounts
+			popups.SetThreadFocusInput(h, m.Channel, threadRoot(&m))
 			h.OpenThread(m.Channel, threadRoot(&m))
 		case tbForward:
 			h.ShowOverlay(popups.NewForwardModal(h, m))
 		case tbTodo:
+			if saveSlot {
+				popups.RunSaveAction(h, m)
+				h.Invalidate()
+				break
+			}
 			s.toggleTodo(h, m)
 		case tbList:
 			if la, ok := h.(ListAdder); ok {
@@ -1778,13 +2757,15 @@ func (s *listState) toolbarButton(gtx layout.Context, i int) layout.Dimensions {
 			if s.thread {
 				where = popups.InThread
 			}
-			h.ShowOverlay(popups.NewMessageMenuOpts(h, anchor, m, popups.MessageMenuOpts{
+			o := popups.NewMessageMenuOpts(h, anchor, m, popups.MessageMenuOpts{
 				Delete:  func(ctx context.Context, ch, ts string) error { return deleteMessage(ctx, app, ch, ts) },
 				OnEdit:  func() { s.startEdit(h, mm.TS) },
 				OnReply: func() { h.OpenThread(mm.Channel, threadRoot(&mm)) },
 				Where:   where,
 				Trigger: trigger,
-			}))
+			})
+			holdHover(s, o) // onMoreActionsMenuOpen: onPopoverOpen
+			h.ShowOverlay(o)
 		}
 	}
 	hov := btn.Hovered()
@@ -1824,6 +2805,9 @@ func (s *listState) toolbarIcon(gtx layout.Context, btn *widget.Clickable, i int
 		col := mixColor(c.ToolbarIcon, c.ToolbarHoverIcon, paint)
 		isz := float32(18)
 		ic := tbIcons[i]
+		if i == tbTodo && !todo.Complete && todo.HoverIcon != "" {
+			ic = todo.HoverIcon // the save slot's bookmark (Add to-do's is todo-add)
+		}
 		if i == tbTodo && todo.Complete {
 			// .c-message_actions__button--complete_todo (and :hover):
 			// content-hgl-2 at font-size 24px, check-circle-filled
@@ -1887,6 +2871,7 @@ func (s *listState) startEdit(h Host, ts string) {
 		}
 		r = newListRow(&s.snap.msgs[i], s.thread)
 		s.rows[ts] = r
+		s.keepEdit(ts, r)
 	}
 	if r.edit != nil {
 		r.edit.Focus()
@@ -1897,7 +2882,8 @@ func (s *listState) startEdit(h Host, ts string) {
 	if t := tautOf(); t != nil && t.ActionablePatched() {
 		src, app := r.src, h.Core()
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// the user's ↑: on their lane, ahead of the queued renders
+			ctx, cancel := context.WithTimeout(taut.UserAction(context.Background()), 5*time.Second)
 			defer cancel()
 			m := src
 			if sm, ok := t.ActionableMessage(ctx, src.Channel, src.TS); ok && app != nil {
@@ -1919,30 +2905,69 @@ func (s *listState) openEdit(h Host, m core.Message) {
 	if !ok {
 		return
 	}
-	for _, o := range s.rows {
-		if o.edit != nil {
-			o.edit = nil // one inline editor at a time, like Slack
-		}
-	}
-	t := tautOf()
-	if t != nil {
+	s.closeEdits() // one inline editor at a time, like Slack
+	if t := tautOf(); t != nil {
 		t.SetEditing("main", m.Channel, m.TS, true) // patchMessageText leaves it alone
 	}
-	rr := r
 	r.editFrames = 0
-	r.edit = composer.NewEdit(h, m, func() {
-		rr.edit = nil
-		if t != nil {
-			t.SetEditing("main", m.Channel, m.TS, false)
-		}
+	fromInput := s.editFromInput == m.TS
+	s.editFromInput = ""
+	var ed *composer.Composer
+	ed = composer.NewEdit(h, m, func() {
+		s.endEdit(ed)
+		s.editStopped(h, m, fromInput) // stopEditingMessage's focus
 		h.Invalidate()
 	})
+	ed.EditInThread = s.thread // IHC0's inThread: this list's view context
+	r.edit, s.edit, s.editCh, s.editTS = ed, ed, m.Channel, m.TS
 	app := h.Core()
+	r.edit.SaveEditThen = func(ctx context.Context, ch, ts, text string, blocks json.RawMessage, fileIDs []string, done func(error)) {
+		commitEditThen(ctx, app, ch, ts, text, blocks, fileIDs, done)
+	}
 	r.edit.SaveEdit = func(ctx context.Context, ch, ts, text string, blocks json.RawMessage, fileIDs []string) error {
 		return commitEdit(ctx, app, ch, ts, text, blocks, fileIDs)
 	}
 	s.scrollTo(m.TS)
 	h.Invalidate()
+}
+
+// InputFocuser is a Host that can give a conversation's input the focus:
+// channel's (thread "") or its thread's reply box.
+type InputFocuser interface {
+	FocusInput(channel, thread string)
+}
+
+// KeyboardModer is a Host that knows whether the viewer is moving around
+// with the keyboard (Slack's FocusEventManager.hasKeyboardFocus: Tab, F6
+// or an arrow pressed since the last click).
+type KeyboardModer interface {
+	KeyboardMode() bool
+}
+
+func keyboardMode(h Host) bool {
+	k, ok := h.(KeyboardModer)
+	return ok && k.KeyboardMode()
+}
+
+// editStopped is MessageEditInput's stopEditingMessage, an edit saved or
+// cancelled: one started from the conversation's input (Up in it,
+// editStartedFromComposer) gives the input the focus back; in keyboard
+// mode the list takes it at the message (transitionFocusTo the message
+// list with its ts); otherwise the focus stays where it went (the
+// transition to the input isn't forced, and a mouse user's is dropped).
+func (s *listState) editStopped(h Host, m core.Message, fromInput bool) {
+	switch {
+	case fromInput:
+		if f, ok := h.(InputFocuser); ok {
+			thread := ""
+			if s.thread {
+				thread = s.ts
+			}
+			f.FocusInput(m.Channel, thread)
+		}
+	case keyboardMode(h):
+		s.kb.ts, s.kb.focusReq = m.TS, true
+	}
 }
 
 // editLast edits the viewer's most recent message in this list.
@@ -1958,6 +2983,7 @@ func (s *listState) editLast(h Host) bool {
 			if s.thread && m.TS == s.ts && len(s.snap.msgs) > 1 {
 				continue // in a thread, Up edits your last reply first
 			}
+			s.editFromInput = m.TS // stopEditingMessage: the focus goes back to the input
 			s.startEdit(h, m.TS)
 			return true
 		}
@@ -1970,13 +2996,16 @@ func (s *listState) scrollTo(ts string) {
 	for i, it := range s.items {
 		if it.kind == itMsg && it.key == ts {
 			if i == s.newestItem() {
-				s.list.Position = layout.Position{} // newest: stay anchored at the bottom
+				// newest: the end, which a list showing the newest messages
+				// keeps to (a window keeps to none, and Position{} is its top)
+				s.toEnd()
 				return
 			}
 			if i >= s.visible[0] && i < s.visible[1]-1 {
 				return
 			}
 			s.list.Position = layout.Position{BeforeEnd: true, First: max(0, i-2)}
+			s.stopScroll()
 			return
 		}
 	}
@@ -1989,6 +3018,7 @@ func (s *listState) scrollToFind(ts string, off int) bool {
 	for i, it := range s.items {
 		if it.kind == itMsg && it.key == ts {
 			s.list.Position = layout.Position{BeforeEnd: true, First: i, Offset: -off}
+			s.stopScroll()
 			return true
 		}
 	}
@@ -2114,22 +3144,329 @@ func (s *listState) editComposer() *composer.Composer {
 	return nil
 }
 
-// placeJump puts a pending jump's message near the top of the view
-// (two rows above it) once the built items hold it, and flashes it from
-// then.
+// placeJump places a pending jump's message once the built items hold
+// it, and flashes it from then. Slack's message list scrolls the startTs
+// message to the anchor line, ANCHOR_OFFSET under its top, for a message
+// it holds (scrollToKey: AnchorLayout.getOffsetForKey) as for one it
+// loads (the layout's anchor), bracketed by the content's ends. The
+// anchor drops at that scroll's echo (MessageList.onScroll), so nothing
+// holds the message after: AnchorLayout's own anchoring keeps the row on
+// the line through height and item changes (lineRow). highlightRoot's
+// highlightLazy scrolls only to a message whose top isn't on screen
+// (scrollToKey's lazy: isItemInView).
 func (s *listState) placeJump(now time.Time) {
-	if s.pendingJump == "" {
+	if s.pendingJump == "" || s.thread { // a thread's: placeThreadJump
 		return
 	}
 	for i, it := range s.items {
 		if it.kind == itMsg && it.idx < len(s.snap.msgs) && s.snap.msgs[it.idx].m.TS == s.pendingJump {
-			s.list.Position = layout.Position{BeforeEnd: true, First: max(0, i-2)}
+			if !s.jumpLazy || !s.topOnScreen(it.key) {
+				s.placeAt(i, anchorOffset)
+			}
+			s.jumpLazy = false
 			s.positioned = true
+			if s.highlight == s.pendingJump && s.hlRestart {
+				s.highlightAt = now // the flash starts as its message is placed
+			}
 			s.pendingJump = ""
-			s.highlightAt = now
 			return
 		}
 	}
+	// No row has it (a message deleted since, a reply the history never
+	// holds, a join folded into a group): once what the list shows covers
+	// it, the jump is to the first message at or after it, Slack's
+	// findTimestampClosestToStartTs (find(timestamps, t => t >= startTs)),
+	// with nothing to flash (its highlightTs names no row); with nothing at
+	// or after it, the end (getOffsetForKey(undefined)). Nothing stays
+	// pending, once taut's answer of what plugins' patches hide is as of
+	// the jump's highlight (Slack's highlightTs, which HideResolved reads
+	// to keep a linked ticket shown: historyHidden).
+	if s.thread || !s.jumpCovered() || !s.histOK {
+		return
+	}
+	if i := s.firstItemFrom(s.pendingJump); i >= 0 {
+		s.placeAt(i, anchorOffset)
+	} else {
+		s.toEnd() // a window's end too (Position{} is its top)
+	}
+	s.jumpLazy = false
+	s.positioned = true
+	s.pendingJump = ""
+}
+
+// placeThreadJump is a thread pane's jump (ThreadView.JumpTo) once the
+// slice it asked for is in (jumpThread: the store's slice at the reply,
+// read around it when the store has none; thread_load.go): a pane that
+// just opened starts at getThreadStartPosition's message (threadStart:
+// the reply 100px under the top, or at the top when it's an unread one at
+// or before the last read), and one already showing the thread scrolls
+// that message's top to the list's top unless its top is on screen
+// (scrollToKey lazy, the thread list's anchor line at the top). A ts the
+// slice doesn't hold starts it at the newest message at or before it,
+// else at its top.
+func (s *listState) placeThreadJump(now time.Time) {
+	if s.pendingJump == "" || !s.snap.loaded || s.snap.loading || s.built != s.snap.rev {
+		return
+	}
+	key, offset := s.pendingJump, false
+	if !s.jumpExact || s.itemOfKey(key) < 0 {
+		key, offset = s.threadStart(s.pendingJump)
+	}
+	i := s.itemOfKey(key)
+	switch {
+	case i < 0:
+		s.list.Position = layout.Position{BeforeEnd: true} // getOffsetForKey of a ts it doesn't hold: 0
+		s.stopScroll()
+	case s.jumpLazy && s.topOnScreen(key):
+	case s.jumpLazy || !offset:
+		s.placeAt(i, 0)
+	default:
+		s.placeAt(i, 100) // getThreadStartPosition's startOffset
+	}
+	if s.highlight == s.pendingJump && s.hlRestart {
+		s.highlightAt = now // the flash starts as its message is placed
+	}
+	s.pendingJump, s.jumpLazy, s.jumpExact = "", false, false
+}
+
+// mounted reports whether the list was drawn in the latest frame lists
+// drew (or the one before, when another list drew first this frame): its
+// rows are mounted, so a repeat jump finds its flash running. A list off
+// screen since mounts its rows anew, and their flash starts over.
+func (s *listState) mounted() bool {
+	latest, before := s.hb.latestFrames()
+	return s.laidOut && (s.laidAt.Equal(latest) || s.laidAt.Equal(before))
+}
+
+// tailItems is how many of the last items' heights the list keeps
+// (tailH): enough for the gap to its end past what a layout reached.
+const tailItems = 8
+
+// gapToEnd is how far the list sits above its end at p, px: past its
+// last laid-out item's bottom, the items after it at the heights they
+// last laid out at (the 24px bottom spacer under a list 35px from its
+// end: the layout stops at the viewport). MaxInt32 when that's more than
+// tailItems or one hasn't laid out yet. It counted only a list whose last
+// item was in view, so STICKY_EPSILON reached no further than the spacer.
+func (s *listState) gapToEnd(p layout.Position) int {
+	last := p.First + p.Count
+	if last >= len(s.items) {
+		return max(0, -p.OffsetLast)
+	}
+	if len(s.items)-last > tailItems {
+		return math.MaxInt32
+	}
+	gap := -p.OffsetLast
+	for i := last; i < len(s.items); i++ {
+		h, ok := s.tailH[s.items[i].key]
+		if !ok {
+			return math.MaxInt32
+		}
+		gap += h
+	}
+	return max(0, gap)
+}
+
+// gapNow is how far the list sits above its end where it is now: the last
+// layout's gap (endGap), moved by as much as a place written since then
+// moved it (the page keys, the scrollbar, ScrollPx), by the heights the
+// last layout measured; MaxInt32 when they don't reach. setKeys's
+// stickToBottom reads the scrollTop such a write just set (dxC+): a new
+// message in the frame after PageUp from the end took the list back down.
+func (s *listState) gapNow() int {
+	p, q := s.list.Position, s.laidPos
+	if samePos(p, q) || s.endGap == math.MaxInt32 {
+		return s.endGap
+	}
+	if !p.BeforeEnd {
+		return 0 // a ScrollToEnd list's end
+	}
+	up := q.Offset - p.Offset // how much higher p sits than the last layout
+	for i := p.First; i < q.First; i++ {
+		if i >= len(s.heights) || s.heights[i] <= 0 {
+			return math.MaxInt32
+		}
+		up += s.heights[i]
+	}
+	for i := q.First; i < p.First; i++ {
+		if i >= len(s.heights) || s.heights[i] <= 0 {
+			return math.MaxInt32
+		}
+		up -= s.heights[i]
+	}
+	return max(0, s.endGap+up)
+}
+
+// stopScroll ends the reader's running scroll (a wheel curve, a fling)
+// where code writes the list's place: Chromium cancels a scroll animation
+// on a scrollTop write, so the rest of the curve doesn't move the list off
+// it (an upward notch, then End inside its curve, left the list short of
+// its end).
+func (s *listState) stopScroll() {
+	s.list.StopScroll()
+	s.actScroll.Stop()
+}
+
+// toEnd puts the list at its end, whether or not it keeps to it.
+func (s *listState) toEnd() {
+	s.stopScroll()
+	s.list.Position = layout.Position{} // a ScrollToEnd list: its end
+	if !s.list.ScrollToEnd {
+		s.list.Position = layout.Position{BeforeEnd: true, First: len(s.items)} // drawn back from the last item
+	}
+}
+
+// placeAt places item i off under the list's top in the next layout.
+func (s *listState) placeAt(i int, off unit.Dp) {
+	s.place = jumpPlace{key: s.items[i].key, off: off}
+	s.list.Position = layout.Position{BeforeEnd: true, First: i} // until the layout places it
+}
+
+// jumpCovered reports whether the messages the list shows cover the
+// pending jump's ts: loaded, no load out for it, and the ts within them
+// (from their first message on, or anywhere before it when nothing is
+// older; up to their last, or past it when they end at the newest).
+func (s *listState) jumpCovered() bool {
+	first, last, ok := s.ends()
+	if !s.snap.loaded || s.snap.loading || s.snap.around != "" || !ok || s.built != s.snap.rev {
+		return false
+	}
+	ts := s.pendingJump
+	return (!s.snap.hasMore || !tsLess(ts, first)) && (!s.snap.newestMissing || !tsLess(last, ts))
+}
+
+// takeJump takes a plugin's jumpToReply from the snapshot (the model's
+// jump): the jump, and a new flash, as highlight and JumpTo start one. It
+// kept an earlier flash's hlSeen, and the unmount rule ended this flash in
+// the first layout that didn't draw its message yet.
+func (s *listState) takeJump(now time.Time) {
+	if s.snap.jump == "" {
+		return
+	}
+	s.highlight, s.highlightAt, s.hlSeen, s.hlRestart = s.snap.jump, now, false, true
+	s.pendingJump, s.snap.jump = s.snap.jump, ""
+	if s.thread {
+		// the jump places the list, not the thread's start position, and
+		// scrolls even a message already on screen to the top
+		s.jumpExact, s.jumpLazy, s.positioned = true, false, true
+		s.place = jumpPlace{}
+	}
+}
+
+// ends is the first and last message of the list's model (ok: it has
+// any): the range a jump or a date reads. Plugins' injected messages
+// (mergeInjected) don't widen it: one from today under a window from
+// months ago counted as the window's end, and a jump past the window
+// landed on it.
+func (s *listState) ends() (first, last string, ok bool) {
+	return s.own[0], s.own[1], s.own[0] != ""
+}
+
+// firstItemFrom is the first message item holding a message at or after
+// ts (a join group by its last), -1 for none.
+func (s *listState) firstItemFrom(ts string) int {
+	for i, it := range s.items {
+		if it.kind == itMsg && it.idx < len(s.snap.msgs) && !tsLess(s.snap.msgs[it.idx].m.TS, ts) {
+			return i
+		}
+	}
+	return -1
+}
+
+// jumpPlace is a jump's placement (placeJump): the item keyed key, off
+// under the list's top.
+type jumpPlace struct {
+	key string
+	off unit.Dp
+}
+
+// lineOff is the list's anchor line under its top, px, and it notes it and
+// STICKY_EPSILON for the next sync: AnchorLayout's ANCHOR_OFFSET and
+// STICKY_EPSILON as getMessageListLayout makes them (IY25/5cnQ: 64, and
+// half the default row height, 80 for the "light" messages theme and 60
+// for "dense", so 40 Clean and 30 Compact) in a conversation, and the
+// thread list's own AnchorLayout's (Twp/: new AnchorLayout(), the line at
+// the top, 2) in a thread. The theme getMessageListLayout reads is
+// MessagePane's (xp33: "dense" === messages_theme ? "dense" : "light"),
+// not the color mode.
+func (s *listState) lineOff(gtx layout.Context) int {
+	line, eps := 0, unit.Dp(2)
+	if !s.thread {
+		line, eps = gtx.Dp(anchorOffset), 40
+		if uipref.Get().Dense {
+			eps = 30
+		}
+	}
+	s.linePx, s.stickyPx = line, gtx.Dp(eps)
+	return line
+}
+
+// lineRow is the row on the anchor line, line px under the list's top, in
+// the last layout, and its top: findAnchor's row, the first message row
+// ending below the line ("" for none).
+func (s *listState) lineRow(line int) (string, int) {
+	for i := s.visible[0]; i < s.visible[1] && i < len(s.items) && i < len(s.pos) && i < len(s.heights); i++ {
+		if s.items[i].kind == itMsg && s.pos[i]+s.heights[i] > line {
+			return s.items[i].key, s.pos[i]
+		}
+	}
+	return "", 0
+}
+
+// lineRows is the message rows from the one on the anchor line (lineRow)
+// down to the last in view, with their tops as the last layout drew them:
+// findAnchor's candidates when the keys change (setKeys walks the old
+// keys to the first row ending below the line that's still there).
+func (s *listState) lineRows(line int) []laidRow {
+	var out []laidRow
+	for i := s.visible[0]; i < s.visible[1] && i < len(s.items) && i < len(s.pos) && i < len(s.heights); i++ {
+		if s.items[i].kind == itMsg && (len(out) > 0 || s.pos[i]+s.heights[i] > line) {
+			out = append(out, laidRow{key: s.items[i].key, y: s.pos[i], h: s.heights[i]})
+		}
+	}
+	return out
+}
+
+// itemOfKey is the item keyed key, -1 for none.
+func (s *listState) itemOfKey(key string) int {
+	if i, ok := s.sel.keyIdx[key]; ok && i < len(s.items) && s.items[i].key == key {
+		return i
+	}
+	for i := range s.items {
+		if s.items[i].key == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// topOnScreen reports whether the list draws message item key's top
+// inside it (isItemInView, which reads the live scroll): from its last
+// layout, only when that laid out these very items in the latest frame
+// lists drew (or the one before, when another list already drew this
+// frame). A list off screen since, or rebuilt since, doesn't know.
+func (s *listState) topOnScreen(key string) bool {
+	latest, before := s.hb.latestFrames()
+	if !s.laidOut || s.laidBuilt != s.built || s.laidAt.IsZero() || !s.laidAt.Equal(latest) && !s.laidAt.Equal(before) {
+		return false
+	}
+	for _, r := range s.laid {
+		if r.key == key {
+			return r.y >= 0 && r.y <= s.size.Y
+		}
+	}
+	return false
+}
+
+// firstVisibleMsg is the first message the list showed last frame ("" for
+// none).
+func (s *listState) firstVisibleMsg() string {
+	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
+		if s.items[i].kind == itMsg {
+			return s.items[i].key
+		}
+	}
+	return ""
 }
 
 // Sending from the composer under a channel (Slack's sendMessage thunk,
@@ -2155,7 +3492,10 @@ func (s *listState) placeJump(now time.Time) {
 // through sendDraftFiles, whose appendPlaceholderMessage has no
 // jumpToTimestamp, and a thread reply (thread_ts) skips it.
 const (
-	sendJumpOffset = 64               // ANCHOR_OFFSET, dp
+	// anchorOffset is ANCHOR_OFFSET (getMessageListLayout, IY25: 64, 120
+	// for the degraded list), dp: the anchor line under the list's top
+	anchorOffset   = 64
+	sendJumpOffset = anchorOffset     // dp
 	sendJumpWait   = 10 * time.Second // the copy is in at once; this only drops a send that never reached core
 )
 
@@ -2179,6 +3519,7 @@ func (s *listState) placeSendJump(gtx layout.Context, now time.Time) {
 			// Gio's List clamps an offset past the end the way
 			// bracketScrollTop does: the end then sits at the bottom
 			s.list.Position = layout.Position{BeforeEnd: true, First: i, Offset: -gtx.Dp(sendJumpOffset)}
+			s.stopScroll()
 			s.positioned = true
 			s.sendCID = ""
 			return
@@ -2187,12 +3528,54 @@ func (s *listState) placeSendJump(gtx layout.Context, now time.Time) {
 }
 
 func (s *listState) closeEdits() {
-	t := tautOf()
+	if s.edit != nil {
+		s.endEdit(s.edit)
+	}
 	for _, r := range s.rows {
-		if r.edit != nil && t != nil {
-			t.SetEditing("main", r.src.Channel, r.src.TS, false)
-		}
 		r.edit = nil
+	}
+}
+
+// endEdit is the end of inline editor ed (saved, cancelled, dropped): its
+// row draws the message again and, if it's the list's open one, Taut
+// hears the edit closed.
+func (s *listState) endEdit(ed *composer.Composer) {
+	for _, r := range s.rows {
+		if r.edit == ed {
+			r.edit = nil
+		}
+	}
+	if s.edit != ed {
+		return
+	}
+	if t := tautOf(); t != nil {
+		t.SetEditing("main", s.editCh, s.editTS, false)
+	}
+	s.edit, s.editCh, s.editTS = nil, "", ""
+}
+
+// keepEdit gives row r, made for the message keyed key, the list's open
+// inline editor if it's that message's: the row the sync dropped while the
+// list showed a jump's window (or rebuilt) had it. Slack's edit is the
+// window's messageEditWindow entry and a draft, not the row's: back at the
+// message the editor shows again, with what was typed. It takes the
+// keyboard when asked (Edit again, a click), not by itself.
+func (s *listState) keepEdit(key string, r *row) {
+	if s.edit == nil || key != s.editTS || r.edit != nil || s.edit.Done() {
+		return
+	}
+	r.edit, r.editFrames = s.edit, editFocusFrames
+}
+
+// dropDeletedEdit ends the open inline editor whose message the
+// conversation's own messages no longer hold although they span it: the
+// message was deleted. A jump's window not holding it isn't that.
+func (s *listState) dropDeletedEdit(live map[string]bool) {
+	if s.edit == nil || s.win != nil || live[s.editTS] {
+		return
+	}
+	if first, last, ok := s.ends(); ok && !tsLess(s.editTS, first) && !tsLess(last, s.editTS) {
+		s.endEdit(s.edit)
 	}
 }
 
@@ -2213,6 +3596,13 @@ func (s *listState) layoutLoadError(gtx layout.Context, h Host, c *colors, size 
 		} else {
 			s.hb.retry(s.m)
 		}
+	}
+	// a frame when the backoff ends: that one's ensureLoaded loads again
+	s.m.mu.Lock()
+	next := s.m.retryAt
+	s.m.mu.Unlock()
+	if next.After(gtx.Now) {
+		gtx.Execute(op.InvalidateCmd{At: next})
 	}
 	st := textStyle{size: 15, col: c.Text2, lineH: 22}
 	lk := textStyle{size: 15, weight: theme.Bold, col: c.Link, lineH: 22}

@@ -88,6 +88,9 @@ func NewAppDetailsView(h Host, userID, botID string) *AppDetailsView {
 // UserID is the app's bot user the view was opened for.
 func (v *AppDetailsView) UserID() string { return v.uid }
 
+// Bot is the bot the view was opened for ("": the member's own).
+func (v *AppDetailsView) Bot() string { return v.bot }
+
 // Card is the app's profile once loaded.
 func (v *AppDetailsView) Card() (core.AppCard, bool) {
 	if v.card == nil {
@@ -469,9 +472,7 @@ func (v *AppDetailsView) overflow(c core.AppCard) []MenuItem {
 		if base := strings.TrimSuffix(h.Core().C.Creds.TeamURL, "/"); base != "" {
 			link := base + "/services/" + c.BotID + "?settings=1"
 			out = append(out, MenuItem{Label: "Configuration", Icon: "new-window", Do: func() {
-				if err := openurl.Open(link); err != nil {
-					h.Toast("Couldn't open the link: " + errText(err))
-				}
+				openurl.OpenExternal(link)
 			}})
 		}
 	}

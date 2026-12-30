@@ -49,17 +49,53 @@ func StrokeGamma(c color.NRGBA) float32 {
 	return lo*(1-ty) + hi*ty
 }
 
+// StrokeGammaOn is StrokeGamma when the icon's actual opaque surface color
+// bg is known (for example white icons on a light pastel workspace rail or
+// top nav, where StrokeGamma's dark-surface guess #1a1d21 would thin the
+// strokes by ~-0.31 px instead of ~-0.05 px). When bg.A == 0 it falls back
+// to StrokeGamma.
+func StrokeGammaOn(ink, bg color.NRGBA) float32 {
+	if strokeGammaOff || ink.A == 0 {
+		return 0
+	}
+	if bg.A == 0 {
+		return StrokeGamma(ink)
+	}
+	sgOnOnce.Do(sgOnBuild)
+	iy := (0.299*float32(ink.R) + 0.587*float32(ink.G) + 0.114*float32(ink.B)) / 255
+	by := (0.299*float32(bg.R) + 0.587*float32(bg.G) + 0.114*float32(bg.B)) / 255
+	al := float32(ink.A) / 255
+	fi, fb, fa := iy*sgOnN, by*sgOnN, al*sgOnA
+	ii, ib, ia := min(int(fi), sgOnN-1), min(int(fb), sgOnN-1), min(int(fa), sgOnA-1)
+	ti, tb, ta := fi-float32(ii), fb-float32(ib), fa-float32(ia)
+	at := func(i, b, a int) float32 {
+		return sgOnTab[(i*(sgOnN+1)+b)*(sgOnA+1)+a]
+	}
+	c00 := at(ii, ib, ia)*(1-ta) + at(ii, ib, ia+1)*ta
+	c01 := at(ii, ib+1, ia)*(1-ta) + at(ii, ib+1, ia+1)*ta
+	c10 := at(ii+1, ib, ia)*(1-ta) + at(ii+1, ib, ia+1)*ta
+	c11 := at(ii+1, ib+1, ia)*(1-ta) + at(ii+1, ib+1, ia+1)*ta
+	c0 := c00*(1-tb) + c01*tb
+	c1 := c10*(1-tb) + c11*tb
+	return c0*(1-ti) + c1*ti
+}
+
 var strokeGammaOff = func() bool { v := envFloat("CLACK_ICON_GAMMA", 1); return v == 0 }()
 
 const (
 	sgN     = 80 // luma steps
 	sgA     = 16 // alpha steps
 	sgLight = 0.6
+
+	sgOnN = 16 // ink/bg luma steps for StrokeGammaOn
+	sgOnA = 4  // alpha steps for StrokeGammaOn
 )
 
 var (
-	sgOnce sync.Once
-	sgTab  [(sgN + 1) * (sgA + 1)]float32
+	sgOnce   sync.Once
+	sgTab    [(sgN + 1) * (sgA + 1)]float32
+	sgOnOnce sync.Once
+	sgOnTab  [(sgOnN + 1) * (sgOnN + 1) * (sgOnA + 1)]float32
 )
 
 func sgBuild() {
@@ -71,6 +107,18 @@ func sgBuild() {
 		}
 		for j := 0; j <= sgA; j++ {
 			sgTab[i*(sgA+1)+j] = float32(strokeGammaPx(ink, bg, float64(j)/sgA))
+		}
+	}
+}
+
+func sgOnBuild() {
+	for i := 0; i <= sgOnN; i++ {
+		ink := float64(i) / sgOnN
+		for b := 0; b <= sgOnN; b++ {
+			bg := float64(b) / sgOnN
+			for a := 0; a <= sgOnA; a++ {
+				sgOnTab[(i*(sgOnN+1)+b)*(sgOnA+1)+a] = float32(strokeGammaPx(ink, bg, float64(a)/sgOnA))
+			}
 		}
 	}
 }

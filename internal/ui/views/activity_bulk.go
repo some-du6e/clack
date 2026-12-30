@@ -418,7 +418,8 @@ func (v *Activity) bulk(action int) {
 	case 0, 2:
 		read := action == 0
 		prev := make(map[string]bool, len(keys))
-		for _, k := range keys {
+		for i, k := range keys {
+			items[i].Unread = v.isUnread(&items[i], k) // as the row shows it (setRead)
 			if r, ok := v.override[k]; ok {
 				prev[k] = r
 			}
@@ -430,7 +431,8 @@ func (v *Activity) bulk(action int) {
 		} else {
 			v.h.Toast(nsActivity.T("{numItems} {numItems, plural, =1 {item} other {items}} marked as unread", "numItems", n))
 		}
-		v.write("Couldn’t update the items: ", func(ctx context.Context, c *core.App) error {
+		ended := v.recordMarks(keys, items, !read) // pErv ph (activity_marks.go)
+		v.writeThen("Couldn’t update the items: ", func(ctx context.Context, c *core.App) error {
 			if read {
 				return c.MarkActivityReadBulk(ctx, items...)
 			}
@@ -444,7 +446,7 @@ func (v *Activity) bulk(action int) {
 				}
 			}
 			v.dirty = true
-		})
+		}, ended)
 	case 1:
 		for _, k := range keys {
 			v.cleared[k] = true

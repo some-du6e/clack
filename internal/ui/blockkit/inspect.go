@@ -1,6 +1,13 @@
 package blockkit
 
-import "image"
+import (
+	"image"
+	"strings"
+
+	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/popups"
+)
 
 // Read-only views of blockkit's state and the user's modal actions, for
 // tests and debugging (UI goroutine only).
@@ -45,6 +52,31 @@ func OpenModal(h Host) (ModalInfo, bool) {
 	return mi, true
 }
 
+// ModalText is one text of the open modal's top view (a section's text,
+// a field, a hint) as last laid out: its blocks' kinds and the text it
+// drew.
+type ModalText struct {
+	Kinds []richtext.BlockKind
+	Drawn string
+}
+
+// ModalTexts lists the open modal's top view's texts, in no order.
+func ModalTexts(h Host) []ModalText {
+	s := openStack(h)
+	if s == nil {
+		return nil
+	}
+	var out []ModalText
+	for _, v := range s.top().texts {
+		var ks []richtext.BlockKind
+		for _, b := range v.Doc().Blocks {
+			ks = append(ks, b.Kind)
+		}
+		out = append(out, ModalText{Kinds: ks, Drawn: v.TextRange(0, v.PlainLen())})
+	}
+	return out
+}
+
 // FieldInfo is one text input of the open modal's top view.
 type FieldInfo struct {
 	BlockID, ActionID, Type string
@@ -71,13 +103,12 @@ func (s *Stack) fields() []FieldInfo {
 	}
 	sf := s.top()
 	var out []FieldInfo
-	for i := range sf.blocks {
-		b := &sf.blocks[i]
+	for _, b := range allBlocks(sf.blocks) {
 		if b.Type != "input" || b.Element == nil || !isTextInput(b.Element.Type) {
 			continue
 		}
 		e := b.Element
-		w := sf.ws[b.BlockID+"\x00"+e.ActionID+"\x00"+e.Type]
+		w := sf.ws[surfKey(b, e)]
 		if w == nil {
 			continue
 		}
@@ -103,6 +134,38 @@ func (s *Stack) fields() []FieldInfo {
 	}
 	return out
 }
+
+// ModalSelects lists the select menus (static_select, users_select…) of
+// the open modal's top view's input blocks as ModalFields lists its text
+// inputs: R is the field, the anchor its menu opens at.
+func ModalSelects(h Host) []FieldInfo {
+	s := openStack(h)
+	if s == nil || len(s.views) == 0 {
+		return nil
+	}
+	sf := s.top()
+	var out []FieldInfo
+	for i := range sf.blocks {
+		b := &sf.blocks[i]
+		if b.Type != "input" || b.Element == nil || !strings.HasSuffix(b.Element.Type, "_select") {
+			continue
+		}
+		e := b.Element
+		w := sf.ws[surfKey(b, e)]
+		if w == nil {
+			continue
+		}
+		org := sf.org.Add(w.pos)
+		out = append(out, FieldInfo{BlockID: b.BlockID, ActionID: e.ActionID, Type: e.Type, Focused: w.focusedD,
+			R: image.Rectangle{Min: org, Max: org.Add(w.box)}, Body: s.bodyR})
+	}
+	return out
+}
+
+// ShowWatched shows ov as Block Kit's date and time pickers show theirs:
+// wrapped to hear it close (tests: the inspect tool sees through the
+// wrapper).
+func ShowWatched(h Host, ov popups.Overlay) { h.ShowOverlay(&watch{Overlay: ov, onDone: func() {}}) }
 
 // SubmitModal is the user pressing the modal's submit button.
 func SubmitModal(h Host) {
@@ -131,4 +194,40 @@ func (d *AppDM) HomeHash() string {
 		return ""
 	}
 	return d.surf.view.Hash
+}
+
+// ShowModalView opens v as view_opened would (tests).
+func ShowModalView(h Host, v *core.View) { appFor(h).openView(v) }
+
+// PressModalElement presses the element actionID of block blockID in the
+// open modal's top view, as a click on it does (tests); false if there's
+// no such element.
+func PressModalElement(h Host, blockID, actionID string) bool {
+	s := openStack(h)
+	if s == nil {
+		return false
+	}
+	sf := s.top()
+	for _, b := range allBlocks(sf.blocks) {
+		if b.BlockID != blockID {
+			continue
+		}
+		for i := range b.Elements {
+			if e := &b.Elements[i]; e.ActionID == actionID {
+				sf.widget(b, e).press()
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ModalBump reports the open modal's speed bump (the leave prompt or an
+// element's confirm): its header, and whether it's up.
+func ModalBump(h Host) (string, bool) {
+	s := openStack(h)
+	if s == nil || s.bump == nil {
+		return "", false
+	}
+	return s.bump.header, true
 }

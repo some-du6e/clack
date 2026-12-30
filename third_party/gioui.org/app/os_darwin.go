@@ -11,6 +11,7 @@ __attribute__ ((visibility ("hidden"))) void gio_releaseDisplayLink(CFTypeRef dl
 __attribute__ ((visibility ("hidden"))) int gio_startDisplayLink(CFTypeRef dl);
 __attribute__ ((visibility ("hidden"))) int gio_stopDisplayLink(CFTypeRef dl);
 __attribute__ ((visibility ("hidden"))) void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did);
+__attribute__ ((visibility ("hidden"))) double gio_displayLinkPeriod(CFTypeRef dl);
 __attribute__ ((visibility ("hidden"))) void gio_hideCursor();
 __attribute__ ((visibility ("hidden"))) void gio_showCursor();
 __attribute__ ((visibility ("hidden"))) void gio_setCursor(NSUInteger curID);
@@ -73,6 +74,18 @@ type displayLink struct {
 	// asked is the state the main thread last sent on states (Clack
 	// patch 41); Start and Stop are called on the main thread only.
 	asked bool
+	// period is the display's refresh period in ns, 0 when not known
+	// (Clack patch 71).
+	period atomic.Int64
+}
+
+// Period is the display's refresh period, a 60 Hz one's when not known
+// (Clack patch 71).
+func (d *displayLink) Period() time.Duration {
+	if p := d.period.Load(); p > 0 {
+		return time.Duration(p)
+	}
+	return time.Second / 60
 }
 
 // displayLinks maps CFTypeRefs to *displayLinks.
@@ -137,6 +150,8 @@ func (d *displayLink) run(dl C.CFTypeRef) {
 	defer C.gio_releaseDisplayLink(dl)
 	displayLinks.Store(dl, d)
 	defer displayLinks.Delete(dl)
+	notePeriod := func() { d.period.Store(int64(float64(C.gio_displayLinkPeriod(dl)) * 1e9)) }
+	notePeriod()
 	var stopTimer *time.Timer
 	var tchan <-chan time.Time
 	started := false
@@ -174,6 +189,7 @@ func (d *displayLink) run(dl C.CFTypeRef) {
 			}
 		case did := <-d.dids:
 			C.gio_setDisplayLinkDisplay(dl, C.uint64_t(did))
+			notePeriod()
 		case <-d.done:
 			return
 		}
@@ -278,6 +294,16 @@ func windowSetCursor(from, to pointer.Cursor) pointer.Cursor {
 	}
 	C.gio_setCursor(C.NSUInteger(macosCursorID[to]))
 	return to
+}
+
+// windowReapplyCursor forces AppKit to show cur again even when Go's cached
+// cursor has not changed (for example after AppKit's cursorUpdate:, focus
+// changes, or window style/title updates reset NSCursor to arrowCursor).
+func windowReapplyCursor(cur pointer.Cursor) {
+	if cur == pointer.CursorNone {
+		return // NSCursor hide/unhide is reference-counted; already hidden
+	}
+	C.gio_setCursor(C.NSUInteger(macosCursorID[cur]))
 }
 
 func (w *window) wakeup() {

@@ -117,7 +117,7 @@ func newShareIntoFolderModal(h Host, ph popups.Host, ch, folder string, f core.F
 	text := i18n.Plain(body)
 	s.modal = popups.NewModal(ph, popups.ModalOpts{Title: nsTabbed.T("Share this file?"), AutoFocus: share,
 		Body: func(gtx C) D {
-			d := th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: th.C.Fg}, text)
+			d := popups.TextBox(gtx, th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wReg, Color: th.C.Fg}, text)
 			if !(f.IsCanvas || f.IsList) {
 				return D{Size: image.Pt(gtx.Constraints.Max.X, d.Size.Y+gtx.Dp(16))}
 			}
@@ -144,7 +144,7 @@ func newShareIntoFolderModal(h Host, ph popups.Host, ch, folder string, f core.F
 					theme.RRect(gtx, r.Inset(max(1, gtx.Dp(1))), gtx.Dp(8)-1, th.C.Bg)
 					dirAt(gtx, image.Pt(gtx.Dp(12), 0), func(gtx C) D {
 						return vmid(gtx, hh, func(gtx C) D {
-							return th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: th.C.Fg, MaxLines: 1}, label)
+							return popups.TextBox(gtx, th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: wBold, Color: th.C.Fg, MaxLines: 1}, label)
 						})
 					})
 					s.btnSz = r.Max

@@ -38,6 +38,7 @@ __attribute__ ((visibility ("hidden"))) CALayer *gio_layerFactory(BOOL presentWi
 // fullScreenTransition is a Clack patch (CLACK_PATCHES.md §32): the window
 // is entering or leaving full screen, and counts as visible meanwhile.
 @property BOOL fullScreenTransition;
+@property (strong) NSTrackingArea *cursorTrackingArea;
 @end
 
 // AppKit's undocumented hook for the parts of a view under a transparent
@@ -334,7 +335,28 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 	// Clack patch (CLACK_PATCHES.md §24): the click count of a press or
 	// release (NSEvent raises for any other kind).
 	NSInteger clicks = (typ == MOUSE_DOWN || typ == MOUSE_UP) ? event.clickCount : 0;
-	gio_onMouse(view.handle, (__bridge CFTypeRef)event, typ, event.buttonNumber, p.x, height - p.y, dx, dy, [event timestamp], [event modifierFlags], clicks);
+	// Clack patch 68 (CLACK_PATCHES.md §68): the button by the event's
+	// type, as Chromium's WebMouseEventBuilder takes it (an other button's
+	// event alone reads buttonNumber: one made with mouseEventWithType: has
+	// 0 whatever its type); the buttons down now; and whether this is a
+	// mouseMoved:, which comes with none down.
+	NSInteger btn = event.buttonNumber;
+	switch (event.type) {
+	case NSEventTypeLeftMouseDown:
+	case NSEventTypeLeftMouseUp:
+	case NSEventTypeLeftMouseDragged:
+		btn = 0;
+		break;
+	case NSEventTypeRightMouseDown:
+	case NSEventTypeRightMouseUp:
+	case NSEventTypeRightMouseDragged:
+		btn = 1;
+		break;
+	default:
+		break;
+	}
+	int moved = event.type == NSEventTypeMouseMoved;
+	gio_onMouse(view.handle, (__bridge CFTypeRef)event, typ, btn, p.x, height - p.y, dx, dy, [event timestamp], [event modifierFlags], clicks, [NSEvent pressedMouseButtons], moved);
 }
 
 @implementation GioView
@@ -362,6 +384,20 @@ static void handleMouse(GioView *view, NSEvent *event, int typ, CGFloat dx, CGFl
 }
 - (void)viewDidMoveToWindow {
 	gio_onAttached(self.handle, self.window != nil ? 1 : 0);
+}
+- (void)updateTrackingAreas {
+	[super updateTrackingAreas];
+	if (self.cursorTrackingArea != nil) {
+		[self removeTrackingArea:self.cursorTrackingArea];
+	}
+	NSTrackingAreaOptions opts = NSTrackingCursorUpdate | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect;
+	self.cursorTrackingArea = [[NSTrackingArea alloc] initWithRect:NSZeroRect options:opts owner:self userInfo:nil];
+	[self addTrackingArea:self.cursorTrackingArea];
+}
+- (void)cursorUpdate:(NSEvent *)event {
+	if (self.handle != 0 && self.window != nil) {
+		gio_onCursorUpdate(self.handle);
+	}
 }
 - (void)mouseDown:(NSEvent *)event {
 	handleMouse(self, event, MOUSE_DOWN, 0, 0);
@@ -621,6 +657,16 @@ void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
 	CVDisplayLinkSetCurrentCGDisplay((CVDisplayLinkRef)dl, (CGDirectDisplayID)did);
 }
 
+// Clack patch 71 (CLACK_PATCHES.md): the refresh period, in seconds, of the
+// display the link follows; 0 when CoreVideo doesn't know it.
+double gio_displayLinkPeriod(CFTypeRef dl) {
+	CVTime t = CVDisplayLinkGetNominalOutputVideoRefreshPeriod((CVDisplayLinkRef)dl);
+	if ((t.flags & kCVTimeIsIndefinite) != 0 || t.timeScale <= 0 || t.timeValue <= 0) {
+		return 0;
+	}
+	return (double)t.timeValue/(double)t.timeScale;
+}
+
 void gio_hideCursor() {
 	@autoreleasepool {
 		[NSCursor hide];
@@ -822,16 +868,44 @@ void gio_viewSetHandle(CFTypeRef viewRef, uintptr_t handle) {
 }
 
 @implementation GioAppDelegate
+// Clack patch (CLACK_PATCHES.md §56): the startup timeline's point
+- (void)applicationWillFinishLaunching:(NSNotification *)aNotification {
+	gio_onStartupPoint(2);
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification {
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 	[NSApp activateIgnoringOtherApps:YES];
+	gio_onLaunchActivated(); // Clack patch (CLACK_PATCHES.md §56): the windows asked for during the launch open now
+}
+// Clack patch (CLACK_PATCHES.md §56): the stub menu's Quit (gio_main)
+- (void)gioQuit:(id)sender {
+	if (!gio_onQuit()) {
+		[NSApp terminate:sender];
+	}
 }
 - (void)application:(NSApplication *)application openURLs:(NSArray<NSURL *> *)urls {
 	for (NSURL *url in urls) {
 		gio_onOpenURI((__bridge CFTypeRef)url.absoluteString);
 	}
 }
+// applicationShouldTerminate: is a Clack patch (CLACK_PATCHES.md §58):
+// AppKit's terminate: (the Dock's Quit, log out, restart and shut down,
+// a quit Apple Event) asks first. A program ranging over Events gets a
+// TerminateEvent and quits on its own while AppKit waits (NSTerminateLater,
+// AppKit running the main run loop in its modal panel mode, which still
+// serves the main queue); one that doesn't is terminated now, as before.
+// Electron overrides terminate: to the same end (electron_application.mm:
+// Browser::Quit, the app's own quit).
+- (NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication *)sender {
+	return gio_onShouldTerminate() ? NSTerminateLater : NSTerminateNow;
+}
 @end
+
+// gio_replyToTerminate answers the terminate: AppKit waits on (Clack
+// patch, CLACK_PATCHES.md §58).
+void gio_replyToTerminate(int quit) {
+	[NSApp replyToApplicationShouldTerminate:quit ? YES : NO];
+}
 
 // GioWorkspaceObserver is a Clack patch (CLACK_PATCHES.md §32): the
 // computer's and the screens' sleep and wake (gio_onPowerEvent), observed
@@ -883,6 +957,7 @@ void gio_main() {
 		[NSApplication sharedApplication];
 		GioAppDelegate *del = [[GioAppDelegate alloc] init];
 		[NSApp setDelegate:del];
+		gio_onStartupPoint(0); // Clack patch (CLACK_PATCHES.md §56): NSApplication made
 
 		NSMenuItem *mainMenu = [NSMenuItem new];
 
@@ -891,18 +966,32 @@ void gio_main() {
 															  action:@selector(hide:)
 													   keyEquivalent:@"h"];
 		[menu addItem:hideMenuItem];
+		// Clack patch (CLACK_PATCHES.md §56): Quit asks the app first
+		// (gioQuit:, SetQuitHandler), and the window's Minimize and Close
+		// keys work from the start, before an app's own menu is in
 		NSMenuItem *quitMenuItem = [[NSMenuItem alloc] initWithTitle:@"Quit"
-															  action:@selector(terminate:)
+															  action:@selector(gioQuit:)
 													   keyEquivalent:@"q"];
 		[menu addItem:quitMenuItem];
 		[mainMenu setSubmenu:menu];
+		NSMenuItem *windowItem = [NSMenuItem new];
+		NSMenu *windowMenu = [[NSMenu alloc] initWithTitle:@"Window"];
+		[windowMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Minimize"
+													   action:@selector(performMiniaturize:)
+												keyEquivalent:@"m"]];
+		[windowMenu addItem:[[NSMenuItem alloc] initWithTitle:@"Close"
+													   action:@selector(performClose:)
+												keyEquivalent:@"w"]];
+		[windowItem setSubmenu:windowMenu];
 		NSMenu *menuBar = [NSMenu new];
 		[menuBar addItem:mainMenu];
+		[menuBar addItem:windowItem];
 		[NSApp setMainMenu:menuBar];
 
 		globalWindowDel = [[GioWindowDelegate alloc] init];
 		observeWorkspace(); // Clack patch (CLACK_PATCHES.md §32)
 
+		gio_onStartupPoint(1); // Clack patch (CLACK_PATCHES.md §56): the run loop starts
 		[NSApp run];
 	}
 }

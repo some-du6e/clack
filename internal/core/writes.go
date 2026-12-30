@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -37,20 +38,103 @@ func isCode(err error, codes ...string) bool {
 	return false
 }
 
-// Edit replaces a message's text (and optional blocks).
+// Edit replaces a message's text (and optional blocks), as Slack's
+// saveMessageEdit (boot-shared IHC0) does: editMessage (wVuW u_) puts the
+// edit into the store first, so the list and anything reading the store
+// (Up, /s) see it at once. Like the reducer it sets the blocks when there
+// are any, else the text, and drops edited (the call passes no editTs:
+// "(edited)" comes back with message_changed). chat.update goes out next,
+// and a failure rolls back only our own changes.
 func (a *App) Edit(ctx context.Context, ch, ts, text string, blocks json.RawMessage) error {
-	return a.C.Update(ctx, ch, ts, text, blocks)
+	prev, had := a.S.Find(ch, ts)
+	var optimistic slack.Message
+	applied := false
+	if had && !editUnchanged(&prev, text, blocks) {
+		if upd, ok := a.S.MutateNoted(ch, ts, func(x *slack.Message) {
+			if !applied {
+				prev = *x
+				applied = true
+			}
+			if len(blocks) > 0 {
+				x.Blocks = blocks
+			}
+			x.Text = text
+			x.Edited = nil
+		}); ok {
+			optimistic = upd
+			a.emitUpdate(ch, &upd)
+		}
+	}
+	err := a.C.Update(ctx, ch, ts, text, blocks)
+	if err == nil {
+		a.ownMutation(ch, false) // history_changed.go
+	}
+	if err != nil && applied {
+		restored := false
+		if upd, ok := a.S.MutateNoted(ch, ts, func(x *slack.Message) {
+			// A newer edit or the server echo can beat the HTTP failure.
+			if x.Edited != nil || x.Text != optimistic.Text || !bytes.Equal(x.Blocks, optimistic.Blocks) {
+				return
+			}
+			x.Text, x.Blocks, x.Edited = prev.Text, prev.Blocks, prev.Edited
+			restored = true
+		}); ok && restored {
+			a.emitUpdate(ch, &upd)
+		}
+	}
+	return err
+}
+
+// editUnchanged is editMessage's no-op: the same blocks (or, with none,
+// the same text) as the message has.
+func editUnchanged(m *slack.Message, text string, blocks json.RawMessage) bool {
+	if len(blocks) > 0 {
+		return bytes.Equal(bytes.TrimSpace(blocks), bytes.TrimSpace(m.Blocks))
+	}
+	return m.Text == text
+}
+
+// EndStale reports whether ch's window stops short of the conversation's
+// end: a slow connect's catch-up hasn't joined it to what the socket
+// brought (reached_end.go). Slack's getTimestampsByChannelId with no start
+// is empty until reachedEnd, so its edit-last selectors find nothing then.
+func (a *App) EndStale(ch string) bool {
+	t := a.S.Timeline(ch)
+	return t != nil && t.EndStale
 }
 
 // EditWithFiles saves an edit whose files changed (Slack's
 // saveMessageEditWithFiles): chat.update with file_ids, the files the
 // message keeps after the edit followed by those added while editing.
 func (a *App) EditWithFiles(ctx context.Context, ch, ts, text string, blocks json.RawMessage, fileIDs []string) error {
-	return a.C.UpdateWithFiles(ctx, ch, ts, text, blocks, fileIDs)
+	err := a.C.UpdateWithFiles(ctx, ch, ts, text, blocks, fileIDs)
+	if err == nil {
+		a.ownMutation(ch, false) // history_changed.go
+	}
+	return err
 }
 
 // Delete deletes a message.
-func (a *App) Delete(ctx context.Context, ch, ts string) error { return a.C.Delete(ctx, ch, ts) }
+func (a *App) Delete(ctx context.Context, ch, ts string) error {
+	err := a.C.Delete(ctx, ch, ts)
+	if err == nil {
+		// Without a socket the delete event never arrives. Note the
+		// tombstone even for an uncached message to fence in-flight reads.
+		if a.RTM == nil || !a.RTM.Connected() {
+			old, held := a.S.FindHeld(ch, ts)
+			a.S.NoteRemove(ch, ts)
+			if held {
+				thread := old.ThreadTS
+				if thread == ts {
+					thread = ""
+				}
+				a.emit(Event{Type: "delete", Channel: ch, TS: ts, ThreadTS: thread})
+			}
+		}
+		a.ownMutation(ch, true) // history_changed.go
+	}
+	return err
+}
 
 // DeleteAttachment removes a link preview from a message, as Slack's
 // removeAttachmentsIncludingChildren: the attachment (and the others
@@ -96,6 +180,39 @@ func (a *App) DeleteAttachment(ctx context.Context, ch, ts, id string) error {
 	return nil
 }
 
+// RemoveFileFromMessage is chatRemoveFile (boot-shared QD+H):
+// chat.removeFile {channel, ts, file} takes the file out of the message
+// without deleting it. Slack's store hears of it from the socket's
+// message_changed; the stored message here drops the file once the
+// answer is ok, the same change, so a session without the socket shows
+// it too.
+func (a *App) RemoveFileFromMessage(ctx context.Context, ch, ts, fileID string) error {
+	// the viewer's own click each time: never the guard's backoff (Slack
+	// sends every one)
+	if err := a.C.Call(slack.NoBackoff(ctx), "chat.removeFile", url.Values{"channel": {ch}, "ts": {ts}, "file": {fileID}}, nil); err != nil {
+		return err
+	}
+	if upd, ok := a.S.MutateNoted(ch, ts, func(x *slack.Message) {
+		kept := x.Files[:0:0]
+		for _, f := range x.Files {
+			if f.ID != fileID {
+				kept = append(kept, f)
+			}
+		}
+		x.Files = kept
+		xs := x.XFiles[:0:0]
+		for _, id := range x.XFiles {
+			if id != fileID {
+				xs = append(xs, id)
+			}
+		}
+		x.XFiles = xs
+	}); ok {
+		a.emitUpdate(ch, &upd)
+	}
+	return nil
+}
+
 // Mark moves the read cursor of ch to ts and returns the new unread state.
 // Marking an earlier ts keeps the conversation unread (see MarkUnread).
 func (a *App) Mark(ctx context.Context, ch, ts string) (Count, error) {
@@ -117,7 +234,7 @@ func (a *App) Mark(ctx context.Context, ch, ts string) (Count, error) {
 	}
 	e := a.S.MarkRead(ch, ts)
 	cv := a.Count(ch)
-	a.emit(Event{Type: "marked", Channel: ch, TS: ts, Count: &cv})
+	a.emit(Event{Type: "marked", Channel: ch, TS: ts, Count: &cv, BadgesGen: a.ActivityBadgesGen()})
 	if e.HasUnreads {
 		a.refreshCountsSoon() // the server knows the mention count below the new cursor
 	}
@@ -184,10 +301,14 @@ func (a *App) Upload(ctx context.Context, o UploadOpts) ([]UploadedFile, error) 
 	raws := make([]*PendingFile, len(o.Files))
 	for i, f := range o.Files {
 		raws[i] = NewPendingFile(f.Name, firstNonEmpty(f.Title, f.Name), f.Data)
+		raws[i].Subtype = f.Subtype
 	}
 	var ph *filePlaceholder
 	if o.Channel != "" {
 		ph = a.startPlaceholder(ctx, o, raws, cid)
+		if ph == nil {
+			return nil, errors.New("core: upload client_msg_id already in use")
+		}
 	}
 	fail := func(err error) ([]UploadedFile, error) {
 		if ph != nil {
@@ -317,9 +438,11 @@ func (a *App) PrepareUpload(ctx context.Context, f UploadFile, progress func(sen
 }
 
 // uploadOnce is one eager upload attempt: files.getUploadURL {filename,
-// length, snippet_type, alt_txt} (Slack's getUploadURL fetcher sends the
-// last two for snippets and for images with alt text), the multipart POST
-// to upload_url, files.completeUpload.
+// length, snippet_type, subtype, alt_txt} (Slack's getUploadURL fetcher
+// sends snippet_type for snippets, subtype for clips and alt_txt for
+// images with alt text), the multipart POST to upload_url (uploadPart),
+// files.completeUpload {files: [{id, title, subtype}]} (UploadQueue's
+// _getMultiFileUploadDataForApi adds subtype when the File has one).
 func (a *App) uploadOnce(ctx context.Context, f UploadFile, progress func(sent, total int64)) (string, error) {
 	t0 := time.Now()
 	var r struct {
@@ -332,6 +455,9 @@ func (a *App) uploadOnce(ctx context.Context, f UploadFile, progress func(sent, 
 	if f.SnippetType != "" {
 		args.Set("snippet_type", f.SnippetType)
 	}
+	if f.Subtype != "" {
+		args.Set("subtype", f.Subtype)
+	}
 	if f.AltText != "" {
 		args.Set("alt_txt", f.AltText)
 	}
@@ -343,17 +469,42 @@ func (a *App) uploadOnce(ctx context.Context, f UploadFile, progress func(sent, 
 		return "", errors.New("core: files.getUploadURL returned no upload slot")
 	}
 	log.Printf("upload: %s slot for %d bytes", id, n)
-	if err := a.C.UploadBytes(ctx, r.UploadURL, f.Name, f.Data, progress); err != nil {
+	if err := a.C.UploadPart(ctx, r.UploadURL, uploadPart(f), progress); err != nil {
 		log.Printf("upload: %s POST failed after %s (%s)", id, time.Since(t0).Round(time.Millisecond), uploadErrClass(err))
 		return "", err
 	}
 	log.Printf("upload: %s POST %d bytes in %s", id, n, time.Since(t0).Round(time.Millisecond))
-	if err := a.C.CompleteUpload(ctx, []slack.UploadedRef{{ID: id, Title: firstNonEmpty(f.Title, f.Name)}}); err != nil {
+	if err := a.C.CompleteUpload(ctx, []slack.UploadedRef{{ID: id, Title: firstNonEmpty(f.Title, f.Name), Subtype: f.Subtype}}); err != nil {
 		log.Printf("upload: %s completeUpload failed (%s)", id, uploadErrClass(err))
 		return "", err
 	}
 	log.Printf("upload: %s complete; processing", id)
 	return id, nil
+}
+
+// uploadPart is the FormData entry Slack's UploadQueue posts for f: the
+// File, named f.Name, or a snippet's Blob, which FormData names "blob";
+// typed f.FileType() (UploadPart sends "" as application/octet-stream).
+func uploadPart(f UploadFile) slack.MultipartFile {
+	name := f.Name
+	if f.SnippetType != "" {
+		name = "blob"
+	}
+	return slack.MultipartFile{Field: "file", Name: name, Type: f.FileType(), Data: f.Data}
+}
+
+// FileType is f's type as Slack's client holds its File (or a snippet's
+// Blob): f.Type; else a snippet's text/plain; else the type Chromium gives
+// a File of f's name (slack.FileType, "" where its lists have none). The
+// upload's part goes up with it, and plugins see it as the File's type.
+func (f UploadFile) FileType() string {
+	switch {
+	case f.Type != "":
+		return f.Type
+	case f.SnippetType != "":
+		return "text/plain"
+	}
+	return slack.FileType(f.Name)
 }
 
 // retryableUpload: anything but a Slack API error, a sign-out or the
@@ -404,6 +555,7 @@ func (a *App) Pin(ctx context.Context, ch, ts string) error {
 	a.pinsTabPrepend(ch, it)
 	err := a.C.Call(ctx, "pins.add", url.Values{"channel": {ch}, "timestamp": {ts}, "reason": {"pin-message"}}, nil)
 	if err == nil || isCode(err, "already_pinned") {
+		a.ownMutation(ch, false) // history_changed.go
 		return nil
 	}
 	a.pinsTabRemove(ch, it)
@@ -457,6 +609,19 @@ func (a *App) Unsave(ctx context.Context, ch, ts string) error {
 		return err
 	}
 	a.markSaved(ch, ts, false)
+	return nil
+}
+
+// ClearSaved is clearSavedItemImmediately's saved.delete (boot-shared
+// PxoD): saved_not_found, an item already cleared elsewhere, counts as
+// cleared, as Slack's catch skips it (_.RF.SavedNotFound).
+func (a *App) ClearSaved(ctx context.Context, ch, ts string) error {
+	if err := a.Unsave(ctx, ch, ts); err != nil {
+		if !isCode(err, "saved_not_found") {
+			return err
+		}
+		a.markSaved(ch, ts, false)
+	}
 	return nil
 }
 
@@ -518,8 +683,11 @@ func (a *App) MarkThread(ctx context.Context, ch, threadTS, ts string) error {
 	err := a.C.Call(ctx, "subscriptions.thread.mark", url.Values{"channel": {ch}, "thread_ts": {threadTS}, "ts": {ts}, "read": {"1"}}, nil)
 	if err == nil {
 		// setThreadLastRead: the subscription's last_read now, as the
-		// thread_marked event would set it
+		// thread_marked event would set it, and markThread's
+		// updateActivitiesUnreadState for the reply bars' items
 		a.setThreadLastRead(ch, threadTS, ts)
+		a.threadActivityRead(ch, threadTS, ts)
+		a.emitThreadRead(ch, threadTS, ts) // the Activity rows of the thread (manage.go)
 		a.refreshCountsSoon()
 	}
 	return err
@@ -667,25 +835,27 @@ func (a *App) SetDND(ctx context.Context, minutes int) error {
 	return a.C.Call(ctx, "dnd.endSnooze", nil, nil)
 }
 
-// Command runs a slash command. /shrug, /me and /topic are handled
-// locally like the official client; others go through chat.command
-// (command.go: client_token, so a modal the app opens shows here).
+// Command runs a slash command as executeCommand does: CheckCommand first
+// (handleSlashCommand's workspace pick, isSlashCommandEnabled;
+// slash_enabled.go) unless the caller ran it, then /topic and, in a
+// channel, /invite locally (Slack's slash-commands-local), the others
+// through chat.command (command.go: client_token, so a modal the app
+// opens shows here).
 func (a *App) Command(ctx context.Context, o CommandOpts) (CommandResult, error) {
-	cmd := o.Command
-	if !strings.HasPrefix(cmd, "/") {
-		cmd = "/" + cmd
-	}
-	switch cmd {
-	case "/shrug":
-		m, err := a.Send(ctx, SendOpts{Channel: o.Channel, Text: strings.TrimSpace(o.Text + ` ¯\_(ツ)_/¯`), ThreadTS: o.ThreadTS})
-		if err != nil {
+	cmd := commandWord(o.Command)
+	if !o.Checked {
+		if err := a.CheckCommand(ctx, &o); err != nil {
 			return CommandResult{}, err
 		}
-		return CommandResult{Msg: &m}, nil
-	case "/me":
-		return CommandResult{}, a.C.Call(ctx, "chat.meMessage", url.Values{"channel": {o.Channel}, "text": {o.Text}}, nil)
+	}
+	// executeCommand's local commands (Zrd3 getCommands, slash-commands-
+	// local), by the matched command's canonical name; /shrug and /me are
+	// the server's, so they go to chat.command with their blocks (and
+	// thread) like any other. The ones that need the app (/shortcuts,
+	// /search, /open, /msg, /feedback) the composer runs itself.
+	switch a.LocalCommand(cmd) { // slash_local.go
 	case "/topic":
-		return CommandResult{}, a.SetTopic(ctx, o.Channel, o.Text)
+		return a.topicCommand(ctx, o, cmd)
 	case "/invite":
 		if a.isLocalInvite(o.Channel) { // Slack's local inviteCommand (invite_command.go)
 			return a.inviteCommand(ctx, o, cmd)

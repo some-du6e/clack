@@ -34,6 +34,12 @@ type pluginCheck func(t *testing.T, h *harness)
 
 // before runs before the plugin is imported (seed storage, fetches).
 var before = map[string]func(h *harness){
+	// the header's count is users/counts' (Slack's membershipCounts holds
+	// only its answer, nothing before it)
+	"HumanCount": func(h *harness) {
+		h.app.C.EdgeURL = h.api.srv.URL + "/api/edge/"
+		h.api.set("edge/"+entID+"/users/counts", map[string]any{"ok": true, "counts": map[string]any{"people": 1234, "guests": 0}})
+	},
 	"Nicknames": func(h *harness) {
 		h.tt.data.write("plugin:Nicknames:storage", "nicknames", `{"UALICE":"Ally Nick"}`)
 	},
@@ -67,6 +73,13 @@ var before = map[string]func(h *harness){
 }
 
 func init() {
+	before["BringBackSlackbot"] = func(h *harness) {
+		h.app.S.PutConv(slack.Conversation{ID: chResponses, Name: "custom-responses", IsChannel: true, IsMember: true, NumMembers: 3})
+		h.app.S.SetLatest(chResponses, []slack.Message{
+			{Type: "message", TS: responseTS, User: "USLACKBOT", Subtype: "slackbot_response", Text: "a synthetic custom response"},
+			{Type: "message", TS: otherResponseTS, User: "UALICE", Subtype: "slackbot_response", Text: "a synthetic message"},
+		}, false)
+	}
 	// flaron knows a private channel Slack can't show you (synthetic)
 	before["PrivateChannel"] = func(h *harness) {
 		h.fetchMu.Lock()
@@ -82,9 +95,12 @@ func init() {
 }
 
 const (
-	chSecret = "C0SECRETCLUB"
-	chThread = "C0LONGTHREAD"
-	jumpTS   = "1700000030.000100"
+	chSecret        = "C0SECRETCLUB"
+	chResponses     = "C0RESPONSES"
+	responseTS      = "1700000040.000100"
+	otherResponseTS = "1700000041.000100"
+	chThread        = "C0LONGTHREAD"
+	jumpTS          = "1700000030.000100"
 	// HaikuWarning's dictionary commit (its DICTIONARY_COMMIT) + "-compact"
 	haikuDictionaryKey = "aece7f5fcc873b8e71ecccfa5216849fafd959e1-compact"
 	chOwl              = "C0CONFESS"
@@ -93,16 +109,31 @@ const (
 )
 
 var checks = map[string]pluginCheck{
+	// HumanCount reads membershipCounts with useReduxState: before
+	// users/counts answers, the stack keeps Slack's own count; once it
+	// answers (the header's draw loads it: History here) the store changes
+	// and the plugin's render follows on its own, as Slack's store-driven
+	// render does, the stack drawn with the 1234 people.
 	"HumanCount": func(t *testing.T, h *harness) {
+		count := func(nodes []any) any {
+			n := findNative(nodes, "BaseAvatarStack")
+			if n == nil {
+				return nil
+			}
+			p, _ := n["p"].(map[string]any)
+			return p["memberCount"]
+		}
+		if _, ok := h.app.MemberCountCached(chGen); ok {
+			t.Fatal("users/counts answered before the stack rendered: nothing to see it follow")
+		}
 		nodes := h.render(1, "BaseAvatarStack", map[string]any{"channelId": chGen, "memberCount": 5})
-		n := findNative(nodes, "BaseAvatarStack")
-		if n == nil {
-			t.Fatalf("no native BaseAvatarStack in %v", nodes)
+		if got := count(nodes); got != float64(5) {
+			t.Errorf("memberCount before users/counts answered = %v, want Slack's own 5", got)
 		}
-		p, _ := n["p"].(map[string]any)
-		if p["memberCount"] != float64(1234) {
-			t.Errorf("memberCount = %v, want the people count 1234", p["memberCount"])
+		if _, err := h.app.History(h.ctx(), chGen, ""); err != nil {
+			t.Fatal(err)
 		}
+		eventually(t, 5*time.Second, "the stack re-rendered with the people count", func() bool { return count(h.tree(1)) == float64(1234) })
 	},
 	"Censorship": func(t *testing.T, h *harness) {
 		var text string
@@ -174,11 +205,18 @@ var checks = map[string]pluginCheck{
 			return calls == before
 		})
 	},
+	// upstream 3.7.5 drops the subtype from Slackbot's custom responses, so
+	// they draw as Slackbot's own messages (Slack no longer reads the
+	// experiment the plugin used to force off)
 	"BringBackSlackbot": func(t *testing.T, h *harness) {
-		var g any
-		eventually(t, 2*time.Second, "forced experiment", func() bool {
-			h.jsInto(`return T.redux.getStore().getState().experiments?.reskin_custom_responses?.group ?? null`, &g)
-			return g == "off"
+		eventually(t, 3*time.Second, "a custom response shown as Slackbot's", func() bool {
+			m, ok := h.tt.MessageView(chResponses, responseTS)
+			return ok && m.User == "USLACKBOT" && !m.CustomResponse() && !m.SlackbotCustomResponse()
+		})
+		// another sender's message with that subtype keeps it
+		eventually(t, 3*time.Second, "someone else's subtype kept", func() bool {
+			m, ok := h.tt.MessageView(chResponses, otherResponseTS)
+			return ok && m.SlackbotCustomResponse()
 		})
 	},
 	"NoTrack": func(t *testing.T, h *harness) {
@@ -524,7 +562,7 @@ AccountSwitcher | components=MenuFromTemplate
 AdminBackend | components=MenuFromTemplate,RimetoMemberProfileOverflowMenu
 AnonymizeFilenames | thunks=addAndUploadPendingFile,uploadFiles
 BetterTypingIndicator | components=ThreadTypingIndicator,TypingNames styles=1
-BringBackSlackbot | slices=experiments exp=reskin_custom_responses
+BringBackSlackbot | components=MessageLabels,LabelsText slices=messages
 BrowserPopouts |
 Censorship | thunks=searchInline,showNotification slices=messages,searchResults
 ClearURLs | linkTransforms=1

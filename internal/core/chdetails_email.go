@@ -364,7 +364,7 @@ type emailStore struct {
 	m  map[string]ChannelEmail // channelEmails
 }
 
-var emailIndex sync.Map // *App → *emailStore
+var emailIndex = newPerApp() // *App → *emailStore
 
 func (a *App) emails() *emailStore {
 	v, _ := emailIndex.LoadOrStore(a, &emailStore{m: map[string]ChannelEmail{}})
@@ -555,6 +555,15 @@ func (a *App) paidTeam() bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return t.known && t.plan != ""
+}
+
+// freeTeam is isFreeTeam as canUserShareContacts reads it: team.info
+// answered without a plan.
+func (a *App) freeTeam() bool {
+	t := a.teamPlan()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.known && t.plan == ""
 }
 
 // ShowChannelEmail is showChannelEmailAddress (uFgA ut): emailBase on a

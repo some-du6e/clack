@@ -117,6 +117,7 @@ type ccRow struct {
 
 // CanvasComments is the comment stream of one canvas.
 type CanvasComments struct {
+	clicked []ccClick // this frame's row clicks (openClicked)
 	base
 	file   string
 	filter string
@@ -297,6 +298,7 @@ func (v *CanvasComments) rows(d ccData) []ccRow {
 
 // Layout draws the stream.
 func (v *CanvasComments) Layout(gtx C) D {
+	defer v.openClicked()
 	v.frame()
 	v.notes.drain(v.h)
 	if v.h.Core() != nil {
@@ -353,7 +355,7 @@ func (v *CanvasComments) header(gtx C, w, hh int) {
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(tw, hh)}
 	rec := op.Record(gtx.Ops)
-	d := v.th.Layout(g, themeText(18, 24, wBlack, v.p.Text), v.Title())
+	d := popups.TextBox(g, v.th, themeText(18, 24, wBlack, v.p.Text), v.Title())
 	call := rec.Stop()
 	t := op.Offset(image.Pt(x, (hh-line-d.Size.Y)/2)).Push(gtx.Ops)
 	call.Add(gtx.Ops)
@@ -400,7 +402,7 @@ func (v *CanvasComments) confirmResolveAll() {
 	}
 	title := nsComments.T("Resolve all threads and reactions?")
 	body := nsComments.T("Are you sure you want to resolve all the threads and reactions in this canvas? You’ll still be able to find the comments via search, and individually re-open them, if you like. You won’t be able to undo this for reactions.")
-	ph.ShowOverlay(popups.Confirm(ph, title, body, title, true, nil, func() {
+	popups.Confirm(ph, title, body, title, true, nil, func() {
 		c, file := v.h.Core(), v.file
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -414,7 +416,7 @@ func (v *CanvasComments) confirmResolveAll() {
 			v.notes.mu.Unlock()
 			v.h.Invalidate()
 		}()
-	}))
+	})
 }
 
 func (v *CanvasComments) body(gtx C) D {
@@ -479,6 +481,24 @@ func (v *CanvasComments) click(key string) *widget.Clickable {
 	return c
 }
 
+// ccClick is a row's click this frame, opened after the layout.
+type ccClick struct {
+	ck   *widget.Clickable
+	root *core.Message
+}
+
+// openClicked opens the rows clicked this frame, but for one whose press
+// was a reaction pill's.
+func (v *CanvasComments) openClicked() {
+	cs := v.clicked
+	v.clicked = nil
+	for _, c := range cs {
+		if !pressedOn(c.ck, v.pillPress) {
+			v.open(c.root)
+		}
+	}
+}
+
 // open is the rows' click: showQuipCommentThread for the root.
 func (v *CanvasComments) open(root *core.Message) {
 	ch := core.CanvasFileChannel(v.file)
@@ -502,7 +522,10 @@ func (v *CanvasComments) row(gtx C, r ccRow) D {
 	}
 	ck := v.click(r.key)
 	if ck.Clicked(gtx) && r.root != nil {
-		v.open(r.root)
+		// opened once the frame laid the row out: a reaction pill's
+		// press in it is marked then, and Reaction's click stops there
+		// (stopPropagation; content_menu.go pressedOn)
+		v.clicked = append(v.clicked, ccClick{ck, r.root})
 	}
 	rec := op.Record(gtx.Ops)
 	g := gtx
@@ -689,12 +712,12 @@ func (v *CanvasComments) empty(gtx C) D {
 		vgap(12),
 		layout.Rigid(func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return v.th.Layout(gtx, themeTextAlign(18, 24, wBlack, v.p.Text, text.Middle), title)
+			return popups.TextBox(gtx, v.th, themeTextAlign(18, 24, wBlack, v.p.Text, text.Middle), title)
 		}),
 		vgap(8),
 		layout.Rigid(func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
-			return v.th.Layout(gtx, themeTextAlign(15, 22, wReg, v.p.Text, text.Middle), desc)
+			return popups.TextBox(gtx, v.th, themeTextAlign(15, 22, wReg, v.p.Text, text.Middle), desc)
 		}),
 	)
 	call := rec.Stop()

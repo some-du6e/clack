@@ -88,6 +88,7 @@ import (
 	"strings"
 	"time"
 
+	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -96,7 +97,9 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -216,7 +219,7 @@ func (v *SearchView) fileRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 	bw := border1(gtx)
 	cardH := 2*bw + dp(gtx, 68)
 	sz := image.Pt(cw, cardH)
-	hover := v.rows[i].Hovered()
+	hover := v.row(f.ID).Hovered()
 	at(gtx, image.Pt(px, 0), func(gtx layout.Context) layout.Dimensions {
 		r := image.Rectangle{Max: sz}
 		rad := dp(gtx, 8)
@@ -232,7 +235,7 @@ func (v *SearchView) fileRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 		rrect(gtx, r.Inset(bw), max(0, rad-bw), inner)
 		g := gtx
 		g.Constraints = layout.Exact(sz)
-		v.rows[i].Layout(g, func(gtx layout.Context) layout.Dimensions {
+		v.row(f.ID).Layout(g, func(gtx layout.Context) layout.Dimensions {
 			pointerCursor(gtx, sz)
 			return layout.Dimensions{Size: sz}
 		})
@@ -247,7 +250,10 @@ func (v *SearchView) fileRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 		top := iy + dp(gtx, (36-(22-4+2+15.6-8))/2-4)
 		at(gtx, image.Pt(tx, top-dp(gtx, 4)), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(tw, dp(gtx, 22))}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1}, srFileTitle(f))
+			if sp := srCanvasTitle(v.h, f); sp != nil {
+				return srTitleSpans(gtx, v.h, th, sp, 15, 22, theme.Bold, cl.Fg, tw)
+			}
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: cl.Fg, LineHeight: 22, MaxLines: 1}, srFileTitle(f))
 		})
 		at(gtx, image.Pt(tx, top+dp(gtx, 18+2)), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(tw, dp(gtx, 15.6))}
@@ -255,12 +261,78 @@ func (v *SearchView) fileRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 			if hover {
 				return srRichLine(gtx, th, 13, 15.6, col, srFileActionParts(f), tw)
 			}
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: col, LineHeight: 15.6, MaxLines: 1},
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: col, LineHeight: 15.6, MaxLines: 1},
 				srFileDetail(v.h, f, v.q.Get("creator") != "", time.Now()))
 		})
 		return layout.Dimensions{Size: sz}
 	})
 	return layout.Dimensions{Size: image.Pt(px+cw, srFileRowH(gtx))}
+}
+
+// srCanvasTitle is a canvas result's title as Slack's canvas titles draw
+// it (richtext.CanvasTitle: title_blocks, else the title's :emoji:), when
+// it holds an emoji; nil for any other result, whose title is text.
+func srCanvasTitle(h Host, f core.File) []richtext.Span {
+	if !f.IsCanvas || h.Core() == nil {
+		return nil
+	}
+	sp := richtext.CanvasTitle(h.Core().S, strings.TrimSpace(f.Title), f.TitleBlocks)
+	for _, s := range sp {
+		if s.Kind == richtext.Emoji {
+			return sp
+		}
+	}
+	return nil
+}
+
+// srTitleSpans draws a title's spans on one line, w wide at most: text in
+// col (a mention plain, as .p-quip_title__blocks_simple draws it) and
+// emoji as images at the line's height (.p-quip_title__blocks__base
+// .c-emoji--inline: 22px), one the store couldn't name when converted
+// resolved now, else its ":name:".
+func srTitleSpans(gtx layout.Context, h Host, th *theme.Theme, spans []richtext.Span, size, lh float32, wt font.Weight, col color.NRGBA, w int) layout.Dimensions {
+	x := 0
+	lineH := dp(gtx, lh)
+	es := dp(gtx, 22)
+	for _, sp := range spans {
+		if sp.Kind == richtext.Break || x >= w {
+			break
+		}
+		if sp.Kind == richtext.Emoji {
+			url := sp.URL
+			if sp.KeptEmoji() {
+				url = emojiURL(h, sp.ID)
+			}
+			if url != "" {
+				if x+es > w {
+					break
+				}
+				u := url
+				at(gtx, image.Pt(x, (lineH-es)/2), func(gtx layout.Context) layout.Dimensions {
+					if img, ok := h.Images().Get(u, es); ok {
+						return containImage(gtx, img, image.Pt(es, es))
+					}
+					return layout.Dimensions{Size: image.Pt(es, es)}
+				})
+				x += es
+				continue
+			}
+		}
+		s := sp.Text
+		if sp.Kind == richtext.Emoji && s == "" {
+			s = ":" + sp.ID + ":"
+		}
+		s = strings.ReplaceAll(s, "\n", " ")
+		if s == "" {
+			continue
+		}
+		d := at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-x), lineH)}
+			return TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
+		})
+		x += d.Size.X
+	}
+	return layout.Dimensions{Size: image.Pt(min(x, w), lineH)}
 }
 
 // srFileTitle is the file's title, else its name.
@@ -271,71 +343,70 @@ func srFileTitle(f core.File) string {
 	return f.Name
 }
 
-// srFileTile is FileEntityThumbnailIcon at s dp: an image's thumb (with
-// the img-border ring), else the type tile (views' fileTileStyle).
+// srFileTile is FileEntityThumbnailIcon at s dp (FileThumbnail, CDN
+// build bv1-13, boot-shared PQXV), as the Files browser draws it (views'
+// fileTile): an image's thumb; a playable video's thumb_video, cover,
+// under its 20% black overlay and the white play-filled; a playable audio
+// file's lagoon-50 tile and white sound-filled; else IconThumbnail
+// (richview.FileIconLook): a canvas's QuipIcon, a list's BaseListIcon, a
+// folder's tile, else the file's svgicon (an .exe's generic blue page, a
+// binary's 01, a text file's snippet page). An image's and a video's tile
+// has the 4% rgba(sk_foreground_min) wash under it (the --image and
+// --video p-file_thumbnail__container) and the img-border ring over it.
 func srFileTile(gtx layout.Context, h Host, th *theme.Theme, f core.File, s float32) layout.Dimensions {
 	px := dp(gtx, s)
 	sz := image.Pt(px, px)
 	rad := dp(gtx, 8)
+	box := image.Rectangle{Max: sz}
+	dark := th != nil && th.Dark
+	wash := func() {
+		if th != nil {
+			rrect(gtx, box, rad, th.C.CodeBg) // rgba(var(--sk_foreground_min), .04)
+		}
+	}
+	ring := func() { stroke(gtx, box, rad, border1(gtx), srTokFgLow13.of(th)) }
 	if f.IsImage && f.Thumb != "" && h.Images() != nil {
+		wash()
 		if img, ok := h.Images().Get(f.Thumb, 2*px); ok {
 			theme.Image(gtx, img, sz, rad)
 		} else {
 			th.Placeholder(gtx, sz, rad)
 		}
-		stroke(gtx, image.Rectangle{Max: sz}, rad, border1(gtx), srTokFgLow13.of(th))
+		ring()
 		return layout.Dimensions{Size: sz}
 	}
-	bg, fg, name := srFileTileStyle(f, th != nil && th.Dark)
-	rrect(gtx, image.Rectangle{Max: sz}, rad, bg)
-	g := dp(gtx, 20)
-	at(gtx, image.Pt((px-g)/2, (px-g)/2), func(gtx layout.Context) layout.Dimensions {
-		return icon(gtx, name, 20, fg)
-	})
-	return layout.Dimensions{Size: sz}
-}
-
-// srFileTileStyle is the per-type tile (views/files.go fileTileStyle).
-func srFileTileStyle(f core.File, dark bool) (bg, fg color.NRGBA, name string) {
 	white := rgb(0xffffff)
-	ft := f.Filetype
-	in := func(set ...string) bool {
-		for _, s := range set {
-			if ft == s {
-				return true
+	var lk richview.IconLook
+	switch {
+	case f.IsVideo: // MediaFileThumbnail
+		wash()
+		if f.Thumb != "" && h.Images() != nil {
+			if img, ok := h.Images().Get(f.Thumb, 2*px); ok {
+				theme.Image(gtx, img, sz, rad)
 			}
 		}
-		return false
-	}
-	switch {
-	case f.IsList:
-		if dark {
-			return rgb(0xaa6c00), rgb(0x361e00), "list-view"
-		}
-		return rgb(0xe19b06), rgb(0xfcf2d9), "list-view"
+		lk = richview.IconLook{Bg: color.NRGBA{A: 0x33}, Fg: white, Glyph: "play-filled"}
+	case f.IsAudio: // MediaFileThumbnail's overlay_audio
+		lk = richview.IconLook{Bg: theme.PltColor("lagoon", "50", dark), Fg: white, Glyph: "sound-filled"}
 	case f.IsCanvas:
-		return rgb(0x1d9bd1), white, "canvas"
-	case ft == "pdf":
-		return rgb(0xe01e5a), white, "files"
-	case in("xls", "xlsx", "csv", "gsheet", "ods", "numbers") || strings.Contains(f.Mime, "spreadsheet"):
-		return rgb(0x2eb67d), white, "list-view"
-	case in("ppt", "pptx", "gpres", "key", "odp") || strings.Contains(f.Mime, "presentation"):
-		return rgb(0xe8912d), white, "image"
-	case strings.HasPrefix(f.Mime, "image/"):
-		return rgb(0x1264a3), white, "image"
-	case strings.HasPrefix(f.Mime, "video/"):
-		return rgb(0x1264a3), white, "video"
-	case strings.HasPrefix(f.Mime, "audio/"):
-		return rgb(0x7c3085), white, "volume"
-	case f.Mode == "snippet" || ft == "text" || in("go", "javascript", "python", "c", "cpp", "java", "rust", "shell", "json", "yaml", "html", "css", "markdown", "typescript", "ruby", "php", "sql", "swift", "kotlin"):
-		if dark {
-			return rgb(0x3b3d42), white, "code"
-		}
-		return rgb(0x1d1c1d), white, "code"
-	case in("doc", "docx", "gdoc", "odt", "rtf", "pages", "md") || strings.Contains(f.Mime, "wordprocessing") || strings.Contains(f.Mime, "msword"):
-		return rgb(0x1264a3), white, "files"
+		lk = richview.QuipIconLook(dark)
+	case f.IsList:
+		lk = richview.ListIconLook(dark)
+	default:
+		lk = richview.FileIconLook(&richtext.File{Type: f.Filetype, Mode: f.Mode, Mime: f.Mime, IsImage: f.IsImage, IsVideo: f.IsVideo}, dark)
 	}
-	return rgb(0x616061), white, "files"
+	if lk.Art != "" {
+		return icons.Art(gtx, lk.Art, px)
+	}
+	rrect(gtx, box, rad, lk.Bg)
+	g := dp(gtx, 20)
+	at(gtx, image.Pt((px-g)/2, (px-g)/2), func(gtx layout.Context) layout.Dimensions {
+		return icon(gtx, lk.Glyph, 20, lk.Fg)
+	})
+	if f.IsVideo {
+		ring()
+	}
+	return layout.Dimensions{Size: sz}
 }
 
 // srFileDetail is FileEntityUserTimestamp with displaySharedBy and
@@ -425,7 +496,7 @@ func srRichLine(gtx layout.Context, th *theme.Theme, size, lh float32, col color
 		s := pt.Text
 		d := at(gtx, image.Pt(x, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-x), lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
+			return TextBox(gtx, th, theme.TextStyle{Size: unit.Sp(size), Weight: wt, Color: col, LineHeight: unit.Sp(lh), MaxLines: 1}, s)
 		})
 		x += d.Size.X
 	}
@@ -570,14 +641,14 @@ func (v *SearchView) chanButtons(gtx layout.Context, th *theme.Theme, i, right i
 func (v *SearchView) chanRow(gtx layout.Context, th *theme.Theme, cl *Colors, i, px, cw int) layout.Dimensions {
 	gtx.Constraints.Min = image.Point{}
 	ch := v.chans[i]
-	ui := &v.chanUI[i]
+	ui := v.chanUIOf(ch.ID)
 	n := len(v.chans)
 	bw := border1(gtx)
 	h := srChanRowH(gtx, i, n)
 	s := v.chanState(ch)
 	actions := s.inaction == ""
-	onButtons := actions && (ui.open.Hovered() || v.btns[i].Hovered() || ui.caret.Hovered())
-	hover := v.rows[i].Hovered() || onButtons || ui.inact.Hovered()
+	onButtons := actions && (ui.open.Hovered() || v.btn(ch.ID).Hovered() || ui.caret.Hovered())
+	hover := v.row(ch.ID).Hovered() || onButtons || ui.inact.Hovered()
 	at(gtx, image.Pt(px, 0), func(gtx layout.Context) layout.Dimensions {
 		rad := dp(gtx, 8)
 		var tr, br int
@@ -606,7 +677,7 @@ func (v *SearchView) chanRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 		rrectCorners(gtx, in, max(0, tr-bw), max(0, tr-bw), max(0, br-bw), max(0, br-bw), fillCol)
 		g := gtx
 		g.Constraints = layout.Exact(box.Size())
-		v.rows[i].Layout(g, func(gtx layout.Context) layout.Dimensions {
+		v.row(ch.ID).Layout(g, func(gtx layout.Context) layout.Dimensions {
 			pointerCursor(gtx, box.Size())
 			return layout.Dimensions{Size: box.Size()}
 		})
@@ -614,7 +685,7 @@ func (v *SearchView) chanRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 		w := cw - 2*x0
 		v.chanEntity(gtx, th, cl, ch, s, ui, x0, y0, w, hover && !onButtons)
 		if hover && actions {
-			label := s.joinLabel(ch.IsMember, v.btns[i].Hovered())
+			label := s.joinLabel(ch.IsMember, v.btn(ch.ID).Hovered())
 			b := v.chanButtons(gtx, th, i, cw, s, label)
 			ui.caretR = b.caret
 			at(gtx, b.open.Min, func(gtx layout.Context) layout.Dimensions {
@@ -627,7 +698,7 @@ func (v *SearchView) chanRow(gtx layout.Context, th *theme.Theme, cl *Colors, i,
 			}
 			at(gtx, b.join.Min, func(gtx layout.Context) layout.Dimensions {
 				gtx.Constraints = layout.Exact(b.join.Size())
-				return buttonGrp(gtx, th, &v.btns[i], BtnOutline, BtnMedium, label, "", 0, false, grp)
+				return buttonGrp(gtx, th, v.btn(ch.ID), BtnOutline, BtnMedium, label, "", 0, false, grp)
 			})
 			if s.temp {
 				at(gtx, b.caret.Min, func(gtx layout.Context) layout.Dimensions {
@@ -704,7 +775,7 @@ func (v *SearchView) chanEntity(gtx layout.Context, th *theme.Theme, cl *Colors,
 		})
 		nd = at(gtx, image.Pt(ix, 0), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(nameMax, lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: nameCol, LineHeight: 22, MaxLines: 1}, name)
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Bold, Color: nameCol, LineHeight: 22, MaxLines: 1}, name)
 		})
 		if suffix { // the name's :hover underline rides with the row's
 			uy := lineH - dp(gtx, 5)
@@ -830,43 +901,61 @@ func clipRRectCorners(gtx layout.Context, r image.Rectangle, nw, ne, se, sw int)
 // open the channel, Join / Leave change the membership, the caret opens
 // "Join…".
 func (v *SearchView) handleChannels(gtx layout.Context) {
-	for i := range v.chans {
-		if i >= len(v.chanUI) {
-			break
-		}
+	// bounded by the live results, one row's action a frame
+	for i := 0; i < len(v.chans); i++ {
 		ch := v.chans[i]
-		ui := &v.chanUI[i]
-		if v.rows[i].Clicked(gtx) || ui.open.Clicked(gtx) {
+		ui := v.chanUIOf(ch.ID)
+		if v.row(ch.ID).Clicked(gtx) || ui.open.Clicked(gtx) {
 			// ChannelListItem's navigate; openChannelResultInHome
 			RecordRecentConversation(ch.ID)
 			v.h.Navigate("c/" + ch.ID)
+			return
 		}
 		_ = ui.inact.Clicked(gtx) // onInteractionButtonClick: nothing
-		if v.btns[i].Clicked(gtx) && !ui.busy {
+		if v.btn(ch.ID).Clicked(gtx) && !ui.busy {
 			s := v.chanState(ch)
 			switch {
 			case ch.IsMember && s.canLeave:
-				v.leaveChannel(i)
+				v.leaveChannel(ch.ID)
 			case !ch.IsMember:
-				v.joinChannel(i, "")
+				v.joinChannel(ch.ID, "")
 			}
+			return
 		}
 		if ui.caret.Clicked(gtx) && !ui.busy {
 			v.joinMenu(gtx, i)
+			return
 		}
 	}
 }
 
+// chanIndex is channel id's place in the results, -1 when it isn't
+// listed (a page or a new search landed).
+func (v *SearchView) chanIndex(id string) int {
+	for i := range v.chans {
+		if v.chans[i].ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
 // joinMenu is renderJoinMenu at the caret (position BottomRight).
 func (v *SearchView) joinMenu(gtx layout.Context, i int) {
+	if i < 0 || i >= len(v.chans) {
+		return
+	}
 	y, ok := v.srChanRowY(gtx, i)
-	ui := &v.chanUI[i]
+	ui := v.chanUIOf(v.chans[i].ID)
 	if !ok || ui.caretR.Empty() {
 		return
 	}
 	px := v.padX(gtx, gtx.Constraints.Max.X)
 	anchor := v.win(gtx, ui.caretR.Add(image.Pt(px, y)))
-	join := func(d core.TempJoin) func() { return func() { v.joinChannel(i, d) } }
+	// the menu's rows join the channel the caret was on, by its id: a page
+	// landing while the menu is open moves another channel to i
+	id := v.chans[i].ID
+	join := func(d core.TempJoin) func() { return func() { v.joinChannel(id, d) } }
 	items := []MenuItem{
 		MenuItem{Header: "Join…"}.In(nsSearch),
 		MenuItem{Label: "Just for today", Do: join(core.TempToday)}.In(nsSearch),
@@ -879,24 +968,26 @@ func (v *SearchView) joinMenu(gtx layout.Context, i int) {
 // joinChannel is onClickJoin (joinChannelWithRetryToast, reason
 // search_channel_view; d "" for a lasting join): on failure the
 // "Couldn’t join {channelName}." toast.
-func (v *SearchView) joinChannel(i int, d core.TempJoin) {
+func (v *SearchView) joinChannel(id string, d core.TempJoin) {
 	c := v.h.Core()
-	if c == nil || i >= len(v.chans) {
+	i := v.chanIndex(id)
+	if c == nil || i < 0 {
 		return
 	}
 	ch := v.chans[i]
-	id, seq := ch.ID, v.seq
-	v.chanUI[i].busy = true
+	seq := v.seq
+	v.chanUIOf(id).busy = true
 	run(v.h, func(ctx context.Context) (core.Conv, error) {
 		if d != "" {
 			return c.JoinFor(ctx, id, d)
 		}
 		return c.Join(ctx, id)
 	}, func(_ core.Conv, err error) {
-		if seq != v.seq || i >= len(v.chans) || v.chans[i].ID != id {
+		i := v.chanIndex(id)
+		if seq != v.seq || i < 0 {
 			return
 		}
-		v.chanUI[i].busy = false
+		v.chanUIOf(id).busy = false
 		if err != nil {
 			v.h.Toast(nsSearch.T("Couldn’t join {channelName}.", "channelName", "#"+ch.Name) + " " +
 				nsSearch.T("This could be a connection issue, or just a little blip."))
@@ -909,20 +1000,22 @@ func (v *SearchView) joinChannel(i int, d core.TempJoin) {
 
 // leaveChannel is onClickLeave: conversations.leave, and on failure the
 // "Couldn’t leave {channelName}." toast.
-func (v *SearchView) leaveChannel(i int) {
+func (v *SearchView) leaveChannel(id string) {
 	c := v.h.Core()
-	if c == nil || i >= len(v.chans) {
+	i := v.chanIndex(id)
+	if c == nil || i < 0 {
 		return
 	}
 	ch := v.chans[i]
-	id, seq := ch.ID, v.seq
-	v.chanUI[i].busy = true
+	seq := v.seq
+	v.chanUIOf(id).busy = true
 	run(v.h, func(ctx context.Context) (struct{}, error) { return struct{}{}, c.Leave(ctx, id) },
 		func(_ struct{}, err error) {
-			if seq != v.seq || i >= len(v.chans) || v.chans[i].ID != id {
+			i := v.chanIndex(id)
+			if seq != v.seq || i < 0 {
 				return
 			}
-			v.chanUI[i].busy = false
+			v.chanUIOf(id).busy = false
 			if err != nil {
 				v.h.Toast(nsSearch.T("Couldn’t leave {channelName}.", "channelName", "#"+ch.Name) + " " +
 					nsSearch.T("This could be a connection issue, or just a little blip."))
@@ -950,28 +1043,15 @@ func srPeopleGrid(gtx layout.Context, w int) (cols, cell int) {
 // (padding 12, the 72px avatar), the secondary block with a local time
 // (1 + 12 + 22 + 12), the banner (8 + 19 + 8: 13px at the unfurl's
 // line-height 1.46668).
-func srPersonCardH(gtx layout.Context, u core.User) int {
+func srPersonCardH(gtx layout.Context, hst Host, u core.User) int {
 	h := dp(gtx, 96)
 	if pfHasClock(u) && !u.IsBot {
 		h += border1(gtx) + dp(gtx, 12+22+12)
 	}
-	if srBannerLabel(u) != "" {
+	if label, _ := pfRoleBanner(hst, u); label != "" {
 		h += dp(gtx, 35)
 	}
 	return h
-}
-
-// srBannerLabel is MemberProfileHoverBanner's text.
-func srBannerLabel(u core.User) string {
-	switch {
-	case u.IsOwner:
-		return i18n.T("team", "Workspace Owner")
-	case u.IsAdmin:
-		return i18n.T("team", "Workspace Admin")
-	case u.Deleted:
-		return i18n.T("team", "Deactivated account")
-	}
-	return ""
 }
 
 // srPeopleRowH is grid row j's height: its tallest card, and the 20px gap
@@ -981,7 +1061,7 @@ func srBannerLabel(u core.User) string {
 func (v *SearchView) srPeopleRowH(gtx layout.Context, j, cols int) int {
 	h := srPeopleRowTop(gtx, j)
 	for i := j * cols; i < min(len(v.people), (j+1)*cols); i++ {
-		h = max(h, srPeopleRowTop(gtx, j)+srPersonCardH(gtx, v.people[i]))
+		h = max(h, srPeopleRowTop(gtx, j)+srPersonCardH(gtx, v.h, v.people[i]))
 	}
 	if (j+1)*cols < len(v.people) {
 		h += dp(gtx, 20)
@@ -1017,21 +1097,22 @@ func (v *SearchView) peopleRow(gtx layout.Context, th *theme.Theme, cl *Colors, 
 // personCard draws person i's UserProfileUnfurl w wide.
 func (v *SearchView) personCard(gtx layout.Context, th *theme.Theme, cl *Colors, i, w int) layout.Dimensions {
 	u := v.people[i]
-	h := srPersonCardH(gtx, u)
+	pfWantDND(v.h, u, gtx.Now)
+	h := srPersonCardH(gtx, v.h, u)
 	sz := image.Pt(w, h)
 	r := image.Rectangle{Max: sz}
 	rad := dp(gtx, 8)
 	bg := tokBasePry.of(th)
 	cardRing(gtx, r, rad, theme.Over(srTokFgLow13.of(th), bg), bg)
 	rrect(gtx, r, rad, bg)
-	if v.rows[i].Hovered() {
+	if v.row(u.ID).Hovered() {
 		rrect(gtx, r, rad, theme.Over(srTokSurfPry.of(th), bg))
 	}
 	cs := clipRRect(gtx, r, rad)
 	defer cs.Pop()
 	g := gtx
 	g.Constraints = layout.Exact(sz)
-	v.rows[i].Layout(g, func(gtx layout.Context) layout.Dimensions {
+	v.row(u.ID).Layout(g, func(gtx layout.Context) layout.Dimensions {
 		pointerCursor(gtx, sz)
 		return layout.Dimensions{Size: sz}
 	})
@@ -1054,20 +1135,20 @@ func (v *SearchView) personCard(gtx layout.Context, th *theme.Theme, cl *Colors,
 	}
 	y := pad + dp(gtx, (72-(textH-8))/2-4)
 	at(gtx, image.Pt(colX, y), func(gtx layout.Context) layout.Dimensions {
-		return pfNameLine(gtx, v.h, th, nil, u, 15, 22, 10, colW)
+		return pfNameLine(gtx, v.h, th, nil, u, pfRealName(u), 15, 22, 10, colW)
 	})
 	y += lineH
 	if title != "" {
 		at(gtx, image.Pt(colX, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(colW, lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: srTokFgPry.of(th), LineHeight: 22, MaxLines: 1}, title)
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: srTokFgPry.of(th), LineHeight: 22, MaxLines: 1}, title)
 		})
 		y += lineH + dp(gtx, 4)
 	}
 	if pron != "" {
 		at(gtx, image.Pt(colX, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(colW, dp(gtx, 19))}
-			return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: srTokFgMax70.of(th), LineHeight: 19, MaxLines: 1}, pron)
+			return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: srTokFgMax70.of(th), LineHeight: 19, MaxLines: 1}, pron)
 		})
 	}
 	by := dp(gtx, 96)
@@ -1081,26 +1162,27 @@ func (v *SearchView) personCard(gtx layout.Context, th *theme.Theme, cl *Colors,
 		tx := pad + dp(gtx, 20+8)
 		at(gtx, image.Pt(tx, ly), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-tx-pad), lineH)}
-			return th.Layout(gtx, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: cl.Fg, LineHeight: 22, MaxLines: 1},
+			return TextBox(gtx, th, theme.TextStyle{Size: 15, Weight: theme.Regular, Color: cl.Fg, LineHeight: 22, MaxLines: 1},
 				pfLocalTimeLabel(v.h, u, time.Now()))
 		})
 		by = ly + lineH + pad
 	}
-	if label := srBannerLabel(u); label != "" {
+	if label, deact := pfRoleBanner(v.h, u); label != "" {
 		defer op.Offset(image.Pt(0, by)).Push(gtx.Ops).Pop()
-		srBanner(gtx, th, u, label, w)
+		srBanner(gtx, th, label, deact, w, tokBasePry.of(th))
 	}
 	return layout.Dimensions{Size: sz}
 }
 
-// srBanner is MemberProfileHoverBanner w wide: padding 8 16, the 13px
+// srBanner is MemberProfileHoverBanner (client-boot-shared 1onU) w wide,
+// over base (the card's background), in UserProfileUnfurl and the hover
+// card alike: padding 8 16, the 13px
 // bold label (the deactivated one after archive-filled 12, margin-right
 // 8); light: sk_foreground_min .04 (deactivated: sk_foreground_low .13 and
 // .7 text), dark: sk_foreground_low_solid.
-func srBanner(gtx layout.Context, th *theme.Theme, u core.User, label string, w int) {
+func srBanner(gtx layout.Context, th *theme.Theme, label string, deact bool, w int, base color.NRGBA) layout.Dimensions {
 	fg := srTokFgPry.of(th)
 	bg := chipTok{"rgba(var(--sk_foreground_min),0.04)", rgba8(0x1d1c1d, 0x0a), rgba8(0xe8e8e8, 0x0a)}.of(th)
-	deact := !u.IsOwner && !u.IsAdmin && u.Deleted
 	if deact {
 		fg = srTokFgMax70.of(th)
 		bg = srTokFgLow13.of(th)
@@ -1108,7 +1190,6 @@ func srBanner(gtx layout.Context, th *theme.Theme, u core.User, label string, w 
 	if th != nil && th.Dark {
 		bg = chipTok{"rgb(var(--sk_foreground_low_solid))", rgb(0xdddddd), rgb(0x35373b)}.of(th)
 	}
-	base := tokBasePry.of(th)
 	lh := dp(gtx, 19)
 	h := dp(gtx, 8)*2 + lh
 	fill(gtx, image.Rect(0, 0, w, h), theme.Over(bg, base))
@@ -1121,16 +1202,18 @@ func srBanner(gtx layout.Context, th *theme.Theme, u core.User, label string, w 
 	}
 	at(gtx, image.Pt(x, dp(gtx, 8)), func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, w-x-dp(gtx, 16)), lh)}
-		return th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: fg, LineHeight: 19, MaxLines: 1}, label)
+		return TextBox(gtx, th, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: fg, LineHeight: 19, MaxLines: 1}, label)
 	})
+	return layout.Dimensions{Size: image.Pt(w, h)}
 }
 
 // handlePeople opens a clicked card's member profile (onCellClick:
 // navigate to the profile).
 func (v *SearchView) handlePeople(gtx layout.Context) {
-	for i := range v.people {
-		if v.rows[i].Clicked(gtx) {
+	for i := 0; i < len(v.people); i++ {
+		if v.row(v.people[i].ID).Clicked(gtx) {
 			pfOpenFull(v.h, v.people[i].ID)
+			return
 		}
 	}
 }

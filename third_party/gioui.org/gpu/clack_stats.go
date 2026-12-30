@@ -35,6 +35,16 @@ type FrameStats struct {
 	// calls from Go into C or the system they took (Metal runs a render
 	// pass's commands in one); all -1 where the backend doesn't count.
 	APICalls, Skipped, Crossings int64
+	// ResourcesMade are the buffers and textures the device allocated,
+	// ResourcesReused the released ones it used again instead (Clack patch
+	// 73); both 0 where the backend keeps none (all but Metal).
+	ResourcesMade, ResourcesReused int64
+	// GPUWaits is 1 when the frame stood still for the GPU to be through
+	// with an earlier one (Clack patch 75; Metal counts them).
+	GPUWaits int64
+	// Again: the frame was drawn from what the last one left of the same ops
+	// (Clack patch 77).
+	Again bool
 	// Pixels: StencilPx the stencil fragments (from the quads of each path,
 	// in its stencil region; with ClackStatsDetail only, else -1), CoverPx
 	// the pixels covered through a path, BlitPx the pixels blitted,
@@ -54,6 +64,10 @@ type FrameStats struct {
 	DamageRects int
 	DamagePx    int64
 	CopyPx      int64
+	// Whole, for a frame drawn whole, is why ("partial frames off", "the
+	// damage too big, straight in", "filling the frame texture", ...):
+	// what to look at when frames that should be partial aren't.
+	Whole string
 	// PackWork is the free spaces the coverage atlas's packer looked at,
 	// and the holes the sticky places looked through; StickySlots the
 	// slots of its sticky sequence (partial frames), of them StickyHoles
@@ -71,6 +85,10 @@ type FrameStats struct {
 	// from the frame texture's.
 	CopyChecked    bool
 	CopyMismatchPx int64
+	// Externals are the external images' paints the frame asked for their
+	// texture, ExternalWraps the textures it wrapped: an image whose key
+	// the frame before drew costs none (Clack patch 51).
+	Externals, ExternalWraps int
 	// DeviceTextureBytes and DeviceBufferBytes are the bytes of the
 	// textures and buffers the GPU's device holds at the frame's end, where
 	// its backend counts them (Direct3D 11; -1 elsewhere): the coverage
@@ -96,6 +114,18 @@ func (g *gpu) ClackFrameStats() FrameStats { return g.stats }
 func ClackStateCaches(on bool) {
 	driver.ClackStateCache = on
 	driver.ClackBatchCommands = on
+}
+
+// ClackPoolResources turns Metal's reuse of released buffers and textures
+// (Clack patch 73) on or off for the devices made from now on, for tests.
+func ClackPoolResources(on bool) { driver.ClackPoolResources = on }
+
+// ClackFramesInFlight sets how many frames Metal may still be drawing when the
+// next one starts (Clack patch 75), and returns what it was, for tests. Call
+// it between frames.
+func ClackFramesInFlight(n int) (was int) {
+	was, driver.ClackFramesInFlight = driver.ClackFramesInFlight, n
+	return was
 }
 
 func (g *gpu) ClackStatsDetail(on bool) {
@@ -127,6 +157,8 @@ func (g *gpu) statsEnd() {
 	if c, ok := g.ctx.(driver.CallCounter); ok {
 		c1 := c.ClackCalls()
 		st.APICalls, st.Skipped, st.Crossings = c1.API-r.calls0.API, c1.Skipped-r.calls0.Skipped, c1.Crossings-r.calls0.Crossings
+		st.ResourcesMade, st.ResourcesReused = c1.Made-r.calls0.Made, c1.Reused-r.calls0.Reused
+		st.GPUWaits = c1.Waits - r.calls0.Waits
 	}
 	for _, f := range r.pather.stenciler.fbos.fbos {
 		st.AtlasPx += int64(f.size.X * f.size.Y)

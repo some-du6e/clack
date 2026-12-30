@@ -30,6 +30,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/imgcache"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -75,8 +76,19 @@ type Env struct {
 	Toast func(text string)
 	// OpenURL opens a link in the browser.
 	OpenURL func(url string)
+	// DownloadFile downloads a Slack file in the app (popups.DownloadFile:
+	// the download toast), as a file card's click does.
+	DownloadFile func(f *richtext.File)
+	// ViewFile shows a file in the media viewer when it can (an image, a
+	// video: popups.ViewFile); false when it can't.
+	ViewFile func(f *richtext.File) bool
 	// Navigate follows a Clack route ("c/<id>", …) for Slack-internal links.
 	Navigate func(route string)
+	// FollowLink is Slack's Link click for a plugin-drawn href: a slack:
+	// link to handleDeepLink, a link to a message or a conversation
+	// through openPermalink (jumpToMessage: a reply opens in its thread);
+	// false for any other link (the browser's).
+	FollowLink func(href string) bool
 	// Core is the in-process Slack service (users, channels, emoji).
 	Core *core.App
 	// PointerWin is the last pointer position in window coordinates
@@ -97,6 +109,9 @@ var (
 	envVal Env
 
 	bridgeVal atomic.Pointer[Bridge]
+	// bridgeGen counts SetBridge calls: a new bridge is a JS runtime that
+	// hasn't heard the window's viewport yet (Frame).
+	bridgeGen atomic.Uint64
 
 	// patched is nil until a plugin patches something: the fast path is
 	// one atomic load and a nil check.
@@ -128,6 +143,7 @@ func invalidate() {
 
 // SetBridge installs (or with nil removes) the JS side.
 func SetBridge(b Bridge) {
+	bridgeGen.Add(1)
 	if b == nil {
 		bridgeVal.Store(nil)
 		return
@@ -191,7 +207,7 @@ func Patched(name string) bool {
 // value passed here is heap-allocated on every call. Hot widgets use
 // Component, which is allocation-free when unpatched.
 func Render(gtx layout.Context, name string, props Props, native Native) layout.Dimensions {
-	if patched.Load() == nil && !inspecting.Load() { // inlined: two atomic loads
+	if patched.Load() == nil && expected.Load() == nil && !inspecting.Load() { // inlined: three atomic loads
 		return native(gtx, props)
 	}
 	return renderSlow(gtx, name, props, native)
@@ -209,6 +225,9 @@ func renderSlow(gtx layout.Context, name string, props Props, native Native) lay
 
 func renderSlow0(gtx layout.Context, name string, props Props, native Native) layout.Dimensions {
 	if m := patched.Load(); m == nil || !(*m)[name] || unpatched > 0 {
+		if unpatched == 0 {
+			noteExpected(name, false) // a launch's expected patch drawn native (expect.go)
+		}
 		return native(gtx, props)
 	}
 	return renderPatched(gtx, name, props, props, native)
@@ -216,7 +235,7 @@ func renderSlow0(gtx layout.Context, name string, props Props, native Native) la
 
 // RenderLazy is Render with props built only when name is patched.
 func RenderLazy(gtx layout.Context, name string, props func() Props, native Native) layout.Dimensions {
-	if patched.Load() == nil && !inspecting.Load() {
+	if patched.Load() == nil && expected.Load() == nil && !inspecting.Load() {
 		return native(gtx, nil)
 	}
 	return renderLazySlow(gtx, name, props, native)
@@ -236,6 +255,9 @@ func renderLazySlow(gtx layout.Context, name string, props func() Props, native 
 
 func renderLazySlow0(gtx layout.Context, name string, props func() Props, native Native) layout.Dimensions {
 	if m := patched.Load(); m == nil || !(*m)[name] || unpatched > 0 {
+		if unpatched == 0 {
+			noteExpected(name, false) // expect.go
+		}
 		return native(gtx, nil)
 	}
 	return renderPatched(gtx, name, props(), nil, native)
@@ -250,47 +272,63 @@ func renderLazySlow0(gtx layout.Context, name string, props func() Props, native
 // props may be nil (no props). native's Props argument is nil when
 // unpatched.
 func Component[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions) layout.Dimensions {
-	if patched.Load() == nil && reserved.Load() == nil && !inspecting.Load() { // inlined: the native becomes a direct call
+	if patched.Load() == nil && reserved.Load() == nil && expected.Load() == nil && !inspecting.Load() { // inlined: the native becomes a direct call
 		return native(recv, gtx, nil)
 	}
-	return componentSlow(gtx, name, recv, props, native)
+	return componentSlow(gtx, name, recv, props, native, false)
 }
 
-func componentSlow[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions) layout.Dimensions {
+// ComponentBox is Component for a native that draws its element's box
+// itself, as ChildBox is Child for one (Slot.OwnBox): patched, the root
+// "@" box its tree renders it as leaves the fill, ring, borders and
+// padding a rule gives the element to the native, which paints them
+// once and round. The reaction pill's UnstyledButton under an
+// UnstyledButton patch that adds a class: painted by the "@" box as well,
+// the class's ring was a square one round the round one.
+func ComponentBox[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions) layout.Dimensions {
+	if patched.Load() == nil && reserved.Load() == nil && expected.Load() == nil && !inspecting.Load() {
+		return native(recv, gtx, nil)
+	}
+	return componentSlow(gtx, name, recv, props, native, true)
+}
+
+func componentSlow[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions, own bool) layout.Dimensions {
 	if f := CurrentInspectFrame(); f != nil { // the inspect tool (inspect.go)
 		var pf func() Props
 		if props != nil {
 			pf = func() Props { return props(recv) }
 		}
 		i := f.beginComponent(name, pf)
-		d := componentSlow0(gtx, name, recv, props, native)
+		d := componentSlow0(gtx, name, recv, props, native, own)
 		f.endComponent(gtx, i, d)
 		return d
 	}
-	return componentSlow0(gtx, name, recv, props, native)
+	return componentSlow0(gtx, name, recv, props, native, own)
 }
 
-func componentSlow0[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions) layout.Dimensions {
+func componentSlow0[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions, own bool) layout.Dimensions {
 	if unpatched > 0 { // drawn without plugins (guard.go)
 		return native(recv, gtx, nil)
 	}
 	if m := patched.Load(); m == nil || !(*m)[name] {
 		if ins, ok := reservedFor(name); ok { // a plugin's slot kept free until it renders (reserve.go)
+			noteExpected(name, reserveCovers(gtx)) // expect.go
 			return drawReserved(gtx, ins, func(g layout.Context) layout.Dimensions { return native(recv, g, nil) })
 		}
+		noteExpected(name, false) // expect.go
 		return native(recv, gtx, nil)
 	}
-	return componentPatched(gtx, name, recv, props, native)
+	return componentPatched(gtx, name, recv, props, native, own)
 }
 
-func componentPatched[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions) layout.Dimensions {
+func componentPatched[T any](gtx layout.Context, name string, recv T, props func(T) Props, native func(T, layout.Context, Props) layout.Dimensions, own bool) layout.Dimensions {
 	var p Props
 	if props != nil {
 		p = props(recv)
 	}
-	return renderPatched(gtx, name, p, nil, func(gtx layout.Context, p Props) layout.Dimensions {
+	return renderPatchedBox(gtx, name, p, nil, func(gtx layout.Context, p Props) layout.Dimensions {
 		return native(recv, gtx, p)
-	})
+	}, own)
 }
 
 // --- patched instances (UI goroutine) ---
@@ -374,17 +412,18 @@ type NestedBridge interface {
 }
 
 type inst struct {
-	root  uint64
-	name  string
-	key   instKey
-	sent  uint64    // hash of the props last sent to JS
-	draws []drawRec // each window's latest draw (frame.go)
-	slots map[string]int64
-	view  *View
-	tree  atomic.Pointer[[]*Node]
-	raw   []byte // the last tree delivered, as JS sent it (rootsMu)
-	fn    bool   // a RenderFn root
-	sub   *Sub
+	root       uint64
+	name       string
+	key        instKey
+	rowRetried bool      // one retry per mounted row, even if a plugin deliberately hides it
+	sent       uint64    // hash of the props last sent to JS
+	draws      []drawRec // each window's latest draw (frame.go)
+	slots      map[string]int64
+	view       *View
+	tree       atomic.Pointer[[]*Node]
+	raw        []byte // the last tree delivered, as JS sent it (rootsMu)
+	fn         bool   // a RenderFn root
+	sub        *Sub
 
 	// what an unchanged frame skips (UI goroutine): every path leading to
 	// a Go func slot (refreshSlots), and the hash of the props' "msg" term
@@ -427,11 +466,22 @@ func now(gtx layout.Context) time.Time {
 // inside the insets, ClientPrimaryView learns its origin from the pointer
 // as under a patch.
 func renderPatched(gtx layout.Context, name string, props, pre Props, native Native) layout.Dimensions {
+	return renderPatchedBox(gtx, name, props, pre, native, false)
+}
+
+// renderPatchedBox is renderPatched; own: the native draws its element's
+// box itself (ComponentBox).
+func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native Native, own bool) layout.Dimensions {
 	b := bridge()
 	if b == nil {
+		noteExpected(name, false) // expect.go
 		return native(gtx, pre)
 	}
 	pump()
+	if awaitingParent > 0 {
+		awaiting++
+		return drawAwaiting(gtx, name, props, pre, native)
+	}
 	t := now(gtx)
 
 	k := instKey{name: name}
@@ -458,6 +508,7 @@ func renderPatched(gtx layout.Context, name string, props, pre Props, native Nat
 	if created {
 		in = &inst{root: newRoot(), name: name, key: k, slots: map[string]int64{}}
 		in.view = NewView(in.root)
+		in.view.ownRoot = own
 		insts[k] = in
 		rootsMu.Lock()
 		roots[in.root] = in
@@ -470,7 +521,15 @@ func renderPatched(gtx layout.Context, name string, props, pre Props, native Nat
 		in.sent = h ^ 1 // the first frame always renders
 	}
 	in.drawn(t)
-	if h != in.sent {
+	if partRoots != nil {
+		partRoots.ins = append(partRoots.ins, in)
+	}
+	nodes := in.tree.Load()
+	retry := nodes != nil && len(*nodes) == 0 && !in.rowRetried && watchedRow(name)
+	if retry {
+		in.rowRetried = true
+	}
+	if h != in.sent || retry {
 		in.sent = h
 		if nb, ok := b.(NestedBridge); ok && k.parent != 0 {
 			nb.RenderIn(in.root, k.parent, k.parentK, name, encodeProps(props, in.slots))
@@ -480,23 +539,46 @@ func renderPatched(gtx layout.Context, name string, props, pre Props, native Nat
 	} else if len(in.slots) > 0 {
 		in.refreshSlots(props)
 	}
-	nodes := in.tree.Load()
+	nodes = in.tree.Load()
 	if nodes == nil {
-		if ins, ok := reservedFor(name); ok { // its slot stays free until the tree arrives (reserve.go)
-			return drawReserved(gtx, ins, func(g layout.Context) layout.Dimensions {
-				return probeNative(name, func() layout.Dimensions { return native(g, props) })
-			})
-		}
-		return probeNative(name, func() layout.Dimensions { return native(gtx, pre) })
+		awaiting++
+		awaitingParent++
+		defer func() { awaitingParent-- }()
+		return drawAwaiting(gtx, name, props, pre, native)
 	}
 	unreserve(name)
 	learn := in.view.learnPending
 	d := in.view.Layout(gtx, *nodes, name, props, native)
+	if (retry || len(*nodes) == 0 || d.Size.X == 0 || d.Size.Y == 0) && watchedRow(name) && gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.Y > 0 {
+		noteBlankRow(t, in, d, retry)
+	}
 	if learn {
 		in.view.learnPending = false
 		in.view.learnOriginal(name, d.Size, gtx.Metric.PxPerDp)
 	}
 	return d
+}
+
+// awaitingParent counts the patched components being drawn natively
+// because JS hasn't answered their first render (UI goroutine). What their
+// natives draw mounts nothing yet: its place in the React tree is under
+// the "@" node of the tree still to come. Mounted at the top level
+// meanwhile, a row scrolled into view mounted its parts there, threw those
+// roots away once its MessageWrapper answered, and mounted them again
+// under it, then once more under MessageBackground.
+var awaitingParent int
+
+// drawAwaiting draws component name by its native while its tree, or its
+// parent's, is still to come.
+func drawAwaiting(gtx layout.Context, name string, props, pre Props, native Native) layout.Dimensions {
+	if ins, ok := reservedFor(name); ok { // its slot stays free until the tree arrives (reserve.go)
+		noteExpected(name, reserveCovers(gtx)) // expect.go
+		return drawReserved(gtx, ins, func(g layout.Context) layout.Dimensions {
+			return probeNative(name, func() layout.Dimensions { return native(g, props) })
+		})
+	}
+	noteExpected(name, false) // expect.go
+	return probeNative(name, func() layout.Dimensions { return native(gtx, pre) })
 }
 
 // refreshSlots points each Go-func slot at this frame's closure (the
@@ -608,9 +690,19 @@ func keyString(v any) string {
 func dropRoot(in *inst, b Bridge) {
 	rootsMu.Lock()
 	delete(roots, in.root)
+	in.raw = nil
 	rootsMu.Unlock()
 	releaseSlots(in.slots)
-	in.view.Close()
+	if in.view != nil {
+		in.view.Close()
+		in.view = nil
+	}
+	in.tree.Store(nil)
+	in.slots = nil
+	in.prefixes = nil
+	in.pbuf = nil
+	in.hmsg = nil
+	in.draws = nil
 	if b != nil {
 		b.Unmount(in.root)
 	}
@@ -707,11 +799,7 @@ func pump() {
 
 // Reset drops every instance (plugins disabled / runtime closed).
 func Reset() {
-	b := bridge()
-	for k, in := range insts {
-		delete(insts, k)
-		dropRoot(in, b)
-	}
+	RemountAll()
 	patched.Store(nil)
 }
 
@@ -719,10 +807,16 @@ func Reset() {
 // positioning and SetViewport).
 var windowSize image.Point
 
+// lastViewport is what Frame last reported to JS, and to which bridge
+// (bridgeGen): a runtime started after it (plugins turned off and on
+// again) is told the viewport at its first frame, rather than keeping
+// its document's defaults (1280x800 at 1x, light: <body> without
+// sk-client-theme--dark) until the window changes.
 var lastViewport struct {
 	size image.Point
 	dpr  float32
 	dark bool
+	gen  uint64
 }
 
 // Frame is the ui root's per-frame hook, called before laying out the
@@ -735,15 +829,18 @@ func Frame(gtx layout.Context) {
 	mainClock.begin(now(gtx))
 	mainClock.layers.begin(gtx)
 	windowSize = gtx.Constraints.Max
+	MarkOrigin(gtx, &curClock.orgTag)
 	pushDocument()
+	webFontsFrame() // @font-face (fontface.go)
 	b := bridge()
 	if b == nil {
 		return
 	}
 	pump()
 	dark := env().Theme != nil && env().Theme.Dark
-	if windowSize != lastViewport.size || gtx.Metric.PxPerDp != lastViewport.dpr || dark != lastViewport.dark {
-		lastViewport.size, lastViewport.dpr, lastViewport.dark = windowSize, gtx.Metric.PxPerDp, dark
+	gen := bridgeGen.Load()
+	if windowSize != lastViewport.size || gtx.Metric.PxPerDp != lastViewport.dpr || dark != lastViewport.dark || gen != lastViewport.gen {
+		lastViewport.size, lastViewport.dpr, lastViewport.dark, lastViewport.gen = windowSize, gtx.Metric.PxPerDp, dark, gen
 		s := gtx.Metric.PxPerDp
 		if s == 0 {
 			s = 1

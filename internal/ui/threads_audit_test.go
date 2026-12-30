@@ -107,29 +107,51 @@ func (noResolver) UsergroupName(string) string                 { return "" }
 func (noResolver) Emoji(string) (url, text string, found bool) { return "", "", false }
 func (noResolver) SelfID() string                              { return "" }
 
-func TestThreadsAuditNotificationTitles(t *testing.T) {
-	b := &backend{}
-	ev := core.Event{Type: "message", Msg: &core.Message{Name: "Robin Example", Doc: richtext.Doc{Blocks: richtext.FromMrkdwn(noResolver{}, "the synthetic plan")}}}
+func TestThreadsAuditBehavior(t *testing.T) {
+	t.Run("NotificationTitles", testThreadsAuditNotificationTitles)
+	t.Run("DesktopNotification", testThreadsAuditDesktopNotification)
+	t.Run("PaneWidth", testThreadsAuditPaneWidth)
+	t.Run("Escape", testThreadsAuditEscape)
+	t.Run("ReplyFocusLetsMarkGo", testThreadsAuditReplyFocusLetsMarkGo)
+	t.Run("Shots", testThreadsAuditShots)
+}
+
+func testThreadsAuditNotificationTitles(t *testing.T) {
+	_, ca, _ := fakePrefsApp(t)
+	b := &backend{core: ca}
+	const robin = "U0ROBIN0001"
+	ca.S.PutUsers([]slack.User{{ID: robin, Name: "robin", Profile: slack.Profile{DisplayName: "Robin Example", RealName: "Robin Example"}}})
+	// the body reads the message as sent (its text), as Slack's does
+	const text = "the synthetic plan"
+	doc := richtext.Doc{Blocks: richtext.FromMrkdwn(noResolver{}, text)}
+	ev := core.Event{Type: "message", Msg: &core.Message{User: robin, Text: text, Doc: doc}}
+	// a webhook's or a legacy bot's post: no user, its username core's
+	// Name (getContentForNotification writes no "{sender}: " for it, and
+	// a DM is titled with its own user, never the username)
+	bot := core.Event{Type: "message", Msg: &core.Message{BotID: "B0DEPLOY01", Name: "deploy-bot", Text: text, Doc: doc}}
 	for _, c := range []struct {
+		ev          core.Event
 		conv        *convInfo
 		title, body string
 	}{
-		{&convInfo{Kind: "channel", Name: "th-audit"}, "New message in #th-audit", "Robin Example: the synthetic plan"},
-		{&convInfo{Kind: "private", Name: "th-secret-plans"}, "New message in th-secret-plans", "Robin Example: the synthetic plan"},
-		{&convInfo{Kind: "mpim", Name: "alex, robin"}, "New message in alex, robin", "Robin Example: the synthetic plan"},
-		{&convInfo{Kind: "im", Name: "Robin Example"}, "New message from Robin Example", "the synthetic plan"},
+		{ev, &convInfo{Kind: "channel", Name: "th-audit"}, "New message in #th-audit", "Robin Example: the synthetic plan"},
+		{ev, &convInfo{Kind: "private", Name: "th-secret-plans"}, "New message in th-secret-plans", "Robin Example: the synthetic plan"},
+		{ev, &convInfo{Kind: "mpim", Name: "alex, robin"}, "New message in alex, robin", "Robin Example: the synthetic plan"},
+		{ev, &convInfo{Kind: "im", Name: "Robin Example", User: robin}, "New message from Robin Example", "the synthetic plan"},
+		{bot, &convInfo{Kind: "channel", Name: "th-audit"}, "New message in #th-audit", "the synthetic plan"},
+		{bot, &convInfo{Kind: "app", Name: "Deploy App", User: "U0DEPLOYAPP"}, "New message from Deploy App", "the synthetic plan"},
 	} {
-		if got := b.notifyTitle(ev, c.conv); got != c.title {
-			t.Errorf("%s: title %q, Slack %q", c.conv.Kind, got, c.title)
+		if got := b.notifyTitle(c.ev, c.conv); got != c.title {
+			t.Errorf("%s (%s): title %q, Slack %q", c.conv.Kind, c.ev.Msg.Name, got, c.title)
 		}
-		if got := b.notifyBody(ev, c.conv); got != c.body {
-			t.Errorf("%s: body %q, Slack %q", c.conv.Kind, got, c.body)
+		if got := b.notifyBody(c.ev, c.conv); got != c.body {
+			t.Errorf("%s (%s): body %q, Slack %q", c.conv.Kind, c.ev.Msg.Name, got, c.body)
 		}
 	}
 }
 
 // shouldShowNotificationForDesktopNotification over the server's event.
-func TestThreadsAuditDesktopNotification(t *testing.T) {
+func testThreadsAuditDesktopNotification(t *testing.T) {
 	a, ca, _ := fakePrefsApp(t)
 	n := &titleNotifier{}
 	a.notify = n
@@ -139,6 +161,9 @@ func TestThreadsAuditDesktopNotification(t *testing.T) {
 	const ch, root, rep = "C0THAUDIT01", "1762700000.000100", "1762700300.000100"
 	b.m.Convs = map[string]*convInfo{ch: {ID: ch, Kind: "channel", Name: "th-audit"}}
 	push := func(ts, thread string) {
+		// the reply's own message came first, as the server sends them: the
+		// notifications' maxTs took it (store/notifications_maxts.go, reason 19)
+		ca.S.NoteAdded(ts)
 		raw, _ := json.Marshal(map[string]any{"type": "desktop_notification", "channel": ch, "ts": ts, "msg": ts, "thread_ts": thread,
 			"content": "Robin Example: a synthetic reply", "title": "Thread in #th-audit"})
 		b.desktopNotification(a, core.Event{Type: "desktop_notification", Channel: ch, Raw: raw})
@@ -149,14 +174,17 @@ func TestThreadsAuditDesktopNotification(t *testing.T) {
 		t.Errorf("notified %q / %q, Slack \"New message in #th-audit\" with the event's content", ts[0], bs[0])
 	}
 	push(root, root) // not a reply (7)
+	// later replies: the one shown is never shown again (notify_dm.go's
+	// shown keys), which would hide what these check
+	const rep2, rep3 = "1762700400.000100", "1762700500.000100"
 	// the thread open in the pane with the window focused (16)
 	a.focused = true
 	a.secondary = secondaryState{kind: secThread, channel: ch, ts: root}
-	push(rep, root)
+	push(rep2, root)
 	a.focused, a.secondary = false, secondaryState{}
 	// read already (20)
-	ca.S.SetThread(ch, root, []slack.Message{{TS: root, ThreadTS: root, LastRead: rep}})
-	push(rep, root)
+	ca.S.SetThread(ch, root, []slack.Message{{TS: root, ThreadTS: root, LastRead: rep3}})
+	push(rep3, root)
 	time.Sleep(200 * time.Millisecond)
 	a.drain()
 	if ts, _ := n.got(); len(ts) != 1 {
@@ -166,7 +194,7 @@ func TestThreadsAuditDesktopNotification(t *testing.T) {
 
 // The pane's width (client-boot-render aTtQ): 40% of the panel until the
 // user drags it, at least 300, the primary keeping 300.
-func TestThreadsAuditPaneWidth(t *testing.T) {
+func testThreadsAuditPaneWidth(t *testing.T) {
 	a := &App{}
 	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	for _, c := range []struct {
@@ -243,7 +271,7 @@ func (e *perfEnv) threadsAuditShot(name string) {
 
 // Escape with the reply composer focused: the thread has unread replies,
 // so Escape marks it read (the pane stays); the next one closes the pane.
-func TestThreadsAuditEscape(t *testing.T) {
+func testThreadsAuditEscape(t *testing.T) {
 	e := threadsAuditEnv(t, false)
 	ch, root := fakeslack.ThreadsAuditChannel, fakeslack.ThreadsAuditAllUnread
 	e.openChannel(ch)
@@ -271,7 +299,7 @@ func TestThreadsAuditEscape(t *testing.T) {
 // threads the viewer marked unread (onFooterInputFocus:
 // removeThreadFromManuallyMarkedUnreadArray), so the pane may then mark
 // it read again.
-func TestThreadsAuditReplyFocusLetsMarkGo(t *testing.T) {
+func testThreadsAuditReplyFocusLetsMarkGo(t *testing.T) {
 	e := threadsAuditEnv(t, false)
 	ch, root := fakeslack.ThreadsAuditChannel, fakeslack.ThreadsAuditAllUnread
 	e.openChannel(ch)
@@ -294,7 +322,7 @@ func TestThreadsAuditReplyFocusLetsMarkGo(t *testing.T) {
 }
 
 // The pane's states for the side-by-sides (THREADS_AUDIT_SHOTS_DIR).
-func TestThreadsAuditShots(t *testing.T) {
+func testThreadsAuditShots(t *testing.T) {
 	if os.Getenv("THREADS_AUDIT_SHOTS_DIR") == "" {
 		t.Skip("THREADS_AUDIT_SHOTS_DIR unset")
 	}

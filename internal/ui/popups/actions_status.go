@@ -203,6 +203,11 @@ func actKeepLabel(exp int64, now time.Time) string {
 	return nsStatus.T("Until {expirationDate}", "expirationDate", date)
 }
 
+// StatusUntil is BaseCustomStatusExpiration's "Until {expirationDate}"
+// for a status expiring at exp (unix seconds): the custom status
+// tooltip's subtitle (messages/status_tip.go).
+func StatusUntil(exp int64, now time.Time) string { return actKeepLabel(exp, now) }
+
 // actDurLabel is a duration's label in the locale (current_status).
 func actDurLabel(d actDur) string { return nsStatus.T(actDurLabels[d]) }
 
@@ -1159,7 +1164,9 @@ func (s *actStatus) replyBox(gtx layout.Context, th *theme.Theme, cl *Colors, x,
 	iw := maxInt(1, w-2*px)
 	call, d := record(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Min: image.Pt(iw, 0), Max: image.Pt(iw, 1<<20)}
-		return th.Editor(gtx, &s.reply, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &s.reply, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &s.reply, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	taH := maxInt(d.Size.Y, dp(gtx, 22)) + 2*py
 	r := image.Rect(x, y, x+w, y+tbH+taH)
@@ -1519,7 +1526,14 @@ type actTipPill struct {
 	h     Host
 	modal *Modal
 	done  bool
+	rect  image.Rectangle // the pill as last drawn, window coords (Rect)
 }
+
+// Companion marks the pill as part of its modal, not a second dialog.
+func (p *actTipPill) Companion() bool { return true }
+
+// Rect is the pill as last drawn (window coords).
+func (p *actTipPill) Rect() image.Rectangle { return p.rect }
 
 func (p *actTipPill) Dismissed() bool { return p.done || p.modal == nil || p.modal.Dismissed() }
 
@@ -1561,6 +1575,7 @@ func (p *actTipPill) Layout(gtx layout.Context) layout.Dimensions {
 		tw += textW(gtx, th, 15, sg.w, sg.s)
 	}
 	r := actTipRect(gtx, p.modal.rect, tw)
+	p.rect = r
 	rrect(gtx, r, r.Dy()/2, rgba(0x000000, .7))
 	x := r.Min.X + (r.Dx()-tw)/2
 	for _, sg := range segs {

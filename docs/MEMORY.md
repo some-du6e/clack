@@ -23,6 +23,7 @@ Slack's web client bounds its own caches with a CacheManager (client-boot `WcSL`
 | messages (store timelines and threads, the lists' models and rows, the plugin mirror) | 3,000 evictable messages or 3 MB of JSON, trimmed to 2,000 or 2 MB; evictable: read messages of conversations not on screen, everything in conversations the viewer isn't in, whole histories of quiet conversations not read for an hour; oldest first, recently read conversations last. Checked every 2 minutes (`core.EvictEvery`); a conversation read in the last 10 minutes is kept whole; a pass that lets 1,000 or more go is collected 2 s later (`core.AfterEvict`) | Slack's `messages` CacheManager (`getUnusedMessages`, `evictUncountedChannelHistories`) |
 | decoded images (`imgcache`) | 64 MB, unused for 60 s dropped. Animated GIFs count in it: each one's first frame like any image, its encoded bytes (at most a quarter of the budget, dropped first) and, only while something draws it, its player (below) | Clack |
 | downloaded files (`core.Fetch`, memory only) | 48 MB, unused for 5 minutes dropped | Clack |
+| a playing video's bytes (`media.RangeSource`, memory only) | 16 MB a player in 256 KB blocks (least recently read dropped first), read ahead at most 8 MB past the furthest byte read; freed when the player closes | Clack |
 | image loads waiting | a queue per lane, 8 loads at a time | Clack |
 | shaped words (`richview`) | two generations, each up to 8,000 words or 8 MB of glyphs and outlines | Clack |
 | native styles (`slackc`) | two generations of 2,048 | Clack |
@@ -30,7 +31,7 @@ Slack's web client bounds its own caches with a CacheManager (client-boot `WcSL`
 | emboldened runs (`theme`) | 1,500 runs or 16 MB of outlines | Clack |
 | emoji picker index | dropped 5 minutes after the last use | Clack |
 | font glyphs | parsed as they're used; in-memory fonts' tables read in place | go-text patches (`third_party/typesetting`) |
-| Go heap | soft limit 768 MiB (`GOMEMLIMIT` wins); a backstop, not a budget | Go runtime |
+| Go heap | soft limit 512 MiB, or 1.5 times what the last collection left live (plus the runtime's overhead) when that is more (`cmd/clack/gclimit.go`; `GOMEMLIMIT` wins); a backstop, not a budget. A fixed limit under the live heap collects nonstop | Go runtime |
 | plugin JS engine (wasm memory) | QuickJS's heap limit 512 MiB, the wasm memory capped at 1 GiB; outside the Go heap since 2026-11-16 (below) | jsrt (`Options.MemoryLimit`) |
 | users saved in `meta.json` | the viewer and the 1,000 fetched most recently (`store.MaxSavedUsers`); anyone else is fetched when a message, mention or profile needs them | Slack persists its members store (`ukWt` persistenceEnabled), which its members cache bounds |
 

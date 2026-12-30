@@ -42,6 +42,10 @@ var (
 	// mods: the viewer reacted.
 	reactionClass    = slackc.Class("c-button-unstyled c-reaction", "data-qa", "reactji").Tag("button").Mods("c-reaction--reacted")
 	reactionAddClass = slackc.Class("c-button-unstyled c-reaction_add", "data-qa", "add_reaction_button").Tag("button")
+	// the pill's count and "…" (Reaction: span.c-reaction__count, the
+	// truncation span), drawn inside the pill's button
+	reactionCountClass = slackc.Class("c-reaction__count").Tag("span")
+	reactionTruncClass = slackc.Class("c-reaction__truncation", "data-qa", "reaction-truncation").Tag("span")
 
 	// MessageActions; mods: its position (actsDefault, actsAbove,
 	// actsInside: list.go actionsAt)
@@ -82,7 +86,7 @@ var (
 )
 
 // tbQA are the toolbar buttons' data-qa values (live client).
-var tbQA = [tbCount]string{"add_reaction", "start_thread", "share_message", "save_message", "add_to_list", "more_message_actions"}
+var tbQA = [tbCount]string{"add_reaction", "jump", "start_thread", "share_message", "save_message", "add_to_list", "more_message_actions"}
 
 var colorNone color.NRGBA
 

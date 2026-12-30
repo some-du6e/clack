@@ -6,6 +6,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"image/color"
 	"log"
@@ -22,12 +23,14 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
+	"gioui.org/op/paint"
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
 	"gioui.org/x/explorer"
 
 	"github.com/some-du6e/clack/internal/applog"
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/slack"
@@ -42,6 +45,7 @@ import (
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uiguard"
+	"github.com/some-du6e/clack/internal/ui/videoplayer"
 )
 
 // AppName is the product name (Karim picked "Clack" on 2026-11-06). The
@@ -71,8 +75,12 @@ type Options struct {
 	Login func(in slack.SignInInput) error
 	// Started is the process start time, for the startup-latency log.
 	Started time.Time
-	// SignOut forgets the stored credentials.
-	SignOut func()
+	// SignOut forgets the open workspace's stored credentials. It runs on the
+	// UI goroutine, after Taut's saved copy is dropped and before the session
+	// is torn down. A non-nil error keeps the session open and the UI says
+	// Clack couldn't sign out; it is never shown as signed out. Nil: nothing
+	// is stored.
+	SignOut func() error
 	// SwitchAccount signs in with other credentials (Taut's api.accounts):
 	// save them and reconnect. Nil: plugins can't switch accounts.
 	SwitchAccount func(c slack.Creds)
@@ -96,6 +104,15 @@ type Options struct {
 	// update helper starts the new version; ErrUpdateManual: the system
 	// installer opened instead.
 	InstallUpdate func(u UpdateInfo) error
+	// EndProcess quits Clack like QuitBecause, and ends the process anyway
+	// if the window hasn't closed soon after (nil: QuitBecause). Any
+	// goroutine.
+	EndProcess func(why string)
+	// InstallUpdateOnQuit installs the downloaded u as Clack quits, with
+	// no restart (App.InstallUpdateOnQuit, after Run): Slack desktop's
+	// downloaded update applies on quit, so a Clack that's quit and
+	// opened again runs it instead of downloading it once more.
+	InstallUpdateOnQuit func(u UpdateInfo) error
 	// LaunchOnLogin and SetLaunchOnLogin are Preferences > Advanced >
 	// "Launch app on login" (Slack's DesktopPref launchOnStartup; cmd/clack:
 	// desktop's autostart entry or Run key). nil: the row is greyed.
@@ -109,6 +126,13 @@ type Options struct {
 	// OnWindowEvent sees every window event before the UI (cmd/clack:
 	// window icons from the platform view events).
 	OnWindowEvent func(e event.Event)
+	// SetAppIcon is Clack's Dock or window icon from now on: png, a PNG,
+	// nil for Clack's own (cmd/clack: desktop.SetAppIcon). Slick's main
+	// halves set it (CustomAppIcon). nil: nothing changes it.
+	SetAppIcon func(png []byte)
+	// UserDefault reads the user's macOS defaults for Slick's main halves
+	// (systemPreferences.getUserDefault; cmd/clack: desktop.UserDefault).
+	UserDefault func(key, typ string) any
 	// shaperHold (tests): the startup shaper reaches the UI goroutine only
 	// once it's closed, so the fonts load late.
 	shaperHold <-chan struct{}
@@ -133,6 +157,9 @@ type Options struct {
 	// Control's Keep in Background the window starts hidden in the
 	// notification area (tray.go).
 	InvokedOnStartup bool
+	// FlushSession writes the live session's last rotated cookies to
+	// creds.json, before the Blood Engine starts and reads it. Nil: none.
+	FlushSession func()
 }
 
 // SetLogin shows the sign-in screen, calling login on submit. On the
@@ -157,7 +184,9 @@ type App struct {
 	win    *app.Window
 	th     *theme.Theme
 	images *imgcache.Cache
-	data   *backend // nil until signed in
+	vids   *videoplayer.Controller // the inline video players, once a list asked (video.go)
+	data   *backend                // nil until signed in
+	bgs    bgSessions              // background workspaces and their opt-in callbacks (background_session.go)
 
 	caption captionState // Windows: the window's HWND and DWM attributes (caption_windows.go)
 	wco     wcoBar       // Windows: the caption buttons over the top nav (titlebar.go)
@@ -174,22 +203,27 @@ type App struct {
 	secondary       secondaryState
 	secTabs         secTabWidths // the other tabs' secondary widths (sidebar_width.go)
 	searchQuery     string
-	searchBox       searchBoxState  // the top bar's search box: press-open, clear (search_topbar.go)
-	searchPill      image.Rectangle // window coords, for anchoring the search popover
-	primaryOrigin   image.Point     // window position of the primary panel
-	pvOrigin        originTracker   // ClientPrimaryView's origin under a patch
-	vbOrigin        originTracker   // the primary view body's, inside a patched RenderedViewContents
-	sbMenu          sbMenus         // sidebar row menus (slick_shell.go)
-	hdrCtx          map[string]*int // channel header title right-click tags (channel.go)
-	secondaryOrigin image.Point     // window position of the secondary pane
-	chBodyW         int             // >0: layoutChannel's messages+composer width (nested secondary pane)
+	searchBox       searchBoxState     // the top bar's search box: press-open, clear (search_topbar.go)
+	searchPill      image.Rectangle    // window coords, for anchoring the search popover
+	navRightW       int                // the nav's right container as last drawn, px+1 (navRightContent)
+	navBtns         [3]image.Rectangle // the top nav's back, forward and history buttons (window coords, as last drawn)
+	primaryOrigin   image.Point        // window position of the primary panel
+	pvOrigin        originTracker      // ClientPrimaryView's origin under a patch
+	wsView          workspaceView      // the workspace a patched ClientPrimaryView spans
+	vbOrigin        originTracker      // the primary view body's, inside a patched RenderedViewContents
+	sbMenu          sbMenus            // sidebar row menus (slick_shell.go)
+	hdrCtx          map[string]*int    // channel header title right-click tags (channel.go)
+	secondaryOrigin image.Point        // window position of the secondary pane
+	chBodyW         int                // >0: layoutChannel's messages+composer width (nested secondary pane)
 	convos          map[string]*convo
 	convoOrder      []string
+	threadFocus     threadFocusState       // a thread's pending reply-box focus (thread_focus_input.go)
 	drop            dropState              // an OS file drag over the window (drop_overlay.go)
 	folderDrops     map[string]*folderDrop // the folder tabs' drop zones (drop_folder.go)
 	chAgents        map[string]*agentApps  // channels' agents and apps (agent_count.go)
 	agentCountRect  image.Rectangle        // the main header's AgentCountButton, window coords (tests)
 	ptrTag          int
+	frameOrg        image.Point                // FrameOrigin
 	rzOverlayTag    int                        // .p-resizer-overlay (resizer.go)
 	sbWide          sbWideState                // Activity's and the DMs list's column (sidebar_wide.go)
 	sbXWide         sbWideState                // the activity_inbox Activity column (sidebar_wide.go)
@@ -199,6 +233,7 @@ type App struct {
 	peek            railPeek             // the rail's More PeekTrigger (rail_peek.go)
 	ptrOK           bool
 	hover           profileHover // the profile hover card (hover_card.go)
+	wheelTag        int          // the window-wide wheel observer's (wheel_latch.go)
 	overlays        []Overlay
 	overlayLayers   map[Overlay]*shellLayer // the overlays' layers in the window's stack (overlay_layers.go)
 	slackc          slackcState
@@ -206,9 +241,13 @@ type App struct {
 	toastClick      gesture.Click // a rich toast's links (toast_slack.go)
 	keys            *shortcuts
 	login           *loginScreen
-	intro           *intro // the introduction: first launch, or replayed (intro.go)
-	welcome         *intro // the sign-in backdrop's state when no introduction runs
-	motionOverride  int    // tests: 1 reduced motion, -1 full motion, 0 the OS and Slack's setting
+	ws              workspaceState // the team menu's switcher (workspaces.go)
+	intro           *intro         // the introduction: first launch, or replayed (intro.go)
+	welcome         *intro         // the sign-in backdrop's state when no introduction runs
+	// codeKeys is the open code editor's Tab and Enter (css_editor.go),
+	// set by each frame that draws it and run first in the next
+	codeKeys       func(layout.Context)
+	motionOverride int // tests: 1 reduced motion, -1 full motion, 0 the OS and Slack's setting
 	// inert: the introduction's preview renderer (intro_preview_child.go):
 	// no Dock, taskbar or tray badge, no notification, sound or bounce
 	inert bool
@@ -224,15 +263,50 @@ type App struct {
 
 	mu      sync.Mutex
 	pending []func()
+	// pendingDraws: some of pending is Post's or postLazy's, whose work may
+	// change what the window shows without saying so (postQuiet's says)
+	pendingDraws bool
 
 	// hud, for the image cache's goroutines (imagesReady, huddle_wire.go)
 	hudLive atomic.Pointer[huddleui.Controller]
+	// tickler is the session's core for the presence tickles of any
+	// goroutine (presence_activity.go): backend.start sets it, stop clears it
+	tickler atomic.Pointer[core.App]
+	// soundQuiet is message_sound_debounce's timers, by thread or
+	// conversation (notify.go soundDebounced)
+	soundMu    sync.Mutex
+	soundQuiet map[string]*time.Timer
+	// hudPings are animReady's calls into the huddle windows (tests: a
+	// video's frames never make them draw, videoFrameReady)
+	hudPings atomic.Int64
+	// videoRepaints are the layouts the players asked for (their state
+	// changing: a play, a pause, a loop's seek), video.go
+	videoRepaints atomic.Int64
+	// the mini player's window part (video_pip.go) and its next wake;
+	// the players' controls' tooltips (video.go)
+	pip     pipUI
+	pipWake time.Time
+	vidTips map[any]*popups.TipState
+
+	// the startup timeline's first FrameEvent and first frame of the
+	// client itself, not the boot placeholder (real-frame); firstFramed:
+	// the first frame of any kind went to the GPU (firstFrameDone)
+	frameEvented, realFramed, firstFramed bool
+	// winEvented: the window delivered its first event (its driver is
+	// up: perform may call Window.Perform from any goroutine)
+	winEvented atomic.Bool
+	// cacheRested: core heard the first real frame (FirstFrameDone)
+	cacheRested bool
 
 	title       string
 	firstPaint  bool
 	frameStats  frameStats
 	frameSeq    atomic.Uint64 // frames laid out (FrameSeq)
 	lastChannel string
+	// navHasStart: the navigation under way gives the primary a startTs
+	// (jumpViaRoutes' highlightRoot), so afterRoute doesn't enter the
+	// conversation as one without (ChannelView.Entered)
+	navHasStart bool
 	dock        dockState // the macOS Dock badge last set (dock.go)
 	// previewFrom is the channel-browser route previewFromCh was opened
 	// from ("Back to All channels", joinpane.go)
@@ -268,6 +342,7 @@ type App struct {
 	font             fontState             // Appearance > Font (prefs_font.go)
 	explorer         *explorer.Explorer    // native file chooser (set in onWindow)
 	dl               downloadPrefs         // Download location, for the savers' goroutines (downloads.go)
+	dlToast          downloadToastState    // the download toast (downloads.go)
 	tautGen          int                   // bumps when a (new) plugin runtime attaches
 	tautTabs         []taut.PreferencesTab // plugins' Preferences tabs
 	switchAt         time.Time             // navigation time, for the channel-switch latency log
@@ -280,66 +355,122 @@ type App struct {
 	jump             jumpKey                    // what the jump list was last made from
 	resetPending     bool                       // a reset-window waits for the window
 	quitting         atomic.Bool                // Quit: the next close isn't runFromTray's (Slack's app.isQuitting)
+	exitWhy          atomic.Pointer[string]     // why Run is ending, for the exit line (ExitReason)
+	bloodWaking      bool                       // a Blood Engine launch is running (blood_engine.go)
+	bloodAwake       bool                       // it started: Clack is quitting
+	bloodOmen        string                     // the card's status line
 	winMode          app.WindowMode             // the last ConfigEvent's (runFromTray leaves full screen first)
 	winPlace         bool                       // Gio places the window here (Windows, macOS): mainWindowSettings keeps its bounds (winbounds.go)
 	winSaveDue       bool                       // mainWindowSettings changed since ui.json was last written
 	winOpened        image.Rectangle            // where mainWindowPlace opened the window (logs, tests)
 	hideHook         func() bool                // tests: replaces Window.Hide (runfromtray.go)
 	inval            chan struct{}              // redraw requests for invalidator (cap 1: they coalesce)
-	update           updateState                // "Update available" banner
-	updatesOff       atomic.Bool                // prefs.NoUpdateCheck, for updateLoop
-	updNow           chan struct{}              // Check now → updateLoop (cap 1)
-	updWake          chan struct{}              // focus came back: is a check due? (cap 1)
-	updProgressEvery time.Duration              // tests: the progress throttle (default updateProgressEvery)
-	hud              *huddleui.Controller       // the native huddle (huddle_wire.go)
-	hudOrigin        map[string]*originTracker  // headers' huddle buttons by channel (caret menus)
-	ccStopping       map[string]bool            // code channels whose agent is being stopped (codechannel.go)
-	ccPending        map[string]bool            // context bar actions in flight, "channel:key"
-	starOrigin       map[string]*originTracker  // headers' star buttons by channel (the Move to… menu)
-	skipBody         int                        // tests: frames drawViewBody leaves the body out
-	skipAt           time.Time                  // tests: the frame being skipped
-	noKeepBody       bool                       // tests: no keepBody (KeepFocus alone)
-	body             bodyDraw                   // the primary body's last live draw (keepBody)
-	standIn          bool                       // keepBody's draw is running
-	standIns         int                        // keepBody draws so far
-	missedFrameLog   focusLog                   // the missed-frame log line (focus_log.go)
-	shownConvos      shownConvos                // the conversations the last frame showed (composer_release.go)
-	sw               startupWatch               // the startup timeline (startup.go)
-	rv               revealState                // the cover until the window is ready (reveal.go)
-	panelOrigin      image.Point                // the primary panel's window origin this frame
+	wakeups          chan struct{}              // postQuiet's requests to it (cap 1 too)
+	invalDone        chan struct{}              // closed by release: invalidator returns
+	invalStop        sync.Once
+	unhooks          unhooks                       // the process-wide listeners New and Run registered: release removes them
+	update           updateState                   // "Update available" banner
+	updatesOff       atomic.Bool                   // prefs.NoUpdateCheck, for updateLoop
+	updNow           chan struct{}                 // Check now → updateLoop (cap 1)
+	updWake          chan struct{}                 // focus came back: is a check due? (cap 1)
+	updProgressEvery time.Duration                 // tests: the progress throttle (default updateProgressEvery)
+	hud              *huddleui.Controller          // the native huddle (huddle_wire.go)
+	hudOrigin        map[string]*originTracker     // headers' huddle buttons by channel (caret menus)
+	ccStopping       map[string]bool               // code channels whose agent is being stopped (codechannel.go)
+	ccPending        map[string]bool               // context bar actions in flight, "channel:key"
+	starOrigin       map[string]*originTracker     // headers' star buttons by channel (the Move to… menu)
+	starTiles        map[starTileKey]paint.ImageOp // cached blurred/tinted backdrops for section emoji header buttons
+	skipBody         int                           // tests: frames drawViewBody leaves the body out
+	skipAt           time.Time                     // tests: the frame being skipped
+	noKeepBody       bool                          // tests: no keepBody (KeepFocus alone)
+	body             bodyDraw                      // the primary body's last live draw (keepBody)
+	standIn          bool                          // keepBody's draw is running
+	standIns         int                           // keepBody draws so far
+	missedFrameLog   focusLog                      // the missed-frame log line (focus_log.go)
+	shownConvos      shownConvos                   // the conversations the last frame showed (composer_release.go)
+	sw               startupWatch                  // the startup timeline (startup.go)
+	rv               revealState                   // the cover until the window is ready (reveal.go)
+	panelOrigin      image.Point                   // the primary panel's window origin this frame
 
 	// quiet frames (quiet.go): an Invalidate since the last frame (layout
 	// to do), an animation repaint since then, what the last full frame
 	// was drawn for, and how many frames were quiet
 	layoutDue, animDue atomic.Bool
 	quiet              quietState
-	quietFrames        atomic.Uint64 // QuietFrames
-	quietWhy           string        // why the last frame wasn't quiet ("" when it was; tests, the perf job)
+	// hoverFrame: the frame about to be laid out may keep panes; hoverOnly:
+	// the one in progress may (keep_pane.go)
+	hoverFrame, hoverOnly bool
+	listsLaid             uint32        // lists this frame drew so far (layoutKeptList)
+	quietFrames           atomic.Uint64 // QuietFrames
+	quietWhy              string        // why the last frame wasn't quiet ("" when it was; tests, the perf job)
 
-	swipe         swiper          // trackpad history swipes (swipe.go, nav.go)
-	swipeNow      swipeState      // this frame's swipe progress, for the arrow
-	navTag        int             // the window-wide scroll handler (navGestures)
-	ptrBtns       pointer.Buttons // mouse buttons held, for back/forward (navButtons)
-	railOverflow  []string        // tabs under the rail's More (layoutRail)
-	bbm           bbmState        // Simplified layout mode's panel (bbm.go)
-	bbmListBase   color.NRGBA     // its list surface, opaque (bbm_views.go)
-	teamIconShown string          // the last workspace icon URL that drew (kept while a new one loads)
-	mbar          menuBar         // the macOS menu bar's state (macmenu.go)
+	swipe         swiper           // trackpad history swipes (swipe.go, nav.go)
+	swipeNow      swipeState       // this frame's swipe progress, for the arrow
+	navTag        int              // the window-wide scroll handler (navGestures)
+	connRetryBtn  widget.Clickable // offline/reconnecting banner retry button
+	ptrBtns       pointer.Buttons  // mouse buttons held, for back/forward (navButtons)
+	railOverflow  []string         // tabs under the rail's More (layoutRail)
+	bbm           bbmState         // Simplified layout mode's panel (bbm.go)
+	bbmListBase   color.NRGBA      // its list surface, opaque (bbm_views.go)
+	teamIconShown string           // the last workspace icon URL that drew (kept while a new one loads)
+	mbar          menuBar          // the macOS menu bar's state (macmenu.go)
 
-	split       splitState    // Slack's split view (split.go)
-	pane        string        // the view container being drawn or acted on: "" main, paneSplit
-	navSrc      navSource     // the main window's container being laid out (secondary.go)
-	overlayPane []string      // the container each overlay was opened from (ShowOverlay)
-	clickMods   key.Modifiers // the modifiers of this frame's click (splitClick)
+	split       splitState // Slack's split view (split.go)
+	pane        string     // the view container being drawn or acted on: "" main, paneSplit
+	navSrc      navSource  // the main window's container being laid out (secondary.go)
+	openVia     string     // the navigation's source for clack.log ("": its caller; navlog.go)
+	overlayPane []string   // the container each overlay was opened from (ShowOverlay)
+	// the dialogs that open once (overlay_single.go), and Preferences' own
+	// state for a second open that names a tab
+	singles   map[string]Overlay
+	prefsDlg  *prefsModal
+	clickMods key.Modifiers // the modifiers of this frame's click (splitClick)
+
+	// secFocused: the side pane is the focused view container;
+	// splitFocus, actPaneFocus: the split view's thread is, the thread the
+	// Activity tab's own pane draws is (focus_container.go)
+	secFocused, splitFocus, actPaneFocus bool
 
 	insp    *inspect.Tool // the inspect tool, nil unless gated on (inspect_wire.go)
 	inspKey key.Filter    // its shortcut
 	konami  konami        // the code that turns it on and off
+	// inspOn mirrors insp != nil for huddleui's windows, which run tools
+	// of their own (InspectOn); liveHolds counts the frozen windows
+	// holding the animated images (InspectHold)
+	inspOn    atomic.Bool
+	liveHolds struct {
+		sync.Mutex
+		n int
+	}
 	// a freeze ended: the next frame starts the pointer state over first
 	// (inspectFirst); presses: key presses read for the Konami code before
 	// the frame's layout
 	inspReset   bool
 	inspPresses []key.Event
+
+	// typeSteal's handler for typed text nothing has the focus for
+	// (type_steal.go; Gio patch 64), and the frame's text for it
+	stealTag  int
+	stealText messages.StealText
+	// this frame's time and the last one's (canSteal: an input drawn)
+	frameNow, prevNow time.Time
+	// kbMode: the viewer moves around with the keyboard; kbRelated the
+	// last key or press, kbFocus the focus it saw last (keyboard_mode.go)
+	kbMode    bool
+	kbRelated kbRelated
+	kbFocus   event.Tag
+	// noMoveFocus: an open that keeps the focus where it is
+	// (PreventMoveFocus: Activity's option+up/down)
+	noMoveFocus bool
+
+	// chTabPicked: a tab of the channel was picked (its tab bar, a tab
+	// link), so Slack's view for it is the tab's, Messages' too
+	// (slackTabView); tabViewKey is the view last told to Slick, the
+	// instance tabViewTo (a new one after the backend restarts is told
+	// again)
+	chTabPicked map[string]bool
+	tabViewKey  string
+	tabViewTo   *slick.Slick
 }
 
 // New creates the app. Call Run on the UI goroutine (main).
@@ -348,14 +479,16 @@ func New(opts Options, images *imgcache.Cache) *App {
 		opts.Started = time.Now()
 	}
 	a := &App{
-		opts:    opts,
-		th:      theme.Bare(opts.Dark),
-		images:  images,
-		clicks:  clickables{},
-		views:   map[Route]View{},
-		inval:   make(chan struct{}, 1),
-		updNow:  make(chan struct{}, 1),
-		updWake: make(chan struct{}, 1),
+		opts:      opts,
+		th:        theme.Bare(opts.Dark),
+		images:    images,
+		clicks:    clickables{},
+		views:     map[Route]View{},
+		inval:     make(chan struct{}, 1),
+		wakeups:   make(chan struct{}, 1),
+		invalDone: make(chan struct{}),
+		updNow:    make(chan struct{}, 1),
+		updWake:   make(chan struct{}, 1),
 	}
 	go a.invalidator()
 	theme.SetPrimary(a.th) // the text model follows this window's mode (theme/textgamma.go)
@@ -363,6 +496,7 @@ func New(opts Options, images *imgcache.Cache) *App {
 	a.secondary.width = 0 // auto: Slack's default secondary width (secondaryWidth)
 	a.keys = a.defaultShortcuts()
 	a.loadPrefs()
+	a.syncNotifyGate()
 	a.initInspect()    // gated: CLACK_INSPECT=1, ui.json's inspect_tool or the Konami code (inspect_wire.go)
 	a.startDownloads() // downloads.go
 	a.loadSplitWidth()
@@ -386,6 +520,7 @@ func New(opts Options, images *imgcache.Cache) *App {
 		// one collection serves both modes; the UI font when its files
 		// are on this computer, else Lato until it has loaded
 		sh, o, pending := startupShaper(stored)
+		applog.Mark("fonts", "in "+time.Since(t).Round(time.Millisecond).String())
 		if h := a.opts.shaperHold; h != nil {
 			<-h
 		}
@@ -409,7 +544,7 @@ func New(opts Options, images *imgcache.Cache) *App {
 // goroutine) and wakes the window.
 func (a *App) Post(f func()) {
 	a.mu.Lock()
-	a.pending = append(a.pending, f)
+	a.pending, a.pendingDraws = append(a.pending, f), true
 	a.mu.Unlock()
 	a.Invalidate()
 }
@@ -418,8 +553,27 @@ func (a *App) Post(f func()) {
 // frame, whenever something else draws one (any goroutine).
 func (a *App) postLazy(f func()) {
 	a.mu.Lock()
+	a.pending, a.pendingDraws = append(a.pending, f), true
+	a.mu.Unlock()
+}
+
+// postQuiet is Post for work that Invalidates itself when it changed what
+// the window shows (any goroutine): f runs on the window's next wake-up,
+// between frames, in order with what else was posted, and no frame is asked
+// for it. A busy workspace's socket brings many events a second about
+// conversations nobody is looking at, and each drew the whole window.
+func (a *App) postQuiet(f func()) {
+	if a.winLive.Load() == nil { // no window to wake: whoever draws the frames runs it
+		a.Post(f)
+		return
+	}
+	a.mu.Lock()
 	a.pending = append(a.pending, f)
 	a.mu.Unlock()
+	select {
+	case a.wakeups <- struct{}{}:
+	default: // one is already queued; it covers this one
+	}
 }
 
 // FrameSeq counts the frames laid out so far (any goroutine): a view that
@@ -456,9 +610,18 @@ var invalidateHook func(*App)
 // invalidator forwards Invalidate requests to the window from a goroutine that
 // is never the main thread (see Invalidate).
 func (a *App) invalidator() {
-	for range a.inval {
-		if w := a.winLive.Load(); w != nil {
-			w.Invalidate()
+	for {
+		select {
+		case <-a.inval:
+			if w := a.winLive.Load(); w != nil {
+				w.Invalidate()
+			}
+		case <-a.wakeups: // postQuiet's
+			if w := a.winLive.Load(); w != nil {
+				w.Wake()
+			}
+		case <-a.invalDone: // release: the App is done
+			return
 		}
 	}
 }
@@ -475,27 +638,35 @@ func mainWindowOptions() []app.Option {
 
 // Run opens the window and blocks until it closes.
 func (a *App) Run() error {
+	applog.Mark("run", "")
 	a.timing("run", a.opts.Started)
 	setFrameMode()           // partial frames, unless CLACK_FULL_FRAMES (partial_frames.go)
 	startCaretBlinkWatcher() // Linux: GTK's caret blink, as Chromium's (caretblink_linux.go)
 	a.win = new(app.Window)
 	nativemenu.SetRunner(a.win.Run) // TrackPopupMenuEx runs on the window's thread
 	a.win.Option(mainWindowOptions()...)
-	// where it was: Slack's mainWindowSettings (winbounds.go)
-	a.win.Option(a.mainWindowPlace()...)
-	if a.startHidden() { // Keep in Background after a login launch (tray.go)
-		log.Print("ui: launched on login: the window stays in the notification area (Keep in Background)")
-		a.win.Option(app.StartHidden(true))
-	}
+	// Where it was: Slack's mainWindowSettings (winbounds.go). On macOS
+	// the displays are AppKit's, read on its main thread, which answers
+	// only once NSApplication runs (the launch it finishes is the Dock's
+	// bounce): asked here, they come during that launch, while everything
+	// below (the backend's disk reads and the plugin runtimes included)
+	// starts, and the window takes them just before it opens.
+	place := make(chan []app.Option, 1)
+	go func() { place <- a.mainWindowPlace() }()
 	a.wcoEnable()            // Windows: the top nav draws the caption buttons
 	a.macNav = macTitlebarOn // macOS: the top nav is the drag area under the traffic lights
 	a.winLive.Store(a.win)
+	a.watchClipBusy() // Windows: a copy or paste another app's hold of the clipboard stopped (clipbusy.go)
 	if startMacWindow != nil {
 		startMacWindow(a) // macOS: the Dock icon and the app's activation show a hidden window (window_darwin.go)
 	}
+	a.startNotifier() // register Notification Center delegate and request permission before first alert
 	a.rv.inRun = true // the real window: covered until revealed (reveal.go)
 	applog.Mark("window", "")
 	go a.updateLoop(a.updateSchedule(), realUpdateClock())
+	libStop := make(chan struct{})
+	defer close(libStop)
+	go a.libraryLoop(libStop) // the plugin Library's index, hourly (library_prefs.go)
 	a.watchOSTheme()
 	if a.motionOverride == 0 {
 		watchOSMotion() // wheel scrolling animates unless the OS asks for less motion (syncWheelAnimation)
@@ -514,19 +685,31 @@ func (a *App) Run() error {
 	if startNavGlue != nil {
 		startNavGlue(a)
 	}
-	a.startMenuBar()
 	if a.data != nil {
 		a.data.start(a)
 	}
 	var ops, coverOps op.Ops
 	uiguard.MarkUI() // this goroutine handles every window event (uiguard)
 	wd := newWatchdog(a.opts.ConfigDir, a.opts.Started)
+	if d := freezeDir(a.opts.LogDir, a.opts.ConfigDir); d != wd.dir {
+		wd.dir = d // beside clack.log (freezeDir)
+		go moveOldFreezeReports(a.opts.ConfigDir, d)
+	}
 	// the execution trace of the seconds before a slow frame (flightrec.go)
 	wd.startRecorder(a.prefs.FlightRecorder)
 	a.wd = wd // drainIdle's stage
 	go wd.run()
+	// the window's place (above): a.winPlace and a.winOpened are set once
+	// this receives
+	a.win.Option(<-place...)
+	if a.startHidden() { // Keep in Background after a login launch (tray.go)
+		log.Print("ui: launched on login: the window stays in the notification area (Keep in Background)")
+		a.win.Option(app.StartHidden(true))
+	}
+	applog.Mark("event-loop", "")
 	for {
 		ev := a.win.Event()
+		a.winEvented.Store(true) // perform's Window.Perform (desktop.go)
 		// The OS waits while this goroutine handles ev (macOS: the AppKit
 		// main thread, every event and frame), so the watchdog times it.
 		wd.begin(&stageEvent)
@@ -545,22 +728,30 @@ func (a *App) Run() error {
 		nativemenu.NoteEvent(ev) // the window's HWND / NSView for native context menus
 		switch e := ev.(type) {
 		case app.DestroyEvent:
+			if e.Err != nil {
+				a.noteExit(fmt.Sprintf("the window ended with an error: %v", e.Err))
+			}
 			wd.end()
 			wd.stop()
-			a.shutdownIntro() // the introduction's preview renderer and its folder (intro_preview.go)
+			a.closeVideos()       // no sound after the window is gone (video.go)
+			composer.CloseClips() // nor a microphone recording a clip
+			a.shutdownIntro()     // the introduction's preview renderer and its folder (intro_preview.go)
 			if a.hud != nil {
 				a.hud.Close() // leave the huddle cleanly (Chime LEAVE)
 			}
+			if a.winSaveDue { // a move or resize savePrefsSoon hasn't written yet
+				a.savePrefs()
+			}
+			// ui.json before the stop's wait: Windows ending the session
+			// gives the quit 3 s (cmd/clack's OnSessionEnd)
+			a.flushPrefs()
 			if a.data != nil {
 				select { // plugins' stop hooks, the metadata cache
 				case <-a.data.stop():
 				case <-time.After(5 * time.Second):
 				}
 			}
-			if a.winSaveDue { // a move or resize savePrefsSoon hasn't written yet
-				a.savePrefs()
-			}
-			a.flushPrefs() // the window is gone: nothing waits on this
+			a.flushPrefs() // what the stop changed; the window is gone: nothing waits on this
 			return e.Err
 		case *app.ClosingEvent:
 			// the close button, Alt+F4: Slack's MAIN_WINDOW_CLOSE keeps the
@@ -575,6 +766,7 @@ func (a *App) Run() error {
 			a.layoutDue.Store(true)
 			a.drainIdle()
 		case app.ConfigEvent:
+			applog.Mark("config", "")
 			a.layoutDue.Store(true)
 			a.winMode = e.Config.Mode
 			a.noteWindowPlace(e.Config) // mainWindowSettings (winbounds.go)
@@ -600,6 +792,10 @@ func (a *App) Run() error {
 			a.drainIdle()
 		case app.FrameEvent:
 			t0 := time.Now()
+			if !a.frameEvented {
+				a.frameEvented = true
+				applog.Mark("frame-event", "")
+			}
 			if a.th.Shaper == nil && !a.takeShaper() {
 				// The shaper (fonts) is still loading: paint the window's
 				// background and come back when it's ready, instead of
@@ -621,10 +817,12 @@ func (a *App) Run() error {
 				}
 				e.Frame(gtx.Ops)
 				applog.Mark("first-frame", "background, fonts loading")
+				a.firstFrameDone()
 				break
 			}
 			// patch points (slackc) are shared with the huddle call window
 			slackc.LockFrame()
+			a.drainQuiet()
 			if a.tryQuietFrame(e.Now, e.Size, e.Metric, e.Insets, e.Asked, e.AskedAt, e.Source) {
 				// only an animation asked for this frame: the last one's
 				// ops again, the GPU drawing each animation's frame now
@@ -637,7 +835,9 @@ func (a *App) Run() error {
 			}
 			wd.next(&stagePosted)
 			a.drain()
-			if fops := a.inspectFirst(a.frameContext(e)); fops != nil {
+			fc := a.frameContext(e)
+			fc.Ops = &ops // the window's ops as the last frame left them: a frozen frame draws into them
+			if fops := a.inspectFirst(fc); fops != nil {
 				// a frozen inspect session: the frame on screen again,
 				// under the tool's drawing, nothing laid out
 				// (inspect_wire.go)
@@ -648,6 +848,7 @@ func (a *App) Run() error {
 				a.frameStats.addQuiet(time.Since(t0))
 				break
 			}
+			a.frameStats.noteWhy(a.quietWhy)
 			wd.next(&stageLayout)
 			wd.notePage(a.router.Current().Page())
 			gtx := a.newContext(&ops, e)
@@ -681,7 +882,21 @@ func (a *App) Run() error {
 			} else {
 				e.Frame(gtx.Ops)
 				a.inspectAfterFrame(gtx.Ops, e.Size) // a pick's screenshot (inspect_wire.go)
+				if !a.realFramed {
+					// the client itself, not the boot placeholder: what a
+					// launch is for (launch.py's budget)
+					a.realFramed = true
+					applog.Mark("real-frame", a.paletteNote())
+				}
+				if b := a.data; b != nil && !a.cacheRested {
+					a.cacheRested = true
+					b.core.FirstFrameDone() // meta.json's custom emoji and user groups now (core DeferCacheRest)
+				}
+				if b := a.data; b != nil && b.tautDeferJS {
+					b.startDeferredTaut(a) // the launch's first real frame is up (backend.start)
+				}
 			}
+			a.firstFrameDone()
 			if !a.firstPaint {
 				a.timing("first layout", t0)
 				a.timing("first GPU submit", tl)
@@ -702,6 +917,19 @@ func (a *App) Run() error {
 		}
 		wd.end()
 	}
+}
+
+// firstFrameDone runs once the window's first frame went to the GPU: what
+// the launch leaves until then. The macOS menu bar's install runs on
+// AppKit's main thread (9-13 ms warm, 35-80 ms with a cold file cache on
+// CI), which would otherwise build it after NSApplication finished
+// launching and before it made the window.
+func (a *App) firstFrameDone() {
+	if a.firstFramed {
+		return
+	}
+	a.firstFramed = true
+	a.startMenuBar()
 }
 
 // takeShaper installs the text shaper once New's goroutine built it, without
@@ -733,10 +961,21 @@ func (a *App) timing(what string, since time.Time) {
 	}
 }
 
+// drainQuiet runs what waits when all of it is postQuiet's: a frame counts as
+// the wake-up it waits for, and may still be a quiet one after it.
+func (a *App) drainQuiet() {
+	a.mu.Lock()
+	quiet := len(a.pending) > 0 && !a.pendingDraws
+	a.mu.Unlock()
+	if quiet {
+		a.drain()
+	}
+}
+
 func (a *App) drain() {
 	a.mu.Lock()
 	p := a.pending
-	a.pending = nil
+	a.pending, a.pendingDraws = nil, false
 	a.mu.Unlock()
 	for _, f := range p {
 		f()
@@ -765,6 +1004,9 @@ func (a *App) frameContext(e app.FrameEvent) layout.Context {
 // level), so everything lays out larger or smaller.
 func (a *App) newContext(ops *op.Ops, e app.FrameEvent) layout.Context {
 	gtx := app.NewContext(ops, e)
+	// the caret is one device px wide whatever the zoom, as Blink's
+	// BarCaretWidth (Gio patch 54)
+	widget.SetDeviceScale(gtx.Source, e.Metric.PxPerDp)
 	if f := a.zoomFactor(); f != 1 {
 		gtx.Metric.PxPerDp *= f
 		gtx.Metric.PxPerSp *= f
@@ -775,15 +1017,24 @@ func (a *App) newContext(ops *op.Ops, e app.FrameEvent) layout.Context {
 
 // frame lays out the whole window.
 func (a *App) frame(gtx layout.Context) {
+	a.hoverOnly, a.hoverFrame = a.hoverFrame, false // this one's (keep_pane.go)
+	a.listsLaid = 0
 	sz := gtx.Constraints.Max
 	a.pxPerDp = gtx.Metric.PxPerDp
 	a.winSize = sz
 	windowActive.Store(a.focused) // the indicators turn only in an active window (indicatorFrame)
 	a.frameSeq.Add(1)
+	a.prevNow, a.frameNow = a.frameNow, gtx.Now
 	a.syncWheelAnimation()
 	a.syncThemeTokens()
+	if a.data != nil {
+		a.data.syncEmoji() // custom emoji that loaded since the model was built
+	}
 	a.focusFadeFrame(gtx) // focus mode's view transition (focus_fade.go)
 	a.syncMenuBar()
+	if c := a.Core(); c != nil {
+		c.SetBBMMode(a.bbmOn()) // megaphone loads ask for the critical ones only (critical_only)
+	}
 	a.dropZonesReset() // the panes that take OS file drops register as they lay out
 
 	if a.login != nil {
@@ -793,9 +1044,14 @@ func (a *App) frame(gtx layout.Context) {
 		return
 	}
 	defer a.startupFrame()
+	if v := a.vids; v != nil { // which players this layout drew (video.go)
+		v.BeginFrame()
+		defer v.EndFrame()
+	}
 	// the inspect tool, before anything reads input: while a session runs
 	// the window lays out hover-only and the tool reads the clicks and
 	// keys (inspect_wire.go)
+	a.keyboardModeFrame(gtx) // where the last frame left the focus, before this frame's keys (keyboard_mode.go)
 	winGtx := gtx
 	gtx = a.inspectBegin(gtx)
 
@@ -807,7 +1063,12 @@ func (a *App) frame(gtx layout.Context) {
 	a.introInput(gtx) // a replayed introduction's keys come before every shortcut
 	a.hoverBegin(gtx) // before any widget reads keys (Escape)
 	a.slackcFrame(gtx)
+	if f := a.codeKeys; f != nil {
+		a.codeKeys = nil
+		f(gtx) // before any dialog takes Tab to move the focus
+	}
 	a.keys.process(gtx, a)
+	a.typeSteal(gtx) // after the shortcuts: a key they take is no typing
 	a.updateTitle()
 
 	// Slack's ancestor chain for plugin CSS (.p-client_container > .p-ia…);
@@ -828,6 +1089,7 @@ func (a *App) frame(gtx layout.Context) {
 	} else {
 		primary = a.layoutShell(gtx)
 	}
+	a.releaseOffscreenPanes(gtx.Now)
 	a.layoutHuddleDock(gtx) // Slack's huddle bottom bar, under the rail and workspace
 	// the Huddles page's useMarkHuddlesNotifications (its unread invites
 	// are marked seen 600 ms after it sees a new one; huddleui)
@@ -838,20 +1100,25 @@ func (a *App) frame(gtx layout.Context) {
 	a.syncSplitWindow(gtx) // the split view's minimum window width (split.go)
 
 	a.layoutSwipe(gtx, primary)
+	a.layoutConnBanner(gtx, primary)
+	a.layoutVideoPip(gtx)  // the mini player: over the content, under the overlays (video_pip.go)
 	a.layoutHoverCard(gtx) // above the content, under the overlays
 	a.layoutOverlays(gtx)
 	a.layoutHoverCardOver(gtx) // over a dialog whose own list has triggers
 	a.slackcOverlays(gtx)
 	a.layoutToast(gtx)
 	a.layoutWorkflowRunToast(gtx)
-	a.layoutIntroOverlay(gtx) // Replay introduction, over everything
+	a.layoutDownloadToast(gtx) // Slack's download toast (downloads.go)
+	a.layoutIntroOverlay(gtx)  // Replay introduction, over everything
 	// middle-click autoscroll's window-wide area: over everything but the
 	// tracker
 	a.autoscroll.End(gtx.Ops, gtx.Source, sz)
 	a.rootPointer(gtx)
+	a.wheelObserver(gtx)      // every wheel event, for the carousels' latch (wheel_latch.go)
 	a.resizeOverlay(gtx)      // over everything while a column resizer drags (resizer.go)
 	slackc.RouteEscape(gtx)   // an Escape no widget took goes to the overlay layers (slackc layers.go)
 	a.keys.processGlobal(gtx) // last: only the keys no widget took
+	a.threadFocusUnmount()    // the side pane's thread unmounted: its pending reply-box focus goes (thread_focus_input.go)
 	a.releaseHidden(gtx)      // composers taken off the screen let go of the focus (composer_release.go)
 	composer.KeepFocus(gtx)   // a focused editor this frame didn't draw stays focused
 	a.logMissedFrames(gtx)    // after KeepFocus: what it held this frame
@@ -914,14 +1181,12 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 		a.grad.draw(gtx, sz, image.Point{}, clip.Rect(r).Op(), a.th.C.ChromeA, a.th.C.ChromeB)
 	}
 
-	// The top nav stays where the Home layout puts it, even on pages that
-	// hide the sidebar (Files, DMs, Activity, To-dos), like Slack.
-	navX := primary.Min.X
-	if !a.sidebar.hidden {
-		navX = ws.Min.X + gtx.Dp(unit.Dp(a.sidebar.width))
-	}
+	// The top nav is laid out from the window alone (topNavLeftEnd): the
+	// sidebar's hidden state, a dragged width and pages that hide the
+	// sidebar (Files, DMs, Activity, To-dos) leave it where it is, as in
+	// Slack.
 	a.th.Chrome = true // light-on-aubergine text fade (theme.lightTextColor)
-	a.layoutTopNav(gtx, navX, sz.X)
+	a.layoutTopNav(gtx, sz.X)
 	a.layoutRail(gtx, navH, sz.Y-navH-dockH)
 	a.th.Chrome = false
 	if demoH > 0 {
@@ -931,39 +1196,90 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 	// workspace: sidebar (translucent) + primary panel, one rounded unit
 	// with Slack's soft shadow (-4px -4px 16px rgba(0,0,0,.09)).
 	if !a.th.Dark { // dark mode uses Slack's 1px outline instead (below)
-		theme.Shadow(gtx, ws.Add(image.Pt(-gtx.Dp(2), -gtx.Dp(2))), rad, gtx.Dp(8), a.th.C.PanelShadow)
+		sh := a.th.C.PanelShadow
+		sh.A = uint8(int(sh.A) * 2 / 3)
+		theme.Shadow(gtx, ws.Add(image.Pt(-gtx.Dp(2), -gtx.Dp(2))), rad, gtx.Dp(8), sh)
 	}
 	theme.FrameCostProbe(gtx) // tests only: moves every later path in the atlas
-	if sbW > 0 {
-		sb := image.Rect(ws.Min.X, ws.Min.Y, primary.Min.X, ws.Max.Y)
-		a.grad.draw(gtx, sz, image.Point{}, clip.RRect{Rect: sb, NW: rad, SW: rad}.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
-		a.sidebar.hover = a.ptrWin.In(sb)
-		sv := clsSidebarView.Enter(gtx, 0, 0)
-		a.th.Chrome = true
-		a.sidebar.origin = sb.Min
-		atExact(gtx, sb.Min, sb.Size(), a.layoutSidebar)
-		a.th.Chrome = false
-		sv.Leave()
+	// Slack's elements around the sidebar, primary and secondary views
+	wl := clsWorkspaceLayout.Enter(gtx, 0, 0)
+	tp := clsTabPanel.Enter(gtx, 0, 0)
+	// the sidebar starts under whatever a plugin put above the workspace
+	// (barH: ChatTabs' full-width tab bar)
+	sidebar := func(barH int) {
+		primary.Min.Y += barH
+		if sbW > 0 {
+			sb := image.Rect(ws.Min.X, ws.Min.Y+barH, ws.Min.X+sbW, ws.Max.Y)
+			rr := clip.RRect{Rect: sb, NW: rad, SW: rad}
+			if barH > 0 {
+				rr.NW = 0 // the bar has the workspace's top corners
+			}
+			a.grad.draw(gtx, sz, image.Point{}, rr.Op(gtx.Ops), a.th.C.ChromeA, a.th.C.ChromeB, a.th.C.SidebarBg)
+			a.sidebar.hover, a.sidebar.hoverR = a.ptrWin.In(sb), sb
+			sv := clsSidebarView.Enter(gtx, 0, 0)
+			a.th.Chrome = true
+			a.sidebar.origin = sb.Min
+			if sv.Active() {
+				func() {
+					defer rr.Push(gtx.Ops).Pop()
+					atExact(gtx, sb.Min, sb.Size(), func(gtx layout.Context) layout.Dimensions {
+						return sv.Wrap(gtx, a.layoutKeptSidebar)
+					})
+				}()
+			} else {
+				atExact(gtx, sb.Min, sb.Size(), a.layoutKeptSidebar)
+			}
+			a.th.Chrome = false
+			sv.Leave()
+			if !a.th.Dark {
+				// Subtle right-edge inner shadow cast by the primary panel onto
+				// the translucent light sidebar (matching Slack's seam fade).
+				sw := min(gtx.Dp(12), sb.Dx())
+				if sw > 0 {
+					st := rr.Push(gtx.Ops)
+					for i := 0; i < sw; i++ {
+						f := float32(i+1) / float32(sw)
+						if al := uint8(float32(0x0e) * f * f); al > 0 {
+							x := sb.Max.X - sw + i
+							theme.Fill(gtx, image.Rect(x, sb.Min.Y, x+1, sb.Max.Y), color.NRGBA{A: al})
+						}
+					}
+					st.Pop()
+				}
+			}
+		}
+	}
+	// a patched ClientPrimaryView spans the workspace (slick_shell.go), as
+	// does the slot kept free for one that hasn't rendered yet
+	spans := slackc.Patched("ClientPrimaryView") || a.prefs.PluginSlots["ClientPrimaryView"].T > 0
+	if spans {
+		a.layoutPatchedWorkspace(gtx, ws, sbW, rad, sidebar)
+	} else {
+		sidebar(0)
 	}
 	nw, sw := 0, 0
 	if sbW == 0 {
 		nw, sw = rad, rad
 	}
-	func() {
-		rr := clip.RRect{Rect: primary, NW: nw, SW: sw, NE: rad, SE: rad}
-		defer rr.Push(gtx.Ops).Pop()
-		theme.FillPanel(gtx, rr, a.th.C.Bg)
-		atExact(gtx, primary.Min, primary.Size(), a.layoutPrimary)
-	}()
-	if sbW > 0 {
-		a.layoutSidebarResize(gtx, primary.Min.X, ws.Min.Y, ws.Dy())
+	if !spans {
+		func() {
+			rr := clip.RRect{Rect: primary, NW: nw, SW: sw, NE: rad, SE: rad}
+			defer rr.Push(gtx.Ops).Pop()
+			theme.FillPanel(gtx, rr, a.th.C.Bg)
+			atExact(gtx, primary.Min, primary.Size(), a.layoutPrimary)
+		}()
 	}
+	if sbW > 0 {
+		a.layoutSidebarResize(gtx, primary.Min.X, primary.Min.Y, primary.Dy())
+	}
+	tp.Leave()
+	wl.Leave()
 	if b := a.th.C.WorkspaceBorder; b.A > 0 {
 		// Slack dark mode outlines the workspace and the sidebar/panel seam.
 		bc := theme.Over(b, a.chromeBase(ws.Min))
 		theme.Border(gtx, ws, rad, gtx.Dp(1), bc)
 		if sbW > 0 {
-			theme.Fill(gtx, image.Rect(primary.Min.X, ws.Min.Y, primary.Min.X+gtx.Dp(1), ws.Max.Y), bc)
+			theme.Fill(gtx, image.Rect(primary.Min.X, primary.Min.Y, primary.Min.X+gtx.Dp(1), ws.Max.Y), bc)
 		}
 	}
 	if splitW > 0 {
@@ -976,34 +1292,48 @@ func (a *App) layoutShell(gtx layout.Context) image.Rectangle {
 
 // ---- primary panel ----
 
-func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
-	sz := gtx.Constraints.Max
+// panelColumns is how the primary panel's width splits between the view
+// and the secondary pane.
+type panelColumns struct {
+	secW, mainW, primW, secTop int
+	nested                     bool
+}
+
+// panelColumnsFor splits a primary panel w px wide. It reads the secondary
+// resizer's drags, so it runs before the pane is drawn.
+func (a *App) panelColumnsFor(gtx layout.Context, w int) panelColumns {
 	secW := 0
 	if a.secondary.open() && !a.bbmOn() { // the mode shows one container (bbm.go)
-		a.secondaryResizeEvents(gtx, sz.X) // its drags first: the pane follows in this frame (resizer.go)
-		secW = a.secondaryWidth(gtx, sz.X) // secondary.go
+		a.secondaryResizeEvents(gtx, w) // its drags first: the pane follows in this frame (resizer.go)
+		secW = a.secondaryWidth(gtx, w) // secondary.go
 		a.secondary.drawnW = secW
 		if a.secondary.expanded && a.secondary.kind == secCode {
-			secW = sz.X // the code channel pane's single-column mode
+			secW = w // the code channel pane's single-column mode
 		}
 	}
-	mainW := sz.X - secW
+	mainW := w - secW
 	// With nested_secondary_view (kl02 W7), Slack nests a channel's
 	// thread/profile pane inside the channel view, below its header and
 	// tabs (p-ia4_client--nested-secondary-view): the header and tabs keep
 	// the full width. Without it the pane is a full-height column.
-	nested := secW > 0 && secW < sz.X && a.nestedSecondary() && a.router.Current().Page() == "c" && (a.secondary.kind == secThread || a.secondary.kind == secProfile || a.secondary.kind == secSearch || a.secondary.kind == secCode)
+	nested := secW > 0 && secW < w && a.nestedSecondary() && a.router.Current().Page() == "c" && (a.secondary.kind == secThread || a.secondary.kind == secProfile || a.secondary.kind == secSearch || a.secondary.kind == secCode)
 	primW, secTop := mainW, 0
 	if nested {
-		primW, secTop = sz.X, gtx.Dp(theme.HeaderH)+gtx.Dp(theme.TabsH)
+		primW, secTop = w, gtx.Dp(theme.HeaderH)+gtx.Dp(theme.TabsH)
 	}
+	return panelColumns{secW: secW, mainW: mainW, primW: primW, secTop: secTop, nested: nested}
+}
+
+func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
+	sz := gtx.Constraints.Max
+	col := a.panelColumnsFor(gtx, sz.X)
 	// the panel's window origin: a.primaryOrigin becomes the body's when a
 	// plugin draws above it, the secondary pane stays at the panel's
 	panelOrigin := a.primaryOrigin
-	atExact(gtx, image.Pt(0, 0), image.Pt(primW, sz.Y), func(gtx layout.Context) layout.Dimensions {
+	atExact(gtx, image.Pt(0, 0), image.Pt(col.primW, sz.Y), func(gtx layout.Context) layout.Dimensions {
 		defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
-		if nested { // the channel's messages + composer stop at the nested pane
-			a.chBodyW = mainW
+		if col.nested { // the channel's messages + composer stop at the nested pane
+			a.chBodyW = col.mainW
 			defer func() { a.chBodyW = 0 }()
 		}
 		a.panelOrigin = panelOrigin
@@ -1012,6 +1342,15 @@ func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
 		a.layoutShellPoints(gtx)
 		return d
 	})
+	a.layoutSecondaryColumn(gtx, col, panelOrigin)
+	return layout.Dimensions{Size: sz}
+}
+
+// layoutSecondaryColumn draws the secondary pane in the primary panel,
+// whose window origin is panelOrigin.
+func (a *App) layoutSecondaryColumn(gtx layout.Context, col panelColumns, panelOrigin image.Point) {
+	sz := gtx.Constraints.Max
+	secW, mainW, secTop, nested := col.secW, col.mainW, col.secTop, col.nested
 	if secW > 0 && nested {
 		x := mainW
 		// Slack: box-shadow 0 4px 12px rgba(0,0,0,.1), no border.
@@ -1046,7 +1385,6 @@ func (a *App) layoutPrimary(gtx layout.Context) layout.Dimensions {
 		})
 		a.layoutSecondaryResize(gtx, x, sz.Y)
 	}
-	return layout.Dimensions{Size: sz}
 }
 
 // pageOwnsWorkspace: Slack hides the Home sidebar on these rail pages; the
@@ -1140,6 +1478,7 @@ func (a *App) layoutOverlays(gtx layout.Context) {
 		a.overlays[i] = nil
 	}
 	a.overlays, a.overlayPane = live, panes
+	a.pruneSingles()
 	src := a.navSrc
 	a.navSrc = srcOverlay // a click in a modal or menu navigates from it
 	defer func() { a.navSrc = src }()
@@ -1171,10 +1510,29 @@ type toastState struct {
 	rich    bool
 	// linkHref is where the parts' <link> run goes (ToastLink)
 	linkHref string
+	// linkDo, when set, is what the <link> run does instead (ToastRetry)
+	linkDo func()
+	// rect is the toast as last drawn (window coords): its box in the
+	// inspect tool's record
+	rect image.Rectangle
+	// gone runs once when the toast's time is up (Slack's Toast
+	// onCloseComplete: the emoji pack InstallToast badges the composer)
+	gone func()
+}
+
+// toastGone runs the current toast's gone, once (its time is up, or a
+// toast replaces it: Slack's Toast closes either way and calls
+// onCloseComplete).
+func (a *App) toastGone() {
+	if g := a.toast.gone; g != nil {
+		a.toast.gone = nil
+		g()
+	}
 }
 
 // Toast shows a short message at the bottom of the window.
 func (a *App) Toast(text string) {
+	a.toastGone() // the toast it replaces has closed
 	a.toast = toastState{text: text, until: time.Now().Add(3500 * time.Millisecond)}
 	a.Invalidate()
 }
@@ -1182,6 +1540,7 @@ func (a *App) Toast(text string) {
 // ToastUndo is Slack's toast with an "Undo" button (sections deleted,
 // conversations muted or marked read); undo runs once, on click.
 func (a *App) ToastUndo(text string, undo func()) {
+	a.toastGone() // the toast it replaces has closed
 	a.toast = toastState{text: text, until: time.Now().Add(6 * time.Second), undo: undo, btn: new(widget.Clickable)}
 	a.Invalidate()
 }
@@ -1189,6 +1548,7 @@ func (a *App) ToastUndo(text string, undo func()) {
 // ToastAction is a toast with an action button labelled label (Slack's
 // "{title} restored." with View); do runs once, on click.
 func (a *App) ToastAction(text, label string, do func()) {
+	a.toastGone() // the toast it replaces has closed
 	a.toast = toastState{text: text, until: time.Now().Add(6 * time.Second), undo: do, btn: new(widget.Clickable), label: label}
 	a.Invalidate()
 }
@@ -1196,9 +1556,77 @@ func (a *App) ToastAction(text, label string, do func()) {
 // undoToast clicks the toast's Undo (tests).
 func (a *App) undoToast() {
 	if u := a.toast.undo; u != nil {
+		a.toastGone() // the toast it replaces has closed
 		a.toast = toastState{}
 		u()
 	}
+}
+
+// layoutConnBanner draws a Slack-style connectivity banner at the top of the
+// primary pane when the client is offline or connecting is in trouble
+// (core.ConnectionBanner: not merely while the first connect is under way).
+func (a *App) layoutConnBanner(gtx layout.Context, primary image.Rectangle) {
+	if a.opts.NoRealtime || a.data == nil || a.data.core == nil || a.data.core.RTM == nil || !a.data.started {
+		return
+	}
+	offline, show := a.data.core.ConnectionBanner()
+	if !show {
+		return
+	}
+	if a.connRetryBtn.Clicked(gtx) {
+		a.data.core.RetryConnection("user_banner")
+	}
+	msg := "Trouble connecting to Slack — reconnecting…"
+	btnLabel := "Try now"
+	bg := color.NRGBA{R: 0x9a, G: 0x55, B: 0x00, A: 0xff}
+	border := color.NRGBA{R: 0xc8, G: 0x7a, B: 0x18, A: 0xff}
+	if offline {
+		msg = "You're offline — check your internet connection"
+		btnLabel = "Retry"
+		bg = color.NRGBA{R: 0x9e, G: 0x1c, B: 0x36, A: 0xff}
+		border = color.NRGBA{R: 0xc9, G: 0x3b, B: 0x56, A: 0xff}
+	}
+	a.drawConnBanner(gtx, primary, msg, btnLabel, bg, border)
+}
+
+// drawConnBanner is the banner itself: msg and the retry button, both
+// centred in the pill's height.
+func (a *App) drawConnBanner(gtx layout.Context, primary image.Rectangle, msg, btnLabel string, bg, border color.NRGBA) {
+	fg := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	padX, gap := gtx.Dp(14), gtx.Dp(12)
+	textH := gtx.Sp(13) + gtx.Dp(6)
+	bh := textH + gtx.Dp(6)
+	h := bh + gtx.Dp(10)
+	tw := a.th.Measure(gtx, 13, theme.Bold, msg)
+	bw := a.th.Measure(gtx, 13, theme.Bold, btnLabel) + gtx.Dp(18)
+	w := min(primary.Dx()-gtx.Dp(24), tw+gap+bw+padX*2)
+	if w < gtx.Dp(120) {
+		return
+	}
+	x := primary.Min.X + (primary.Dx()-w)/2
+	y := primary.Min.Y + gtx.Dp(10)
+	rect := image.Rect(x, y, x+w, y+h)
+	r := gtx.Dp(8)
+	paint.FillShape(gtx.Ops, border, clip.UniformRRect(rect.Inset(-gtx.Dp(1)), r+gtx.Dp(1)).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, bg, clip.UniformRRect(rect, r).Op(gtx.Ops))
+	at(gtx, image.Pt(x+padX, y), image.Pt(max(0, w-padX*2-gap-bw), h), func(gtx layout.Context) layout.Dimensions {
+		// not layout.W: it passes the minimum height on, and a label draws
+		// at the top of it
+		return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
+			return a.th.Label(gtx, 13, theme.Bold, fg, msg)
+		})
+	})
+	bx := x + w - padX - bw
+	by := y + (h-bh)/2
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0x38}, clip.UniformRRect(image.Rect(bx, by, bx+bw, by+bh), gtx.Dp(5)).Op(gtx.Ops))
+	at(gtx, image.Pt(bx, by), image.Pt(bw, bh), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = gtx.Constraints.Max
+		return a.connRetryBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return a.th.Label(gtx, 13, theme.Bold, fg, btnLabel)
+			})
+		})
+	})
 }
 
 func (a *App) layoutToast(gtx layout.Context) {
@@ -1208,9 +1636,17 @@ func (a *App) layoutToast(gtx layout.Context) {
 	now := time.Now()
 	if now.After(a.toast.until) {
 		a.toast.text = ""
+		a.toastGone()
 		return
 	}
 	gtx.Execute(op.InvalidateCmd{At: a.toast.until})
+	if slackc.Inspecting() {
+		// a layer of the inspect tool's record, boxed by the toast: a pick
+		// on it is the toast's, not the message or the column under it
+		lm := slackc.InspectOverlay("toast")
+		defer func() { lm.EndCardOr(gtx, a.toast.rect) }()
+	}
+	a.toast.rect = image.Rectangle{}
 	if a.toast.rich {
 		a.layoutRichToast(gtx)
 		return
@@ -1239,6 +1675,7 @@ func (a *App) layoutToast(gtx layout.Context) {
 	}
 	w, h := tw+uw+gtx.Dp(32), gtx.Dp(44)
 	r := image.Rect((sz.X-w)/2, sz.Y-h-gtx.Dp(28), (sz.X+w)/2, sz.Y-gtx.Dp(28))
+	a.toast.rect = r
 	theme.Shadow(gtx, r, gtx.Dp(8), gtx.Dp(6), theme.WithAlpha(c.PanelShadow, 0x40))
 	theme.RRect(gtx, r, gtx.Dp(8), c.Tooltip)
 	at(gtx, image.Pt(r.Min.X+gtx.Dp(16), r.Min.Y), image.Pt(tw, h), func(gtx layout.Context) layout.Dimensions {
@@ -1265,8 +1702,9 @@ type frameStats struct {
 	layout time.Duration
 	max    time.Duration
 	last   time.Time
-	quiet  int           // of n: quiet frames (quiet.go)
-	qtotal time.Duration // their time
+	quiet  int            // of n: quiet frames (quiet.go)
+	why    map[string]int // full frames by why they weren't quiet (quietWhy)
+	qtotal time.Duration  // their time
 }
 
 // addQuiet counts a quiet frame (no layout) of d.
@@ -1274,6 +1712,17 @@ func (s *frameStats) addQuiet(d time.Duration) {
 	s.quiet++
 	s.qtotal += d
 	s.add(d, 0)
+}
+
+// noteWhy counts a full frame's reason (quietWhy) for the FRAMESTATS line.
+func (s *frameStats) noteWhy(why string) {
+	if why == "" {
+		return
+	}
+	if s.why == nil {
+		s.why = map[string]int{}
+	}
+	s.why[why]++
 }
 
 func (s *frameStats) add(d, layout time.Duration) {
@@ -1285,8 +1734,8 @@ func (s *frameStats) add(d, layout time.Duration) {
 	}
 	if envFlag("FRAMESTATS") && time.Since(s.last) > 5*time.Second && s.n > 0 {
 		n := time.Duration(s.n)
-		log.Printf("ui: %d frames, avg %v (layout %v), max %v; %d quiet (no layout, avg %v)", s.n, (s.total / n).Round(10*time.Microsecond), (s.layout / n).Round(10*time.Microsecond), s.max.Round(10*time.Microsecond),
-			s.quiet, (s.qtotal / time.Duration(max(s.quiet, 1))).Round(10*time.Microsecond))
+		log.Printf("ui: %d frames, avg %v (layout %v), max %v; %d quiet (no layout, avg %v); full: %v", s.n, (s.total / n).Round(10*time.Microsecond), (s.layout / n).Round(10*time.Microsecond), s.max.Round(10*time.Microsecond),
+			s.quiet, (s.qtotal / time.Duration(max(s.quiet, 1))).Round(10*time.Microsecond), s.why)
 		s.last = time.Now()
 		*s = frameStats{last: s.last}
 	}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/tracerec"
 )
 
@@ -26,7 +27,7 @@ import (
 // finishing during it made wait, with the UI goroutine runnable but not
 // running, shows as just that.
 //
-// Files, in <config dir>/freeze-reports beside the reports:
+// Files, in <log dir>/freeze-reports beside the reports:
 //   - slow-<time>.trace: a task took slowTrace or more; at most one per
 //     traceGap, the gap doubling up to traceGapMax while slow tasks keep
 //     coming (slowPacer)
@@ -265,8 +266,8 @@ func isFreezeTrace(n string) bool {
 // slow-frame traces never pushes out a freeze's, and drops freeze traces
 // whose report is gone; keep (the trace just written) always stays.
 func (r *flightRecorder) prune(keep string) {
-	pruneFiles(r.dir, keep, isSlowTrace, r.keepAge, r.slowMax)
-	pruneFiles(r.dir, keep, isFreezeTrace, r.keepAge, r.freezeMax)
+	applog.PruneFiles(r.dir, keep, isSlowTrace, r.keepAge, r.slowMax)
+	applog.PruneFiles(r.dir, keep, isFreezeTrace, r.keepAge, r.freezeMax)
 	pruneOrphanTraces(r.dir, keep)
 }
 

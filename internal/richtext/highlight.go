@@ -225,6 +225,52 @@ func highlightBlock(b *Block, ws [][]rune) {
 	}
 }
 
+// HighlightedCopy returns blocks with the runs find locates marked
+// Highlight (drawn as c-mrkdwn__highlight), copying what it changes:
+// blocks themselves stay as they were (the search results card highlights
+// the query in a message the channel view also draws). find gets each
+// piece of rich text as highlightSpans joins it: text and links their
+// text, a line break "\n", anything else (mentions, emoji) one space.
+func HighlightedCopy(blocks []Block, find func(text []rune) []Match) []Block {
+	if find == nil || len(blocks) == 0 {
+		return blocks
+	}
+	mark := func(ss []Span) []Span { return markSpansBy(ss, find, Highlight) }
+	out := make([]Block, len(blocks))
+	for i := range blocks {
+		out[i] = highlightCopy(blocks[i], mark)
+	}
+	return out
+}
+
+func highlightCopy(b Block, mark func([]Span) []Span) Block {
+	switch b.Kind {
+	case Paragraph, Quote, Preformatted, Header, Section, Context:
+		b.Spans = mark(b.Spans)
+	case List:
+		items := make([][]Span, len(b.Items))
+		for i := range b.Items {
+			items[i] = mark(b.Items[i])
+		}
+		b.Items = items
+	}
+	if len(b.Fields) > 0 {
+		fs := make([][]Span, len(b.Fields))
+		for i := range b.Fields {
+			fs[i] = mark(b.Fields[i])
+		}
+		b.Fields = fs
+	}
+	if len(b.Children) > 0 {
+		cs := make([]Block, len(b.Children))
+		for i := range b.Children {
+			cs[i] = highlightCopy(b.Children[i], mark)
+		}
+		b.Children = cs
+	}
+	return b
+}
+
 // highlightSpans is processChunk + the split: text and links contribute
 // their text, a line break "\n", anything else (mentions, emoji) one
 // space; matched runs of Text and Link spans get Style Highlight.
@@ -283,6 +329,16 @@ func locateSub(text []rune, ws [][]rune) []Match {
 // occurrence; else Slack's keyword rules) split off and given style st.
 // spans itself isn't modified.
 func markSpans(spans []Span, ws [][]rune, substring bool, st Style) []Span {
+	find := func(all []rune) []Match { return locate(all, ws, true) }
+	if substring {
+		find = func(all []rune) []Match { return locateSub(all, ws) }
+	}
+	return markSpansBy(spans, find, st)
+}
+
+// markSpansBy is markSpans with find locating the runs in the spans'
+// joined text.
+func markSpansBy(spans []Span, find func([]rune) []Match, st Style) []Span {
 	if len(spans) == 0 {
 		return spans
 	}
@@ -299,12 +355,7 @@ func markSpans(spans []Span, ws [][]rune, substring bool, st Style) []Span {
 			all = append(all, ' ')
 		}
 	}
-	var ms []Match
-	if substring {
-		ms = locateSub(all, ws)
-	} else {
-		ms = locate(all, ws, true)
-	}
+	ms := find(all)
 	if len(ms) == 0 {
 		return spans
 	}
@@ -318,6 +369,10 @@ func markSpans(spans []Span, ws [][]rune, substring bool, st Style) []Span {
 	for i, sp := range spans {
 		if sp.Kind != Text && sp.Kind != Link {
 			out = append(out, sp)
+			continue
+		}
+		if IsRaw(&sp) {
+			out = markRaw(out, sp, on[starts[i]:], st)
 			continue
 		}
 		rs := []rune(sp.Text)
@@ -334,6 +389,83 @@ func markSpans(spans []Span, ws [][]rune, substring bool, st Style) []Span {
 			}
 			out = append(out, part)
 			j = k
+		}
+	}
+	return out
+}
+
+// markRaw is markSpans for raw span sp (rawtext.go), on its marks from
+// its first rune: the same runs marked as in the spans it stands for. Cut
+// where its marks change, its parts are raw spans that stand for those
+// spans marked; a cut inside a paragraph run's newlines and spaces (or a
+// first element's trimmed lead) would change what the parts stand for, so
+// such a span is cut into its spans and those are marked instead.
+func markRaw(out []Span, sp Span, on []bool, st Style) []Span {
+	type cut struct{ b, r int } // byte and rune offsets
+	var cuts []cut
+	r := 0
+	for b := range sp.Text {
+		if r > 0 && on[r] != on[r-1] {
+			cuts = append(cuts, cut{b, r})
+		}
+		r++
+	}
+	if len(cuts) == 0 {
+		if len(on) > 0 && on[0] {
+			sp.Style |= st
+		}
+		return append(out, sp)
+	}
+	for _, c := range cuts {
+		if !rawCutSafe(sp.Text, c.b, sp.Br) {
+			pos := 0
+			Pieces(sp, func(p Span) bool {
+				if p.Kind == Break {
+					out = append(out, p)
+					pos++
+					return true
+				}
+				prs := []rune(p.Text)
+				for j := 0; j < len(prs); {
+					k := j
+					for k < len(prs) && on[pos+k] == on[pos+j] {
+						k++
+					}
+					part := p
+					part.Text = string(prs[j:k])
+					if on[pos+j] {
+						part.Style |= st
+					}
+					out = append(out, part)
+					j = k
+				}
+				pos += len(prs)
+				return true
+			})
+			return out
+		}
+	}
+	b0, r0 := 0, 0
+	for i := 0; i <= len(cuts); i++ {
+		b1 := len(sp.Text)
+		if i < len(cuts) {
+			b1 = cuts[i].b
+		}
+		part := sp
+		part.Text = sp.Text[b0:b1]
+		if i > 0 && sp.Br != BrRawPre {
+			// only the element's start is first in its section; a
+			// preformatted element's parts stay preformatted (a line a
+			// piece: as rich text a newline, a line of spaces and a
+			// newline are one paragraph run)
+			part.Br = BrRaw
+		}
+		if on[r0] {
+			part.Style |= st
+		}
+		out = append(out, part)
+		if i < len(cuts) {
+			b0, r0 = cuts[i].b, cuts[i].r
 		}
 	}
 	return out

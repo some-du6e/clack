@@ -1,5 +1,19 @@
 package messages
 
+import (
+	"encoding/json"
+	"image"
+	"strings"
+	"testing"
+	"time"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/ui/theme"
+)
+
 // Message list geometry against Slack's CSS (bv1-13 web client,
 // 2026-11-08): three consecutive messages from one sender, in a channel
 // and in a thread pane, at 1x and 2x. Synthetic workspace only.
@@ -11,20 +25,6 @@ package messages
 // .c-message_kit__message { font-size: 15px; line-height: 1.46668 } (22px);
 // .c-message_kit__blocks--rich_text { margin-bottom: 4px }. Lato's hhea
 // (1974/-426 of 2000) puts a 15px baseline 16.8px into a 22px line.
-
-import (
-	"encoding/json"
-	"image"
-	"testing"
-	"time"
-
-	"gioui.org/layout"
-	"gioui.org/op"
-	"gioui.org/unit"
-
-	"github.com/some-du6e/clack/internal/slack"
-	"github.com/some-du6e/clack/internal/ui/theme"
-)
 
 const tSpacing = "C0SPACING"
 
@@ -114,7 +114,20 @@ func checkRow(t *testing.T, what string, g rowGeom, h, colX, colY, bodyBL, nameB
 	}
 }
 
-func TestMessageGeometryChannel(t *testing.T) {
+// Row geometry against Slack's.
+func TestMessageGeometry(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"channel", testMessageGeometryChannel},
+		{"thread", testMessageGeometryThread},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testMessageGeometryChannel(t *testing.T) {
 	for _, scale := range []float32{1, 2} {
 		h := spacingHost(t, true)
 		v := NewChannelView(h, tSpacing)
@@ -156,7 +169,7 @@ func TestMessageGeometryChannel(t *testing.T) {
 	}
 }
 
-func TestMessageGeometryThread(t *testing.T) {
+func testMessageGeometryThread(t *testing.T) {
 	for _, scale := range []float32{1, 2} {
 		h := spacingHost(t, false)
 		tv := NewThreadView(h, tSpacing, spacingTS.root)
@@ -207,6 +220,93 @@ func TestThreadTime(t *testing.T) {
 	for _, c := range cases {
 		if got := threadTime(now.Add(-c.ago), now); got != c.want {
 			t.Errorf("%v ago: %q, want %q", c.ago, got, c.want)
+		}
+	}
+}
+
+// barHost reports a context bar over the composer (ContextBarShower).
+type barHost struct {
+	coreHost
+	bar bool
+}
+
+func (h barHost) ContextBarShowing(string) bool { return h.bar }
+
+// The channel list ends with BaseMessageList's bottomSpacer once the newest
+// messages are loaded: 24px (space.150) between the newest message and the
+// composer, 16px (space.100) while a context bar shows. Without it the
+// newest message (Karim's pinned "anchored test", 2026-11-10) sat right on
+// the composer's top edge.
+func TestChannelListBottomSpacer(t *testing.T) {
+	for _, tc := range []struct {
+		bar  bool
+		want float32
+	}{{false, 24}, {true, 16}} {
+		for _, scale := range []float32{1, 2} {
+			h := barHost{coreHost: spacingHost(t, false), bar: tc.bar}
+			v := NewChannelView(h, tSpacing)
+			v.Preview = true
+			W, H := int(900*scale), int(700*scale)
+			f := scaledFrame(v, scale, W, H)
+			loadList(v, f)
+			ts := spacingTS
+			until(t, 5*time.Second, "the rows", f, func() bool { return v.s.rows[ts.m3] != nil && itemHeight(v.s, ts.m3) > 0 })
+			f()
+			s := v.s
+			last := s.items[len(s.items)-1]
+			if last.kind != itBottom {
+				t.Fatalf("bar=%v: the last item is %q (kind %d), want the bottom spacer", tc.bar, last.key, last.kind)
+			}
+			if got := itemHeight(s, "bottomSpacer"); got != px(tc.want, scale) {
+				t.Errorf("bar=%v %vx: bottom spacer %d px, Slack %v", tc.bar, scale, got, tc.want*scale)
+			}
+			// anchored at the newest: the newest row ends the spacer's
+			// height above the list's (= the composer's) top edge
+			n := s.newestItem()
+			if n < 0 || s.items[n].key != ts.m3 {
+				t.Fatalf("newest item %d, want %s", n, ts.m3)
+			}
+			if gap := H - (s.pos[n] + s.heights[n]); gap != px(tc.want, scale) {
+				t.Errorf("bar=%v %vx: %d px between the newest message and the composer, Slack %v", tc.bar, scale, gap, tc.want*scale)
+			}
+		}
+	}
+}
+
+// Threads have no bottom spacer (the reply composer's container brings its
+// own 12px margin).
+func TestThreadListNoBottomSpacer(t *testing.T) {
+	h := spacingHost(t, false)
+	v := NewThreadView(h, tSpacing, spacingTS.root)
+	f := scaledFrame(v, 1, 480, 700)
+	for i := 0; i < 200 && !(v.s.snap.loaded && len(v.s.items) > 0); i++ {
+		f()
+		time.Sleep(5 * time.Millisecond)
+	}
+	f()
+	for _, it := range v.s.items {
+		if it.kind == itBottom {
+			t.Fatal("a thread list has a bottom spacer")
+		}
+	}
+}
+
+// Intro text wraps in whole CSS line boxes: n lines are n × line-height.
+func TestWrapLabelIsWholeLineBoxes(t *testing.T) {
+	th := theme.New(false)
+	s := textStyle{size: 15, lineH: 22}
+	for _, scale := range []float32{1, 1.25, 2} {
+		height := func(txt string) int {
+			gtx := layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: scale, PxPerSp: scale},
+				Constraints: layout.Constraints{Max: image.Pt(2000, 1<<20)}}
+			return wrapLabel(gtx, th, s, txt).Size.Y
+		}
+		lh := int(22*scale + 0.5)
+		for n := 1; n <= 3; n++ {
+			txt := strings.TrimSuffix(strings.Repeat("word\n", n), "\n")
+			if got := height(txt); got < n*lh-n || got > n*lh+n {
+				t.Errorf("%d lines at %gx: %dpx, want %d", n, scale, got, n*lh)
+			}
 		}
 	}
 }

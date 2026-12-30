@@ -27,8 +27,9 @@ import (
 // The auto-updater: when the update check finds a newer release, Updater
 // downloads the one package that matches how this copy was installed,
 // checks it against the release's SHA256SUMS, and keeps it in the cache.
-// Nothing is installed until the user clicks "Install and restart"
-// (install.go). Releases aren't code-signed yet: the checksum catches a
+// It installs when the user restarts into it ("Install and restart") or,
+// for the installs that swap in silently, when Clack quits, as Slack
+// desktop's does (install.go; cmd/clack stageForQuit and installOnQuit). Releases aren't code-signed yet: the checksum catches a
 // corrupt or truncated download, not a compromised repository
 // (docs/SECURITY.md D-3).
 
@@ -146,7 +147,11 @@ func (in Install) AssetNames(tag string) []string {
 	linuxArch := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[in.GOARCH]
 	switch in.Kind {
 	case KindMacApp:
-		return []string{"Clack-" + ver + "-macos-universal.dmg", "Clack-" + ver + "-macos-universal.zip"}
+		var names []string
+		if in.GOARCH == "arm64" || in.GOARCH == "amd64" {
+			names = append(names, "Clack-"+ver+"-macos-"+in.GOARCH+".dmg")
+		}
+		return append(names, "Clack-"+ver+"-macos-universal.dmg", "Clack-"+ver+"-macos-universal.zip")
 	case KindWinInstaller: // the installer is amd64 only (and runs on arm64 under emulation)
 		return []string{"Clack-" + ver + "-windows-amd64-setup.exe"}
 	case KindWinPortable:

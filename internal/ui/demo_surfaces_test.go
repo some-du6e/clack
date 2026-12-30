@@ -221,9 +221,11 @@ type demoGapReport struct {
 	toasts  []string
 }
 
-func TestDemoSurfaces(t *testing.T) {
+func runDemoSurfacesPart(t *testing.T, part, parts int) {
+	t.Helper()
+	shots := os.Getenv("CLACK_DEMO_SHOTS")
 	modes := []bool{false}
-	if os.Getenv("CLACK_DEMO_SHOTS") != "" {
+	if shots != "" {
 		modes = []bool{false, true}
 	}
 	for _, dark := range modes {
@@ -246,7 +248,23 @@ func TestDemoSurfaces(t *testing.T) {
 				}
 			}
 			collect("boot", nil)
-			for _, st := range demoSurfaceSteps(s) {
+			all := demoSurfaceSteps(s)
+			lo, hi := 0, len(all)
+			if parts > 1 {
+				// Partition into disjoint contiguous slices without splitting a
+				// thread-* step away from its preceding conv-* step.
+				cuts := make([]int, parts+1)
+				cuts[parts] = len(all)
+				for i := 1; i < parts; i++ {
+					c := i * len(all) / parts
+					for c < len(all) && strings.HasPrefix(all[c].name, "thread-") {
+						c++
+					}
+					cuts[i] = c
+				}
+				lo, hi = cuts[part], cuts[part+1]
+			}
+			for _, st := range all[lo:hi] {
 				st.do(e, s)
 				wait := st.wait
 				if wait == 0 {
@@ -262,14 +280,14 @@ func TestDemoSurfaces(t *testing.T) {
 				}
 				s.World.WaitIdle(5 * time.Second)
 				e.frame()
-				if dir := os.Getenv("CLACK_DEMO_SHOTS"); dir != "" {
-					e.shotTo(t, dir, "demo-surface-"+mode+"-"+st.name)
+				if shots != "" {
+					e.shotTo(t, shots, "demo-surface-"+mode+"-"+st.name)
 				}
 				collect(st.name, toasts)
 			}
 			report := demoFormatGaps(reports)
-			if dir := os.Getenv("CLACK_DEMO_SHOTS"); dir != "" {
-				_ = os.WriteFile(filepath.Join(dir, "demo-gaps-"+mode+".txt"), []byte(report), 0o644)
+			if shots != "" {
+				_ = os.WriteFile(filepath.Join(shots, "demo-gaps-"+mode+".txt"), []byte(report), 0o644)
 			}
 			bad := 0
 			for _, rep := range reports {
@@ -287,6 +305,28 @@ func TestDemoSurfaces(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDemoSurfaces(t *testing.T) {
+	if os.Getenv("CLACK_DEMO_SHOTS") != "" {
+		runDemoSurfacesPart(t, 0, 1)
+		return
+	}
+	runDemoSurfacesPart(t, 0, 3)
+}
+
+func TestDemoSurfacesPart2(t *testing.T) {
+	if os.Getenv("CLACK_DEMO_SHOTS") != "" {
+		t.Skip("covered by TestDemoSurfaces when CLACK_DEMO_SHOTS is set")
+	}
+	runDemoSurfacesPart(t, 1, 3)
+}
+
+func TestDemoSurfacesPart3(t *testing.T) {
+	if os.Getenv("CLACK_DEMO_SHOTS") != "" {
+		t.Skip("covered by TestDemoSurfaces when CLACK_DEMO_SHOTS is set")
+	}
+	runDemoSurfacesPart(t, 2, 3)
 }
 
 func demoGapKey(g fakeslack.Gap) string {

@@ -13,6 +13,7 @@ import (
 	"gioui.org/io/key"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/emoji"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/popups"
@@ -299,7 +300,7 @@ func TestAutocompleteSlackEmojiTu(t *testing.T) {
 // loadFrecencyPrefs after the rows are shown, and nothing is typed. The
 // Tab's Update ranks the list again (the frecency version changed), so
 // it takes turtle, not the stale first row (tulip).
-func TestAutocompleteSlackRanksAgainWhenFrecencyLands(t *testing.T) {
+func subAutocompleteSlackRanksAgainWhenFrecencyLands(t *testing.T) {
 	app, fs := acSlackApp(t)
 	// the model first, so that only the frecency changes below
 	deadline := time.Now().Add(5 * time.Second)
@@ -404,12 +405,18 @@ func TestAutocompleteSlackEmojiCustomAlias(t *testing.T) {
 	}
 }
 
+func TestAutocompleteSlackEmojiIndex(t *testing.T) {
+	t.Run("AutocompleteSlackEmojiIndexLands", subAutocompleteSlackEmojiIndexLands)
+	t.Run("AutocompleteSlackEmojiIndexWarms", subAutocompleteSlackEmojiIndexWarms)
+	t.Run("AutocompleteSlackRanksAgainWhenFrecencyLands", subAutocompleteSlackRanksAgainWhenFrecencyLands)
+}
+
 // An open ":" list is ranked again when an emoji index lands. A custom
 // emoji that arrives while Clack runs (emoji_changed: here a new alias,
 // tum, of thumbs-up) is indexed off the UI goroutine. The rows shown in
 // the meantime come from the index without it, and give way to the new
 // alias on the next frame with nothing typed.
-func TestAutocompleteSlackEmojiIndexLands(t *testing.T) {
+func subAutocompleteSlackEmojiIndexLands(t *testing.T) {
 	app, _ := acSlackApp(t)
 	h := &slickHost{app: app}
 	const thumbsUp = "https://e.test/thumbs-up.png"
@@ -440,7 +447,7 @@ func TestAutocompleteSlackEmojiIndexLands(t *testing.T) {
 // opens: ":" or ":t" (too short to list) starts it, so the list that
 // opens at ":tu" is usually ranked with the custom alias from its first
 // frame.
-func TestAutocompleteSlackEmojiIndexWarms(t *testing.T) {
+func subAutocompleteSlackEmojiIndexWarms(t *testing.T) {
 	app, _ := acSlackApp(t)
 	h := &slickHost{app: app}
 	const thumbsUp = "https://e.test/thumbs-up.png"
@@ -467,4 +474,50 @@ func TestAutocompleteSlackEmojiIndexWarms(t *testing.T) {
 	if len(items) == 0 || items[0].Name != "tu" || items[0].Atom == nil || items[0].Atom.URL != thumbsUp {
 		t.Errorf(":tu after :t: %v, want tu (thumbs-up) first", acNames(items))
 	}
+}
+
+// A closed popup holds no copy of core's users and conversations; the next
+// trigger reads them again.
+func TestAutocompleteReleasesSnapshotWhenClosed(t *testing.T) {
+	app, _ := acSlackApp(t)
+	ac := newAutocomplete(&slickHost{app: app}, tChGen)
+	t.Cleanup(ac.Close)
+	update := func(text string) {
+		d := acDocOf(text)
+		ac.Update(d, d.Len())
+	}
+	update("@al")
+	if len(ac.known) == 0 {
+		t.Fatal("no users read for an @ token")
+	}
+	update("hello")
+	if ac.known != nil || ac.convs != nil || ac.dmUsers != nil || ac.items != nil {
+		t.Errorf("closed popup still holds %d users, %d conversations, %d rows", len(ac.known), len(ac.convs), len(ac.items))
+	}
+	update("@al")
+	if len(ac.known) == 0 {
+		t.Error("the users weren't read again on the next trigger")
+	}
+	ac.Close()
+	if ac.known != nil {
+		t.Error("Close kept the users")
+	}
+}
+
+// emoji_v17 (off for Karim) gates the eight Unicode 17 emoji in the
+// composer's ":" list end to end: ":orc" is Slack's four rows with it off
+// and orca first with it forced on, as an Experiments plugin forces it.
+// The rows are the emoji-rank harness's "orc" cases (internal/acrank/
+// testdata/parity/emoji-rank.json, remote model).
+func TestAutocompleteSlackEmojiV17(t *testing.T) {
+	app, _ := acSlackApp(t)
+	t.Cleanup(func() { emoji.SetV17(false) })
+	off := "racing_motorcycle flute harp auto_rickshaw"
+	got := acSettle(t, newAutocompleteFor(t, app), ":orc", func(n []string) bool { return strings.Join(n, " ") == off })
+	t.Logf(":orc, emoji_v17 off: %v", got)
+	app.SetExperimentGroup(core.ExpEmojiV17, "on")
+	got = acSettle(t, newAutocompleteFor(t, app), ":orc", func(n []string) bool { return strings.Join(n, " ") == "orca "+off })
+	t.Logf(":orc, emoji_v17 on: %v", got)
+	app.ClearExperimentGroup(core.ExpEmojiV17)
+	acSettle(t, newAutocompleteFor(t, app), ":orc", func(n []string) bool { return strings.Join(n, " ") == off })
 }

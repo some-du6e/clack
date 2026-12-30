@@ -11,19 +11,6 @@ name: huddles-audit-shots
 # hero against fakeslack's synthetic history. Synthetic only: nothing here
 # joins, starts or rings a real huddle, and no screen is captured.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run huddles-audit-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/huddleui/**"
-      - "internal/ui/huddle_wire.go"
-      - "internal/ui/sidebar_huddles_link.go"
-      - "internal/ui/huddles_link_test.go"
-      - "internal/fakeslack/huddles.go"
-      - "internal/ui/views/huddles*.go"
-      - "internal/core/huddles_page.go"
-      - "internal/fakeslack/huddles_page.go"
-      - "internal/ui/popups/emoji_picker.go"
-      - ".github/workflows/huddles-audit-shots.yml"
   workflow_dispatch:
 
 env:
@@ -41,6 +28,7 @@ concurrency:
 jobs:
   huddles-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.8 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -88,7 +76,7 @@ jobs:
           mkdir -p "$PREVIEW_SHOTS_DIR"
           # huddles-link-{faces-tip,invite-off,badge,badge-2,seen}-{light,dark}: the link's facepile, an invite with
           # huddles_link_v2 unassigned and on, and the Huddles page marking the invites seen
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestHuddlesLinkInvites$' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 9m -run 'TestHuddlesLinkInvites$' ./internal/ui/
           ls -la "$PREVIEW_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

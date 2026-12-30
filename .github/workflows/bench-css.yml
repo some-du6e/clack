@@ -1,7 +1,5 @@
 name: bench-css
 on:
-  push:
-    branches: [taut-ui-css]
   workflow_dispatch:
 
 permissions:

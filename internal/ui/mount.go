@@ -31,7 +31,8 @@ var (
 	// header, no footer, a full-width body that draws its own columns.
 	mkPrefsModal func(a *App, title string, body layout.Widget, done func()) Overlay
 	// mkEditComposer opens an edit composer for one of the viewer's messages.
-	mkEditComposer func(a *App, m core.Message, onDone func()) composerView
+	// inThread: it opens in a thread (the processor's inThread).
+	mkEditComposer func(a *App, m core.Message, inThread bool, onDone func()) composerView
 )
 
 func (a *App) mountChannel(ch string) View {
@@ -44,6 +45,9 @@ func (a *App) mountChannel(ch string) View {
 // mountThread is the secondary-pane thread: the thread list with its
 // composer, on a floating card.
 func (a *App) mountThread(ch, ts string) View {
+	if c := a.convos[ch+"/"+ts]; c != nil {
+		c.inputShown = false // a new pane: its input row mounts again (thread_focus_input.go)
+	}
 	return &threadPane{a: a, ch: ch, ts: ts}
 }
 
@@ -216,6 +220,9 @@ func (a *App) menu(anchor image.Point, items []MenuItem) Overlay {
 }
 
 func (a *App) openSwitcher() {
+	if a.searchPopoverAt() >= 0 {
+		return
+	}
 	if mkSwitcher != nil {
 		a.ShowOverlay(mkSwitcher(a))
 		return
@@ -223,7 +230,24 @@ func (a *App) openSwitcher() {
 	a.Toast("Quick switcher arrives with ui-popups")
 }
 
+// toggleSwitcher is ⌘T: like ⌘K, it closes the popover when it's up.
+func (a *App) toggleSwitcher() {
+	if i := a.searchPopoverAt(); i >= 0 {
+		a.dismissAt(i)
+		return
+	}
+	a.openSwitcher()
+}
+
+// openSearch opens the search popover; one already up stays, unless a query
+// replaces it.
 func (a *App) openSearch(q string) {
+	if i := a.searchPopoverAt(); i >= 0 {
+		if q == "" {
+			return
+		}
+		a.dismissAt(i)
+	}
 	if mkSearch != nil {
 		a.ShowOverlay(mkSearch(a, q))
 		return
@@ -239,5 +263,7 @@ type threadPane struct {
 
 func (p *threadPane) Layout(gtx layout.Context) layout.Dimensions {
 	c := p.a.convoFor(p.ch, p.ts)
-	return p.a.layoutConvo(gtx, c, p.a.secondaryOrigin)
+	d := p.a.layoutConvo(gtx, c, p.a.secondaryOrigin)
+	p.a.recordThreadVisit(p.ch, p.ts, c)
+	return d
 }

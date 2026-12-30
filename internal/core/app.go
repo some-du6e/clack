@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,27 +10,39 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/some-du6e/clack/internal/applog"
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/stackdump"
 	"github.com/some-du6e/clack/internal/store"
 )
 
 // App wires the Slack client, the store and the realtime connection.
 // All methods are safe for concurrent use.
 type App struct {
-	C   *slack.Client
-	S   *store.Store
-	RTM *slack.RTM
+	// botProfileTeams: bot id -> its messages' bot_profile.team_id (botHomeTeam)
+	botProfileTeams sync.Map
+	// recFiles: name recordings' files by id (ProfileRecordingFile)
+	recFiles sync.Map
+	C        *slack.Client
+	S        *store.Store
+	RTM      *slack.RTM
 
 	usersAsked usersAsked // ids users/info was asked for (lazy_users.go)
+	usersOut   usersOut   // the members users/info has out (members.go)
+
+	fetchedHook atomic.Pointer[func(ch string, tss []string)] // told of the messages fetches by id brought (read_changes.go)
 
 	prio      prioState  // the VIP unreads section's open conversation (prefs_a.go)
 	topMem    topMembers // the channels' first members (membershipOrdered, code_card.go)
-	acs       acState    // the composer autocomplete's frecency, model and history (autocomplete.go)
+	emojiAll  emojiAllCache
+	acs       acState // the composer autocomplete's frecency, model and history (autocomplete.go)
 	ready     chan struct{}
+	life      bootLife      // Boot's and ServeOffline's one-time start (boot_once.go)
 	warm      warmState     // the warm boot: boot data, DataReady, the header cache (warmboot.go)
 	recent    recentSnap    // RecentSnapshot's (snapshot_recent.go)
 	sbPeople  sidebarPeople // the sidebar's DM people at the last snapshot (members.go)
@@ -45,9 +58,30 @@ type App struct {
 	subs  map[*sub]struct{}
 	evSeq uint64 // the last event's EmitSeq (subMu)
 
+	// released: Release ran (perapp.go); the App is done
+	released atomic.Bool
+
+	// bgMode: true while this session is parked as a background workspace.
+	// Background sessions skip loading custom emoji, usergroup payloads,
+	// warm snapshots, and message prefetching, and release them when demoted
+	// so each background workspace stays lightweight while still delivering
+	// notifications, unread counts, and switcher metadata.
+	bgMode      atomic.Bool
+	bgHydrateMu sync.Mutex
+	bgBootDone  bool
+	bgHydrated  bool
+
+	emojiTried atomic.Int64 // when refreshStaleEmoji last read emoji.list (unix s)
+
 	docs docState // what message Docs read, as the last events left it (msg_refs.go)
 
 	thrUnread threadsMarkedUnread // ThreadsMarkedUnread (message_menu.go)
+	// the reply bars' unread thread activity per channel
+	// (channel_thread_activity.go), under chActMu
+	chActMu  sync.Mutex
+	chActs   map[string]*chActList
+	chActSeq uint64
+	chActGen uint64 // slow reconnects (threadActivityStale)
 
 	msgLog msgChanges // each message's latest change, for the views that keep copies of them (msg_changes.go)
 	// refetchQ is RefetchMessages' rounds (read_changes.go)
@@ -59,11 +93,17 @@ type App struct {
 	prefsMu sync.Mutex
 
 	presSeen     map[string]time.Time
+	lastPresSent []string    // last presence_sub IDs sent on the current connection
+	mrkdwn       mrkdwnCache // TopicDoc/PurposeDoc by raw text (mrkdwn_cache.go)
 	presWaiters  []chan struct{}
+	presSubs     map[string]int // Slack's presence manager's counts (presence_subs.go)
+	mfresh       memberFresh    // the members' freshness and user_change subscriptions (member_fresh.go)
+	presSubTimer *time.Timer
 	countsTimer  *time.Timer
 	countsReread bool           // refreshCounts' next read is the one after a merged answer (it doesn't ask again)
 	actBadges    map[string]int // client.counts activity_v2 (activity_badges.go)
 	actBadgesAt  uint64         // the store journal's position at their last change (setActivityBadgesSince)
+	actBadgesGen atomic.Uint64  // server badge sets installed (ActivityBadgesGen)
 	classic      classicBadges  // channel_badges and the alerts' counts (classic_badges.go)
 	savedOverdue int            // saved.list counts.uncompleted_overdue_count (app_badge.go)
 	cmdCache     []slack.Command
@@ -85,37 +125,60 @@ type App struct {
 	actLaterMu sync.Mutex
 	actLaterQ  []func(context.Context)
 	actLaterOn bool
+	// what the pump and the Activity queue are on, and the stall dumps'
+	// limit (pump_watch.go)
+	pumpOn, actOn atomic.Pointer[pumpTask]
+	pumpDumps     stackdump.Limiter
+	// tickleAgain is the reason of a tickle whose send failed, sent once
+	// more when the socket is back (tickle.go)
+	tickleAgain atomic.Pointer[string]
+	// startedAt is when the session began (Slack's start_ms): an @here
+	// from before it doesn't badge (badge_rules.go)
+	startedAt time.Time
+	// the other socket events' lookups, off the event pump (pump_later.go)
+	pumpQ laterQueue
+	// convQs order the events held for their conversation's lookup, one
+	// queue per conversation, and convHold counts them (pump_later.go
+	// holdForConv)
+	convHoldMu sync.Mutex
+	convQs     map[string]*laterQueue
+	convHold   map[string]int
 
-	pending   map[string]*pendingSend // client_msg_id -> optimistic send
-	fileEvs   *fileEvents             // file_created seen / awaited (upload_send.go)
-	retired   map[string]string       // confirmed sends' local ts -> real ts (send.go LocalTS)
-	retiredQ  []string                // retired's insertion order (bounded)
-	saved     map[string]bool         // "channel/ts" of saved / to-do messages
-	savedMeta map[string]SavedMeta    // their saved metadata (saved_meta.go)
-	starred   map[string]bool         // starred conversation ids (stars.list)
-	starsOK   bool                    // starred was loaded
+	pending   map[string]*pendingSend   // client_msg_id -> optimistic send
+	sendMu    map[string]*sendLaneEntry // per-(channel, threadTS) FIFO send lanes (refcounted)
+	fileEvs   *fileEvents               // file_created seen / awaited (upload_send.go)
+	retired   map[string]string         // confirmed sends' local ts -> real ts (send.go LocalTS)
+	retiredQ  []string                  // retired's insertion order (bounded)
+	saved     map[string]bool           // "channel/ts" of saved / to-do messages
+	savedMeta map[string]SavedMeta      // their saved metadata (saved_meta.go)
+	starred   map[string]bool           // starred conversation ids (stars.list)
+	starsOK   bool                      // starred was loaded
 	// starEdits/savedEdits, non-nil while loadStars/loadSaved is in
 	// flight, record the stars and saves made meanwhile (Star, star_added,
 	// Save), so the list read before them doesn't undo them.
-	starEdits  map[string]bool
-	savedEdits map[string]bool
-	memberN    map[string]int       // conversation -> people count (edge users/counts)
-	memberG    map[string]int       // conversation -> guests among them (edge users/counts)
-	memberA    map[string]int       // conversation -> apps among its members (edge users/counts)
-	dms        dmState              // which DMs Slack's sidebar shows (dmsidebar.go)
-	exp        *sidebarExp          // experiments the sidebar rules read (nil: defaults)
-	expGroups  map[string]string    // the groups every check reads (experiments.go)
-	icon       teamIconState        // the rail's workspace icon (team_icon.go)
-	rxn        reactState           // the viewer's reactions in flight (reactions.go)
-	frec       frecencyState        // the frecency pref's save throttle and Frequently Used cache (frecency.go)
-	rec        recentsState         // recent searches and places: the recents pref, visits (search_recents.go)
-	secCol     sectionCollapseState // the channel_sections collapse write's debounce (section_collapse.go)
-	drafts     draftCache           // the viewer's server drafts (drafts.go), memory only
-	dnd        dndState             // the viewer's Do Not Disturb (dnd.go)
-	mega       megaphoneState       // megaphone spaces, global and per channel (megaphone.go)
-	ssugg      searchSuggState      // the window's last search's filter suggestions (search_suggest.go)
-	selected   string               // the open conversation (SetSelected, preview.go)
-	temp       map[string]int64     // temporary memberships: channel -> expiration_ts (preview.go)
+	starEdits    map[string]bool
+	savedEdits   map[string]bool
+	memberN      map[string]int       // conversation -> people count (edge users/counts)
+	memberG      map[string]int       // conversation -> guests among them (edge users/counts)
+	memberA      map[string]int       // conversation -> apps among its members (edge users/counts)
+	dms          dmState              // which DMs Slack's sidebar shows (dmsidebar.go)
+	exp          *sidebarExp          // experiments the sidebar rules read (nil: defaults)
+	expGroups    map[string]string    // the groups every check reads (experiments.go)
+	icon         teamIconState        // the rail's workspace icon (team_icon.go)
+	expd         expandablesState     // Slack's expandables store: previews collapsed or expanded (expandables.go)
+	rxn          reactState           // the viewer's reactions in flight (reactions.go)
+	frec         frecencyState        // the frecency pref's save throttle and Frequently Used cache (frecency.go)
+	rec          recentsState         // recent searches and places: the recents pref, visits (search_recents.go)
+	secCol       sectionCollapseState // the channel_sections collapse write's debounce (section_collapse.go)
+	drafts       draftCache           // the viewer's server drafts (drafts.go), memory only
+	dnd          dndState             // the viewer's Do Not Disturb (dnd.go)
+	mdnd         memberDNDState       // other members' Do Not Disturb (dnd_members.go)
+	mega         megaphoneState       // megaphone spaces, global and per channel (megaphone.go)
+	bbm          atomic.Bool          // the simplified layout mode is on (SetBBMMode)
+	ssugg        searchSuggState      // the window's last search's filter suggestions (search_suggest.go)
+	selected     string               // the open conversation (SetSelected, preview.go)
+	temp         map[string]int64     // temporary memberships: channel -> expiration_ts (preview.go)
+	addCanvasOff map[string]bool      // channels whose properties.tabs disabled channel_canvas (browse.go)
 
 	// huddleChans is the huddle UI's huddleChannelIds (SetHuddleChannels,
 	// sidebar_rules.go); nil until the UI sets it
@@ -132,6 +195,8 @@ type App struct {
 	expLive   bool // experiments.getByUser answered (the disk cache's copy no longer applies)
 
 	// Realtime (Slack's websocket gateway) is opt-in; see SetRealtime.
+	retry bootRetry // boot's reads with no network (boot_retry.go)
+
 	rtMu      sync.Mutex
 	rtWant    bool               // the user turned live updates on
 	rtBooted  bool               // Boot finished; the transport may run
@@ -141,6 +206,10 @@ type App struct {
 	pollSeen  map[string]string  // conversation -> counts latest|updated at the last poll
 	watchCh   string             // conversation last opened (History), refreshed every poll
 	watchTh   []watchedThread    // threads last opened (Replies), newest first
+	// msgThread is the thread_ts of messages looked up by ts ("ch/ts" to
+	// the message's thread_ts, "" for none): jumpToMessage's lookups and a
+	// reply's ts a thread was fetched with (reply_thread.go)
+	msgThread map[string]string
 	// accessed: when each conversation ("ch/thread_ts" for a thread) was
 	// last read, and loaded when its newest page was last fetched, for
 	// Slack's message cache budget (evict.go)
@@ -148,11 +217,22 @@ type App struct {
 
 	// tempMuteTimer is kickOffTempMuteTimer's timer (temp_mute.go).
 	tempMuteTimer *time.Timer
+
+	// memberMC is each conversation's last users/counts answer whole;
+	// memberStale the counts a join or a leave made stale and countThr
+	// their refetch throttles (membership_counts.go)
+	memberMC    map[string]MemberCounts
+	memberStale map[string]bool
+	countThr    map[string]*countThrottle
+	countAsked  map[string]time.Time // counts asked for by the Slack Connect bar (connect_bar.go)
 }
 
 type watchedThread struct {
 	ch, ts string
 	at     time.Time
+	// first and last: the replies its pane has on screen (NoteThreadView),
+	// what a poll reads again
+	first, last string
 }
 
 type call struct {
@@ -163,7 +243,7 @@ type call struct {
 // New builds the service. Call Boot before using it.
 func New(c *slack.Client, s *store.Store) *App {
 	a := &App{C: c, S: s, ready: make(chan struct{}), inflight: map[string]*call{}, subs: map[*sub]struct{}{},
-		presSeen: map[string]time.Time{}, files: newFileCache(fileCacheBytes), pending: map[string]*pendingSend{},
+		presSeen: map[string]time.Time{}, presSubs: map[string]int{}, files: newFileCache(fileCacheBytes), pending: map[string]*pendingSend{},
 		saved: map[string]bool{}, starred: map[string]bool{}, memberN: map[string]int{}, memberG: map[string]int{}, memberA: map[string]int{}}
 	if s.SelfID() == "" {
 		s.Lock()
@@ -171,6 +251,9 @@ func New(c *slack.Client, s *store.Store) *App {
 		s.Unlock()
 	}
 	a.warm.dataReady, a.warm.done = make(chan struct{}), make(chan struct{})
+	a.warm.restReady = make(chan struct{})
+	a.pumpDumps.Every = 10 * time.Minute // a stall's goroutine dump (pump_watch.go)
+	a.startedAt = time.Now()
 	a.bg, a.stopBG = context.WithCancel(context.Background())
 	c.OnAuthFailed(a.onAuthFailed)
 	a.RTM = c.NewRTM()
@@ -178,20 +261,46 @@ func New(c *slack.Client, s *store.Store) *App {
 		a.mu.Lock()
 		a.connected = up
 		a.mu.Unlock()
+		if up {
+			c.ForgetUnanswered() // the socket reached Slack (reach.go)
+		}
+		// countsNotYetApplied: the connect's client.counts is still to come
+		// (refreshCountsAfterGap), and until it is in the socket's changes
+		// don't advance the mutation timestamps (history_changed.go)
+		a.countsNotYetApplied()
 		// Merging msg-latency: its OnState block (socketConnected(fast)
 		// and firstUp before the emit, socketDown on a drop) replaces this
 		// emit; keep its block and give its emit Fast: up &&
 		// a.RTM.LastConnectFast(). Without Fast every reconnect reloads
 		// the Threads view (TestThreadsFastReconnectLikeSlack); without
 		// its block slow connects miss its catch-up.
+		if up && !a.RTM.LastConnectFast() {
+			// Slack's onConnected "Resetting reachedEnd": every window's
+			// end goes stale before the lists hear of the connection, and
+			// the open one is read forward from it (reached_end.go)
+			a.resetReachedEnd()
+			a.threadActivityStale() // the reply bars' lists are fetched again (channel_thread_activity.go)
+		}
 		a.emit(Event{Type: "connection", Connected: up, Fast: up && a.RTM.LastConnectFast()})
 		a.codeChannelsConnection(up) // the stale code channel closer's timers (codechannel_close.go)
 		if up {
-			a.socketConnected(a.RTM.LastConnectFast()) // the refetchers' slow reconnects (channel_pins.go)
-			go a.refreshCountsAfterGap(a.bg)           // what the socket missed (codechannel_close.go)
+			fast := a.RTM.LastConnectFast()
+			a.socketConnected(fast) // the refetchers' slow reconnects (channel_pins.go)
+			if fast {
+				// fetchAndApplyReconnectCounts: a fast reconnect fetches no
+				// counts (the socket replays what it missed), and they count
+				// as applied (history_changed.go)
+				a.countsApplied()
+			} else {
+				go a.refreshCountsAfterGap(a.bg) // what the socket missed (codechannel_close.go)
+			}
+			a.retryTickle() // a tickle that failed with the socket down (tickle.go)
 		}
 	}
 	a.RTM.OnHello = a.onHello
+	a.watchReach()                  // calls nothing answers (reach.go)
+	s.SetMemberHit(a.memberHit)     // getMemberById's maybeRefetch (member_fresh.go)
+	a.RTM.OnDrop = a.onDroppedEvent // a dropped message's ts still goes into maxTs (maxts_heard.go)
 	s.SetMembersOnline(a.membersOnline)
 	appsByStore.Store(s, a)
 	store.ExperimentGroup = experimentForStore
@@ -361,12 +470,12 @@ func (a *App) pollOnce(ctx context.Context) {
 	}
 	for _, ch := range fetch {
 		if err := a.loadLatest(ctx, ch); err != nil {
-			log.Printf("poll: history %s: %v", ch, err)
+			log.Printf("poll: history %s: %v", logtag.ID(ch), err)
 		}
 	}
 	for _, t := range threads {
-		if err := a.fetchThread(ctx, t.ch, t.ts); err != nil {
-			log.Printf("poll: thread %s: %v", t.ch, err)
+		if err := a.pollThread(ctx, t.ch, t.ts, t.first, t.last); err != nil { // its pane's rows, the page past its end (thread_pages.go)
+			log.Printf("poll: thread %s %s: %v", logtag.ID(t.ch), logtag.ID(t.ts), err)
 		}
 	}
 	a.emit(Event{Type: "poll"})
@@ -398,7 +507,24 @@ func (a *App) watch(ch, threadTS string) {
 	}
 	th := []watchedThread{{ch: ch, ts: threadTS, at: time.Now()}}
 	for _, t := range a.watchTh {
-		if (t.ch != ch || t.ts != threadTS) && len(th) < 2 {
+		switch {
+		case t.ch == ch && t.ts == threadTS:
+			th[0].first, th[0].last = t.first, t.last // its pane's rows, as noted
+		case len(th) < 2:
+			th = append(th, t)
+		}
+	}
+	a.watchTh = th
+}
+
+// unwatch stops watching thread ch/threadTS: a reply's ts, whose
+// parent's thread is the one opened (reply_thread.go).
+func (a *App) unwatch(ch, threadTS string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	th := a.watchTh[:0]
+	for _, t := range a.watchTh {
+		if t.ch != ch || t.ts != threadTS {
 			th = append(th, t)
 		}
 	}
@@ -428,6 +554,7 @@ func (a *App) onAuthFailed(code string) {
 // that start many sessions in one process; the UI simply exits.
 func (a *App) Shutdown() {
 	defer a.side.wait() // History's side reads, which the stop below cancels
+	a.flushCanvasesOnQuit()
 	a.StopTraffic()
 	a.saves.Wait()   // a metadata save still writing (loadEmoji)
 	a.warm.wg.Wait() // the warm boot's files, if they were writing
@@ -447,6 +574,92 @@ func (a *App) StopTraffic() {
 
 // SignedOut reports whether the session ended (see Event "auth_failed").
 func (a *App) SignedOut() bool { return a.C.SignedOut() }
+
+// IsBackgroundMode reports whether this App is currently in lean background mode.
+func (a *App) IsBackgroundMode() bool { return a.bgMode.Load() }
+
+// SetBackgroundMode toggles lean background mode for parked workspaces.
+// When set before Boot, Boot skips loading custom emoji, full usergroup
+// records, warm-boot snapshots, and message prefetching while keeping all
+// conversation, count, pref, user, and realtime state needed for background
+// notifications and badges. When set after Boot, demoting trims foreground-only
+// caches immediately, and promoting hydrates them asynchronously from disk and
+// Slack.
+func (a *App) SetBackgroundMode(on bool) {
+	a.bgMode.Store(on)
+	a.bgHydrateMu.Lock()
+	if !a.bgBootDone {
+		a.bgHydrateMu.Unlock()
+		return
+	}
+	if on {
+		a.bgHydrated = false
+		a.bgHydrateMu.Unlock()
+		a.trimForBackground()
+		return
+	}
+	if a.bgHydrated {
+		a.bgHydrateMu.Unlock()
+		return
+	}
+	a.bgHydrated = true
+	a.bgHydrateMu.Unlock()
+	a.saves.Add(1)
+	go a.hydrateForegroundAsync()
+}
+
+func (a *App) trimForBackground() {
+	a.S.TrimForBackground()
+	a.files.clear()
+	a.mu.Lock()
+	a.watchCh = ""
+	a.watchTh = nil
+	a.mu.Unlock()
+}
+
+func (a *App) hydrateForegroundAsync() {
+	defer a.saves.Done()
+	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
+		return
+	}
+	a.S.LoadCacheRest()
+	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
+		if a.bgMode.Load() {
+			a.trimForBackground()
+		}
+		return
+	}
+	if a.S.CustomEmoji.Len() == 0 || a.S.EmojiPartial() {
+		_ = a.loadEmoji(a.bg)
+	} else if a.S.EmojiAge() > EmojiMaxAge {
+		a.refreshStaleEmoji()
+	}
+	if a.bg.Err() != nil || a.bgMode.Load() || a.C.SignedOut() {
+		if a.bgMode.Load() {
+			a.trimForBackground()
+		}
+		return
+	}
+	a.emit(Event{Type: "names"})
+	go func() {
+		if !a.bgMode.Load() {
+			_ = a.loadUsergroups(a.bg)
+		}
+	}()
+	go func() {
+		if !a.bgMode.Load() {
+			_ = a.LoadClientExtras(a.bg)
+		}
+	}()
+	go a.prefetch(a.bg)
+	go a.MaybeLoadRecents(a.bg)
+	go func() {
+		if !a.bgMode.Load() {
+			_ = a.FetchFileCollections(a.bg)
+		}
+	}()
+	go a.LoadEmojiPermissions(a.bg)
+}
 
 // Ready is closed when Boot finished (successfully or not).
 func (a *App) Ready() <-chan struct{} { return a.ready }
@@ -468,15 +681,23 @@ const SubscriberBuffer = 1024
 func (a *App) Subscribe() (<-chan Event, func()) {
 	s := &sub{ch: make(chan Event, SubscriberBuffer)}
 	a.subMu.Lock()
+	if a.released.Load() { // Release closed the others: nothing would close it
+		a.subMu.Unlock()
+		close(s.ch)
+		return s.ch, func() {}
+	}
 	a.subs[s] = struct{}{}
 	a.subMu.Unlock()
 	var once sync.Once
 	return s.ch, func() {
 		once.Do(func() {
 			a.subMu.Lock()
+			_, live := a.subs[s] // Release closed it, if not
 			delete(a.subs, s)
 			a.subMu.Unlock()
-			close(s.ch)
+			if live {
+				close(s.ch)
+			}
 		})
 	}
 }
@@ -508,6 +729,7 @@ func (a *App) emit(ev Event) Event {
 // event the mirror handles could meet.
 func (a *App) emitIf(ev Event, ok func() bool) (Event, bool) {
 	a.noteDocChange(&ev) // what ev changed of what message Docs read (msg_refs.go)
+	a.mrkdwn.drop(RefsChanged(ev))
 	if !snapshotQuietEvents[ev.Type] {
 		a.InvalidateSnapshot() // snapshot_recent.go
 	}
@@ -561,30 +783,76 @@ func (a *App) once(key string, f func() error) error {
 
 // ---- boot ----
 
-// Boot loads everything the sidebar needs in parallel, then starts the
-// realtime connection and background prefetch. It logs timings only.
-func (a *App) Boot(ctx context.Context) error {
-	defer close(a.ready)
+// boot is Boot's work, which runs once per App (boot_once.go).
+func (a *App) boot(ctx context.Context) error {
+	defer a.closeReady()
 	defer a.markDataReady() // a cold start's data is in (or Boot failed: what core holds is all there is)
 	t0 := time.Now()
 	// meta.json (the user directory, 65k emoji, usergroups) decodes
-	// alongside the calls instead of before them; the steps that depend
-	// on it wait for cacheDone.
-	cacheDone := make(chan struct{})
+	// alongside the calls instead of before them, in two parts
+	// (store.LoadCacheBase): what the first frame reads (the users, prefs,
+	// names, bots, experiments; cacheBase), then the custom emoji and the
+	// user groups (cacheDone), after the window's first real frame when
+	// the UI asked for that (DeferCacheRest), as Slack loads custom emoji
+	// after its first render. The steps that depend on it wait for the
+	// part they read.
+	bgBootLean := a.bgMode.Load()
+	cacheBase, cacheDone := make(chan struct{}), make(chan struct{})
 	var tCache time.Duration
 	go func() {
 		s := time.Now()
-		a.S.LoadCache()
-		a.notePrefsInstalled()       // the cached prefs (msg_refs.go)
-		a.installCachedExperiments() // Slack's persisted experiments store (experiments.go)
-		a.loadCodeChannelState()     // the closed code channels, before the first sidebar (codechannel_close.go)
+		store.SetCacheLoadLog(func(line string) { applog.Debugf("%s", line) })
+		var rest func()
+		if bgBootLean {
+			a.S.LoadCacheBaseOnly()
+		} else {
+			rest = a.S.LoadCacheBase()
+		}
+		a.notePrefsInstalled()           // the cached prefs (msg_refs.go)
+		a.installCachedExperiments()     // Slack's persisted experiments store (experiments.go)
+		a.installCachedEnterprisePrefs() // Slack's persisted enterprisePrefs store (enterprise_prefs.go)
+		a.installCachedFeatures()        // Slack's persisted featureAccess store, then its blocking boot read (chposting.go)
+		a.startFeatures()
+		a.loadCodeChannelState() // the closed code channels, before the first sidebar (codechannel_close.go)
 		tCache = time.Since(s)
+		close(cacheBase)
+		// The unknown member fetcher and the channel and bot name resolver
+		// start once the persisted store is in, as Slack's first lookup
+		// comes only after it loaded (renderApp waits for dataSetupStore).
+		// Started before, an early bot answer was replaced by meta.json's
+		// bots (and never asked for again: noteMissing records a bot once
+		// a session), and members meta.json holds were asked for. What
+		// lookups missed until now waits in the store's queues. From here
+		// they run from the first lookup, as Slack's UnknownFetchManagers
+		// do (client-boot 0mwJ, made in DOS4 H for members: isEnabled is on
+		// everywhere but Slack's own test runners), not once every call
+		// below has answered: a warm start draws the restored conversation
+		// from the boot data while they're out, and a DM's partner the
+		// metadata cache doesn't hold stayed BaseMissingMember's bar until
+		// boot's last call (a slow users.conversations, a rate-limited
+		// step), or for good when boot failed.
+		go a.resolveLoop(a.bg)     // unresolved channel/bot names
+		go a.memberLoop(a.bg)      // members lookups missed (members.go)
+		go a.memberFreshLoop(a.bg) // members due to be fetched again (member_fresh.go)
+		// the custom emoji and the user groups: after the window's first real
+		// frame when the UI asked (waitCacheRest), then the steps reading
+		// them (the emoji step) go on
+		if rest != nil {
+			a.waitCacheRest(ctx)
+			emo, groups := a.S.CustomEmoji.Snapshot(), a.S.UsergroupHandles()
+			rest()
+			// what was converted before (the restored conversation, the
+			// topics) read only the boot data's few emoji and no groups
+			a.announceEmoji(emo)
+			a.announceGroups(groups)
+		}
 		close(cacheDone)
 	}()
 	// The warm boot: boot_data.json and headers.json load alongside, and
-	// once meta.json is in too the cached sidebar is installed and
-	// DataReady closes, long before the calls below answer (warmboot.go).
-	go a.loadWarm(cacheDone)
+	// once meta.json's first part is in too (the users, prefs and names:
+	// LoadCacheBase) the cached sidebar is installed and DataReady closes,
+	// long before the calls below answer (warmboot.go).
+	go a.loadWarm(cacheBase)
 	var (
 		wg       sync.WaitGroup
 		tmu      sync.Mutex
@@ -612,7 +880,12 @@ func (a *App) Boot(ctx context.Context) error {
 			a.emit(Event{Type: ev})
 		}
 	}
-	countsIn := make(chan struct{}) // client.counts installed (or failed): sidebar.dms' reopen marks read it
+	countsIn := make(chan struct{})   // client.counts installed (or failed): sidebar.dms' reopen marks and grid hydration read it
+	sectionsIn := make(chan struct{}) // users.channelSections.list answered (or failed): grid hydration reads it
+	var (
+		countsResp *slack.Counts
+		sidebarDMs []slack.SidebarDM
+	)
 	step := func(name string, f func() error) {
 		wg.Add(1)
 		go func() {
@@ -633,13 +906,37 @@ func (a *App) Boot(ctx context.Context) error {
 	dmsAnswered := make(chan struct{}) // sidebar.dms answered (or failed), before its install waits for the counts
 	var dmsOpen map[string]bool        // its open flags (nil: it failed)
 	step("conversations", func() error {
-		convs, errConvs = a.C.Conversations(ctx)
+		errConvs = a.bootRead(ctx, true, func(ctx context.Context) (err error) {
+			convs, err = a.C.Conversations(ctx)
+			return err
+		})
 		if errConvs != nil {
 			return errConvs
 		}
 		<-a.warm.done
-		a.installConvs(convs, since)
-		installed("sidebar_changed")
+		gridOrg := a.C.Creds.EnterpriseID != "" && a.C.Creds.EnterpriseToken != ""
+		if !gridOrg {
+			a.installConvs(convs, since)
+			installed("sidebar_changed")
+		} else {
+			if n := a.S.PutConvsSince(convs, since); n > 0 {
+				log.Printf("boot: %d conversations changed here while users.conversations was out keep that", n)
+			}
+			installed("sidebar_changed")
+			<-countsIn
+			<-sectionsIn
+			<-dmsAnswered
+			if extra := a.hydrateGridConvs(ctx, convs, countsResp, sections, sidebarDMs); len(extra) > 0 {
+				convs = append(convs, extra...)
+				if n := a.S.PutConvsSince(extra, since); n > 0 {
+					log.Printf("boot: %d grid conversations changed here while hydrating keep that", n)
+				}
+				installed("sidebar_changed")
+			}
+			if n := a.S.DropBootConvs(a.warmAdded(), convs, since); n > 0 {
+				log.Printf("boot: %d cached conversations no longer listed", n)
+			}
+		}
 		// the DM rows' people, straight away (not after every other step):
 		// the sidebar's DMs, not every DM users.conversations lists (closed
 		// ones aren't rows; their partners are read when something draws
@@ -652,7 +949,7 @@ func (a *App) Boot(ctx context.Context) error {
 			open = dmsOpen // nil when it failed: every DM is a row then
 		}
 		ids := a.bootDMPeople(convs, open)
-		<-cacheDone
+		<-cacheBase // the cached users
 		tu := time.Now()
 		a.EnsureUsers(ctx, ids)
 		tDMUsers = time.Since(tu)
@@ -660,10 +957,15 @@ func (a *App) Boot(ctx context.Context) error {
 	})
 	step("counts", func() error {
 		defer close(countsIn)
-		c, err := a.C.Counts(ctx)
+		var c *slack.Counts
+		err := a.bootRead(ctx, false, func(ctx context.Context) (err error) {
+			c, err = a.C.Counts(ctx)
+			return err
+		})
 		if err != nil {
 			return err
 		}
+		countsResp = c
 		<-a.warm.done
 		if a.installCounts(c, since) {
 			raced.Lock()
@@ -674,7 +976,12 @@ func (a *App) Boot(ctx context.Context) error {
 		return nil
 	})
 	step("sections", func() error {
-		secs, err := a.C.SectionsAll(ctx)
+		defer close(sectionsIn)
+		var secs []slack.Section
+		err := a.bootRead(ctx, false, func(ctx context.Context) (err error) {
+			secs, err = a.C.SectionsAll(ctx)
+			return err
+		})
 		if err != nil {
 			return err // a failed call keeps the boot data's sections
 		}
@@ -690,15 +997,22 @@ func (a *App) Boot(ctx context.Context) error {
 		return nil
 	})
 	step("experiments", func() error { // every experiment check (experiments.go)
-		g, err := a.C.ExperimentAssignments(ctx)
-		if err == nil {
-			a.setExperimentAssignments(g)
-		}
-		return err
+		return a.bootRead(ctx, false, func(ctx context.Context) error {
+			g, err := a.C.ExperimentAssignments(ctx)
+			if err == nil {
+				a.setExperimentAssignments(g)
+			}
+			return err
+		})
 	})
 	step("sidebar.dms", func() error { // which DMs are open (users.conversations has no is_open)
-		dms, err := a.C.SidebarDMs(ctx)
+		var dms []slack.SidebarDM
+		err := a.bootRead(ctx, false, func(ctx context.Context) (err error) {
+			dms, err = a.C.SidebarDMs(ctx)
+			return err
+		})
 		if err == nil {
+			sidebarDMs = dms
 			dmsOpen = make(map[string]bool, len(dms))
 			for _, d := range dms {
 				if d.IsOpen {
@@ -716,7 +1030,7 @@ func (a *App) Boot(ctx context.Context) error {
 		installed("sidebar_changed")
 		return nil
 	})
-	loadPrefs := func() error {
+	loadPrefs := func(ctx context.Context) error {
 		raw, err := a.C.Prefs(ctx)
 		if err == nil {
 			a.installPrefs(raw)
@@ -736,13 +1050,13 @@ func (a *App) Boot(ctx context.Context) error {
 		}
 		return err
 	}
-	step("prefs", loadPrefs) // the theme and the sidebar rules: in the batch
+	step("prefs", func() error { return a.bootRead(ctx, false, loadPrefs) }) // the theme and the sidebar rules: in the batch
 	// What the sidebar shows besides sections: starred conversations
 	// (stars.list), and the saved set; in the batch, so the first sidebar
 	// is complete instead of the Starred section filling in afterwards.
-	step("stars", func() error { return a.loadStars(ctx) })
-	step("saved", func() error { return a.loadSaved(ctx) })
-	step("team.prefs", func() error { return a.LoadTeamPrefs(ctx) }) // teamprefs.go
+	step("stars", func() error { return a.bootRead(ctx, false, a.loadStars) })
+	step("saved", func() error { return a.bootRead(ctx, false, a.loadSaved) })
+	step("team.prefs", func() error { return a.bootRead(ctx, false, a.LoadTeamPrefs) }) // teamprefs.go
 	step("team", func() error {
 		var r struct {
 			Team struct {
@@ -754,10 +1068,15 @@ func (a *App) Boot(ctx context.Context) error {
 				EnterpriseID string          `json:"enterprise_id"`
 			} `json:"team"`
 		}
-		err := a.C.Call(ctx, "team.info", nil, &r)
+		err := a.bootRead(ctx, false, func(ctx context.Context) error {
+			return a.C.Call(ctx, "team.info", nil, &r)
+		})
 		if err == nil {
 			a.S.Lock()
-			a.S.TeamID, a.S.TeamName, a.S.TeamDomain = r.Team.ID, r.Team.Name, r.Team.Domain
+			a.S.TeamID, a.S.TeamDomain = r.Team.ID, r.Team.Domain
+			if a.S.TeamName == "" {
+				a.S.TeamName = r.Team.Name
+			}
 			a.S.Unlock()
 			a.setTeamPlan(r.Team.Plan, r.Team.EnterpriseID) // files_sections.go
 			a.setTeamIcon(r.Team.ID, r.Team.Icon)
@@ -768,7 +1087,7 @@ func (a *App) Boot(ctx context.Context) error {
 	// self, then the rail's workspace icon (which on Grid depends on the
 	// viewer's workspaces): in the batch, so the icon doesn't change later
 	step("self", func() error {
-		<-cacheDone
+		<-cacheBase // the cached users
 		a.EnsureUsers(ctx, []string{a.C.Creds.UserID})
 		a.refreshTeamIcon(ctx)
 		return nil
@@ -776,20 +1095,31 @@ func (a *App) Boot(ctx context.Context) error {
 	// Custom emoji (65k on Hack Club, ~7 MB of JSON): from meta.json when
 	// it has them (emoji_changed keeps a running session current, and a
 	// stale map refreshes after startup), else fetched in the batch:
-	// messages draw them as images from their first frame.
-	step("emoji", func() error {
-		<-cacheDone
-		if a.S.CustomEmoji.Len() == 0 {
-			return a.loadEmoji(ctx)
-		}
-		if a.S.EmojiAge() > EmojiMaxAge {
-			a.later(10*time.Second, func() { _ = a.loadEmoji(a.bg) })
-		}
-		return nil
-	})
-	a.later(5*time.Second, func() { _ = a.loadUsergroups(a.bg) }) // cosmetic; cached on disk after the first run
-	// client.extras: the message menu's Report to Slack (message_menu.go)
-	a.later(5*time.Second, func() { _ = a.LoadClientExtras(a.bg) })
+	// messages draw them as images from their first frame. Background
+	// workspaces skip these until promoted to the foreground.
+	if !bgBootLean {
+		step("emoji", func() error {
+			<-cacheDone
+			if a.S.CustomEmoji.Len() == 0 || a.S.EmojiPartial() { // none, or the boot data's few only
+				return a.loadEmoji(ctx)
+			}
+			if a.S.EmojiAge() > EmojiMaxAge {
+				a.refreshStaleEmoji()
+			}
+			return nil
+		})
+		a.later(5*time.Second, func() {
+			if !a.bgMode.Load() {
+				_ = a.loadUsergroups(a.bg)
+			}
+		}) // cosmetic; cached on disk after the first run
+		// client.extras: the message menu's Report to Slack (message_menu.go)
+		a.later(5*time.Second, func() {
+			if !a.bgMode.Load() {
+				_ = a.LoadClientExtras(a.bg)
+			}
+		})
+	}
 	wg.Wait()
 	<-a.warm.done
 	defer a.warmDone() // Boot's answers (or a failed Boot's store) replaced the boot data's sidebar
@@ -827,21 +1157,44 @@ func (a *App) Boot(ctx context.Context) error {
 	go a.evictLoop(a.bg)             // Slack's message cache budget (evict.go)
 	go a.codeChannelCloserLoop(a.bg) // code_channels_auto_close (codechannel_close.go)
 	go a.pump()
-	go a.prefetch(a.bg)
-	go a.resolveLoop(a.bg) // unresolved channel/bot names
-	go a.memberLoop(a.bg)  // members lookups missed (members.go)
-	go a.membersLoop(a.bg) // the members cache's pass (members.go)
+	go a.membersLoop(a.bg)  // the members cache's pass (members.go)
+	a.memberFreshBootDone() // unpauseRefetchAfterBoot (member_fresh.go)
 	if a.C.Creds.EnterpriseID != "" {
 		go func() { _ = a.LoadEnterprisePrefs(a.bg) }() // enterprise_prefs.go
 	}
 	// everything boot fetched is in: plugins' state mirror re-reads it
 	a.emit(Event{Type: "booted"})
-	// recent searches and places (maybeLoadRecentsPrefs, search_recents.go)
-	go a.MaybeLoadRecents(a.bg)
-	// fetchedDeferredMessagingClientData's maybeFetchCollections (boot-
-	// render): the file collections, under custom_file_sections, so the
-	// canvas and list headers' section buttons know them
-	go func() { _ = a.FetchFileCollections(a.bg) }()
+	a.bgHydrateMu.Lock()
+	a.bgBootDone = true
+	wantTrim := a.bgMode.Load()
+	wantHydrate := false
+	if !wantTrim {
+		a.bgHydrated = true
+		wantHydrate = bgBootLean
+	}
+	a.bgHydrateMu.Unlock()
+	switch {
+	case wantTrim:
+		if !bgBootLean {
+			a.trimForBackground()
+		}
+	case wantHydrate:
+		a.saves.Add(1)
+		go a.hydrateForegroundAsync()
+	default:
+		go a.prefetch(a.bg)
+		// recent searches and places (maybeLoadRecentsPrefs, search_recents.go)
+		go a.MaybeLoadRecents(a.bg)
+		// fetchedDeferredMessagingClientData's maybeFetchCollections (boot-
+		// render): the file collections, so the
+		// canvas and list headers' section buttons know them
+		go func() { _ = a.FetchFileCollections(a.bg) }()
+		// maybeFetchClientPermissions (AcSl, at boot): the custom emoji group,
+		// so the first emoji picker draws the pack call to action from its
+		// first frame instead of moving its list down under the pointer when
+		// the pack read learns it (emoji_packs.go)
+		go a.LoadEmojiPermissions(a.bg)
+	}
 	// The warm boot's files from this session's fresh state, once
 	// startup's work is done, then with the metadata cache every 5
 	// minutes, and at Close.
@@ -877,23 +1230,37 @@ func (a *App) Boot(ctx context.Context) error {
 // save still writing).
 func (a *App) Close() error {
 	a.side.wait() // History's side reads (StopTraffic, before it, cancelled them)
+	if v, ok := downloadStates.Load(a); ok {
+		// cancelInProgressDownloadsEpic: quitting cancels what's still
+		// downloading, and its partial files go
+		v.(*Downloads).CancelAll()
+	}
+	a.flushCanvasesOnQuit()
 	a.saves.Wait()
 	a.checkpointClosedCodeChannels() // the closed code channels' watermarks (codechannel_close.go)
 	a.SaveWarm()
-	return a.S.SaveCache()
+	err := a.S.SaveCache()
+	a.Release() // done for good: its process-wide state goes too (perapp.go)
+	return err
 }
 
 func (a *App) loadEmoji(ctx context.Context) error {
 	t0 := time.Now()
+	before := a.S.CustomEmoji.Snapshot()
 	p, n, err := a.C.EmojiListPacked(ctx)
 	if err != nil {
 		log.Printf("emoji.list: %v", err)
+		if !a.bgMode.Load() {
+			a.S.OpenEmojiLookups() // name by name, then
+		}
 		return err
 	}
 	tf := time.Since(t0)
-	a.S.SetEmojiPacked(p)
+	cur := a.S.CustomEmoji.Snapshot()
+	a.S.SetEmojiPacked(p, before)
 	applog.Debugf("emoji.list: %d emoji, fetched+scanned in %s, installed in %s", n,
 		tf.Round(time.Millisecond), (time.Since(t0) - tf).Round(time.Millisecond))
+	a.announceEmoji(cur)
 	a.saves.Add(1) // Shutdown waits for it (a test's temp dir, sign-out)
 	go func() {    // 7 MB to disk: not on boot's path
 		defer a.saves.Done()
@@ -940,7 +1307,17 @@ func (a *App) loadUsergroups(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	a.S.SetUsergroups(gs)
+	handles := a.S.UsergroupHandles()
+	if a.S.SetUsergroups(gs) {
+		// meta.json keeps them now, as loadEmoji's list: they load 5 s
+		// after boot, and only the 5 minute save or Quit's would write
+		// them (the Dock's Quit and a kill skip that)
+		a.saves.Add(1)
+		go func() {
+			defer a.saves.Done()
+			_ = a.S.SaveCache()
+		}()
+	}
 	// updateUserGroups: the viewer's groups (usergroups.membership), what
 	// a group mention's highlight follows (UserGroup fg3x isUserInGroup)
 	if mine, err := a.C.UsergroupMembership(ctx); err == nil && a.S.SetMyUsergroups(mine) {
@@ -949,22 +1326,44 @@ func (a *App) loadUsergroups(ctx context.Context) error {
 		// again, and with no groups every Usergroups call (the composer's
 		// first "@", a directory search) loaded them again
 		a.emit(Event{Type: "names"})
+	} else {
+		a.announceGroups(handles) // the mentions drawn as "@S…" until now
 	}
 	return nil
 }
 
-// EnsureUsers fetches unknown users (edge cache, parallel batches of 100).
+// EnsureUsers fetches unknown users (edge cache, parallel batches of 100)
+// and returns once they're in. One another request has out (the unknown
+// member fetcher's, another EnsureUsers') isn't asked for again: this
+// waits for that answer (usersOut).
 func (a *App) EnsureUsers(ctx context.Context, ids []string) {
 	miss := a.S.MissingUsers(ids)
 	if len(miss) == 0 {
 		return
 	}
-	a.usersAsked.Add(int64(len(miss)))
-	us, err := a.C.UsersInfoParallel(ctx, miss)
-	if err != nil {
-		log.Printf("users/info: %v", err)
+	ask, wait, done := a.usersOut.claim(miss)
+	func() {
+		defer a.usersOut.release(ask, done) // before the wait: two requests never wait on each other
+		if len(ask) == 0 {
+			return
+		}
+		a.usersAsked.Add(int64(len(ask)))
+		us, err := a.C.UsersInfoParallel(ctx, ask)
+		if err != nil {
+			log.Printf("users/info: %v", err)
+		}
+		a.S.PutUsers(us)
+		a.membersFetched(userIDs(us)) // fresh (member_fresh.go)
+	}()
+	waitUsers(ctx, wait)
+}
+
+func userIDs(us []slack.User) []string {
+	out := make([]string, 0, len(us))
+	for _, u := range us {
+		out = append(out, u.ID)
 	}
-	a.S.PutUsers(us)
+	return out
 }
 
 // prefetch warms the history of unread conversations so opening them is
@@ -1043,16 +1442,22 @@ func (a *App) fetchLatest(ctx context.Context, ch string) error {
 	// message cache budget: Slack resets a quiet conversation's history
 	// only an hour after it was last used (evict.go)
 	a.noteLoaded(ch)
-	pins, subs, live := a.S.PinSeq(), a.S.SubSeq(), a.S.LiveSeq()
+	pins, subs, live, gen := a.S.PinSeq(), a.S.SubSeq(), a.S.LiveSeq(), a.S.EndGen()
+	stale := a.staleMark()
 	p, err := a.C.History(ctx, ch, slack.HistoryOpts{Limit: 50})
 	if err != nil {
 		return err
 	}
+	defer a.readFresh(ch, stale) // a stale mark from before the read is answered (history_changed.go)
 	// its people are asked for as rows draw them (lazy_users.go); the
 	// reactions the socket brought while the request was out stay, and a
 	// revision the store held another of reaches every copy and the views
 	// (store/read_revisions.go, read_changes.go)
-	a.S.SetLatestRead(ch, p.Messages, p.HasMore, live)
+	// the viewer's sends the window holds and the page doesn't stay (one
+	// confirmed after the page was read, a pending or failed copy), and a
+	// slow connect while the page was out leaves the end stale
+	// (store/reached_end.go SetLatestReadAt)
+	a.S.SetLatestReadAt(ch, p.Messages, p.HasMore, live, gen, a.sendsIn(ch))
 	a.S.SyncPins(ch, pins, p.Messages) // a pin event newer than the answer (store/pins.go)
 	a.S.SyncSubs(ch, subs, p.Messages) // the roots' thread subscriptions (store/thread_subs.go)
 	a.announceReads()                  // after the pins and subscriptions: the copies as they are now
@@ -1068,12 +1473,16 @@ func (a *App) fetchLatest(ctx context.Context, ch string) error {
 
 func (a *App) refreshCounts(ctx context.Context) {
 	since := a.S.Seq()
+	chSince := a.chActMark()
 	if c, err := a.C.Counts(ctx); err == nil {
 		// a mark or message while it was out stays (store/journal.go); an
 		// answer merged with one is partly older than Slack is now, so the
 		// counts are read once more (not again after that read: a busy
 		// channel doesn't keep it asking)
 		merged := a.installCounts(c, since)
+		if c.Threads.UnreadCountByChannel != nil {
+			a.pruneThreadActivity(chSince) // a channel with no unread threads has no reply bar marks (channel_thread_activity.go)
+		}
 		a.readBadgePeople() // an IM the answer made unread: its member (members.go)
 		a.mu.Lock()
 		reread := merged && !a.countsReread
@@ -1149,6 +1558,14 @@ func (a *App) Snapshot() Snapshot {
 	return a.snapshotNow()
 }
 
+// OwnTeam is the workspace as the store holds it now (zero early in a cold
+// start): what a view that wants its name alone reads, and never waits.
+func (a *App) OwnTeam() Team {
+	a.S.RLock()
+	defer a.S.RUnlock()
+	return Team{ID: a.S.TeamID, Name: a.S.TeamName, Icon: a.S.TeamIcon, Domain: a.S.TeamDomain}
+}
+
 // SnapshotNow is Snapshot without waiting for Boot: what core holds now
 // (empty sections and conversations early in a cold start). For callers
 // that must never block, like the plugins' state mirror on the JS thread;
@@ -1164,7 +1581,6 @@ func (a *App) snapshotNow() Snapshot {
 	for _, c := range a.S.Convs {
 		cs = append(cs, c)
 	}
-	team := Team{ID: a.S.TeamID, Name: a.S.TeamName, Icon: a.S.TeamIcon, Domain: a.S.TeamDomain}
 	selfID := a.S.Self.ID
 	prefs := a.S.Prefs
 	a.S.RUnlock()
@@ -1178,7 +1594,7 @@ func (a *App) snapshotNow() Snapshot {
 	for _, c := range cs {
 		convs = append(convs, a.convOf(c, false))
 	}
-	sort.Slice(convs, func(i, j int) bool { return convs[i].Name < convs[j].Name })
+	slices.SortFunc(convs, func(a, b Conv) int { return cmp.Compare(a.Name, b.Name) })
 	a.mu.Lock()
 	connected := a.connected
 	a.mu.Unlock()
@@ -1188,7 +1604,7 @@ func (a *App) snapshotNow() Snapshot {
 	a.readBadgePeople() // getMemberById for the unread IMs the DM badges read (members.go)
 	users := a.sidebarUsers(convs, secs, selfID)
 	return Snapshot{
-		Self: self, Team: team, Convs: convs, Sections: secs, Counts: counts,
+		Self: self, Team: a.OwnTeam(), Convs: convs, Sections: secs, Counts: counts,
 		Threads: a.ThreadsState(), Users: users, Connected: connected, Prefs: prefs,
 		EmojiCount: a.S.CustomEmoji.Len(), EnterpriseID: a.C.Creds.EnterpriseID, Rail: a.Rail(),
 		FilterNames: a.filterNames(convs, secs, counts), Seq: seq,
@@ -1246,10 +1662,21 @@ func avatarURL(u *slack.User, size int, viewerTeam string) string {
 	return store.AvatarURL(u, size, viewerTeam)
 }
 
+// viewerTeam is the viewer's workspace: the session's, else team.info's,
+// which boot writes under the store's lock.
+func (a *App) viewerTeam() string {
+	if t := a.C.Creds.Team; t != "" {
+		return t
+	}
+	a.S.RLock()
+	defer a.S.RUnlock()
+	return a.S.TeamID
+}
+
 func (a *App) userOf(u *slack.User) User {
-	viewer := firstNonEmpty(a.C.Creds.Team, a.S.TeamID)
+	viewer := a.viewerTeam()
 	v := User{
-		ID: u.ID, Name: store.DisplayName(u), RealName: strings.TrimSpace(u.Profile.RealName), Handle: u.Name,
+		ID: u.ID, Name: store.DisplayName(u), RealName: memberRealName(u), Handle: u.Name,
 		DisplaySet: strings.TrimSpace(u.Profile.DisplayName) != "",
 		Avatar:     avatarURL(u, 72, viewer), Avatar192: avatarURL(u, 192, viewer), Avatar512: avatarURL(u, 512, viewer),
 		Title: u.Profile.Title, Pronouns: u.Profile.Pronouns, Email: u.Profile.Email, StatusText: u.Profile.StatusText,
@@ -1260,26 +1687,26 @@ func (a *App) userOf(u *slack.User) User {
 		HuddleChannel: u.Profile.HuddleChannel, HuddleExpires: u.Profile.HuddleExpires,
 		Stranger: u.IsStranger, BotID: u.Profile.BotID, AppID: u.Profile.APIAppID,
 		Workflow: u.IsWorkflowBot, Agentforce: u.IsAgentforceBot, AppUser: u.IsAppUser,
+		ProfileOnly: u.IsProfileOnlyUser, NoInteract: u.Interact != nil && !*u.Interact,
 		DisplayName: strings.TrimSpace(u.Profile.DisplayName), FirstName: u.Profile.FirstName, LastName: u.Profile.LastName,
 	}
 	if eu := u.EnterpriseUser; eu != nil {
 		v.EnterpriseID, v.Teams, v.EnterpriseAdmin = eu.EnterpriseID, eu.Teams, eu.IsAdmin
 	}
 	v.TeamID, v.External = a.locality(u)
-	if v.RealName == "​" {
-		v.RealName = ""
-	}
+	// the status emoji through its status_emoji_display_info entry (by
+	// emoji_name, not the list's first: status_emoji.go)
+	v.StatusEmojiInfo = parseStatusEmojiInfo(u.Profile.StatusEmojiDisplay)
 	if v.StatusEmoji != "" {
-		v.StatusEmojiURL, _, _ = a.S.Emoji(strings.Trim(v.StatusEmoji, ":"))
-		if len(u.Profile.StatusEmojiDisplay) > 2 {
-			var di []struct {
-				DisplayURL string `json:"display_url"`
-			}
-			if json.Unmarshal(u.Profile.StatusEmojiDisplay, &di) == nil && len(di) > 0 && di[0].DisplayURL != "" {
-				v.StatusEmojiURL = di[0].DisplayURL
-			}
+		// StatusEmoji stays the profile's own code; the picture is the
+		// display form's (a display_alias, a custom display_url)
+		code, pic := EmojiDisplayInfo(v.StatusEmoji, v.StatusEmojiInfo)
+		if pic == "" {
+			pic, _, _ = a.S.Emoji(strings.Trim(code, ":"))
 		}
+		v.StatusEmojiURL = pic
 	}
+	v.DND = a.MemberInDND(u.ID, time.Now())
 	a.S.RLock()
 	v.Presence = a.S.Presence[u.ID]
 	a.S.RUnlock()
@@ -1295,7 +1722,7 @@ func (a *App) userOf(u *slack.User) User {
 // member is external: on neither the viewer's team (team_id or
 // enterprise_user.teams) nor its org.
 func (a *App) locality(u *slack.User) (team string, external bool) {
-	cur := firstNonEmpty(a.C.Creds.Team, a.S.TeamID)
+	cur := a.viewerTeam()
 	org := a.C.Creds.EnterpriseID
 	eu := u.EnterpriseUser
 	switch {
@@ -1350,8 +1777,12 @@ func (a *App) MemberAvatar(id string, size int) string {
 	if !ok {
 		return ""
 	}
-	return avatarURL(u, size, firstNonEmpty(a.C.Creds.Team, a.S.TeamID))
+	return avatarURL(u, size, a.viewerTeam())
 }
+
+// AvatarAt is store.AvatarAt: the picture for a member's 72px avatar url
+// in a box px device pixels across (192px, 512px past those sizes).
+func (a *App) AvatarAt(url string, px int) string { return a.S.AvatarAt(url, px) }
 
 // Self returns the signed-in user.
 func (a *App) Self() User {
@@ -1407,11 +1838,11 @@ func (a *App) convOf(c *slack.Conversation, lookup bool) Conv {
 	}
 	if c.Topic != nil && c.Topic.Value != "" {
 		v.Topic = c.Topic.Value
-		v.TopicDoc = richtext.FromMrkdwn(a.S, v.Topic)
+		v.TopicDoc = a.cachedMrkdwn(v.Topic)
 	}
 	if c.Purpose != nil && c.Purpose.Value != "" {
 		v.Purpose = c.Purpose.Value
-		v.PurposeDoc = richtext.FromMrkdwn(a.S, v.Purpose)
+		v.PurposeDoc = a.cachedMrkdwn(v.Purpose)
 	}
 	a.S.RLock()
 	v.Muted = a.S.Muted[c.ID]
@@ -1506,11 +1937,16 @@ func (a *App) messageWith(ch string, m *slack.Message, peek bool) Message {
 	}
 	v.Inviter, v.Topic, v.Purpose, v.OldName, v.NewName = m.Inviter, m.Topic, m.Purpose, m.OldName, m.NewName
 	v.ReplyUserIcons = m.ReplyUserIcons
+	v.XFiles = m.XFiles
+	v.NoteFiles, v.Upload = a.noteFiles(m, false), m.Upload // note_files.go
 	v.ClientMsgID = m.ClientMsgID
 	v.Blocks, v.Attachments, v.Metadata = m.Blocks, m.RawAttachments, m.Metadata
 	v.StreamingState = m.StreamingState
 	v.WorkflowID, v.TriggerID = m.WorkflowID, m.TriggerID
 	v.AgentSession, v.AssistantThread = m.AgentSession, m.AssistantAppThread
+	if c := m.AIContext; c != nil && c.ResultStatus == "stopped_by_user" { // vshb getMessageLabelValues
+		v.Stopped, v.StoppedBy = true, c.StoppedByUserID
+	}
 	v.FunctionExecutionID = m.FunctionExecutionID
 	v.Locked, v.LockedByTeam = m.IsLocked, m.LockedByTeamID
 	if dc := m.DocumentComment; dc != nil {
@@ -1518,15 +1954,28 @@ func (a *App) messageWith(ch string, m *slack.Message, peek bool) Message {
 		c.Authors = append([]string(nil), dc.Authors...)
 		v.DocumentComment = &c
 	}
+	if dm := m.DocumentMention; dm != nil {
+		c := *dm
+		c.MentioningUserIDs = append([]string(nil), dm.MentioningUserIDs...)
+		v.DocumentMention = &c
+		if dm.FileID != "" {
+			// maybePrefetchCanvasFromNotification (boot-render): the
+			// mention's canvas is asked for (files.info), so a jump to the
+			// mention opens it and Activity names it (canvas_channel.go)
+			a.S.CanvasRef(dm.FileID)
+		}
+	}
 	if v.Attachments == nil && len(m.Attachments) > 0 { // built in memory (not decoded from Slack)
 		v.Attachments, _ = json.Marshal(m.Attachments)
 	}
 	if bp := m.BotProfile; bp != nil {
+		a.noteBotProfileTeam(bp.ID, bp.TeamID)
 		v.BotProfile = &BotProfile{ID: bp.ID, Name: bp.Name, AppID: bp.AppID, UserID: bp.UserID, TeamID: bp.TeamID,
-			Icon: firstNonEmpty(bp.Icons.Image72, bp.Icons.Image48, bp.Icons.Image36), Deleted: bp.Deleted}
+			Icon: firstNonEmpty(bp.Icons.Image72, bp.Icons.Image48, bp.Icons.Image36), Deleted: bp.Deleted, Workflow: bp.IsWorkflowBot}
 	}
 	v.Pending, v.Failed = a.pendingState(m)
 	v.Ephemeral = m.IsEphemeral
+	v.NoDisplay, v.NoNotifications, v.DNDSuppressed = m.NoDisplay, m.NoNotifications, m.DNDSuppressed
 	if m.PinnedInfo != nil {
 		// getMessagePinnedInfo (client-boot): the label's pinnedBy is pinned_info.pinned_by
 		v.PinnedBy = m.PinnedInfo.PinnedBy
@@ -1564,8 +2013,19 @@ func (a *App) messageWith(ch string, m *slack.Message, peek bool) Message {
 	if m.User == "" && m.BotID != "" {
 		addRef(&v.Refs.Bots, m.BotID)
 	}
+	if m.User == "" { // botAvatar: an icon_emoji is the sender's picture
+		if v.Icons != nil && v.Icons.Emoji != "" {
+			v.Refs.addEmoji(a.S, v.Icons.Emoji)
+		}
+		if v.BotProfile != nil && v.BotProfile.Icons.Emoji != "" {
+			v.Refs.addEmoji(a.S, v.BotProfile.Icons.Emoji)
+		}
+	}
 	for _, re := range m.Reactions {
-		addRef(&v.Refs.Emoji, re.Name)
+		v.Refs.addEmoji(a.S, re.Name)
+	}
+	for _, re := range v.Reactions { // the viewer's own still on its way (overlayReactions)
+		v.Refs.addEmoji(a.S, re.Name)
 	}
 	return v
 }
@@ -1604,9 +2064,28 @@ func (a *App) Mrkdwn(text string) []richtext.Block { return richtext.FromMrkdwn(
 // Emoji resolves an emoji name (custom or standard) to an image URL.
 func (a *App) Emoji(name string) (url, text string, ok bool) { return a.S.Emoji(name) }
 
+// EmojiVersion changes whenever the custom emoji map does (emoji.list,
+// emoji_changed): a surface that converted emoji earlier converts again.
+func (a *App) EmojiVersion() uint64 { return a.S.CustomEmoji.Version() }
+
+// UpsertEmoji is Slack's upsertEmoji: emoji added on this client only
+// (name -> image URL or "alias:name"), which messages, the picker and
+// autocomplete then draw.
+func (a *App) UpsertEmoji(m map[string]string) {
+	for name, value := range m {
+		name = strings.Trim(name, ":")
+		if name == "" || value == "" || strings.ContainsAny(name+value, "\n") {
+			continue
+		}
+		a.S.CustomEmoji.Put(name, value)
+		a.emit(Event{Type: "emoji_changed", Name: name})
+	}
+}
+
 // CustomEmoji returns the workspace's custom emoji: name -> URL or
 // "alias:other". The map must not be modified.
 func (a *App) CustomEmoji() map[string]string { return a.S.CustomEmoji.Snapshot() }
+func (a *App) CustomEmojiCount() int          { return a.S.CustomEmoji.Len() }
 
 // ---- sidebar sections ----
 
@@ -1705,16 +2184,16 @@ func (a *App) sections(convs []Conv) []Section {
 	if a.sessionChannelsOn() && !hasSectionType(ordered, "coding_channels") {
 		ordered = append([]slack.Section{{ID: LocalCodingChannelsID, Name: "Code channels", Type: "coding_channels"}}, ordered...)
 	}
-	assigned := map[string]bool{}
-	var out []Section
+	assigned := make(map[string]bool, len(convs))
+	out := make([]Section, 0, len(ordered)+2)
 	chIdx, dmIdx, appIdx, codeIdx := -1, -1, -1, -1
 	a.mu.Lock()
-	var starred []string
+	starred := make([]string, 0, len(a.starred))
 	for id := range a.starred {
 		starred = append(starred, id)
 	}
 	a.mu.Unlock()
-	names := map[string]string{}
+	names := make(map[string]string, len(convs))
 	for _, c := range convs {
 		names[c.ID] = a.sortName(c)
 	}
@@ -1878,13 +2357,13 @@ func (a *App) sections(convs []Conv) []Section {
 			out[codeIdx].Channels = append(out[codeIdx].Channels, c.ID)
 			continue
 		}
-		if connectIdx >= 0 && a.extShared(c.ID) && visibleDM(c.ID) { // then Slack Connect, before agents, apps and DMs
+		if connectIdx >= 0 && a.extShared(c.ID) && (c.ID == sel || (c.Kind != "im" && c.Kind != "mpim") || a.dmCandidate(c.ID, keep)) { // then Slack Connect, before agents, apps and DMs
 			out[connectIdx].Channels = append(out[connectIdx].Channels, c.ID)
 			continue
 		}
 		switch c.Kind {
 		case "im", "mpim":
-			if !visibleDM(c.ID) {
+			if c.ID != sel && !a.dmCandidate(c.ID, keep) {
 				continue // closed (or inactive): Slack keeps it out of the sidebar
 			}
 			if a.isAppDM(c.ID) && !a.AgentInDMSidebar(c.ID) {
@@ -2015,16 +2494,24 @@ func (a *App) emptyDM(ch string) bool {
 
 func (a *App) onHello() {
 	ids := a.presenceIDs(nil)
+	a.mu.Lock()
+	a.lastPresSent = slices.Clone(ids)
+	a.mu.Unlock()
 	if err := a.RTM.SubscribePresence(ids); err != nil {
 		log.Printf("rtm: presence_sub: %v", err)
 	}
-	if err := a.RTM.SubscribeUsers(ids); err != nil {
-		log.Printf("rtm: user subscribe: %v", err)
-	}
+	// user_change subscriptions are the members' fetch manager's, not the
+	// presence manager's (member_fresh.go)
 }
 
-// presenceIDs merges add into the subscribed set (self + DM partners +
-// recently shown users, newest first, capped) and returns the full set.
+// presenceIDs merges add into the subscribed set and returns the full set:
+// Clack's own (the viewer, DM partners and the users its views showed
+// lately, newest first), capped at maxSubs, and on top of it the members
+// plugins subscribed to (presence_subs.go), which the cap leaves alone.
+// Slack's presence manager (4hlf) keeps a plugin's members beside its own,
+// and a plugin sizes its subscriptions by getPresenceSubscriptionByTeamId,
+// which counts Clack's set (OnlineCount keeps the whole within 950), so a
+// plugin's batch never pushes out the people Clack's views show.
 func (a *App) presenceIDs(add []string) []string {
 	base := map[string]bool{a.C.Creds.UserID: true}
 	a.S.RLock()
@@ -2054,17 +2541,45 @@ func (a *App) presenceIDs(add []string) []string {
 	}
 	sort.Slice(recent, func(i, j int) bool { return recent[i].t.After(recent[j].t) })
 	const maxSubs = 500
-	out := make([]string, 0, len(base)+len(recent))
-	for id := range base {
-		out = append(out, id)
+	const hardMaxSubs = 900 // Slack's gateway drops the socket with EOF after 5s when presence_sub exceeds ~1000 IDs
+	out := make([]string, 0, min(len(base), maxSubs))
+	if a.C.Creds.UserID != "" {
+		out = append(out, a.C.Creds.UserID)
+		delete(base, a.C.Creds.UserID)
 	}
-	sort.Strings(out)
+	dms := make([]string, 0, len(base))
+	for id := range base {
+		dms = append(dms, id)
+	}
+	sort.Strings(dms)
+	if len(out)+len(dms) > maxSubs {
+		dms = dms[:maxSubs-len(out)]
+	}
+	out = append(out, dms...)
+	inOut := make(map[string]bool, len(out))
+	for _, id := range out {
+		inOut[id] = true
+	}
 	for _, r := range recent {
 		if len(out) >= maxSubs {
 			delete(a.presSeen, r.id)
 			continue
 		}
-		out = append(out, r.id)
+		if !inOut[r.id] {
+			out = append(out, r.id)
+			inOut[r.id] = true
+		}
+	}
+	subs := make([]string, 0, len(a.presSubs))
+	for id := range a.presSubs { // members plugins subscribed to, beside Clack's own
+		if !inOut[id] {
+			subs = append(subs, id)
+		}
+	}
+	sort.Strings(subs)
+	out = append(out, subs...)
+	if len(out) > hardMaxSubs {
+		out = out[:hardMaxSubs]
 	}
 	return out
 }
@@ -2086,8 +2601,15 @@ func (a *App) SubscribePresence(ids []string) {
 	a.mu.Unlock()
 	all := a.presenceIDs(ids)
 	if fresh && a.RTM.Connected() {
-		_ = a.RTM.SubscribePresence(all)
-		_ = a.RTM.SubscribeUsers(all)
+		a.mu.Lock()
+		changed := !slices.Equal(all, a.lastPresSent)
+		if changed {
+			a.lastPresSent = slices.Clone(all)
+		}
+		a.mu.Unlock()
+		if changed {
+			_ = a.RTM.SubscribePresence(all)
+		}
 	}
 }
 
@@ -2169,4 +2691,19 @@ func chanID(raw json.RawMessage) string {
 	}
 	_ = json.Unmarshal(raw, &c)
 	return c.ID
+}
+
+// memberRealName is the member's real name as Clack names people: the
+// profile's, else the member's, trimmed, and none for a lone U+200B (Hack
+// Club profiles that set their real name to a zero-width space to leave
+// it blank, Karim's among them).
+func memberRealName(u *slack.User) string {
+	if u == nil {
+		return ""
+	}
+	n := strings.TrimSpace(firstNonEmpty(u.Profile.RealName, u.RealName))
+	if n == "\u200b" {
+		return ""
+	}
+	return n
 }

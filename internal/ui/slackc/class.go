@@ -3,6 +3,7 @@ package slackc
 import (
 	"image"
 	"image/color"
+	"slices"
 	"strings"
 	"sync"
 
@@ -16,16 +17,25 @@ import (
 // and the user CSS box (key "user").
 var Styles = css.NewEngine()
 
-// SetStyle installs or replaces the sheet under key (any goroutine).
+// SetStyle installs or replaces the sheet under key (any goroutine). The
+// same sheet again changes nothing: no restyle, no frame.
 func SetStyle(key, src string) {
+	v := Styles.Version()
 	Styles.Set(key, src)
+	if Styles.Version() == v {
+		return
+	}
 	resetNativeStyles()
 	invalidate()
 }
 
-// RemoveStyle drops the sheet under key.
+// RemoveStyle drops the sheet under key (nothing when there is none).
 func RemoveStyle(key string) {
+	v := Styles.Version()
 	Styles.Remove(key)
+	if Styles.Version() == v {
+		return
+	}
 	resetNativeStyles()
 	invalidate()
 }
@@ -123,6 +133,9 @@ type nativeStyle struct {
 	trans  bool    // some transition-* declaration applies (transitions.go)
 	deco   decoProp
 	key    uint64
+	// wrap is wrapNative's box for this element (wrapBox): held here so it
+	// lives exactly as long as the element does
+	wrap   *box
 	before *css.Style
 	after  *css.Style
 	// em holds before and after computed with the element's font size set
@@ -205,6 +218,9 @@ type nativeEl struct {
 	attrV  string
 	extra  []string
 	parent css.Element
+	// view is the View whose boxes the parent chain reaches (nil: none):
+	// the cache drops such an element when that view restyles or closes
+	view *View
 }
 
 func (e *nativeEl) Tag() string { return e.def.tag }
@@ -232,10 +248,23 @@ func (e *nativeEl) Classes() []string {
 		return e.def.classes
 	}
 	out := append([]string(nil), e.def.classes...)
-	out = append(out, e.extra...)
+	// a plugin's className usually repeats the widget's own classes
+	// (OwlMode's ReactionBar: `${props.className} taut-owl-reactions`):
+	// each is the element's once, as in Slack's DOM
+	add := func(x string) {
+		for _, y := range out {
+			if y == x {
+				return
+			}
+		}
+		out = append(out, x)
+	}
+	for _, x := range e.extra {
+		add(x)
+	}
 	for i, x := range e.def.mods {
 		if e.mods&(1<<uint(i)) != 0 {
-			out = append(out, x)
+			add(x)
 		}
 	}
 	return out
@@ -569,6 +598,7 @@ func lookupNative(k nsKey, parent *stackEntry) *nativeStyle {
 	var pdeco decoProp
 	if parent != nil {
 		ns.el.parent = parent.el
+		ns.el.view = viewOf(parent.el)
 		ps = parent.style
 		pinh = parent.inh
 		pdeco = parent.deco
@@ -580,7 +610,7 @@ func lookupNative(k nsKey, parent *stackEntry) *nativeStyle {
 	if vs := scopeVarsOf(&ns.el, ns.style.Vars); vs != nil {
 		ns.style.Vars = vs // a theme scope's tokens (scopevars.go)
 	}
-	ns.set, ns.native = propsOf(&c), nativesOf(&c)
+	ns.set, ns.native = nativeSets(&c)
 	ns.trans = hasTransition(&c)
 	// An inherited property Slack's own rule gives the widget (its link
 	// color, its bold name) stops an ancestor's value here, for its
@@ -614,8 +644,58 @@ func lookupNative(k nsKey, parent *stackEntry) *nativeStyle {
 		nsCache = make(map[nsKey]*nativeStyle, maxNativeStyles/2)
 	}
 	nsCache[k] = ns
+	if v := ns.el.view; v != nil {
+		v.host(k)
+	}
 	nsMu.Unlock()
 	return ns
+}
+
+// viewOf is the View whose boxes el's ancestry reaches, or nil.
+func viewOf(el css.Element) *View {
+	switch e := el.(type) {
+	case nil:
+		return nil
+	case *box:
+		return e.v
+	case *treeKidsEl:
+		return e.v
+	case *tipSpanEl:
+		return e.tip.v
+	case *nativeEl:
+		return e.view
+	case *kidsEl:
+		return e.view
+	}
+	return viewOf(el.Parent())
+}
+
+// host records a cached element under v's boxes (nsMu held). A view that
+// never restyles lets its older half go past one cache generation.
+func (v *View) host(k nsKey) {
+	if len(v.hosted) >= maxNativeStyles {
+		half := len(v.hosted) / 2
+		for _, old := range v.hosted[:half] {
+			delete(nsCache, old)
+			delete(nsPrev, old)
+		}
+		v.hosted = slices.Delete(v.hosted, 0, half)
+	}
+	v.hosted = append(v.hosted, k)
+}
+
+// dropHosted drops the cached elements under v's boxes. Each held its
+// parent box, and through it the whole tree and the View, long after a new
+// tree or a Close had replaced them: up to two generations of dead views.
+// Their keys carry the box keys (styleGen), so none would be hit again.
+func (v *View) dropHosted() {
+	nsMu.Lock()
+	for _, k := range v.hosted {
+		delete(nsCache, k)
+		delete(nsPrev, k)
+	}
+	v.hosted = nil
+	nsMu.Unlock()
 }
 
 // Leave pops the widget pushed by Enter.
@@ -703,6 +783,11 @@ func (s Styled) Active() bool {
 	// generated content (MentionProfiles' picture before the mention's
 	// name), which Wrap draws
 	return s.s != nil && ((s.s.set|s.s.inh) != 0 || s.s.before != nil || s.s.after != nil)
+}
+
+// HoverShows reports whether some rule looks at this widget's :hover.
+func (s Styled) HoverShows() bool {
+	return s.s != nil && Styles.StateMatters(s.s.element(), css.StateHover)
 }
 
 // Style is the computed style, or nil when no CSS is active.
@@ -1029,6 +1114,23 @@ func (s Styled) pseudoStyle(gtx layout.Context, after bool, em float32) *css.Sty
 	return st
 }
 
+// WrapPicture is Wrap for an image native (an avatar) that has drawn a
+// CSS background-image as its picture (BackgroundImage), rounded by radius:
+// the image isn't painted a second time behind it, and a rule's colour,
+// border and shadow follow radius unless the rule sets border-radius.
+// Painted again, at its own size and square, Custom Slackbot's picture
+// showed round the avatar's corners as a blue phone case.
+func (s Styled) WrapPicture(gtx layout.Context, radius unit.Dp, w layout.Widget) layout.Dimensions {
+	if s.s == nil || !s.Active() {
+		return w(gtx)
+	}
+	b := wrapBox(s.s)
+	old := b.st.Background.Image
+	b.st.Background.Image = ""
+	defer func() { b.st.Background.Image = old }()
+	return s.WrapRounded(gtx, radius, w)
+}
+
 // WrapRounded is Wrap for a native that rounds its own box (a menu, a
 // popover, a modal card) as Slack's own stylesheet rounds the element
 // (.c-menu{border-radius:4px}, .c-sk-modal{border-radius:8px}): a rule's
@@ -1100,10 +1202,14 @@ func init() {
 		{[]string{"opacity"}, false},
 		{[]string{"filter"}, false},
 		{[]string{"transform", "translate", "scale", "rotate"}, false},
-		{[]string{"border", "border-width", "border-color", "border-style", "border-top", "border-right", "border-bottom", "border-left",
+		// a border's widths and styles; its colours apart, so a native that
+		// keeps its own border takes just a rule's colour (kit's Button:
+		// OwlMode's border-color on Slack's 1px outline). "border" is both.
+		{[]string{"border", "border-width", "border-style", "border-top", "border-right", "border-bottom", "border-left",
 			"border-top-width", "border-right-width", "border-bottom-width", "border-left-width",
-			"border-top-color", "border-right-color", "border-bottom-color", "border-left-color",
 			"border-top-style", "border-right-style", "border-bottom-style", "border-left-style"}, false},
+		{[]string{"border", "border-color", "border-top", "border-right", "border-bottom", "border-left",
+			"border-top-color", "border-right-color", "border-bottom-color", "border-left-color"}, false},
 		{[]string{"border-radius", "border-top-left-radius", "border-top-right-radius", "border-bottom-left-radius", "border-bottom-right-radius"}, false},
 		{[]string{"box-shadow"}, false},
 		{[]string{"background-image"}, false},
@@ -1122,8 +1228,9 @@ func init() {
 	}
 }
 
-// propsOf is the properties a plugin or user rule set (Slack's own rules
-// in the base sheet, NativeValue, aren't CSS values for the native).
+// propsOf is the properties a rule set on a host node (NativeValue isn't
+// a value; Slack's own rules for the classes plugins put on their
+// elements are, as in the browser).
 func propsOf(c *css.Cascaded) propSet {
 	var s propSet
 	for _, d := range c.Decls {
@@ -1134,15 +1241,23 @@ func propsOf(c *css.Cascaded) propSet {
 	return s
 }
 
-// nativesOf is the properties Slack's own rule won for the element.
-func nativesOf(c *css.Cascaded) propSet {
-	var s propSet
+// nativeSets splits a native's winning declarations: set, the properties
+// a plugin or user rule set (CSS values for the native), and native, the
+// ones Slack's own rule in the base sheet won. Those are the widget's
+// own: NativeValue, which it draws itself, and real values (the reaction
+// pill's flex layout and 12px text) that it draws itself too and keeps
+// in its computed style only for what it lays out inside it
+// (ClassDef.LayoutChildren), so they never make it Active.
+func nativeSets(c *css.Cascaded) (set, native propSet) {
 	for _, d := range c.Decls {
-		if d.Value == css.NativeValue {
-			s |= propBits[d.Prop]
+		switch {
+		case d.Base:
+			native |= propBits[d.Prop]
+		case d.Value != css.NativeValue:
+			set |= propBits[d.Prop]
 		}
 	}
-	return s
+	return set, native
 }
 
 // ExtraClass is the className a plugin passed to <Original className=…>

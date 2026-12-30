@@ -12,9 +12,11 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"log"
 	"net/url"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -29,8 +31,12 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/go-text/typesetting/segmenter"
+
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
@@ -129,6 +135,7 @@ type ChannelDetails struct {
 	retry                           widget.Clickable
 	editTopic, saveTopic, cancelTop widget.Clickable
 	editPurpose, createdBy          widget.Clickable
+	docs                            richLineCache // the topic and description parsed (richText)
 	copyID, leaveRow, leaveYes      widget.Clickable
 	leaveNo, joinRow, emails        widget.Clickable
 	addPeople, addPeopleRow         widget.Clickable
@@ -149,6 +156,7 @@ type ChannelDetails struct {
 	focusTopic   int
 	confirmLeave bool
 	topicEd      widget.Editor
+	texty        *composer.TextyInput // the topic or description input (startEdit)
 
 	find      *search
 	memFilter dirDropdown
@@ -164,6 +172,9 @@ type ChannelDetails struct {
 	// conversation. refreshDue defers a reload while a write is in flight.
 	evq        dirEvents
 	refreshDue bool
+
+	// bodyKind is the tab the body drew last (remountMembers).
+	bodyKind int
 
 	// presIDs are the loaded members (the watch goroutine redraws on their
 	// presence_change); presN is how many were loaded when it was built.
@@ -223,11 +234,47 @@ func (d *ChannelDetails) EditTopic() {
 	}
 }
 
-// SetEditText replaces the open edit modal's text (tests).
-func (d *ChannelDetails) SetEditText(s string) { d.topicEd.SetText(s) }
+// EditPurpose is the About tab's Description "Edit": the "Edit
+// description" modal.
+func (d *ChannelDetails) EditPurpose() {
+	if inf, ok, _ := d.info.get(); ok {
+		d.startEdit(cdEditPurpose, inf.Conv.Purpose)
+	}
+}
 
-// EditText is the open edit modal's text.
-func (d *ChannelDetails) EditText() string { return d.topicEd.Text() }
+// SetEditText replaces the open edit modal's text (tests).
+func (d *ChannelDetails) SetEditText(s string) {
+	if in := d.textyInput(); in != nil {
+		in.SetText(s)
+		return
+	}
+	d.topicEd.SetText(s)
+}
+
+// EditText is what the open edit modal's input shows.
+func (d *ChannelDetails) EditText() string {
+	if in := d.textyInput(); in != nil {
+		return in.Text()
+	}
+	return d.topicEd.Text()
+}
+
+// textyInput is the open topic or description input (nil for the
+// channel name's).
+func (d *ChannelDetails) textyInput() *composer.TextyInput {
+	if d.editKind == cdEditName {
+		return nil
+	}
+	return d.texty
+}
+
+// editTag is the edit modal's input focus tag.
+func (d *ChannelDetails) editTag() event.Tag {
+	if in := d.textyInput(); in != nil {
+		return in.Tag()
+	}
+	return &d.topicEd
+}
 
 // SaveEdit is the edit modal's Save.
 func (d *ChannelDetails) SaveEdit() {
@@ -244,6 +291,10 @@ func (d *ChannelDetails) EditError() string { return d.editErr }
 func (d *ChannelDetails) Tab() string {
 	return cdTabLabels[d.tabKinds[min(d.tab.Sel, len(d.tabKinds)-1)]]
 }
+
+// Rect is the dialog as last drawn (window coords): the inspect tool
+// boxes its overlay's layer with it.
+func (d *ChannelDetails) Rect() image.Rectangle { return d.cl.card }
 
 // Closed reports whether the dialog was dismissed (views.Closer). It also
 // drops the realtime subscription.
@@ -336,7 +387,9 @@ func (d *ChannelDetails) refreshInfo() {
 // watch subscribes to this conversation's conv / conv_removed events, and
 // to presence_change / user_change for the loaded members (their rows read
 // presence live, so an empty note just redraws); its permissions and
-// channel_email events and the team and org prefs redraw too.
+// channel_email events and the team and org prefs redraw too. Its member
+// counts going stale (someone joined or left) refetches them, and their
+// answer replaces the tab strip's count.
 func (d *ChannelDetails) watch() {
 	id := d.id
 	shown := &d.presIDs
@@ -368,11 +421,24 @@ func (d *ChannelDetails) watch() {
 			return dirMemberNote{id: id, verify: true}, true
 		case ev.Type == "conv_removed":
 			return dirMemberNote{id: id, ev: true}, true
+		case ev.Type == "member_count_stale":
+			return dirMemberNote{id: id, countStale: true}, true
+		case ev.Type == "member_count":
+			return dirMemberNote{id: id, counted: true}, true
 		}
 		return dirMemberNote{}, false
 	})
 	for _, n := range d.evq.drain() {
 		switch {
+		case n.countStale:
+			// someone joined or left: the tab strip draws the count, and
+			// its draw refetches a stale one (WDcq vC → 1Ti7 q8's
+			// maybeRefetch, core/membership_counts.go)
+			d.h.Core().RefreshMemberCount(d.id)
+		case n.counted:
+			if mc, ok := d.h.Core().MemberCountsCached(d.id); ok && d.counts.started() && !d.counts.busy() {
+				d.counts.mutate(func(v *core.MemberCounts) { *v = mc })
+			}
 		case n.verify:
 			d.refreshInfo()
 		case n.ev && cdGroup(d.kind) == "channel" && !d.writing():
@@ -394,14 +460,18 @@ func (d *ChannelDetails) watch() {
 	}
 }
 
-func (d *ChannelDetails) loadMembers(marker string) {
+func (d *ChannelDetails) loadMembers(marker string) { d.loadMembersAs(marker, true) }
+
+// loadMembersAs loads a page of members after marker; keep holds the
+// rows already loaded while it does (false: the skeleton shows).
+func (d *ChannelDetails) loadMembersAs(marker string, keep bool) {
 	var prev []core.User
 	if marker != "" {
 		cur, _, _ := d.members.get()
 		prev = append([]core.User(nil), cur.users...)
 	}
 	c, id, self := d.h.Core(), d.id, d.selfID()
-	d.members.load(d.h, true, func(ctx context.Context) (cdMembersPage, error) {
+	d.members.load(d.h, keep, func(ctx context.Context) (cdMembersPage, error) {
 		// Slack's Members tab is people only (MEMBER_LIST filter "everyone
 		// AND NOT bots AND NOT apps"); bots and apps are Agents & apps.
 		us, next, err := c.Members(ctx, id, marker, true)
@@ -439,6 +509,8 @@ func (d *ChannelDetails) Escape() bool {
 		if d.agents != nil {
 			d.agents.filt.open = false
 		}
+	case d.x.dlg.rt != nil && d.x.dlg.rt.unitDD.open: // the retention modal's Days / Years menu
+		d.x.dlg.rt.unitDD.open = false
 	case d.escapeDialog():
 	case d.editing:
 		d.editing, d.editErr = false, ""
@@ -455,7 +527,7 @@ func (d *ChannelDetails) Escape() bool {
 // DeprecatedBaseDialog: the header's close button, the input, Cancel,
 // Save), trapped and wrapping.
 func (d *ChannelDetails) editStops() []any {
-	return []any{&d.editClose, &d.topicEd, &d.cancelTop, &d.saveTopic}
+	return []any{&d.editClose, d.editTag(), &d.cancelTop, &d.saveTopic}
 }
 
 // editKeys runs Tab / Shift+Tab in the edit dialog.
@@ -523,55 +595,28 @@ func (d *ChannelDetails) EditFocus(gtx C) (string, bool) {
 func (d *ChannelDetails) startEdit(kind int, cur string) {
 	d.editing, d.editKind, d.confirmLeave = true, kind, false
 	d.editRing = false
-	// The topic and description inputs are Texty fields whose onEnter
-	// (onTextyEnter) returns true: Texty then inserts a newline, and the
-	// dialog's Enter→go skips contentEditable targets, so Enter never
-	// saves there. The channel name stays a one-line input.
-	d.topicEd.SingleLine = kind == cdEditName
-	d.topicEd.Submit = kind == cdEditName
-	d.topicEd.MaxLen = 250
-	if kind == cdEditName {
-		d.topicEd.MaxLen = 80
-	}
+	// The topic and description inputs are Slack's Texty inputs over the
+	// stored text (useChannelTopicInput, useChannelPurposeInput:
+	// composer.TextyInput, its mentions as pills); their onEnter
+	// (onTextyEnter) returns true, so Enter adds a line, and the dialog's
+	// Enter→go skips contentEditable targets. The channel name stays a
+	// one-line input.
 	d.editErr = ""
 	if kind != cdEditName {
-		cur = cdEditableText(cur)
+		ph := nsChannelDetails.T("Add a topic")
+		if kind == cdEditPurpose {
+			ph = nsChannelDetails.T("Add a description")
+		}
+		d.texty = composer.NewTextyInput(d.h, cur, ph, 250)
+		d.focusTopic = 3
+		return
 	}
+	d.texty = nil
+	d.topicEd.SingleLine, d.topicEd.Submit, d.topicEd.MaxLen = true, true, 80
 	d.topicEd.SetText(cur)
 	n := d.topicEd.Len()
 	d.topicEd.SetCaret(n, n)
 	d.focusTopic = 3
-}
-
-// cdEditableText is a topic or description as Slack's editor shows it:
-// links as their text (<https://x> and <https://x|https://x> become
-// https://x), the rest of the mrkdwn untouched.
-func cdEditableText(s string) string {
-	var b strings.Builder
-	for {
-		i := strings.Index(s, "<http")
-		if i < 0 {
-			b.WriteString(s)
-			return b.String()
-		}
-		j := strings.IndexByte(s[i:], '>')
-		if j < 0 {
-			b.WriteString(s)
-			return b.String()
-		}
-		inner := s[i+1 : i+j]
-		u, label, hasLabel := strings.Cut(inner, "|")
-		b.WriteString(s[:i])
-		switch {
-		case !hasLabel:
-			b.WriteString(u)
-		case label == u || "http://"+label == u || "https://"+label == u:
-			b.WriteString(label)
-		default:
-			b.WriteString(s[i : i+j+1])
-		}
-		s = s[i+j+1:]
-	}
 }
 
 // cdTopicError is Slack's getChannelTopicError for a setTopic error code.
@@ -620,11 +665,13 @@ func (d *ChannelDetails) saveTopicNow() {
 	var send func(ctx context.Context) error
 	switch kind {
 	case cdEditPurpose:
-		if t == inf.Conv.Purpose {
+		// handleSave: only a changed value() goes, as Slack cleans it
+		if d.texty == nil || !d.texty.Changed() {
 			return
 		}
+		t = d.texty.Submit()
 		d.info.mutate(func(v *core.ChannelDetails) { v.Conv.Purpose, v.Conv.PurposeDoc = t, nil })
-		send = func(ctx context.Context) error { return c.SetPurpose(ctx, id, t) }
+		send = func(ctx context.Context) error { return c.SubmitChannelPurpose(ctx, id, t) }
 	case cdEditName:
 		t = cdChannelName(t)
 		if t == "" || t == inf.Conv.Name {
@@ -633,11 +680,12 @@ func (d *ChannelDetails) saveTopicNow() {
 		d.info.mutate(func(v *core.ChannelDetails) { v.Conv.Name = t })
 		send = func(ctx context.Context) error { return c.Rename(ctx, id, t) }
 	default:
-		if t == inf.Conv.Topic {
+		if d.texty == nil || !d.texty.Changed() {
 			return
 		}
+		t = d.texty.Submit()
 		d.info.mutate(func(v *core.ChannelDetails) { v.Conv.Topic, v.Conv.TopicDoc = t, nil })
-		send = func(ctx context.Context) error { return c.SetTopic(ctx, id, t) }
+		send = func(ctx context.Context) error { return c.SubmitChannelTopic(ctx, id, t) }
 	}
 	d.prevConv, d.pendKind = inf.Conv, kind
 	d.topicPending = true
@@ -731,6 +779,17 @@ func (d *ChannelDetails) update(gtx C) {
 	if (d.h.Core().Experiment("channel_details_agents_apps_tab") == "on") != d.tabsAgentsApps {
 		d.setTabs() // the group changed under the open dialog
 	}
+	if cdGroup(d.kind) != "channel" && d.settingsVisible() != slices.Contains(d.tabKinds, cdSettings) {
+		// a DM's Settings follows Message history and Export
+		// (details_retention.go), whose prefs and experiments may land
+		// after the dialog opened; Settings is last, so the selected tab
+		// keeps its place
+		sel := d.tab.Sel
+		d.setTabs()
+		if sel < len(d.tabKinds) {
+			d.tab.Sel = sel
+		}
+	}
 
 	d.updateAddApps(gtx) // "Add an App" / "Add agents and apps": the apps browser (details_more.go)
 	if d.call.Clicked(gtx) {
@@ -766,10 +825,10 @@ func (d *ChannelDetails) update(gtx C) {
 	}
 	if d.editing && d.focusTopic > 0 {
 		// The editor appears this frame; retry focusing for a few frames.
-		if gtx.Focused(&d.topicEd) {
+		if gtx.Focused(d.editTag()) {
 			d.focusTopic = 0
 		} else {
-			gtx.Execute(key.FocusCmd{Tag: &d.topicEd})
+			gtx.Execute(key.FocusCmd{Tag: d.editTag()})
 			gtx.Execute(op.InvalidateCmd{})
 			d.focusTopic--
 		}
@@ -804,11 +863,28 @@ func (d *ChannelDetails) update(gtx C) {
 					v.Conv.Purpose, v.Conv.PurposeDoc = prev.Purpose, prev.PurposeDoc
 					v.Conv.Name = prev.Name
 				})
-				if d.pendKind == cdEditTopic && d.editing {
+				switch {
+				case d.pendKind == cdEditTopic && d.editing:
 					d.editErr = cdTopicError(err) // the modal stays open, the error under the input
-				} else {
+				case d.pendKind == cdEditPurpose && d.editing:
+					// ChannelPurposeDialog (Gro7): handleSave returns the
+					// refused submitChannelPurpose (uqxK rethrows), and the
+					// DeprecatedBaseDialog (FlDO) closes only on a resolved
+					// onGo, so the dialog stays open with the typed text and
+					// no message (useChannelPurposeInput has no error state)
+				case d.pendKind == cdEditName:
+					// the rename's ChannelNameInput warning
+					// (getErrorStringFromChannelNameErrors; Slack keeps its
+					// dialog open under it, Clack's rename is inline)
 					d.editing = false
-					d.h.Toast("Couldn’t update the " + cdEditWhat[d.pendKind] + ": " + cdErr(err))
+					team := ""
+					if c := d.h.Core(); c != nil {
+						team = c.SlackConnectTeamName()
+					}
+					d.h.Toast(core.ChannelNameErrorText(core.ChannelNameCode(err), team))
+				default:
+					d.editing = false
+					log.Printf("views: channel details edit: %v", err)
 				}
 			}
 		}
@@ -828,10 +904,10 @@ func (d *ChannelDetails) update(gtx C) {
 			dm := cdGroup(d.kind) == "im"
 			switch {
 			case err != nil && dm:
-				d.h.Toast("Couldn’t hide this conversation: " + friendlyErr(err))
+				log.Printf("views: conversations.close: %v", err) // submitClose: nothing catches it, nothing on screen
 			case err != nil:
 				d.confirmLeave = false
-				d.h.Toast("Couldn’t leave #" + name + ": " + dirErr(err))
+				leaveFailed(d.h, d.id, name, err)
 			case dm:
 				d.h.Toast("Conversation hidden")
 				d.closed = true
@@ -855,7 +931,9 @@ func (d *ChannelDetails) update(gtx C) {
 		if _, done, err := d.joinOp.get(); done {
 			d.joinPending = false
 			if err != nil {
-				d.h.Toast("Couldn’t join #" + name + ": " + dirErr(err))
+				// Slack's details join (the related channels' menu, the preview's
+				// join pane) catches the join: nothing on screen
+				log.Printf("views: conversations.join: %v", err)
 			} else {
 				d.info.mutate(func(v *core.ChannelDetails) { v.IsMember = true; v.Conv.NumMembers++ })
 				d.h.Toast("You joined #" + name)
@@ -915,6 +993,7 @@ func (d *ChannelDetails) Layout(gtx C) D {
 		return D{Size: full}
 	}
 	d.cl.dlg = image.Pt((full.X-dw)/2, (full.Y-dh)/2) // the overlay is at the window's origin
+	d.cl.card = image.Rectangle{Min: d.cl.dlg, Max: d.cl.dlg.Add(image.Pt(dw, dh))}
 	func() {
 		defer op.Offset(d.cl.dlg).Push(gtx.Ops).Pop()
 		r := image.Rect(0, 0, dw, dh)
@@ -1040,6 +1119,9 @@ func (d *ChannelDetails) editModal(gtx C, full image.Point) {
 	org := image.Pt((full.X-w)/2, (full.Y-h)/2)
 	defer op.Offset(org).Push(gtx.Ops).Pop()
 	r := image.Rect(0, 0, w, h)
+	// the inspect tool: the stacked dialog is Slack's SK modal, its card
+	// picked over the details card it sits on
+	defer popups.ModalClass.Inspect(0).EndAt(gtx, r)
 	rad := gtx.Dp(cdRadius)
 	theme.Shadow(gtx, r, rad, gtx.Dp(24), argb(0x59000000))
 	rrect(gtx, r, rad, d.p.Surface)
@@ -1068,22 +1150,31 @@ func (d *ChannelDetails) topicInput(gtx C) D {
 	td := layout.Inset{Top: 8, Bottom: 8, Left: 12, Right: 12}.Layout(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		gtx.Constraints.Min.Y = gtx.Sp(22)
+		if in := d.textyInput(); in != nil {
+			return in.Layout(gtx, d.th, d.p.Text)
+		}
 		return d.th.Editor(gtx, &d.topicEd, 15, d.p.Text, d.p.Mention)
 	})
 	call := m.Stop()
 	r := image.Rect(0, 0, w, td.Size.Y)
 	rad := gtx.Dp(8)
-	if gtx.Focused(&d.topicEd) {
+	if gtx.Focused(d.editTag()) {
 		ring := gtx.Dp(5)
 		rrect(gtx, r.Inset(-ring), rad+ring, flatten(theme.WithAlpha(d.p.Link, 0x4d), d.p.Surface))
 		one := max(1, gtx.Dp(1))
 		rrect(gtx, r.Inset(-one), rad+one, d.p.Link)
 	}
 	rrect(gtx, r, rad, d.p.Surface)
-	if !gtx.Focused(&d.topicEd) {
-		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.Faint)
+	if !gtx.Focused(d.editTag()) {
+		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.InputLine)
 	}
 	call.Add(gtx.Ops)
+	if in := d.textyInput(); in != nil {
+		b := max(1, gtx.Dp(1))
+		t := op.Offset(image.Pt(b, b)).Push(gtx.Ops)
+		in.LayoutWarning(gtx, d.th) // TextyLengthWarning at the input's inner top-left
+		t.Pop()
+	}
 	return D{Size: r.Size()}
 }
 
@@ -1127,6 +1218,24 @@ func (d *ChannelDetails) head(gtx C, inf core.ChannelDetails, loaded bool) D {
 		if cdGroup(d.kind) == "mpim" {
 			_, named, small = d.mpdmTitle(cv)
 		}
+		// .p-about_modal__title .p-view_header__channel_title{white-space:
+		// break-spaces; word-break: break-word}: the title wraps in its own
+		// flex item beside the icon, and the header, the buttons and the
+		// tabs move down by its lines past the first
+		size, lhSp := unit.Sp(22), unit.Sp(30)
+		if small { // .p-view_header__channel_title--small: 18px/1.33334
+			size, lhSp = 18, 24
+		}
+		tw := w - gtx.Dp(cdPadX+64)
+		if named {
+			tw -= gtx.Dp(20 + 16 - 4)
+		} else if ic != "" {
+			tw -= gtx.Dp(22 + 2)
+		}
+		lines := cdTitleLines(title, max(1, tw), func(s string) int { return d.th.Measure(gtx, size, wBlack, s) })
+		if extra := (len(lines) - 1) * gtx.Sp(lhSp); extra > 0 {
+			h, btnY, tabY = h+extra, btnY+extra, tabY+extra
+		}
 		dirAt(gtx, image.Pt(gtx.Dp(cdPadX), gtx.Dp(20)), func(gtx C) D {
 			gtx.Constraints.Max.X = max(0, w-gtx.Dp(cdPadX+64))
 			return row(gtx, layout.Middle,
@@ -1144,10 +1253,16 @@ func (d *ChannelDetails) head(gtx C, inf core.ChannelDetails, loaded bool) D {
 					return layout.Inset{Right: 2}.Layout(gtx, func(gtx C) D { return d.icon(gtx, ic, 22, d.p.Text) })
 				}),
 				layout.Rigid(func(gtx C) D {
-					if small { // .p-view_header__channel_title--small: 18px/1.33334
-						return d.para(gtx, 18, 24, wBlack, d.p.Text, 1, title)
+					lh := gtx.Sp(lhSp)
+					wd := 0
+					for i, ln := range lines {
+						dd := dirAt(gtx, image.Pt(0, i*lh), func(gtx C) D {
+							gtx.Constraints = layout.Constraints{Max: image.Pt(max(1, tw), lh)}
+							return d.para(gtx, size, lhSp, wBlack, d.p.Text, 1, ln)
+						})
+						wd = max(wd, dd.Size.X)
 					}
-					return d.para(gtx, 22, 30, wBlack, d.p.Text, 1, title)
+					return D{Size: image.Pt(wd, len(lines)*lh)}
 				}),
 			)
 		})
@@ -1323,6 +1438,12 @@ func cdBtn(b *base, gtx C, c *widget.Clickable, icon, label string, caret bool, 
 
 func (d *ChannelDetails) bodyArea(gtx C) D {
 	k := d.tabKinds[min(d.tab.Sel, len(d.tabKinds)-1)]
+	if k != d.bodyKind {
+		if k == cdMembers && d.members.started() {
+			d.remountMembers()
+		}
+		d.bodyKind = k
+	}
 	bg := d.p.ReadFill
 	reworked := k == cdApps && d.agentsImproved() // p-about_modal__contents--reworked-agents: base-pry
 	if k == cdMembers || reworked {
@@ -1528,7 +1649,7 @@ func (d *ChannelDetails) aboutItems(inf core.ChannelDetails) []W {
 // topicField is ChannelTopicField: an EditableField, disabled without
 // canUserSetTopicForChannelWithReasonById.
 func (d *ChannelDetails) topicField(gtx C, cv core.Conv) D {
-	value := func(gtx C) D { return d.richText(gtx, "topic/"+d.id, cv.Topic, cv.TopicDoc, "Add a topic") }
+	value := func(gtx C) D { return d.richText(gtx, "topic/"+d.id, cv.Topic, "Add a topic") }
 	if !d.h.Core().CanSetTopic(d.id) {
 		return d.cdFieldDisabled(gtx, "Topic", value)
 	}
@@ -1538,7 +1659,7 @@ func (d *ChannelDetails) topicField(gtx C, cv core.Conv) D {
 // purposeField is ChannelPurposeField: disabled without canUserSetPurpose.
 func (d *ChannelDetails) purposeField(gtx C, cv core.Conv) D {
 	value := func(gtx C) D {
-		return d.richText(gtx, "purpose/"+d.id, cv.Purpose, cv.PurposeDoc, "Add a description")
+		return d.richText(gtx, "purpose/"+d.id, cv.Purpose, "Add a description")
 	}
 	if !d.h.Core().CanSetPurpose(d.id) {
 		return d.cdFieldDisabled(gtx, "Description", value)
@@ -1547,16 +1668,24 @@ func (d *ChannelDetails) purposeField(gtx C, cv core.Conv) D {
 }
 
 // richText draws a topic/description with richview (mentions and links
-// clickable), plain text when there is no document, or the placeholder.
-func (d *ChannelDetails) richText(gtx C, rk, raw string, blocks []richtext.Block, empty string) D {
-	switch {
-	case strings.TrimSpace(raw) == "":
+// clickable), or the placeholder. It parses raw itself: core's TopicDoc and
+// PurposeDoc are the session's first parse of the text (names and emoji
+// that loaded later never reach it), and an edit has none until its answer,
+// which drew the raw <#C…>.
+func (d *ChannelDetails) richText(gtx C, rk, raw, empty string) D {
+	if strings.TrimSpace(raw) == "" {
 		return d.para(gtx, 15, 22, wReg, d.p.Muted, 0, empty)
-	case len(blocks) > 0:
+	}
+	c := d.h.Core()
+	if d.docs == nil || len(d.docs) > 100 {
+		d.docs = richLineCache{}
+	}
+	ev := c.EmojiVersion()
+	if blocks := d.docs.entry(raw, ev, c.Mrkdwn, gtx.Now).blocks; len(blocks) > 0 {
 		// the version is what it reads too: a mentioned channel looked up
 		// later reads #name once the conversation is converted again
 		doc := richtext.Doc{Blocks: blocks}
-		return d.richDoc(gtx, rk, raw+"\x00"+richtext.PlainText(doc), doc, richview.Options{}, 0)
+		return d.richDoc(gtx, rk, raw+"\x00"+strconv.FormatUint(ev, 36)+"\x00"+richtext.PlainText(doc), doc, richview.Options{}, 0)
 	}
 	return d.para(gtx, 15, 22, wReg, d.p.Text, 0, raw)
 }
@@ -1631,7 +1760,7 @@ func (d *ChannelDetails) topicEditor(gtx C) D {
 				rrect(gtx, r.Inset(-one), rad+one, d.p.Link)
 			}
 			rrect(gtx, r, rad, d.p.Surface)
-			border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.Faint)
+			border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.InputLine)
 			g := gtx
 			g.Constraints = layout.Exact(image.Pt(w, h))
 			layout.Inset{Left: 10, Right: 10}.Layout(g, func(gtx C) D {
@@ -1740,6 +1869,9 @@ func (d *ChannelDetails) idLine(gtx C) D {
 
 // ---- Members ----
 
+// The filter over it is membersFilter (details_agents.go), or
+// All/People/Agents while the agents experiment is off and everyone in the
+// channel is from one organization.
 func (d *ChannelDetails) membersTab(gtx C) D {
 	if !d.members.started() {
 		d.loadMembers("")
@@ -1756,18 +1888,20 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 		d.presN = len(mp.users)
 	}
 	busy := d.members.busy()
-	improved := d.agentsImproved()
+	improved := d.membersFilterOn()
 	filter, kind, hasFilter := &d.memFilter, d.memFilter.sel, true
 	var users []core.User
 	if improved { // e5: KcBz without "Agents & apps" (details_agents.go)
 		filter, kind, hasFilter = d.membersFilter()
 		d.ag().kind = kind
+		mp, loaded, busy, err = d.membersPage(kind)
 		users = d.filteredImproved(mp.users, q, kind)
 	} else {
 		users = d.filtered(mp.users, q, d.memFilter.sel)
 	}
+	server := improved && cdServerFilter(kind)
 	if d.moreMembers.Clicked(gtx) && mp.next != "" && !busy {
-		d.loadMembers(mp.next)
+		d.loadMoreMembers(kind, mp.next)
 		busy = true
 	}
 	filtering := q != "" || kind != 0
@@ -1777,9 +1911,9 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 	}
 	n := 1 + inv + len(users) + 1 // "Add people or agents", invite panel, members, footer
 	l := d.list(cdMembers)
-	if !filtering && loaded && err == nil && mp.next != "" && !busy {
+	if (!filtering || server && q == "") && loaded && err == nil && mp.next != "" && !busy {
 		if p := l.Position; p.First+p.Count >= n-5 {
-			d.loadMembers(mp.next)
+			d.loadMoreMembers(kind, mp.next)
 			busy = true
 		}
 	}
@@ -1791,13 +1925,13 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 			dims := layout.Inset{Top: 16, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 				if !hasFilter { // a free team's roster has no filter: the search fills the row
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return dirSearchField(&d.base, gtx, d.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+					return dirSearchField(&d.base, gtx, d.find, cdFindStyle(d.p), nil)
 				}
 				return row(gtx, layout.Middle,
 					layout.Rigid(func(gtx C) D {
 						gtx.Constraints.Max.X = min(gtx.Dp(316), max(0, gtx.Constraints.Max.X-gtx.Dp(208)))
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return dirSearchField(&d.base, gtx, d.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+						return dirSearchField(&d.base, gtx, d.find, cdFindStyle(d.p), nil)
 					}),
 					hgap(8),
 					layout.Rigid(func(gtx C) D { return filter.layoutSelect(&d.base, gtx, 200) }),
@@ -1823,6 +1957,23 @@ func (d *ChannelDetails) membersTab(gtx C) D {
 			})
 		}),
 	)
+}
+
+// remountMembers is the Members tab drawn again after another tab.
+// Slack's Tabs (client-boot tt5m) render only the selected tab's content,
+// so IaDetailsPopoverMembers mounts afresh: its search is empty, its list
+// at the top, and its people are fetched again, with the placeholders
+// until the first page answers (its member ids, eq, start empty). While
+// the tab stays open the list keeps the people it fetched: someone who
+// joins (member_joined_channel) or leaves shows up on the next mount,
+// only the tab's count follows at once (core/membership_counts.go).
+func (d *ChannelDetails) remountMembers() {
+	d.find.ed.SetText("")
+	d.list(cdMembers).Position = layout.Position{}
+	d.loadMembersAs("", false)
+	if d.agents != nil {
+		d.agents.extKey = ""
+	}
 }
 
 // cdSortMembers is the Members list order Slack showed for #clack
@@ -1859,9 +2010,28 @@ func cdSelfFirst(us []core.User, self string) []core.User {
 // name (the real name when none is set) and " (you)" for the viewer; the
 // secondary is the real name, shown only after a display name.
 func cdMemberNames(u core.User, self string) (primary, secondary string) {
+	return cdMemberNamesPref(u, self, false)
+}
+
+// cdMemberNamesPref is cdMemberNames under the viewer's display_real_names
+// pref (client-boot rR47 EP). MediumMemberEntity's memberPrimaryName is
+// getPrefCompliantMemberName (VRXO sE): the display name, or with the pref
+// the real name; memberSecondaryName is getMemberSecondaryName (hWCs Mu):
+// with the pref the display name, else the real name when a display name
+// is set. Equal names draw twice ("clod ○ clod"), as Slack does.
+func cdMemberNamesPref(u core.User, self string, realNames bool) (primary, secondary string) {
 	primary = displayName(u)
 	if u.DisplaySet {
 		secondary = u.RealName
+	}
+	if realNames {
+		if u.RealName != "" {
+			primary = u.RealName
+		}
+		secondary = ""
+		if u.DisplaySet {
+			secondary = u.Name // the display name (Name falls back to the real name only without one)
+		}
 	}
 	if u.ID == self {
 		primary += " (you)"
@@ -1948,7 +2118,7 @@ func (d *ChannelDetails) memberRow(gtx C, u core.User, self string) D {
 		// the profile pane
 		d.h.OpenProfile(d.press.at, u.ID)
 	}
-	full, disp := cdMemberNames(u, self)
+	full, disp := cdMemberNamesPref(u, self, d.h.Core().Prefs().DisplayRealNames)
 	// IaDetailsPopoverChannelManagerIndicatorWrapper: the managers store
 	manager := secondary && slices.Contains(d.managerIDs(), u.ID)
 	return d.hoverable(gtx, c, false, 0, func(gtx C) D {
@@ -2072,7 +2242,7 @@ func (d *ChannelDetails) membersFooter(gtx C, q string, filtering, loaded bool, 
 		return layout.Inset{Top: 8, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 			return d.button(gtx, &d.moreMembers, btnOutline, true, "Load more members")
 		})
-	case filtering && shown == 0 && d.agentsImproved():
+	case filtering && shown == 0 && d.membersFilterOn():
 		return d.membersEmptyImproved(gtx, q, d.ag().kind)
 	case filtering && shown == 0 && q != "":
 		return msg("No one matches “" + q + "”.")
@@ -2328,8 +2498,8 @@ func (d *ChannelDetails) bookmarkRow(gtx C, b core.Bookmark) D {
 			return dirFill(gtx, func(gtx C) D {
 				return row(gtx, layout.Middle,
 					layout.Rigid(func(gtx C) D {
-						if b.EmojiURL != "" {
-							return d.emojiImg(gtx, b.EmojiURL, 20)
+						if u := d.emojiNow(b.Emoji, b.EmojiURL); u != "" {
+							return d.emojiImg(gtx, u, 20)
 						}
 						if b.Icon != "" {
 							s := gtx.Dp(20)
@@ -2483,11 +2653,7 @@ func (d *ChannelDetails) updateWrites(gtx C, inf core.ChannelDetails, loaded boo
 		if _, done, err := d.starOp.get(); done {
 			d.starPending = false
 			if err != nil {
-				verb := "star"
-				if !d.starOv {
-					verb = "unstar"
-				}
-				d.h.Toast("Couldn’t " + verb + " this conversation: " + cdErr(err))
+				log.Printf("views: stars.add/remove: %v", err) // updateStar: the local star reverts, no toast
 			}
 		}
 	}
@@ -2547,7 +2713,7 @@ func (d *ChannelDetails) updateWrites(gtx C, inf core.ChannelDetails, loaded boo
 		if _, done, err := d.notifOp.get(); done {
 			d.notifPending = false
 			if err != nil {
-				d.h.Toast("Couldn’t change notifications: " + cdErr(err))
+				log.Printf("views: users.prefs.setNotifications: %v", err) // setChannelNotificationOverrideAndCallApi: reverted and logged, no toast
 			}
 		}
 	}
@@ -2556,9 +2722,10 @@ func (d *ChannelDetails) updateWrites(gtx C, inf core.ChannelDetails, loaded boo
 		if !d.managers.started() {
 			d.managers.load(d.h, false, func(ctx context.Context) ([]string, error) { return c.Managers(ctx, id) })
 		}
-		if !d.counts.started() {
-			d.counts.load(d.h, false, func(ctx context.Context) (core.MemberCounts, error) { return c.MemberCounts(ctx, id) })
-		}
+	}
+	// a group DM's only for its Members filter's organizations
+	if (group == "channel" || group == "mpim" && inf.Conv.IsShared) && loaded && inf.Conv.ID != "" && !d.counts.started() {
+		d.counts.load(d.h, false, func(ctx context.Context) (core.MemberCounts, error) { return c.MemberCounts(ctx, id) })
 	}
 
 	// Add people.
@@ -2592,7 +2759,9 @@ func (d *ChannelDetails) updateWrites(gtx C, inf core.ChannelDetails, loaded boo
 			uid := d.inviteUser
 			d.inviteUser = ""
 			if err != nil {
-				d.h.Toast("Couldn’t add " + d.userName(uid) + ": " + cdErr(err))
+				// openConversation logs "failed to open conversation" and
+				// rethrows: nothing on screen
+				log.Printf("views: conversations.open with %s: %v", uid, err)
 			} else if conv.ID != "" {
 				d.inviting = false
 				d.closed = true
@@ -2605,7 +2774,10 @@ func (d *ChannelDetails) updateWrites(gtx C, inf core.ChannelDetails, loaded boo
 			uid := d.inviteUser
 			d.inviteUser = ""
 			if err != nil {
-				d.h.Toast("Couldn’t add " + d.userName(uid) + ": " + cdErr(err))
+				// the add people modal's SUBMIT_ERROR fallback (its
+				// getInviteErrorMessage table isn't ported)
+				log.Printf("views: conversations.invite %s: %v", uid, err)
+				d.h.Toast(i18n.T("channel_invite", "Couldn’t add {erroredCount, plural, =1 {# person} other {# people}} to the channel. Please try again.", "erroredCount", 1))
 			} else {
 				d.added[uid] = true
 				d.h.Toast("Added " + d.userName(uid) + " to #" + inf.Conv.Name)
@@ -2752,7 +2924,7 @@ func (d *ChannelDetails) invitePanel(gtx C, members []core.User) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
 		ch := []layout.FlexChild{
 			layout.Rigid(func(gtx C) D {
-				return dirSearchField(&d.base, gtx, d.inviteQ, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+				return dirSearchField(&d.base, gtx, d.inviteQ, cdFindStyle(d.p), nil)
 			}),
 		}
 		switch {
@@ -2886,4 +3058,44 @@ func (d *ChannelDetails) dmMembers(cv core.Conv) []core.User {
 		}
 	}
 	return out
+}
+
+// cdTitleLines breaks the details title into lines tw wide as Chrome
+// does under white-space: break-spaces and word-break: break-word: at
+// UAX #14's opportunities, the spaces kept on the line they end, and a
+// word too wide for a line of its own cut where the line is full (a
+// long channel name). width measures one line.
+func cdTitleLines(s string, tw int, width func(string) int) []string {
+	if s == "" {
+		return []string{""}
+	}
+	var units []string
+	var seg segmenter.Segmenter
+	seg.Init([]rune(s))
+	for it := seg.LineIterator(); it.Next(); {
+		units = append(units, string(it.Line().Text))
+	}
+	var lines []string
+	cur := ""
+	for _, u := range units {
+		if cur != "" && width(strings.TrimRight(cur+u, " ")) > tw {
+			lines = append(lines, cur)
+			cur = ""
+		}
+		cur += u
+		// break-word: a unit wider than a whole line breaks between characters
+		for cur != "" && width(strings.TrimRight(cur, " ")) > tw {
+			rs := []rune(cur)
+			n := 1
+			for n < len(rs) && width(string(rs[:n+1])) <= tw {
+				n++
+			}
+			if n >= len(rs) {
+				break
+			}
+			lines = append(lines, string(rs[:n]))
+			cur = string(rs[n:])
+		}
+	}
+	return append(lines, cur)
 }

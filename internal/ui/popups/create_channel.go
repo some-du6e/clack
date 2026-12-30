@@ -5,6 +5,7 @@ import (
 	"gioui.org/io/event"
 	"image"
 	"image/color"
+	"log"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/widget"
+	"github.com/some-du6e/clack/internal/i18n"
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/ui/theme"
@@ -578,7 +580,7 @@ func (p *AddPeopleModal) Pick(u core.User) {
 	}
 	p.picked = append(p.picked, u)
 	p.ed.SetText("")
-	p.query, p.results = "", nil
+	p.search("") // invalidate any outstanding invitee lookup
 	p.sync()
 }
 
@@ -617,7 +619,10 @@ func (p *AddPeopleModal) Add() {
 	}, func(_ struct{}, err error) {
 		p.adding = false
 		if err != nil {
-			p.h.Toast("Couldn’t add people: " + errText(err))
+			// the add people modal's SUBMIT_ERROR fallback, the modal kept
+			// open (its getInviteErrorMessage table isn't ported)
+			log.Printf("popups: conversations.invite: %v", err)
+			p.h.Toast(i18n.T("channel_invite", "Couldn’t add {erroredCount, plural, =1 {# person} other {# people}} to the channel. Please try again.", "erroredCount", len(ids)))
 			return
 		}
 		p.modal.Dismiss()
@@ -628,18 +633,18 @@ func (p *AddPeopleModal) search(q string) {
 	p.query = q
 	p.gen++
 	gen := p.gen
+	p.results = nil // Enter must never accept a match for the previous query
 	if strings.TrimSpace(q) == "" {
-		p.results = nil
 		return
 	}
+	a := p.h.Core()
 	run(p.h, func(ctx context.Context) ([]core.User, error) {
-		a := p.h.Core()
 		if a == nil {
 			return nil, context.Canceled
 		}
 		return a.SearchUsers(ctx, q, 20)
 	}, func(us []core.User, err error) {
-		if gen != p.gen || err != nil {
+		if gen != p.gen || err != nil || p.Dismissed() || p.h.Core() != a {
 			return
 		}
 		self := ""
@@ -678,7 +683,7 @@ func (p *AddPeopleModal) events(gtx layout.Context) {
 		case widget.SubmitEvent:
 			if len(p.results) > 0 {
 				p.Pick(p.results[0])
-			} else if len(p.picked) > 0 {
+			} else if len(p.picked) > 0 && strings.TrimSpace(p.ed.Text()) == "" {
 				p.Add()
 			}
 		}

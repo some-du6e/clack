@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/some-du6e/clack/internal/logtag"
 )
 
 // ExperimentGroups returns the viewer's experiment assignments
@@ -153,16 +155,18 @@ func (c *Client) SectionsAll(ctx context.Context) ([]Section, error) {
 		}
 		cursor = r.Cursor
 	}
-	// Page through any section whose channel list is truncated: the
-	// sections at once (each section's own pages follow its cursor).
+	// Page through any section whose channel list is truncated, bounded so
+	// workspaces with many large sections don't storm users.channelSections.list.
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
 	for i := range all {
 		if all[i].ChannelIDsPage.Cursor == "" {
 			continue
 		}
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(s *Section) {
-			defer wg.Done()
+			defer func() { <-sem; wg.Done() }()
 			c.sectionPages(ctx, s)
 		}(&all[i])
 	}
@@ -231,7 +235,12 @@ const (
 //
 // Slack's pMap stops starting groups after the first failure and
 // rejects the whole fetch; here every group is asked, so one failed
-// group costs only its own channels.
+// group costs only its own channels. A failed group of several channels
+// (any failure but a rate limit: splitGroup) is asked again channel by
+// channel, so one channel that fails can't take the others down. Only a
+// call that succeeded answers its channels: a failure, an API refusal
+// too, says nothing about the messages (Clack never reads one as a
+// deletion).
 func (c *Client) MessagesList(ctx context.Context, want map[string][]string) (msgs map[string][]Message, answered map[string]bool, err error) {
 	type q struct {
 		Channel    string   `json:"channel"`
@@ -259,21 +268,44 @@ func (c *Client) MessagesList(ctx context.Context, want map[string][]string) (ms
 		errs []error
 		next int
 		wg   sync.WaitGroup
+		// every call, a split group's too, takes one of Slack's
+		// MessagesListConcurrency slots
+		slots = make(chan struct{}, MessagesListConcurrency)
 	)
-	ask := func(g []q) {
+	var ask func(g []q)
+	ask = func(g []q) {
 		b, _ := json.Marshal(g)
 		var r struct {
 			Messages map[string][]Message `json:"messages"`
 		}
+		slots <- struct{}{}
 		err := c.Call(ctx, "messages.list", url.Values{"message_ids": {string(b)}, "org_wide_aware": {"true"}}, &r)
+		<-slots
 		chans := make([]string, len(g))
 		for i := range g {
 			chans[i] = g[i].Channel
 		}
+		if err != nil && len(g) > 1 && splitGroup(ctx, err) {
+			// one channel can fail its group every time (one the viewer
+			// can't read, a huge one that times out, too_many_channels):
+			// each channel on its own, all at once in the calls' slots,
+			// so the others' messages come
+			log.Printf("messages.list: %d channels: %v (%s); one by one", len(g), err, logtag.IDs(chans))
+			var sw sync.WaitGroup
+			for i := range g {
+				sw.Add(1)
+				go func(one []q) {
+					defer sw.Done()
+					ask(one)
+				}(g[i : i+1 : i+1])
+			}
+			sw.Wait()
+			return
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		if err != nil {
-			log.Printf("messages.list: %d channels: %v (%s)", len(g), err, strings.Join(chans, " "))
+			log.Printf("messages.list: %d channels: %v (%s)", len(g), err, logtag.IDs(chans))
 			errs = append(errs, err)
 			return
 		}
@@ -302,6 +334,22 @@ func (c *Client) MessagesList(ctx context.Context, want map[string][]string) (ms
 	}
 	wg.Wait()
 	return msgs, answered, errors.Join(errs...)
+}
+
+// splitGroup reports whether a failed messages.list group is asked again
+// channel by channel: any failure (a request timing out too, its caller's
+// ctx still live) but a rate limit (more calls would only be refused too)
+// and the caller giving up.
+func splitGroup(ctx context.Context, err error) bool {
+	if ctx.Err() != nil || errors.Is(err, RateLimited) {
+		return false
+	}
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status == 429 {
+		return false
+	}
+	var se *Error
+	return !errors.As(err, &se) || se.Code != "ratelimited"
 }
 
 // SearchMessages runs search.messages.
@@ -409,10 +457,13 @@ func (c *Client) SearchUsers(ctx context.Context, query string, count int) ([]Us
 // from app.slack.com, 2026-11-08: count 30, search_email, top_users =
 // the frecency list, default_workspace).
 type UserSearchOpts struct {
-	Count            int
-	SearchEmail      bool
-	TopUsers         []string
-	DefaultWorkspace string
+	Count int
+	// Filter and ExternalTeam are getRemoteMembers' filter (the clauses
+	// joined by " AND ") and external_team (onlyFromExternalTeamId).
+	Filter, ExternalTeam string
+	SearchEmail          bool
+	TopUsers             []string
+	DefaultWorkspace     string
 	// CurrentChannel is the composer's conversation (getRemoteMembers'
 	// current_channel). search_email is only sent when set, as Slack does.
 	CurrentChannel string
@@ -442,6 +493,12 @@ func (c *Client) SearchUsersWith(ctx context.Context, query string, o UserSearch
 	if o.DefaultWorkspace != "" {
 		body["default_workspace"] = o.DefaultWorkspace
 	}
+	if o.Filter != "" {
+		body["filter"] = o.Filter
+	}
+	if o.ExternalTeam != "" {
+		body["external_team"] = o.ExternalTeam
+	}
 	err := c.Edge(ctx, "users/search", body, &r)
 	return r.Results, err
 }
@@ -453,6 +510,7 @@ type ChannelSearchOpts struct {
 	Filter           string
 	TopChannels      []string
 	DefaultWorkspace string
+	ExternalTeam     string // getRemoteChannels' external_team (onlyFromTeamId)
 }
 
 // SearchChannelsWith is edge channels/search with the omniswitcher's args.
@@ -475,6 +533,9 @@ func (c *Client) SearchChannelsWith(ctx context.Context, query string, o Channel
 	if o.DefaultWorkspace != "" {
 		body["default_workspace"] = o.DefaultWorkspace
 	}
+	if o.ExternalTeam != "" {
+		body["external_team"] = o.ExternalTeam
+	}
 	err := c.Edge(ctx, "channels/search", body, &r)
 	return r.Results, err
 }
@@ -495,6 +556,9 @@ type ChannelHit struct {
 	Creator     string   `json:"creator"`
 	Topic       *Purpose `json:"topic"`
 	Purpose     *Purpose `json:"purpose"`
+	// ContextTeamID is the workspace the channel belongs to (filter xws
+	// answers other workspaces' channels too)
+	ContextTeamID string `json:"context_team_id,omitempty"`
 }
 
 func (c *Client) SearchChannels(ctx context.Context, query string, count int) ([]ChannelHit, error) {
@@ -553,6 +617,29 @@ func (c *Client) ChannelMembers(ctx context.Context, ch, marker string, count in
 		filter = "everyone AND NOT bots AND NOT apps"
 	}
 	body := map[string]any{"channels": []string{ch}, "present_first": true, "filter": filter, "count": count}
+	if marker != "" {
+		body["marker"] = marker
+	}
+	var r struct {
+		Results    []User `json:"results"`
+		NextMarker string `json:"next_marker"`
+	}
+	err := c.Edge(ctx, "users/list", body, &r)
+	return r.Results, r.NextMarker, err
+}
+
+// ChannelMembersMatching pages a channel's members as Slack's Members
+// filter asks for them (edge users/list: fetchAndUpsertMembersForChannel,
+// 50 at a time): filter "" is its default, "people"; externalTeam keeps one
+// Slack Connect organization's.
+func (c *Client) ChannelMembersMatching(ctx context.Context, ch, marker, filter, externalTeam string) ([]User, string, error) {
+	if filter == "" {
+		filter = "people"
+	}
+	body := map[string]any{"channels": []string{ch}, "present_first": false, "filter": filter, "index": "users_by_display_name", "count": 50}
+	if externalTeam != "" {
+		body["external_team"] = externalTeam
+	}
 	if marker != "" {
 		body["marker"] = marker
 	}
@@ -651,20 +738,37 @@ func (c *Client) SetPref(ctx context.Context, name, value string) error {
 	return c.Call(ctx, "users.prefs.set", url.Values{"name": {name}, "value": {value}}, nil)
 }
 
+// MediaProgressUpdate is media.progress.update (mediaProgressUpdateFetcher,
+// /AqV, which gnNF's saveMediaProgress calls): where the viewer is in a
+// video, offset_ms of duration_ms. The generated fetcher snake-cases its
+// arguments; Clack leaves out its _x_reason (media-progress-updated).
+func (c *Client) MediaProgressUpdate(ctx context.Context, file string, offsetMS, durationMS int64) error {
+	return c.Call(ctx, "media.progress.update", url.Values{"file": {file},
+		"offset_ms": {strconv.FormatInt(offsetMS, 10)}, "duration_ms": {strconv.FormatInt(durationMS, 10)}}, nil)
+}
+
 // Command is a slash command from commands.list.
 type Command struct {
-	Name    string         `json:"name"`
-	Desc    string         `json:"desc"`
-	Usage   string         `json:"usage"`
-	Type    string         `json:"type"`
-	AppID   string         `json:"app,omitempty"`
-	AppName string         `json:"app_name,omitempty"`
-	Icons   map[string]any `json:"icons,omitempty"` // image_32 … image_512 (+ non-string flags)
+	Name string `json:"name"`
+	// CanonicalName and Aliases are what else the command answers to
+	// (is_match_for_command: canonical_name ?? name, aliases).
+	CanonicalName string         `json:"canonical_name,omitempty"`
+	Aliases       []string       `json:"aliases,omitempty"`
+	Desc          string         `json:"desc"`
+	Usage         string         `json:"usage"`
+	Type          string         `json:"type"`
+	AppID         string         `json:"app,omitempty"`
+	AppName       string         `json:"app_name,omitempty"`
+	Icons         map[string]any `json:"icons,omitempty"` // image_32 … image_512 (+ non-string flags)
 	// RunnableFromThread is is_runnable_from_thread: the command may run
 	// in a thread (isSlashCommandEnabled's Lf).
 	RunnableFromThread bool `json:"is_runnable_from_thread,omitempty"`
 	// Teams are the workspaces the command is installed in (Grid).
 	Teams []string `json:"teams,omitempty"`
+	// WorkspaceAgnostic is is_workspace_agnostic: the command runs the same
+	// in every workspace (the store's isWorkspaceAgnostic; P+cE tY picks no
+	// workspace for it).
+	WorkspaceAgnostic bool `json:"is_workspace_agnostic,omitempty"`
 }
 
 // IconURL picks the best icon for a ~20-36 px command row.
@@ -677,7 +781,36 @@ func (c *Command) IconURL() string {
 	return ""
 }
 
+// Commands is the slash command store's commands as Slack's client loads
+// them: client.appCommands (loadClientAppCommands, "Load apps actions and
+// slash commands for the client": a list of every command the viewer's
+// workspaces have, apps' included). commands.list, which Clack read
+// before, leaves out most apps' commands (on Hack Club 110 of about
+// 9,000: /github and izie's /rss weren't offered and went out as
+// messages, Karim 2026-12-18); it stays the fallback when
+// client.appCommands fails.
 func (c *Client) Commands(ctx context.Context) ([]Command, error) {
+	var r struct {
+		Commands []Command `json:"commands"`
+	}
+	err := c.Call(ctx, "client.appCommands", nil, &r)
+	if err != nil || len(r.Commands) == 0 {
+		// failed, or answered with no list (Slack's always has the core
+		// commands): commands.list
+		return c.commandsList(ctx)
+	}
+	out := make([]Command, 0, len(r.Commands))
+	for _, cmd := range r.Commands {
+		if cmd.Name != "" {
+			out = append(out, cmd)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out, nil
+}
+
+// commandsList is commands.list's commands, by name.
+func (c *Client) commandsList(ctx context.Context) ([]Command, error) {
 	var r struct {
 		Commands map[string]Command `json:"commands"`
 	}
@@ -734,6 +867,8 @@ func (c *Client) PrepareUpload(ctx context.Context, f UploadFile, progress func(
 type UploadedRef struct {
 	ID    string `json:"id"`
 	Title string `json:"title,omitempty"`
+	// Subtype is the File's ("slack_audio" for a voice clip).
+	Subtype string `json:"subtype,omitempty"`
 }
 
 // CompleteUpload is files.completeUpload with Slack's eager-upload args

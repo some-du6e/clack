@@ -14,8 +14,7 @@ package ui
 //     icon hides while there is a query (--with-query), the text starting
 //     where the icon was (padding 12 + the text's 8).
 //
-// Opening shows the switcher with the query it holds, as Slack's
-// omniswitcher keeps its display query.
+// Opening shows the main search popover with the query the top bar holds.
 
 import (
 	"image"
@@ -31,6 +30,7 @@ import (
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // searchBoxState is the box's input state.
@@ -54,11 +54,11 @@ func (a *App) searchBoxIcon() bool {
 	return a.searchQuery == "" || runtime.GOOS == "darwin"
 }
 
-// searchBoxTextX is where the text starts: after the icon (34), or at the
-// box's padding + the text's when the icon hides (20).
+// searchBoxTextX is where the text starts: after the box's 12px padding,
+// the 16px icon and the text's 8px (36), or without the icon (20).
 func (a *App) searchBoxTextX(gtx layout.Context) int {
 	if a.searchBoxIcon() {
-		return gtx.Dp(34)
+		return gtx.Dp(36)
 	}
 	return gtx.Dp(20)
 }
@@ -101,6 +101,11 @@ func (a *App) searchBoxClicked() {
 	a.openSearch(a.searchQuery)
 }
 
+// OpenSearchFromCommand is /search without a query (openFromSlashCommand:
+// the search popover on the box's own query), the composer's
+// searchOpener (UI goroutine).
+func (a *App) OpenSearchFromCommand() { a.openSearch(a.searchQuery) }
+
 // searchBoxClear draws the clear button at the right of a box sw×sh wide
 // at the current origin, with a query only, and empties the query when
 // clicked. It returns the width it took (0 without a query).
@@ -114,8 +119,9 @@ func (a *App) searchBoxClear(gtx layout.Context, sw, sh int) int {
 	at(gtx, image.Pt(sw-bw, (sh-bw)/2), image.Pt(bw, bw), func(gtx layout.Context) layout.Dimensions {
 		d := clickArea(gtx, btn, nil, func(gtx layout.Context) layout.Dimensions {
 			is := gtx.Dp(16)
+			pillBg := theme.Over(c.ChromeHoverTint, theme.Over(c.SearchBg, a.chromeBase(a.searchPill.Min.Add(image.Pt(sw-bw/2, sh/2)))))
 			at(gtx, image.Pt((bw-is)/2, (bw-is)/2), image.Pt(is, is), func(gtx layout.Context) layout.Dimensions {
-				return icons.Get("close")(gtx, 16, c.SearchText)
+				return icons.DrawOn("close", gtx, 16, c.SearchText, pillBg)
 			})
 			return layout.Dimensions{Size: image.Pt(bw, bw)}
 		})

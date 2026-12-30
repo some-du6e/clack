@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+func TestQueue(t *testing.T) {
+	t.Run("HotQueueIdleGapKeepsOnScreen", testHotQueueIdleGapKeepsOnScreen)
+	t.Run("HotQueueDoesNotStarveColdQueue", testHotQueueDoesNotStarveColdQueue)
+}
+
 // Images asked for faster than they load wait in their lane's queue, not
 // in a goroutine each (the emoji picker scrolled through Hack Club's
 // 65,000 emoji parked 30,000 goroutines, 250 MB of stacks): thousands of
@@ -127,7 +132,7 @@ func TestQueuedLoadsDontParkGoroutines(t *testing.T) {
 // must be the last frame, not now. Here a gap of real time passes with no
 // frame drawn, and the on-screen load still jumps the queue; by the clock
 // it would look long off screen and lose to the backlog.
-func TestHotQueueIdleGapKeepsOnScreen(t *testing.T) {
+func testHotQueueIdleGapKeepsOnScreen(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan string, 1000)
 	c := New(func(_ context.Context, u string) ([]byte, error) {
@@ -183,7 +188,7 @@ func TestHotQueueIdleGapKeepsOnScreen(t *testing.T) {
 // loads in a row, so every queued image loads. The scheduler is driven
 // directly here: a fresh on-screen image is re-queued hot every turn
 // (the thrash), while one cold entry waits in the queue.
-func TestHotQueueDoesNotStarveColdQueue(t *testing.T) {
+func testHotQueueDoesNotStarveColdQueue(t *testing.T) {
 	c := New(nil, "", nil)
 	c.mu.Lock()
 	defer c.mu.Unlock()

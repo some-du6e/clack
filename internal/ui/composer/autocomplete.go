@@ -205,7 +205,24 @@ func newAutocomplete(h Host, channelID string) *Autocomplete {
 }
 
 // Close cancels in-flight loads.
-func (ac *Autocomplete) Close() { ac.cancel() }
+func (ac *Autocomplete) Close() {
+	ac.cancel()
+	ac.releaseSnapshot()
+}
+
+// releaseSnapshot lets go of the local sources while the popup is closed:
+// known holds every user core knows, and each composer that had listed
+// once kept its own copy. The next trigger reads them again (refresh).
+// Without a core there is nothing to read them back from.
+func (ac *Autocomplete) releaseSnapshot() {
+	if ac.snapAt.IsZero() || ac.h == nil || ac.h.Core() == nil {
+		return
+	}
+	ac.snapAt = time.Time{}
+	ac.known, ac.dmUsers, ac.convs, ac.rk = nil, nil, nil, rankCtx{}
+	ac.items, ac.itemsOK, ac.sel = nil, false, 0
+	ac.view.cmdW = 0
+}
 
 // Open reports whether the popup is showing.
 func (ac *Autocomplete) Open() bool { return ac.active && len(ac.items) > 0 }
@@ -333,6 +350,7 @@ func (ac *Autocomplete) Update(d *Doc, caret int) {
 	}
 	if !ok {
 		ac.active = false
+		ac.releaseSnapshot()
 		ac.warmEmojiIndex(d, caret)
 		return
 	}

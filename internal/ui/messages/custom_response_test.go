@@ -18,6 +18,19 @@ import (
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
+// Slackbot custom responses are drawn as the team.
+func TestCustomResponse(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"row", testCustomResponseAsTeam},
+		{"initials", testTeamInitials},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // A Slackbot custom response (synthetic: subtype slackbot_response from
 // USLACKBOT, no bot_profile, icons or username, the shape Hack Club's
 // arrive in) is drawn as the team: its name and icon, an info badge with
@@ -28,7 +41,7 @@ import (
 // responses (ReplyBarAvatar, hasSlackbotCustomResponseInThread). Slack's
 // client no longer reads reskin_custom_responses, so forcing it off (as
 // BringBackSlackbot does) changes none of this.
-func TestCustomResponseAsTeam(t *testing.T) {
+func testCustomResponseAsTeam(t *testing.T) {
 	const ch, tsCustom, tsPlain = "C0CRESP", "1700000900.000100", "1700008100.000100" // two hours apart: both headers
 	const tsAsk, tsAskPlain = "1700015300.000100", "1700022500.000100"                // threads Slackbot answered
 	const teamIcon = "https://avatars.invalid/team-88.png"
@@ -188,7 +201,7 @@ func TestCustomResponseAsTeam(t *testing.T) {
 	}
 }
 
-func TestTeamInitials(t *testing.T) {
+func testTeamInitials(t *testing.T) {
 	for in, want := range map[string]string{"Hack Club": "HC", "synthetic": "s", "": "", "  A  b c": "Ab", "(x) y": "y"} {
 		if got := teamInitials(in); got != want {
 			t.Errorf("teamInitials(%q) = %q, want %q", in, got, want)

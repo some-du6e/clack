@@ -14,11 +14,18 @@ import (
 
 	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slick"
 	"github.com/some-du6e/clack/internal/taut"
+	"github.com/some-du6e/clack/internal/ui/blockkit"
+	"github.com/some-du6e/clack/internal/ui/composer"
+	"github.com/some-du6e/clack/internal/ui/inputidle"
+	"github.com/some-du6e/clack/internal/ui/messages"
 	"github.com/some-du6e/clack/internal/ui/openurl"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/richview"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/uiguard"
 	"github.com/some-du6e/clack/internal/ui/uipref"
 )
@@ -31,21 +38,38 @@ type backend struct {
 	slick *slick.Slick // Slick plugins, on Taut's runtime (nil until boot)
 	// tautStarting: startTautAsync is building the runtimes
 	tautStarting bool
+	// tautDeferJS: the real window's plugins (the JS engine) start after
+	// the launch's first real frame (startDeferredTaut); the runtimes
+	// themselves, with the theme and the user CSS, are made at once
+	tautDeferJS bool
+	// pluginStyled: this session's plugins added CSS of their own
+	// (ui.json's plugin_styled for the next start)
+	pluginStyled atomic.Bool
 
-	m       model
-	started bool
-	ctx     context.Context
-	cancel  context.CancelFunc
-	unsub   func()
+	m        model
+	started  bool
+	stopOnce sync.Once
+	stopDone chan struct{}
+	ctx      context.Context
+	cancel   context.CancelFunc
+	unsub    func()
 	// people: the viewer and the partners and members of the model's
 	// DMs, app DMs and group DMs (apply), the people handle's presence
 	// and profile changes can show; the event goroutine reads it (wants)
 	people atomic.Pointer[map[string]bool]
+	// emojiNames: the emoji the model draws (noteEmoji); emojiVer is the
+	// emoji map its images are from, once emojiSynced (model_emoji.go)
+	emojiNames  atomic.Pointer[map[string]bool]
+	emojiVer    uint64
+	emojiSynced bool
 
-	selfID string
-	domain string
-	teamID string
-	ext    map[string]*convInfo // ResolveConv results for convs outside the sidebar
+	selfID     string
+	domain     string
+	teamID     string
+	imByUser   map[string][]*convInfo // O(1) presence/user lookup by user ID (avoids scanning 2000+ Convs per RTM event)
+	mpimByUser map[string][]*convInfo
+	notes      noteOrder            // notifications waiting for their lookups, in order (notify_conv.go)
+	ext        map[string]*convInfo // ResolveConv results for convs outside the sidebar
 	// extGen counts forgetExt calls per conversation: a resolve that
 	// started before one is stale and must not land (resolved).
 	extGen map[string]int
@@ -68,7 +92,8 @@ type backend struct {
 	chanDrafts map[string][]core.Draft
 
 	tabCache map[string][]chTab
-	tabsDone map[string]bool // the header shows what there is: opened() finished, or the header cache filled it (reveal.go)
+	tabSrc   map[string]tabRead // what each tab bar was built from (tabs)
+	tabsDone map[string]bool    // the header shows what there is: opened() finished, or the header cache filled it (reveal.go)
 	// headerReads is what this session's header reads of each
 	// conversation brought (opened): whether one answered every part (the
 	// header cache can't be newer then), the last tabs read and the
@@ -82,6 +107,21 @@ type backend struct {
 	pluginsOnce  sync.Once
 	bookmarks    map[string][]core.Bookmark
 	fetched      map[string]time.Time
+	// headerGen numbers each channel's header reads (opened), and
+	// headerLanded is the newest whose tab read worked and landed: an
+	// answer older than that one is dropped. Each read posts once its
+	// three calls are back, so an older one could post last: a read that
+	// started before a Hide tab, its members call slow, put the hidden tab
+	// back on the bar after the read the hide asked for (files-filters-3's
+	// push ci, run 44980164338: reads of 1 tab, then 0 and 0, and the bar
+	// kept 1). A newer read that fails lands nothing, so an older good
+	// answer still lands after it (dropping on any newer read left a cold
+	// start's bar empty when the newer one failed: no cache, no retry).
+	headerGen, headerLanded map[string]int
+	// headerStarted and headerAnswered count the header reads opened
+	// started and the answers that came back to the UI goroutine (landed
+	// or dropped): tests wait for every read out to have answered
+	headerStarted, headerAnswered int
 	// side is what opened() read for a conversation's header (facepile,
 	// member count, topic), kept here so it lands whenever the
 	// conversation's row exists: the restored channel's read usually
@@ -95,15 +135,27 @@ type backend struct {
 
 	snapMu      sync.Mutex
 	snapPending bool
+	snapWaiters atomic.Int32
 	snapSeq     uint64 // the core.Snapshot.Seq applied last (apply skips older)
 
 	booted time.Time // Boot's answers are applied
 	// warmAt is when the boot data's sidebar was applied (a warm start:
 	// core.WarmSnapshot), before Boot answered; the boot placeholder lifts
 	// on it as on booted (reveal.go)
-	warmAt    time.Time
-	onSignOut func()
-	app       *App
+	warmAt time.Time
+	app    *App
+
+	// noteIgnoreDND are the messages ("channel/ts") a dnd_override showed
+	// with Do Not Disturb ignored, Slack's _ignore_dnd; noteDNDHeld (and
+	// its order) the message events DND held back lately, which a
+	// dnd_override can show; noteShown and noteShownOrder the
+	// notifications shown lately (notify_dm.go). UI goroutine.
+	noteIgnoreDND      map[string]bool
+	noteIgnoreDNDOrder []string
+	noteDNDHeld        map[string]core.Event
+	noteDNDHeldOrder   []string
+	noteShown          map[string]bool
+	noteShownOrder     []string
 }
 
 // A core call that waits for Boot on the UI goroutine freezes the window
@@ -128,9 +180,20 @@ func newBackend(c *core.App, cacheDir string) *backend {
 
 // Attach connects the app to core. Call before Run, or after login.
 func (a *App) Attach(c *core.App, cacheDir string) {
+	if on := a.prefs.CanvasQuipEdit; on != nil { // ui.json's canvas_quip_edit; unset is core's default, on (canvas_edit.go)
+		c.SetQuipEdit(*on)
+	}
 	a.data = newBackend(c, cacheDir)
-	a.data.onSignOut = a.opts.SignOut
-	if a.win != nil && a.login == nil {
+	if key := WorkspaceKey(c); key != "" {
+		a.bgs.unreadMu.Lock()
+		delete(a.bgs.unreads, key)
+		a.bgs.unreadMu.Unlock()
+	}
+	// a session is open: the sign-in card (with any switch or add in
+	// progress) is done. Done here, not on the card's own success, so a
+	// switch from the card or the menu ends it too.
+	a.login = nil
+	if a.win != nil {
 		a.data.start(a)
 	}
 }
@@ -150,7 +213,15 @@ func (b *backend) start(a *App) {
 	b.started = true
 	b.app = a
 	b.ctx, b.cancel = context.WithCancel(context.Background())
+	if !a.inert { // the viewer's activity to the socket (presence_activity.go)
+		a.tickler.Store(b.core)
+		inputidle.OnPress(a.presencePressed)
+		go presencePoll(b.ctx, b.core)
+	}
 	installMemberRead(b.core) // mentions ask for their members as they draw (lazy_users.go)
+	// every message view reads and writes the account's expandables
+	// (Slack's expandables store: collapsed previews, core expandables.go)
+	richview.SetExpander(b.core)
 	// the sidebar rules keep a closed DM with a huddle on: they read the
 	// huddle UI's rooms (huddle_wire.go sbHuddleSync rebuilds on a change)
 	b.core.SetHuddleChannels(a.huddles().HuddleChannels)
@@ -162,12 +233,22 @@ func (b *backend) start(a *App) {
 				continue
 			}
 			ev := ev
-			a.Post(func() { b.handle(a, ev) })
+			post := a.Post
+			if ev.Type == "message" || ev.Type == "presence" { // handle says when it changed what shows
+				post = a.postQuiet
+			}
+			post(func() {
+				if b.live(a) {
+					b.handle(a, ev)
+				}
+			})
 		}
 	}()
-	// Live updates only when the user opted in (realtime.go); core polls
-	// otherwise. Set before Boot so the socket is never opened unasked.
-	b.core.SetRealtime(a.realtimeOn())
+	// Live updates only when the user opted in (realtime.go) and the caller's
+	// realtime claim gate allows this session; core polls otherwise. Set before
+	// Boot so a conflicting or -no-realtime socket is never opened.
+	wantRT := a.realtimeOn() && (a.bgs.rtAllow == nil || a.bgs.rtAllow(b.core))
+	b.core.SetRealtime(wantRT)
 	a.attachOpenFiles(b.core)      // the Files sidebar's Recently viewed (files_open.go)
 	if b.core.S.HasCachedPrefs() { // the cached account theme paints the first frame
 		a.applyAccountPrefs(b.core.Prefs())
@@ -178,11 +259,39 @@ func (b *backend) start(a *App) {
 	// "booted"), Block Kit, the restored channel's header (tabs, bookmarks,
 	// member count and facepile) and the drafts' sidebar markers. The
 	// window stays covered until they're in (reveal.go).
-	if a.inert {
+	switch {
+	case a.inert:
 		// the introduction's preview renderer: no plugin system at all (no
 		// Taut or Slick runtime, plugin config, storage or slots)
 		b.pluginsOnce.Do(func() { close(b.pluginsReady) })
-	} else {
+	default:
+		a.setBGPluginPending()
+		if a.rv.inRun {
+			// The real window's launch. The runtimes are made at once:
+			// taut.New and slick.New install the user CSS and the Slick
+			// theme (Go only, ms), which the reveal waits for, so the
+			// client's first frame is in the theme. What last session's
+			// plugins showed decides the rest (reveal.go): the components
+			// they patched are watched for in the first frames, and when
+			// they showed nothing (no patch, no CSS of their own) the
+			// plugins (the JS engine) start after the first real frame,
+			// so they don't take the CPU it needs; otherwise at once, as
+			// the reveal may wait for them. A cold start (no boot data)
+			// starts them at once too (below), and a window that draws
+			// nothing (started hidden) after tautDeferMax.
+			if !a.rv.done { // the launch's reveal, not a sign-in's later (it clears them)
+				slackc.SetExpected(a.prefs.PluginPatched)
+				// meta.json's custom emoji and user groups (6.6 MB and
+				// 0.4 MB on Hack Club) load after the first real frame:
+				// it doesn't draw them (the boot data has the few it
+				// does), and decoding them took the CPU it needs
+				b.core.DeferCacheRest()
+			}
+			if len(a.prefs.PluginPatched) == 0 && !a.prefs.PluginStyled {
+				b.tautDeferJS = true
+				time.AfterFunc(tautDeferMax, func() { b.post(a, func() { b.startDeferredTaut(a) }) })
+			}
+		}
 		b.startTautAsync(a)
 	}
 	b.startBlockkit(a)
@@ -199,10 +308,7 @@ func (b *backend) start(a *App) {
 	// the header cache. Boot's answers replace them below.
 	go func() {
 		snap, warm := b.core.WarmSnapshot() // the disk reads only
-		a.Post(func() {
-			if a.data != b || b.ctx.Err() != nil {
-				return // signed out or switched meanwhile
-			}
+		b.post(a, func() {
 			if warm && b.booted.IsZero() {
 				b.apply(a, snap)
 				b.warmAt = time.Now()
@@ -210,6 +316,9 @@ func (b *backend) start(a *App) {
 				if a.router.Current() == "" {
 					a.openDefault()
 				}
+			}
+			if b.warmAt.IsZero() {
+				b.startDeferredTaut(a) // not a warm start: its placeholder waits for the plugins
 			}
 			if ch := a.router.Current().Channel(); ch != "" {
 				b.headerFromCache(ch)
@@ -220,7 +329,7 @@ func (b *backend) start(a *App) {
 		t0 := time.Now()
 		if err := b.core.Boot(b.ctx); err != nil {
 			log.Printf("ui: boot: %v", err)
-			a.Post(func() { a.Toast("Couldn't connect to Slack: " + err.Error()) })
+			b.post(a, func() { a.Toast("We had some trouble connecting.") }) // Slack's connection trouble text; the error is logged above
 		}
 		snap := b.core.Snapshot()
 		log.Printf("ui: core ready %v after boot start (%d convs)", time.Since(t0).Round(time.Millisecond), len(snap.Convs))
@@ -229,14 +338,21 @@ func (b *backend) start(a *App) {
 				a.Invalidate()
 			}
 		}()
-		a.Post(func() {
+		b.post(a, func() {
 			b.apply(a, snap)
 			applog.Mark("sidebar-live", fmt.Sprintf("%d convs", len(snap.Convs)))
 			b.booted = time.Now()
-			if a.router.Current() == "" {
-				a.openDefault()
-			} else if ch := a.router.Current().Channel(); ch != "" {
-				b.opened(ch) // started at once; a no-op unless that failed early
+			a.runQueuedDetach(b) // a detach queued while this workspace started (background_session.go)
+			a.runQueuedBGSwitch(b)
+			if a.data != b {
+				return
+			}
+			if !a.consumePendingBGNav(b) {
+				if a.router.Current() == "" {
+					a.openDefault()
+				} else if ch := a.router.Current().Channel(); ch != "" {
+					b.opened(ch) // started at once; a no-op unless that failed early
+				}
 			}
 			if b.slick != nil { // the team id is certain now
 				a.slickRoute(a.router.Current())
@@ -245,6 +361,36 @@ func (b *backend) start(a *App) {
 			b.a11yNewUserDefaults(a) // a11y_defaults.go
 		})
 	}()
+}
+
+// tautDeferMax is how long the real window's plugin runtimes wait at most
+// for its first real frame (a window started hidden draws none).
+const tautDeferMax = 2 * time.Second
+
+// startDeferredTaut starts the plugins the launch left for later, once
+// (UI goroutine): now when the runtimes are in, else as installTaut puts
+// them in (startTautAsync).
+func (b *backend) startDeferredTaut(a *App) {
+	if !b.tautDeferJS || a.data != b || b.ctx.Err() != nil {
+		return
+	}
+	b.tautDeferJS = false
+	startRuntimes(b.taut, b.slick)
+	if !b.tautStarting && (b.taut == nil || chanClosed(b.taut.StartDone())) && (b.slick == nil || chanClosed(b.slick.StartDone())) {
+		a.setBGPluginReady(b.taut, b.slick)
+	}
+	a.runQueuedBGSwitch(b)
+}
+
+// startRuntimes starts Taut's and Slick's plugins (made with DeferStart;
+// a no-op for runtimes already started).
+func startRuntimes(t *taut.Taut, s *slick.Slick) {
+	if t != nil {
+		t.Start()
+	}
+	if s != nil {
+		s.Start()
+	}
 }
 
 // maybePresencePrompt is maybeOpenPresencePromptDialog: once connected,
@@ -266,8 +412,11 @@ func (b *backend) maybePresencePrompt(a *App) {
 		if err != nil || !away {
 			return
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			popups.ConfirmAway(a, func() {
+				if !b.live(a) {
+					return
+				}
 				if !b.m.SelfActive {
 					b.togglePresence()
 				} else {
@@ -318,7 +467,7 @@ func (b *backend) loadDrafts(a *App) {
 				byChan[d.Channel] = append(byChan[d.Channel], d)
 			}
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			if seq != b.draftSeq {
 				return
 			}
@@ -336,39 +485,72 @@ func (b *backend) loadDrafts(a *App) {
 	}()
 }
 
+// live reports whether b is still the window's session, on the UI
+// goroutine: a stop (quit, sign out, switch, sign-in again) ends it for
+// good, and a session attached over it is no longer a.data.
+func (b *backend) live(a *App) bool {
+	return a.data == b && (b.ctx == nil || b.ctx.Err() == nil)
+}
+
+// post runs f on the UI goroutine, from any goroutine, while b is still
+// live. A callback a stop overtook (an event, a read, a timer, or a Post
+// queued before the switch) is dropped, so it never applies the old
+// workspace's prefs, theme or state to the session that replaced it.
+func (b *backend) post(a *App, f func()) {
+	a.Post(func() {
+		if b.live(a) {
+			f()
+		}
+	})
+}
+
 // stop drops this backend (quit, sign out, account switch, session
 // ended). UI goroutine: it detaches the UI and stops core's traffic at
 // once, and closes the rest in the background, because closing Taut runs
 // every plugin's stop hook (seconds with a slow plugin) and core.Close
 // writes the metadata cache. The channel closes when all of it is done.
 func (b *backend) stop() <-chan struct{} {
-	s, t := b.slick, b.taut
-	b.detachTaut()
-	b.stopBlockkit()
-	uninstallMemberRead(b.core)
-	if b.cancel != nil {
-		b.cancel()
-	}
-	if b.unsub != nil {
-		b.unsub()
-	}
-	// Every caller drops this backend: stop core's socket and loops too,
-	// or the old session keeps a second realtime connection open next to
-	// the new one.
-	b.core.StopTraffic() // Close, below and off this goroutine, waits for disk saves
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// the next warm start's sidebar and headers first: the window's
-		// close waits only so long, and plugins' stop hooks can be slow
-		b.core.SaveWarm()
-		// a section collapse still in its 3 s debounce goes out now
-		// (flushPendingChannelSectionCollapsedSync on teardown)
-		b.core.FlushSectionCollapsed()
-		closeTaut(s, t)
-		_ = b.core.Close()
-	}()
-	return done
+	b.stopOnce.Do(func() {
+		b.stopDone = make(chan struct{})
+		s, t := b.slick, b.taut
+		if b.app != nil {
+			b.app.tickler.CompareAndSwap(b.core, nil) // this session's: no tickles once it ends
+		}
+		b.detachTaut()
+		b.stopBlockkit()
+		uninstallMemberRead(b.core)
+		if b.cancel != nil {
+			b.cancel()
+		}
+		if b.unsub != nil {
+			b.unsub()
+		}
+		// Every caller drops this backend: stop core's socket and loops too,
+		// or the old session keeps a second realtime connection open next to
+		// the new one.
+		b.core.StopTraffic() // Close, below and off this goroutine, waits for disk saves
+		done := b.stopDone
+		go func() {
+			defer close(done)
+			// the next warm start's sidebar and headers first: the window's
+			// close waits only so long, and plugins' stop hooks can be slow
+			b.core.SaveWarm()
+			// a section collapse still in its 3 s debounce goes out now
+			// (flushPendingChannelSectionCollapsedSync on teardown)
+			b.core.FlushSectionCollapsed()
+			closeTaut(s, t)
+			_ = b.core.Close() // and its Release: core's maps keyed by the App
+			// what the UI's packages keep of the session beside it: its
+			// message hub, its app DMs, its plugin credit names (each kept the
+			// session in memory for good after a sign-out or a switch;
+			// ci-speed-3)
+			messages.ForgetCore(b.core)
+			blockkit.ForgetCore(b.core)
+			composer.ForgetCore(b.core)
+			forgetCreditNames(b.core.S)
+		}()
+	})
+	return b.stopDone
 }
 
 // resnapshot rebuilds the model off the UI goroutine (sidebar_changed,
@@ -382,6 +564,10 @@ func (b *backend) resnapshot(a *App) {
 	}
 	b.snapPending = true
 	b.snapMu.Unlock()
+	ctx := b.ctx // the session's end: a wait for its data gives up with it
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	go func() {
 		time.Sleep(150 * time.Millisecond)
 		b.snapMu.Lock()
@@ -391,9 +577,16 @@ func (b *backend) resnapshot(a *App) {
 		// start's Boot applies its own snapshot when it ends); from then on
 		// (a warm start's boot data) what the store holds now, so a change
 		// made before Boot finished shows at once
-		<-b.core.DataReady()
+		b.snapWaiters.Add(1)
+		select {
+		case <-b.core.DataReady():
+			b.snapWaiters.Add(-1)
+		case <-ctx.Done():
+			b.snapWaiters.Add(-1)
+			return
+		}
 		snap := b.core.SnapshotNow()
-		a.Post(func() { b.apply(a, snap) })
+		b.post(a, func() { b.apply(a, snap) })
 	}()
 }
 
@@ -450,7 +643,7 @@ func (b *backend) apply(a *App, s core.Snapshot) {
 		if c.Kind == "im" {
 			if u, ok := s.Users[c.User]; ok {
 				ci.Avatar = u.Avatar
-				ci.StatusEmoji = u.StatusEmojiURL
+				ci.StatusEmoji, ci.statusCode = u.StatusEmojiURL, u.StatusEmoji
 				ci.Active = u.Presence == "active"
 				ci.Bot = u.IsBot
 				if u.Name != "" {
@@ -477,6 +670,20 @@ func (b *backend) apply(a *App, s core.Snapshot) {
 		convs[c.ID] = ci
 	}
 	m.Convs = convs
+	imByUser := make(map[string][]*convInfo, len(convs)/2)
+	mpimByUser := make(map[string][]*convInfo, 64)
+	for _, ci := range convs {
+		if (ci.Kind == "im" || ci.Kind == "app") && ci.User != "" {
+			imByUser[ci.User] = append(imByUser[ci.User], ci)
+		} else if ci.Kind == "mpim" {
+			for _, uid := range ci.Members {
+				if uid != "" {
+					mpimByUser[uid] = append(mpimByUser[uid], ci)
+				}
+			}
+		}
+	}
+	b.imByUser, b.mpimByUser = imByUser, mpimByUser
 	b.notePeople()
 	m.FilterNames = s.FilterNames
 	m.Sections = m.Sections[:0]
@@ -514,7 +721,9 @@ func (b *backend) apply(a *App, s core.Snapshot) {
 		}
 		m.Sections = append(m.Sections, ss)
 	}
-	m.threadsUnread = s.Threads.Unread
+	b.noteEmoji()
+	b.emojiSynced = false // the snapshot may be older than the emoji map
+	m.threadsUnread, m.threadMentions = b.core.ThreadsLink()
 	b.recount()
 	m.version++
 	a.Invalidate()
@@ -546,11 +755,8 @@ func defaultSectionName(t string) string {
 	return "Section"
 }
 
-func (b *backend) mpimName(c *core.Conv, self string) string {
-	return b.mpimNameBy(c, self, b.core.User)
-}
-
-// mpimNameBy is mpimName reading the members with user.
+// mpimNameBy is a group DM's name for the sidebar: its custom name, else
+// its members' names but self's, read with user, else its mpdm slug.
 func (b *backend) mpimNameBy(c *core.Conv, self string, user func(string) (core.User, bool)) string {
 	if n, ok := b.core.MpdmCustomName(c.ID); ok { // mpdm_naming (core/mpdm_name.go)
 		return n
@@ -643,23 +849,21 @@ func (b *backend) recount() {
 	}
 }
 
-// wantsNotify applies Notifications > Desktop notifications (users.prefs
-// all_notifications_prefs: the channel's desktop override, else
-// global_desktop): everything, mentions_dms (DMs, mentions and keywords:
-// mention) or nothing.
+// wantsNotify is a channel's level, getCalculatedDesktopNotifySetting
+// (users.prefs all_notifications_prefs: the channel's desktop override,
+// else global_desktop): everything, or mentions_dms (mentions and
+// keywords: mention). "nothing" reads as mentions_dms, the override's
+// and the global's alike (getCalculatedNotifySetting,
+// getGlobalChannelNotifySetting; notify_dm.go): the desktop push switch,
+// not the level, turns notifications off. A DM has no level
+// (shouldShowNotificationForDirectMessage).
 func (b *backend) wantsNotify(ch string, mention bool) bool {
 	p := b.core.Prefs()
 	level := p.GlobalDesktop
 	if o := p.ChannelNotify[ch].Desktop; o != "" && o != "default" {
 		level = o
 	}
-	switch level {
-	case "everything":
-		return true
-	case "nothing":
-		return false
-	}
-	return mention
+	return level == "everything" || mention
 }
 
 // handle applies one realtime event to the model.
@@ -670,6 +874,7 @@ func (b *backend) handle(a *App, ev core.Event) {
 	m := &b.m
 	changed := false
 	switch ev.Type {
+	case "expandables": // a preview collapsed or expanded (a caret, /collapse, /expand): the views lay out again (their gen check)
 	case "experiments": // a group changed (experiments.getByUser, a plugin's override): the sidebar rules and names read them
 		b.resnapshot(a)
 		b.loadDrafts(a) // which drafts a row counts follows the draft experiments
@@ -695,6 +900,10 @@ func (b *backend) handle(a *App, ev core.Event) {
 		if ev.Count != nil {
 			changed = b.setCount(ev.Channel, *ev.Count)
 		}
+		changed = changed || b.activityBadgeMoved()
+		if a.showsConv(ev.Channel) {
+			a.Invalidate() // its header and footer read core as they draw
+		}
 		b.maybeNotify(a, ev)
 	case "update":
 		// messageChanged: under defer_notification_3p_streaming the message
@@ -705,6 +914,14 @@ func (b *backend) handle(a *App, ev core.Event) {
 		}
 	case "desktop_notification": // a followed thread's reply (notify_threads.go)
 		b.desktopNotification(a, ev)
+	case "saved":
+		if ev.Name == "due" { // a Later reminder coming due (notify_saved.go)
+			b.savedDue(a, ev)
+		}
+	case "dnd_override": // a sender's notify anyway (notify_dm.go)
+		b.noteDNDOverride(a, ev)
+	case "activity_breakthrough": // an activity entry breaking focus mode (focus_mode.go)
+		a.focusBreakthrough(ev.Channel)
 	case "marked", "counts":
 		if ev.Count != nil && ev.Channel != "" {
 			changed = b.setCount(ev.Channel, *ev.Count)
@@ -721,16 +938,30 @@ func (b *backend) handle(a *App, ev core.Event) {
 		changed = changed || b.activityBadgeMoved()
 	case "activity_badges": // badge_counts_updated or a mark read (core activity_badges.go)
 		changed = b.activityBadgeMoved()
+	case "threads_state": // update_thread_state taken at once: the reply bars' Unread mark (core thread_unreads.go)
+		changed = true
+	case "thread_activity": // a channel's unread thread activity: its reply bars' Unread marks (core channel_thread_activity.go)
+		a.Invalidate()
 	case "presence":
-		for _, c := range m.Convs {
-			if c.Kind == "im" && (c.User == ev.UserID || contains(ev.Users, c.User)) {
-				c.Active = ev.Presence == "active"
-				changed = true
+		// the socket says again and again what the rows show already: only a
+		// dot that turns draws
+		active := ev.Presence == "active"
+		self := false
+		for _, uid := range append([]string{ev.UserID}, ev.Users...) {
+			self = self || uid == b.selfID
+			for _, c := range b.dmsWith(uid) {
+				if c.Kind == "im" && c.Active != active {
+					c.Active = active
+					changed = true
+				}
 			}
 		}
-		if ev.UserID == b.selfID || contains(ev.Users, b.selfID) {
-			m.SelfActive = ev.Presence == "active"
+		if self && m.SelfActive != active {
+			m.SelfActive = active
 			changed = true
+		}
+		if a.readsPresence() {
+			a.Invalidate()
 		}
 	case "user":
 		if ev.User != nil {
@@ -738,15 +969,20 @@ func (b *backend) handle(a *App, ev core.Event) {
 				m.SelfName, m.SelfAvatar = ev.User.Name, ev.User.Avatar
 				changed = true
 			}
-			for _, c := range m.Convs {
-				switch {
-				case (c.Kind == "im" || c.Kind == "app") && c.User == ev.User.ID:
-					c.Avatar, c.Name, c.StatusEmoji = ev.User.Avatar, ev.User.Name, ev.User.StatusEmojiURL
-					changed = true
-				case c.Kind == "mpim" && contains(c.Members, ev.User.ID):
-					changed = true // its name lists its members
+			for _, c := range b.dmsWith(ev.User.ID) {
+				c.Avatar, c.StatusEmoji, c.statusCode = ev.User.Avatar, ev.User.StatusEmojiURL, ev.User.StatusEmoji
+				if ev.User.Name != "" { // as apply: a nameless profile keeps the row's name
+					c.Name = ev.User.Name
 				}
+				changed = true
 			}
+			for _, c := range b.mpimByUser[ev.User.ID] { // its name lists its members
+				if cv, ok := b.core.Conv(c.ID); ok {
+					c.Name = b.mpimNameBy(&cv, b.selfID, b.core.RawUser)
+				}
+				changed = true
+			}
+			b.noteEmoji() // a new status's emoji
 		}
 	case "conv", "conv_removed", "sidebar_changed", "resync", "team": // "prefs" is handled above (it resnapshots too)
 		if ev.Type == "conv_removed" && ev.Channel != "" {
@@ -756,7 +992,20 @@ func (b *backend) handle(a *App, ev core.Event) {
 			b.refreshExt(ev.Channel) // a non-member channel looked up again (renamed, unarchived): its header and footer
 		}
 		b.resnapshot(a)
+	case "member_count_stale":
+		// someone joined or left: the open channel's header draws the
+		// count, and its draw refetches a stale one (getMembershipCountsByChannelId's
+		// maybeRefetch, core/membership_counts.go); the answer comes back
+		// as "member_count"
+		if b.core != nil && ev.Channel != "" && a.router.Current().Channel() == ev.Channel {
+			b.core.RefreshMemberCount(ev.Channel)
+		}
+	case "team_info": // an external organization's name and icon: the Slack Connect bar, senders' badges
+		a.Invalidate()
 	case "member_count":
+		if ev.Conv != nil && ev.Conv.IsShared {
+			a.Invalidate() // the Slack Connect bar counts its external people (core/connect_bar.go)
+		}
 		// users/counts answered after the page showed (core History's side
 		// read): the header draws the count from the row, so set it there
 		// (no snapshot, and no sidebar rebuild, for one number)
@@ -778,11 +1027,15 @@ func (b *backend) handle(a *App, ev core.Event) {
 		b.resnapshot(a)
 		a.Invalidate()
 	case "names":
-		// core resolved channel/user/bot names in the background: re-read
-		// the visible conversations so mentions and headers re-render.
+		// core resolved channel/user/bot names in the background: the
+		// sidebar and the headers read them again. The message lists see
+		// to themselves: their hub converts again the messages that read
+		// one of the names, and only those (messages/hub.go reconvert).
+		// Read again whole here too, a conversation paged back to 3,000
+		// messages parsed all of them for every few people a scroll met.
 		b.resnapshot(a)
-		a.refreshVisible()
 		a.Invalidate()
+		a.canvasJumpNames(ev.Users) // a jump that waited for its canvas's files.info (canvas_open.go)
 		for id := range b.ext {
 			// re-resolve closed-DM headers, keeping what they show until
 			// the new answer lands: forgetting them blanked the header and
@@ -798,7 +1051,7 @@ func (b *backend) handle(a *App, ev core.Event) {
 	case "connection":
 		m.Connected = ev.Connected
 		changed = true
-	case "client_online": // isClientOnline changed: the switcher's offline notice reads it (core/online.go)
+	case "client_online": // isClientOnline or the connection banner changed (core/online.go, reach.go)
 		a.Invalidate()
 	case "permissions": // permissions/info answered (core.ChannelGrant): the topic's Edit reads it
 		a.Invalidate()
@@ -808,6 +1061,21 @@ func (b *backend) handle(a *App, ev core.Event) {
 		a.Invalidate()
 	case "pins_tab", "bookmarks": // the Pins tab's rows, the folders' bookmarks (core/channel_pins.go, bookmark_folders.go)
 		a.Invalidate()
+	case "list_prefs": // a conversation's list prefs: the composer's + reads can_upload_files (core/upload_gates.go)
+		a.Invalidate()
+	case "emoji_changed": // one the model draws (wants): the frame resolves it (syncEmoji)
+		a.Invalidate()
+	case "emoji_packs": // the emoji pack store (core/emoji_packs.go): the Add emoji dialog, the picker's pack groups, the composer's badge
+		a.Invalidate()
+	}
+	switch ev.Type {
+	case "threads_state", "counts", "marked", "activity_badges":
+		// the Threads link reads the threads' state and channel_badges'
+		// thread_mentions (core ThreadsLink)
+		if u, n := b.core.ThreadsLink(); u != m.threadsUnread || n != m.threadMentions {
+			m.threadsUnread, m.threadMentions = u, n
+			changed = true
+		}
 	}
 	if changed {
 		b.recount()
@@ -821,8 +1089,8 @@ func (b *backend) handle(a *App, ev core.Event) {
 // brings typing, reactions, new emoji, presence and profile changes about
 // conversations and people the window doesn't show, many a second (Karim
 // 2026-11-14: Hack Club's, while Clack sat idle): handle only logs typing,
-// leaves updates other than a settled stream to the message lists, never
-// reads new emoji, and changes the model for presence and profiles of the
+// leaves updates other than a settled stream to the message lists, reads
+// only the emoji the model draws, and changes the model for presence and profiles of the
 // viewer and DM people only. The lists' hub, the composer and the views
 // follow the events they draw on their own.
 func (b *backend) wants(ev core.Event) bool {
@@ -831,7 +1099,9 @@ func (b *backend) wants(ev core.Event) bool {
 		return os.Getenv("CLACK_TYPINGLOG") != ""
 	case "update":
 		return ev.StreamDone
-	case "emoji_changed", "hydrated": // hydrated: start's WarmSnapshot goroutine applies the boot data
+	case "emoji_changed":
+		return b.drawsEmoji(ev)
+	case "hydrated": // hydrated: start's WarmSnapshot goroutine applies the boot data
 		return false
 	case "presence":
 		return b.shows(ev.UserID) || b.shows(ev.Users...)
@@ -878,15 +1148,41 @@ func (b *backend) notePeople() {
 			}
 		}
 	}
+	for _, c := range b.ext { // a closed DM's header shows its partner too
+		if c != nil && c.User != "" {
+			p[c.User] = true
+		}
+	}
 	b.people.Store(&p)
 }
 
+// dmsWith is every DM with id the window can show: the model's, and a
+// closed one opened from search (ext).
+func (b *backend) dmsWith(id string) []*convInfo {
+	if id == "" {
+		return nil
+	}
+	out := slices.Clip(b.imByUser[id])
+	for _, c := range b.ext {
+		if c != nil && c.User == id {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // maybeNotify is maybeShowNotification for a message (or a settled
-// stream's update): ephemerals (Slackbot's "you can't @channel here")
-// never notify, and under defer_notification_3p_streaming neither does a
-// message still streaming ("Skip notification for in-progress streaming
-// message"); the rest follow the viewer's notification prefs. The
-// conversation comes from core, not the sidebar's rows, and what the
+// stream's update): a notice this client made ("Only visible to you",
+// core LocalEphemeral: Slack's addEphemeralMessage) never notifies, and
+// under defer_notification_3p_streaming neither does a message still
+// streaming ("Skip notification for in-progress streaming message"). A
+// conversation whose desktop push is off never does, nor one the viewer
+// isn't in (2) unless the message mentions them in a canvas (a
+// document_mention in its file channel), nor an ephemeral in a file
+// channel (28). A DM's message follows
+// shouldShowNotificationForDirectMessage and any other's, a join, a topic
+// or a pin too, shouldShowNotificationForChannelMessage (notify_dm.go).
+// The conversation comes from core, not the sidebar's rows, and what the
 // notification names is looked up first when the store can't name it
 // yet (notify_conv.go).
 func (b *backend) maybeNotify(a *App, ev core.Event) { b.maybeNotifyAfter(a, ev, false) }
@@ -894,62 +1190,207 @@ func (b *backend) maybeNotify(a *App, ev core.Event) { b.maybeNotifyAfter(a, ev,
 // maybeNotifyAfter is maybeNotify; resolved: the lookups it needed ran
 // (noteResolve), so it shows what it has.
 func (b *backend) maybeNotifyAfter(a *App, ev core.Event, resolved bool) {
-	if ev.Msg == nil || ev.Msg.User == b.selfID || ev.Msg.System || b.core.Interactive().Ephemeral(ev.Channel, ev.TS) {
+	b.noteRun(b.noteFlowFor(a), ev, resolved)
+}
+
+// noteFlow is one notification path's part of noteRun, the one decision
+// every path makes (Slack's maybeShowNotification). app is the window whose
+// focus and route the on-screen rule reads: a background session passes an
+// unfocused App, so it never reads the foreground's. post runs a
+// continuation on the path's goroutine (noteResolve, noteOrder). show
+// renders and delivers what the decision showed.
+type noteFlow struct {
+	app  *App
+	post func(func())
+	show func(ev core.Event, c *convInfo)
+}
+
+// noteFlowFor is the foreground's noteFlow: its continuations go through
+// b.post, so a stop that overtakes one drops it.
+func (b *backend) noteFlowFor(a *App) noteFlow {
+	return noteFlow{
+		app:  a,
+		post: func(f func()) { b.post(a, f) },
+		show: func(ev core.Event, c *convInfo) { b.noteShowForeground(a, ev, c) },
+	}
+}
+
+// noteGate is the app's switch for delivering a desktop notification
+// (notifyShow's): an inert App (the preview renderer) never shows one, nor
+// one with Notifications off. A background session's gate is this too.
+func (a *App) noteGate() bool { return !a.inert && a.notifyOn() }
+
+// noteRun is Slack's message decision (maybeNotifyAfter's) for every path:
+// the checks in Slack's order, the lookups a notification waits for, the
+// per-conversation queue, then f.show. It writes the decision line for a
+// skip; show writes the one for a show.
+func (b *backend) noteRun(f noteFlow, ev core.Event, resolved bool) {
+	if ev.Msg == nil {
+		return // no message of Slack's to decide on
+	}
+	// every decision below writes its line (notify_decisions.go); a
+	// notification that waits for lookups writes it once they answer
+	skip := func(why noteSkip) { noteDecided(ev.Channel, ev.TS, why) }
+	if b.core.Interactive().LocalNotice(ev.Channel, ev.TS) {
+		skip(noteSkipEphemeral) // Slack's local ephemerals never reach maybeShowNotification
+		return
+	}
+	key := noteShownKey(ev.Channel, ev.TS)
+	if !resolved && b.noteWasShown(key) {
+		skip(noteSkipShown) // shown already (notify_dm.go)
+		return
+	}
+	if !b.notePushOn(ev.Channel) {
+		skip(noteSkipPushOff) // "Skip pref-disabled push notification"
 		return
 	}
 	if ev.Msg.Streaming() && b.core.Experiment("defer_notification_3p_streaming") == "on" {
+		skip(noteSkipStreaming)
+		return
+	}
+	if b.core.UserHidden(ev.Msg.User) {
+		skip(noteSkipHidden) // a member the viewer hid (isUserHidden): no notification, no lookups for one
 		return
 	}
 	if c, ok := b.core.MessageChange(ev.Channel, ev.TS); ok && c.Deleted {
-		return // deleted while the lookups it waited for ran: nothing to show, or open
-	}
-	cur := a.router.Current().Channel()
-	c, named := b.noteConv(ev.Channel)
-	if c != nil && c.Preview {
-		return // a channel the viewer isn't in (isMemberOfChannel: reason 2)
-	}
-	direct := ev.ConvKind == "im" || ev.ConvKind == "mpim"
-	if !b.wantsNotify(ev.Channel, ev.Mention || direct) || (c != nil && c.Muted) || (cur == ev.Channel && a.focused) ||
-		!replyNotifies(b.core, ev) { // a reply only when it mentions the viewer (notify_threads.go)
+		skip(noteSkipDeleted) // deleted while the lookups it waited for ran: nothing to show, or open
 		return
 	}
+	c, named := b.noteConv(ev.Channel)
+	if c != nil && c.Preview && !(c.File && ev.Msg.Subtype == "document_mention") {
+		skip(noteSkipNotMember) // a channel the viewer isn't in (isMemberOfChannel: reason 2), but a canvas's mention of them
+		return
+	}
+	if c != nil && c.File && (ev.Msg.Ephemeral || b.core.Interactive().Ephemeral(ev.Channel, ev.TS)) {
+		skip(noteSkipFileEph) // an ephemeral in a file channel (28)
+		return
+	}
+	ignoreDND := b.noteDNDIgnored(ev.Channel, ev.TS)
+	var why noteSkip
+	if noteIsDM(ev, c) {
+		why = b.noteDMReason(f.app, ev, c, ignoreDND)
+	} else {
+		why = b.noteChannelReason(f.app, ev, c, ignoreDND)
+	}
+	if why != noteShow {
+		skip(why)
+		return
+	}
+	// Slack records it as the showNotification thunk goes out, before the
+	// models it waits for (ensureModelsArePresent: noteResolve here)
+	b.noteMarkShown(key)
 	if !resolved {
 		// a conversation core doesn't know was looked up for this very
 		// message (core onMessage's refreshConv); one it knows without a
 		// name, and the channels the text mentions that nobody named
-		// yet, are looked up now
+		// yet, are looked up now. Not a group DM: its name is its members'
+		// (the people below), and Slack looks nothing else up for it
 		var ids []string
-		if c != nil && !named && c.Kind != "im" && c.Kind != "app" {
+		if c != nil && !named && c.Kind != "im" && c.Kind != "app" && c.Kind != "mpim" {
 			ids = append(ids, ev.Channel)
 		}
 		ids = append(ids, b.noteMentions(ev.Msg.Doc)...)
 		// and the people it names core doesn't hold (core announced the
 		// message without them; notify_conv.go noteMembers)
 		people := b.noteMembers(ev.Msg)
-		if len(ids) > 0 || len(people) > 0 {
-			b.noteResolve(a, ids, people, func() {
+		// and the messages its slugs link to (noteSlugs)
+		msgs := b.noteSlugs(ev.Msg.Doc)
+		if len(ids) > 0 || len(people) > 0 || len(msgs) > 0 {
+			b.noteResolveVia(f.post, ev.Channel, ids, people, msgs, func() {
 				if len(people) > 0 {
 					ev = b.noteFresh(ev)
 				}
-				b.maybeNotifyAfter(a, ev, true)
+				b.noteRun(f, ev, true)
 			})
 			return
 		}
+		// nothing to look up: now, unless an earlier notification of the
+		// conversation still waits for its lookups or is queued (noteOrder)
+		if b.notes.later(f.post, ev.Channel, func() { b.noteRun(f, ev, true) }) {
+			return
+		}
 	}
-	// through Taut's showNotification thunk: plugins may change or
-	// drop it (native: the desktop notification)
+	f.show(ev, c)
+}
+
+// noteShowForeground shows a decided notification in the foreground: through
+// Slack's showNotification thunk (plugins may change or drop it), then the
+// native desktop notification.
+func (b *backend) noteShowForeground(a *App, ev core.Event, c *convInfo) {
+	acct := WorkspaceAccountFor(b.core)
+	ledger := a.NotificationLedger()
+	if !ledger.Admit(Candidate{Account: acct, Eligible: true}, nil, channelTeamsFor(b.core, ev.Channel), ev.Channel, ev.TS) {
+		noteDecided(ev.Channel, ev.TS, noteSkipShown)
+		return
+	}
 	title, body := b.notifyTitle(ev, c), b.notifyBody(ev, c)
 	msg := notificationMessage(a.Taut(), ev)
 	note := a.messageNote(ev.Channel, ev.TS, ev.Msg.ThreadTS) // the toast's payload (notify.go)
-	a.dispatch("showNotification", map[string]any{"title": title, "message": msg, "body": body, "channelId": ev.Channel, "ts": ev.TS},
+	// the conversation's desktop push and the message preview pref were
+	// applied here (notePushOn, notifyBody): notifyShow leaves them be
+	note.pushChecked, note.textChecked = true, true
+	note.soundThroughDND, note.prioritySound = b.noteVIPOverride(ev, c), b.notePrioritySound(ev, c)
+	note.sender = b.notifyFrom(ev)
+	// with message previews off Slack writes the body from the message the
+	// plugins pass and then hides it (shouldHideNotificationText): a
+	// plugin's rewrite of the text never shows either
+	hidden := b.notifyHiddenBody(ev, c)
+	// in order with the other notifications (showNotification: taut.DispatchSeq)
+	noteDecided(ev.Channel, ev.TS, noteShow)
+	shown := false
+	a.showNotificationDone(map[string]any{"title": title, "message": msg, "body": body, "channelId": ev.Channel, "ts": ev.TS},
 		func(ctx context.Context, args map[string]any) (any, error) {
-			if t, b, ok := notificationText(args, msg, body); ok {
-				a.notifyMessage(t, b, note)
+			if t, text, ok := notificationText(args, msg, body); ok {
+				if b.core.Prefs().NoTextInNotifications {
+					text = hidden
+				}
+				note.muted = argSilent(args)
+				shown = a.notifyMessage(t, text, note)
 			}
 			return nil, nil
+		},
+		func() {
+			if !shown {
+				ledger.Release(acct, ev.Channel, ev.TS)
+			}
 		})
 }
 
+// showNotification dispatches Slack's showNotification thunk for one
+// notification (UI goroutine): plugins may change or drop it, and native
+// shows it. Each goes out as it comes, without waiting for the ones
+// before, as Slack's messageReceived dispatches it for every message: its
+// JS call is queued now, in order with the socket's events and the store
+// updates before it (a dispatch's in-order lane, ahead of the queued
+// renders, as Slack shows the toast in the socket event's task; not the
+// user's lane, which is for input), and the natives run in the order the
+// plugins' patches call them, or the order of the calls with none
+// (taut.DispatchSeq). A goroutine each (App.dispatch) could show two in
+// reverse. However late its JS runs, its native still shows it. Slick's
+// filters ask the toast it shows as it's about to go to the system, with
+// its title and body (sendNote's slickAllows), so their patch of the thunk
+// lets it by (_clackToast; slick js 30_main.js), where they ask any other
+// dispatch over its arguments.
+func (a *App) showNotification(args map[string]any, native func(context.Context, map[string]any) (any, error)) {
+	a.showNotificationDone(args, native, nil)
+}
+
+func (a *App) showNotificationDone(args map[string]any, native func(context.Context, map[string]any) (any, error), done func()) {
+	args["_clackToast"] = true
+	taut.DispatchSeq(context.Background(), a.Taut(), "showNotification", args, native, func(_ any, err error) {
+		if err != nil {
+			log.Printf("ui: showNotification: %v", err)
+		}
+		if done != nil {
+			done()
+		}
+	})
+}
+
+// setCount takes a conversation's counts into the model and reports whether
+// anything drawn from the model reads differently. A message in a channel
+// that was unread already moves its newest message alone, which only
+// External connections' "recent" order reads (sbParseTS).
 func (b *backend) setCount(id string, cnt core.Count) bool {
 	c := b.m.conv(id)
 	if c == nil {
@@ -958,26 +1399,50 @@ func (b *backend) setCount(id string, cnt core.Count) bool {
 	if c.Unread == cnt.Unread && c.Mentions == cnt.Mentions && c.LastRead == cnt.LastRead && c.Latest == cnt.Latest {
 		return false
 	}
+	shows := c.Unread != cnt.Unread || c.Mentions != cnt.Mentions || c.LastRead != cnt.LastRead || sbIsExternalDM(c)
 	c.Unread, c.Mentions, c.LastRead, c.Latest = cnt.Unread, cnt.Mentions, cnt.LastRead, cnt.Latest
-	return true
+	return shows
 }
 
-// notifyTitle is Slack's getNotificationTitle (gaJC) for one signed-in
-// account: "New message from {name}" in a DM, else "New message in
-// {channel}" (growl; notify_threads.go). A conversation core doesn't
-// know keeps the sender's form: its name isn't there to show.
+// notifyTitle is Slack's getNotificationTitle (Eley) for one signed-in
+// account: "New message from {name}" in a DM, named as
+// getDisplayNameForChannel names it (the DM's user, never the message's
+// username: noteConv; an app posting into the Slack system user's DM
+// included), or "{name} is trying to reach you" when the message ignores
+// Do Not Disturb (dnd_override); else "New message in {channel}" (growl;
+// notify_threads.go). A conversation core doesn't know keeps the
+// sender's form: its name isn't there to show.
 func (b *backend) notifyTitle(ev core.Event, c *convInfo) string {
-	if c == nil || c.Kind == "im" || c.Kind == "app" {
-		return nsGrowl.T("New message from {name}", "name", b.notifySender(ev))
+	switch {
+	case c == nil:
+		return nsGrowl.T("New message from {name}", "name", b.notifyFrom(ev))
+	case c.Kind == "im" || c.Kind == "app":
+		name := c.Name
+		if !noteNamed(c) {
+			name = b.notifyFrom(ev)
+		}
+		if b.noteDNDIgnored(ev.Channel, ev.TS) {
+			return nsGrowl.T("{name} is trying to reach you", "name", name)
+		}
+		return nsGrowl.T("New message from {name}", "name", name)
 	}
 	return nsGrowl.T("New message in {channel}", "channel", notifyChannelName(c))
 }
 
-// notifyBody is getContentForNotification: the text, after "{sender}: "
-// outside DMs, its channel mentions as Slack's channelToText writes them
-// (notify_conv.go: never the raw id).
+// notifyBody is getContentForNotification: the message's text
+// (notifyText: extractTextFromMessage, richtext.NotificationMessageText, named by
+// noteNames), after "{sender}: " outside DMs, with its mentions written as
+// Slack's userToText and channelToText write them (notify_conv.go: never
+// the raw id). With no_text_in_notifications (shouldHideNotificationText)
+// a DM's body is empty and any other's is "a message from {sender}".
 func (b *backend) notifyBody(ev core.Event, c *convInfo) string {
-	text := richtext.PlainTextWith(ev.Msg.Doc, b.noteSpanText)
+	if b.core == nil || b.core.S == nil {
+		return "" // no session to read the message with
+	}
+	if b.core.Prefs().NoTextInNotifications {
+		return b.notifyHiddenBody(ev, c)
+	}
+	text := notifyText(noteNames{b.core.S, b}, ev.Msg, b.noteSpanText)
 	if c == nil || c.Kind == "im" || c.Kind == "app" {
 		return text
 	}
@@ -987,15 +1452,44 @@ func (b *backend) notifyBody(ev core.Event, c *convInfo) string {
 	return text
 }
 
-// notifySender is the sender's name (getMemberName; a bot's username).
-func (b *backend) notifySender(ev core.Event) string {
-	name := ev.Msg.Name
-	if name == "" {
-		if u, ok := b.core.User(ev.Msg.User); ok {
-			name = u.Name
-		}
+// notifyHiddenBody is getContentForNotification under "Include a preview
+// of the message" off (shouldHideNotificationText): nothing in a DM, "a
+// message from {sender}" elsewhere (nothing for a message with no user).
+func (b *backend) notifyHiddenBody(ev core.Event, c *convInfo) string {
+	if c == nil || c.Kind == "im" || c.Kind == "app" {
+		return ""
 	}
-	return name
+	if name := b.notifySender(ev); name != "" {
+		return nsGrowl.T("a message from {name}", "name", name)
+	}
+	return ""
+}
+
+// notifySender is a body's "{sender}: " (getContentForNotification's
+// getPrefCompliantMemberNameById, R6Qy, over the message's user): the
+// member's name under the viewer's display_real_names, as the store holds
+// them (the toast waited for them: nothing asked again). "" for a message
+// with no user, a webhook's or a legacy bot's post: getMemberById has no
+// member for it, so Slack writes no prefix (Clack wrote the username).
+func (b *backend) notifySender(ev core.Event) string {
+	if b == nil || ev.Msg == nil || ev.Msg.User == "" || b.core == nil {
+		return ""
+	}
+	n, _ := b.core.S.PrefNameHeld(ev.Msg.User)
+	return n
+}
+
+// notifyFrom names the sender for a title whose conversation can't name
+// it: notifySender, else a user-less bot's own name (its username or the
+// bot's: core's Message.Name).
+func (b *backend) notifyFrom(ev core.Event) string {
+	if n := b.notifySender(ev); n != "" {
+		return n
+	}
+	if ev.Msg == nil {
+		return ""
+	}
+	return ev.Msg.Name
 }
 
 func contains(s []string, v string) bool {
@@ -1022,6 +1516,12 @@ func (b *backend) opened(ch string) {
 	b.fetched[ch] = time.Now()
 	b.headerFromCache(ch)
 	a := b.app
+	if b.headerGen == nil {
+		b.headerGen = map[string]int{}
+	}
+	b.headerGen[ch]++
+	gen := b.headerGen[ch]
+	b.headerStarted++
 	go func() {
 		ctx, cancel := context.WithTimeout(b.ctx, 20*time.Second)
 		defer cancel()
@@ -1056,7 +1556,7 @@ func (b *backend) opened(ch string) {
 		}
 		wg.Wait()
 		if err != nil {
-			log.Printf("ui: tabs %s: %v", ch, err)
+			log.Printf("ui: tabs %s: %v", logtag.ID(ch), err)
 		}
 		// Slack's tab bar (core.Tabs: canvases, lists, bookmarks, files…).
 		// A tab whose file or bookmarks read failed keeps what the last
@@ -1069,7 +1569,7 @@ func (b *backend) opened(ch string) {
 		tabs, bms := b.tabsOf(ts, notMember)
 		var members []string
 		if tried {
-			log.Printf("ui: members %s: %d err=%v", ch, len(us), merr)
+			log.Printf("ui: members %s: %d err=%v", logtag.ID(ch), len(us), merr)
 			if merr == nil {
 				for _, u := range us {
 					if len(members) == 3 {
@@ -1085,7 +1585,17 @@ func (b *backend) opened(ch string) {
 		if a == nil {
 			return
 		}
-		a.Post(func() {
+		b.post(a, func() {
+			b.headerAnswered++
+			if gen < b.headerLanded[ch] {
+				return // a newer read of this header landed: its answer wins
+			}
+			if err == nil {
+				if b.headerLanded == nil {
+					b.headerLanded = map[string]int{}
+				}
+				b.headerLanded[ch] = gen
+			}
 			if b.tabsDone == nil {
 				b.tabsDone = map[string]bool{}
 			}
@@ -1107,6 +1617,7 @@ func (b *backend) opened(ch string) {
 			changed := !b.tabsDone[ch]
 			switch {
 			case err == nil:
+				b.noteTabRead(ch, ts, notMember)
 				if !reflect.DeepEqual(b.tabCache[ch], tabs) {
 					a.keepTabSelection(ch, func() { b.tabCache[ch] = tabs })
 					changed = true
@@ -1265,6 +1776,7 @@ func (b *backend) headerFromCache(ch string) bool {
 		notMember = hr.notMember
 	}
 	tabs, bms := b.tabsOf(ts, notMember)
+	b.noteTabRead(ch, ts, notMember)
 	if !reflect.DeepEqual(b.tabCache[ch], tabs) {
 		if b.app != nil {
 			b.app.keepTabSelection(ch, func() { b.tabCache[ch] = tabs })
@@ -1398,7 +1910,7 @@ func (b *backend) retryOpened(ch string, fails int) {
 		if ctx.Err() != nil {
 			return
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			if b.stillShown(ch) {
 				b.opened(ch)
 			}
@@ -1406,7 +1918,48 @@ func (b *backend) retryOpened(ch string, fails int) {
 	})
 }
 
-func (b *backend) tabs(ch string) []chTab { return b.tabCache[ch] }
+// tabs is ch's tab bar. A bar built before the emoji map had a title's
+// emoji (the map still loading on a warm start, a custom emoji newer than
+// the cached map) is built again from the same reads once the map
+// changes, so its emoji draw as images and a leading one becomes the
+// tab's icon, as Slack's tab renders them from the emoji store each time.
+// UI goroutine.
+func (b *backend) tabs(ch string) []chTab {
+	if src, ok := b.tabSrc[ch]; ok && b.core != nil {
+		if v := b.core.EmojiVersion(); v != src.emoji {
+			src.emoji = v
+			b.tabSrc[ch] = src
+			if tabs, _ := b.tabsOf(src.tabs, src.notMember); !reflect.DeepEqual(b.tabCache[ch], tabs) {
+				if b.app != nil {
+					b.app.keepTabSelection(ch, func() { b.tabCache[ch] = tabs })
+				} else {
+					b.tabCache[ch] = tabs
+				}
+			}
+		}
+	}
+	return b.tabCache[ch]
+}
+
+// tabRead is what a channel's tab bar was built from (tabs): the tab
+// reads, the membership, and the emoji map's version then.
+type tabRead struct {
+	tabs      []core.Tab
+	notMember bool
+	emoji     uint64
+}
+
+// noteTabRead records what ch's tab bar is being built from (tabs).
+func (b *backend) noteTabRead(ch string, ts []core.Tab, notMember bool) {
+	if b.tabSrc == nil {
+		b.tabSrc = map[string]tabRead{}
+	}
+	var v uint64
+	if b.core != nil {
+		v = b.core.EmojiVersion()
+	}
+	b.tabSrc[ch] = tabRead{tabs: ts, notMember: notMember, emoji: v}
+}
 
 // resolved returns header info for a conversation that isn't in the sidebar
 // (a closed DM, a channel opened from search) via core.ResolveConv, fetched
@@ -1431,7 +1984,7 @@ func (b *backend) resolved(ch string) *convInfo {
 			return
 		}
 		if !ok {
-			a.Post(func() {
+			b.post(a, func() {
 				if b.extGen[ch] != gen {
 					return
 				}
@@ -1450,16 +2003,18 @@ func (b *backend) resolved(ch string) *convInfo {
 		if c.Kind == "im" {
 			if u, ok := b.core.User(c.User); ok {
 				ci.Name, ci.Avatar, ci.Bot, ci.Active = u.Name, u.Avatar, u.IsBot, u.Presence == "active"
-				ci.StatusEmoji = u.StatusEmojiURL
+				ci.StatusEmoji, ci.statusCode = u.StatusEmojiURL, u.StatusEmoji
 			}
 			ci.Self = c.User == b.selfID
 		}
-		a.Post(func() {
+		b.post(a, func() {
 			if b.extGen[ch] != gen { // forgotten meanwhile (joined, left): its answer is stale
 				return
 			}
 			b.applySide(ci, true) // opened()'s facepile, if it came first
 			b.ext[ch] = ci
+			b.notePeople()
+			b.noteEmoji()
 			delete(b.extFailed, ch)
 			a.Invalidate()
 		})
@@ -1502,8 +2057,10 @@ func (b *backend) forgetExt(ch string) {
 
 func tabIcon(typ string) string {
 	switch typ {
-	case "canvas", "channel_canvas":
+	case "canvas":
 		return "canvas"
+	case "channel_canvas":
+		return "add-channel-canvas"
 	case "list":
 		return "list-tab" // Slack's list tab: a card with checklist rows
 	case "bookmarks": // the Pins tab (Slack 2026: pin icon)
@@ -1576,7 +2133,7 @@ func (b *backend) setMuted(ch string, muted bool) {
 	}
 	go func() {
 		if err := b.core.Mute(ctx, ch, muted); err != nil && a != nil {
-			a.Post(func() {
+			b.post(a, func() {
 				if c := b.m.conv(ch); c != nil && c.Muted == muted {
 					c.Muted = !muted
 					b.m.version++
@@ -1586,10 +2143,19 @@ func (b *backend) setMuted(ch string, muted bool) {
 	}()
 }
 
+// leave leaves channel ch; a failure is maybeLeaveChannel's
+// leaveAndHandleErrors (popups.LeaveFailed: LeaveChannelError for a coded
+// answer, nothing for any other failure).
 func (b *backend) leave(ch string) {
+	name := ""
+	if c := b.m.conv(ch); c != nil {
+		name = c.Name
+	}
 	go func() {
 		if err := b.core.Leave(b.ctx, ch); err != nil && b.app != nil {
-			b.app.Post(func() { b.app.Toast("Couldn't leave: " + err.Error()) })
+			b.post(b.app, func() {
+				popups.LeaveFailed(b.app, ch, name, err, func(ctx context.Context) error { return b.core.Leave(ctx, ch) })
+			})
 		}
 	}()
 }
@@ -1643,14 +2209,11 @@ func (b *backend) signOut() {
 	// images) before stop's background save could write it again.
 	b.core.DropCache()
 	_ = b.stop()
-	if b.onSignOut != nil {
-		b.onSignOut()
-	}
 }
 
 // openURL opens a link in the system browser (http, https and mailto only;
-// see openurl.Check).
-func openURL(u string) { _ = openurl.Open(u) }
+// see openurl.Check). A var: tests catch what reaches the browser.
+var openURL = func(u string) { _ = openurl.Open(u) }
 
 // notificationMessage is showNotification's `message`: the message as
 // Slack's store keeps it, which plugins drop (ShutUpSlackbot, StreamerMode

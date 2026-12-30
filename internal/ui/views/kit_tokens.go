@@ -21,6 +21,7 @@ var palTokens = []struct {
 	{func(p *pal) *color.NRGBA { return &p.Faint }, theme.Tok{Light: "var(--dt_color-otl-pry)", Dark: "var(--dt_color-content-ter)"}},
 	{func(p *pal) *color.NRGBA { return &p.Border }, theme.Both("var(--dt_color-otl-ter)")},
 	{func(p *pal) *color.NRGBA { return &p.BorderStr }, theme.Both("var(--dt_color-otl-sec)")},
+	{func(p *pal) *color.NRGBA { return &p.InputLine }, theme.Both("var(--dt_color-otl-pry)")},
 	{func(p *pal) *color.NRGBA { return &p.Hover }, theme.Both("var(--dt_color-base-pry-hover)")},
 	{func(p *pal) *color.NRGBA { return &p.SelBg }, theme.Both("var(--dt_color-base-hgl-3)")},
 	{func(p *pal) *color.NRGBA { return &p.SelText }, theme.Both("var(--dt_color-content-pry)")},

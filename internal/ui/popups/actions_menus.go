@@ -3,6 +3,8 @@ package popups
 import (
 	"context"
 	"image"
+	"log"
+	"net/url"
 	"strings"
 	"time"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -20,6 +23,11 @@ import (
 var (
 	// OpenChannelDetails opens the channel details pane for convID.
 	OpenChannelDetails func(convID string)
+	// OpenChannelMembers opens channel details on its Members tab under a
+	// filter: an organization's team id, or "external_teams" for all of
+	// the channel's external ones (openAboutChannelModal {defaultTab:
+	// "members", options: {membersFilters}}).
+	OpenChannelMembers func(convID, filter string)
 	// OpenChannelSettings opens channel details on its Settings tab (the
 	// channel menu's "Edit settings").
 	OpenChannelSettings func(convID string)
@@ -28,6 +36,8 @@ var (
 	MoveChannel func(convID string, anchor image.Point)
 	// OpenPreferences opens the preferences view.
 	OpenPreferences func()
+	// OpenDownloads opens the Downloads modal (⌘⇧J).
+	OpenDownloads func()
 	// SignOut signs out (forgets credentials).
 	SignOut func()
 	// OpenOwnProfile opens the viewer's full profile.
@@ -176,7 +186,7 @@ func newChannelMenu(h Host, anchor image.Point, convID string, alignRight bool) 
 	case c.Preview:
 		items = items[:len(items)-1] // the trailing separator: no Leave
 	case dm:
-		items = append(items, MenuItem{Label: "Close conversation", Do: func() { actLeave(h, convID, "Conversation closed") }}.In(nsMenu))
+		items = append(items, MenuItem{Label: "Close conversation", Do: func() { actClose(h, convID) }}.In(nsMenu))
 	default:
 		items = append(items, MenuItem{Label: "Leave channel", Danger: true, Do: func() { leaveChannel(h, convID, c.Kind, name, c.IsGeneral) }}.In(nsMenu))
 	}
@@ -218,10 +228,10 @@ func ChannelMenuAction(h Host, convID, key string) func() {
 	case "toggle_mute":
 		return func() { actToggleMute(h, convID, noun) }
 	case "close":
-		return func() { actLeave(h, convID, "Conversation closed") }
+		return func() { actClose(h, convID) }
 	case "leave":
 		if dm {
-			return func() { actLeave(h, convID, "Conversation closed") }
+			return func() { actClose(h, convID) }
 		}
 		name := convTitle(h, c)
 		if name == "" {
@@ -366,7 +376,7 @@ func actToggleStar(h Host, ch, noun string) {
 	star := !cxStarred(h, ch)
 	run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, cxStar(ctx, h, ch, star) }, func(_ struct{}, err error) {
 		if err != nil {
-			h.Toast("Couldn't do that: " + errText(err))
+			log.Printf("popups: stars.add/remove: %v", err) // updateStar: the local star reverts, no toast
 			return
 		}
 		cxNoteStar(ch, star)
@@ -387,7 +397,7 @@ func actToggleMute(h Host, ch, noun string) {
 	mute := !actIsMuted(h, ch)
 	run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, cxMute(ctx, h, ch, mute) }, func(_ struct{}, err error) {
 		if err != nil {
-			h.Toast("Couldn't do that: " + errText(err))
+			log.Printf("popups: mute: %v", err) // setChannelNotificationOverrideAndCallApi: reverted and logged, no toast
 			return
 		}
 		actMuteSet[ch] = mute
@@ -430,7 +440,7 @@ func leaveChannel(h Host, convID, kind, name string, general bool) {
 	if kind == "private" {
 		msg = "You left " + name
 	}
-	MaybeLeaveChannel(h, name, kind, general, func() { actLeave(h, convID, msg) })
+	MaybeLeaveChannel(h, name, kind, general, func() { actLeave(h, convID, name, msg) })
 }
 
 // MaybeLeaveChannel is maybeLeaveChannel's asking part: the #general
@@ -439,8 +449,12 @@ func leaveChannel(h Host, convID, kind, name string, general bool) {
 // Leave button runs it too (useChannelExplorer onClickLeave).
 func MaybeLeaveChannel(h Host, name, kind string, general bool, leave func()) {
 	if general {
-		// LeaveChannelError (the channels I18n) in a DeprecatedAlertDialog
-		m := NewModal(h, ModalOpts{Title: nsChannels.T("Membership is required in {channelName}", "channelName", "#"+name), EnterSubmits: true,
+		// LeaveChannelError (the channels I18n): renderAlert, a
+		// DeprecatedDialog with truncateTitle false (c-dialog metrics, the
+		// close button first, the title wrapping), its title the channel's
+		// InlineChannelEntity (a public channel's hash icon and name)
+		pre, post := entityTitle(nsChannels.RT("Membership is required in {channelName}", "channelName", "#"), "channelName")
+		m := NewModal(h, ModalOpts{Title: pre, TitleIcon: "hash", TitleAfter: name + post, CDialog: true, CloseFirst: true, EnterSubmits: true,
 			Body: func(gtx layout.Context) layout.Dimensions {
 				th := h.Theme()
 				return para(gtx, th, 15, 22, theme.Regular, colorsOf(th).Fg,
@@ -454,20 +468,96 @@ func MaybeLeaveChannel(h Host, name, kind string, general bool, leave func()) {
 		leave()
 		return
 	}
-	// LeaveChannel (the groups I18n)
-	Confirm(h, nsGroups.T("Leave {group}", "group", name), nsGroups.T("When you leave a private channel, you’ll no longer be able to see any of its messages. To rejoin this channel later, you’ll need to be invited."),
-		nsGroups.T("Leave Channel"), true, nil, leave)
+	// LeaveChannel (the groups I18n): a c-sk-modal whose ModalTitleBar
+	// title is "Leave {group}" with the channel's InlineChannelEntity (a
+	// private channel's lock and name), Cancel and the autofocused danger
+	// Leave Channel
+	pre, post := entityTitle(nsGroups.RT("Leave {group}", "group", "#"), "group")
+	ok := &ModalButton{Label: nsGroups.T("Leave Channel"), Kind: BtnDanger, Do: func() bool { leave(); return true }}
+	th := h.Theme()
+	h.ShowOverlay(NewModal(h, ModalOpts{Title: pre, TitleIcon: "lock", TitleAfter: name + post, AutoFocus: ok,
+		Body: func(gtx layout.Context) layout.Dimensions {
+			return para(gtx, th, 15, 22, theme.Regular, colorsOf(th).Fg,
+				nsGroups.T("When you leave a private channel, you’ll no longer be able to see any of its messages. To rejoin this channel later, you’ll need to be invited."), 0)
+		},
+		Buttons: []*ModalButton{{Label: nsDialog.T("Cancel"), Kind: BtnOutline}, ok}}))
 }
 
-func actLeave(h Host, convID, okMsg string) {
+// entityTitle is an i18n title's text before and after its arg (a channel
+// entity the modal draws as TitleIcon and TitleAfter).
+func entityTitle(parts []i18n.Part, arg string) (pre, post string) {
+	seen := false
+	for _, p := range parts {
+		switch {
+		case p.Arg == arg:
+			seen = true
+		case seen:
+			post += p.Text
+		default:
+			pre += p.Text
+		}
+	}
+	return pre, post
+}
+
+// LeaveConversation is /leave's submitLeave for convID (the composer's;
+// core.LeaveCommand picked it): close, for a DM or group DM, is
+// closeChannelApi (actClose); a channel goes through maybeLeaveChannel
+// (leaveChannel: the #general alert, a private channel's confirmation).
+func LeaveConversation(h Host, convID string, close bool) {
+	if close {
+		actClose(h, convID)
+		return
+	}
+	var c core.Conv
+	if a := h.Core(); a != nil {
+		c, _ = a.Conv(convID)
+	}
+	name := convTitle(h, c)
+	if name == "" {
+		name = convID
+	}
+	leaveChannel(h, convID, c.Kind, name, c.IsGeneral)
+}
+
+// actClose is closeChannelApi for a DM or group DM (core.CloseConversation:
+// conversations.close, submitClose's "Close an MPIM, IM, or code
+// channel"): Close conversation, and /leave in one. A failed close is
+// submitClose's, which nothing catches: no alert (Clack logs it).
+func actClose(h Host, convID string) {
 	a := h.Core()
 	if a == nil {
 		h.Toast("Not connected yet")
 		return
 	}
-	run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, a.Leave(ctx, convID) }, func(_ struct{}, err error) {
+	run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, a.CloseConversation(ctx, convID) }, func(_ struct{}, err error) {
 		if err != nil {
-			h.Toast("Couldn't do that: " + errText(err))
+			log.Printf("popups: conversations.close: %v", err)
+			return
+		}
+		h.Toast("Conversation closed")
+		h.Navigate("threads")
+	})
+}
+
+// actLeave leaves channel convID (name). A failed leave is
+// maybeLeaveChannel's leaveAndHandleErrors (LeaveChannelError,
+// LeaveFailed); name "" (no caller now: DMs close through actClose) only
+// logs, as submitClose's failures do.
+func actLeave(h Host, convID, name, okMsg string) {
+	a := h.Core()
+	if a == nil {
+		h.Toast("Not connected yet")
+		return
+	}
+	leave := func(ctx context.Context) error { return a.Leave(ctx, convID) }
+	run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, leave(ctx) }, func(_ struct{}, err error) {
+		if err != nil {
+			if name == "" {
+				log.Printf("popups: conversations.close: %v", err)
+				return
+			}
+			LeaveFailed(h, convID, name, err, leave)
 			return
 		}
 		h.Toast(okMsg)
@@ -477,17 +567,16 @@ func actLeave(h Host, convID, okMsg string) {
 
 // ---- team menu (Hack Club ▾) ----
 
-// NewTeamMenu builds the workspace menu (320 wide) below anchor.
-func NewTeamMenu(h Host, anchor image.Point) *Menu {
+// NewTeamMenu builds the workspace menu (320 wide) below anchor. switcher
+// rows (ui's workspace list and Add workspace) go under the header, then a
+// divider; they have no divider of their own.
+func NewTeamMenu(h Host, anchor image.Point, switcher ...MenuItem) *Menu {
 	snap, _ := actSnapshot(h)
 	team := snap.Team
 	if team.Name == "" {
 		team.Name = "Hack Club"
 	}
-	domain := teamDomain(h) + ".slack.com"
-	if snap.EnterpriseID != "" || team.Domain == "" || team.Domain == "hackclub" {
-		domain = teamDomain(h) + ".enterprise.slack.com"
-	}
+	domain := workspaceMenuDomain(h, snap)
 	header := func(gtx layout.Context, hl bool) layout.Dimensions {
 		th := h.Theme()
 		cl := colorsOf(th)
@@ -499,7 +588,7 @@ func NewTeamMenu(h Host, anchor image.Point) *Menu {
 		}
 		x := dp(gtx, 24)
 		at(gtx, image.Pt(x, (sz.Y-dp(gtx, 36))/2), func(gtx layout.Context) layout.Dimensions {
-			return avatar(gtx, h, team.Icon, 36)
+			return workspaceTile(gtx, h, team.ID, team.Name, team.Icon, 36)
 		})
 		x += dp(gtx, 48)
 		tw := maxInt(1, sz.X-x-dp(gtx, 24+15+8))
@@ -527,6 +616,10 @@ func NewTeamMenu(h Host, anchor image.Point) *Menu {
 	items := []MenuItem{
 		{Key: "team-blurb-menu-item", Widget: header},
 		Sep(),
+	}
+	if len(switcher) > 0 {
+		items = append(items, switcher...)
+		items = append(items, Sep())
 	}
 	// "Invite people to …" (key invite-people, show: canUserSeeInviteModal)
 	// opens the invite modal from the team menu (invite.go)
@@ -561,6 +654,45 @@ func NewTeamMenu(h Host, anchor image.Point) *Menu {
 	}
 	items = append(items, MenuItem{Key: "sign-out", Label: nsIa4.T("Sign out"), Do: actSignOut(h)})
 	return NewMenuOpts(h, items, MenuOpts{Anchor: pointRect(anchor), Width: 320})
+}
+
+// workspaceMenuDomain returns the workspace or Enterprise Grid host shown under
+// the workspace name in the team menu header (e.g. mercor.enterprise.slack.com
+// rather than a sub-workspace subdomain on Enterprise Grid).
+func workspaceMenuDomain(h Host, snap core.Snapshot) string {
+	if c := h.Core(); c != nil && c.C != nil {
+		if snap.EnterpriseID != "" {
+			if host := hostOfURL(c.C.Creds.EnterpriseURL); host != "" {
+				return host
+			}
+		}
+		if host := hostOfURL(c.C.Creds.TeamURL); host != "" {
+			return host
+		}
+	}
+	if snap.EnterpriseID != "" || snap.Team.Domain == "" || snap.Team.Domain == "hackclub" {
+		return teamDomain(h) + ".enterprise.slack.com"
+	}
+	return teamDomain(h) + ".slack.com"
+}
+
+func hostOfURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if !strings.HasSuffix(host, ".slack.com") && !strings.HasSuffix(host, ".slack-gov.com") {
+		return ""
+	}
+	return host
 }
 
 // teamMenuTools is HomeHeaderMenu's tools list (a2) as far as Clack draws
@@ -708,6 +840,14 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 				return iconButton(gtx, &clearBtn, "close-small", 24, 16, cl.Fg2, cl.BgHover, 4)
 			})
 			right -= dp(gtx, 4)
+			if self.StatusText != "" { // the text's :codes: as emoji, unescaped
+				lh := dp(gtx, 22)
+				at(gtx, image.Pt(x, box.Min.Y+(bh-lh)/2), func(gtx layout.Context) layout.Dimensions {
+					gtx.Constraints = layout.Constraints{Max: image.Pt(maxInt(1, right-x), lh)}
+					return pfCardStatus(gtx, h, th, cl, self)
+				})
+				return layout.Dimensions{Size: sz}
+			}
 			if self.StatusEmoji != "" {
 				at(gtx, image.Pt(x, box.Min.Y+(bh-dp(gtx, 20))/2), func(gtx layout.Context) layout.Dimensions {
 					return emojiImage(gtx, h, self.StatusEmoji, 20)
@@ -721,10 +861,7 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 		x += dp(gtx, 28)
 		label, col := nsClassicNav.T("Update your status"), cl.Fg3
 		if hasStatus {
-			label, col = self.StatusText, cl.Fg
-			if label == "" {
-				label = strings.Trim(self.StatusEmoji, ":")
-			}
+			label, col = strings.Trim(self.StatusEmoji, ":"), cl.Fg
 		}
 		at(gtx, image.Pt(x, box.Min.Y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(maxInt(1, right-x), bh)}
@@ -762,7 +899,7 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 			}
 			run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, a.SetDND(ctx, 0) }, func(_ struct{}, err error) {
 				if err != nil {
-					h.Toast("Couldn't do that: " + errText(err))
+					log.Printf("popups: dnd.endSnooze: %v", err) // endDndSnooze logs "Failed to turn off DND (SNOOZE)", no toast
 					return
 				}
 				actDNDUntil = time.Time{}
@@ -814,9 +951,17 @@ func NewUserMenu(h Host, anchor image.Point) *Menu {
 			// the same full profile, through the host's pane
 			pfOpenFull(h, actSelfID(h))
 		}}.In(nsClassicNav),
-		MenuItem{Label: "Preferences", Do: actPreferences(h)}.In(nsClassicNav),
+		MenuItem{Label: "Preferences", Hint: shortcut.Format("Mod+,"), Do: actPreferences(h)}.In(nsClassicNav),
 		// account-settings: openAuthenticatedUrlInBrowser(team, "/account/settings")
 		{Key: "account-settings", Label: nsClassicNav.T("Account settings"), External: true, Do: func() { menuOpenTeamPage(h, "account/settings") }},
+		Sep(),
+		{Key: "downloads", Label: nsPageClient.T("Downloads"), Hint: shortcut.Format("Mod+Shift+J"), Do: func() {
+			if OpenDownloads != nil {
+				OpenDownloads()
+				return
+			}
+			h.ShowOverlay(NewDownloadsModal(h))
+		}},
 		Sep(),
 		{Key: "sign-out", Label: nsClassicNav.T("Sign out of {teamDisplayName}", "teamDisplayName", teamName), Do: actSignOut(h)},
 	}
@@ -833,7 +978,7 @@ func actSnooze(h Host, n int) {
 	}
 	run(h, func(ctx context.Context) (struct{}, error) { return struct{}{}, a.SetDND(ctx, n) }, func(_ struct{}, err error) {
 		if err != nil {
-			h.Toast("Couldn't do that: " + errText(err))
+			log.Printf("popups: dnd.setSnooze: %v", err) // snoozeNotifications logs "Failed to snooze notifications", no toast
 			return
 		}
 		actDNDUntil = time.Now().Add(time.Duration(n) * time.Minute)
@@ -881,7 +1026,7 @@ func actNewPauseModal(h Host) *Modal {
 		})
 		return layout.Dimensions{Size: image.Pt(w, dp(gtx, 176))}
 	}
-	m = NewModal(h, ModalOpts{Title: nsDND.T("Pause Notifications"), PadX: 24, HeadH: 66, Body: body, Buttons: []*ModalButton{
+	m = NewModal(h, ModalOpts{Title: nsDND.T("Pause Notifications"), CDialog: true, PadX: 24, HeadH: 66, Body: body, Buttons: []*ModalButton{
 		{Label: nsDND.T("Save"), Kind: BtnPrimary, Do: func() bool {
 			until, n := dtAt(day.Day, tm.Mins), time.Now()
 			if !until.After(n) {

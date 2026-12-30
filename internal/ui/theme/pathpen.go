@@ -139,6 +139,56 @@ func CachedRRect(rr clip.RRect) clip.PathSpec {
 	return spec
 }
 
+// cachedRing is the filled outline of a w px border inside the size×size
+// rounded square at the origin, recorded once per shape (Border's corners).
+func cachedRing(size, radius, w int) clip.PathSpec {
+	k := uint64(penOffset)
+	for _, v := range [...]int{10, size, radius, w} {
+		k = (k ^ uint64(v)) * penPrime
+	}
+	pens.mu.Lock()
+	defer pens.mu.Unlock()
+	if e, ok := pens.paths[k]; ok {
+		return e.spec
+	}
+	if pens.paths == nil || len(pens.paths) >= maxPenPaths {
+		pens.paths = make(map[uint64]penEntry, 256)
+	}
+	ops := new(op.Ops)
+	var p clip.Path
+	p.Begin(ops)
+	ringSide(&p, 0, float32(size), float32(radius), false)
+	if size > 2*w { // the hole, wound the other way
+		ringSide(&p, float32(w), float32(size-w), float32(max(0, radius-w)), true)
+	}
+	spec := p.End()
+	pens.paths[k] = penEntry{spec: spec, ops: ops}
+	return spec
+}
+
+// ringSide adds the rounded square from (lo,lo) to (hi,hi), clockwise or
+// back.
+func ringSide(p *clip.Path, lo, hi, r float32, back bool) {
+	const q = 0.5522847498 // a quarter circle's control distance
+	c := r * (1 - q)
+	pt := func(x, y float32) f32.Point {
+		if back { // mirrored in the diagonal: the other winding
+			return f32.Pt(y, x)
+		}
+		return f32.Pt(x, y)
+	}
+	p.MoveTo(pt(lo+r, lo))
+	p.LineTo(pt(hi-r, lo))
+	p.CubeTo(pt(hi-c, lo), pt(hi, lo+c), pt(hi, lo+r))
+	p.LineTo(pt(hi, hi-r))
+	p.CubeTo(pt(hi, hi-c), pt(hi-c, hi), pt(hi-r, hi))
+	p.LineTo(pt(lo+r, hi))
+	p.CubeTo(pt(lo+c, hi), pt(lo, hi-c), pt(lo, hi-r))
+	p.LineTo(pt(lo, lo+r))
+	p.CubeTo(pt(lo, lo+c), pt(lo+c, lo), pt(lo+r, lo))
+	p.Close()
+}
+
 // CachedEllipse is the outline of the ellipse filling a w×h box at the
 // origin (clip.Ellipse's path), recorded once per size like CachedRRect.
 func CachedEllipse(w, h int) clip.PathSpec {

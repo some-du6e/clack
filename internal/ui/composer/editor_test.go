@@ -4,7 +4,9 @@ import (
 	"image"
 	"strings"
 	"testing"
+	"time"
 
+	"gioui.org/io/input"
 	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -47,7 +49,12 @@ func edStyles(d *Doc) []Style {
 	return out
 }
 
-func TestDocInsertSplitsLines(t *testing.T) {
+func TestDocEditing(t *testing.T) {
+	t.Run("DocInsertSplitsLines", subDocInsertSplitsLines)
+	t.Run("DocSliceInsertDocRoundTrip", subDocSliceInsertDocRoundTrip)
+}
+
+func subDocInsertSplitsLines(t *testing.T) {
 	d := NewDoc()
 	d.Insert(0, "ab", Attr{})
 	d.Lines[0] = Line{Kind: Bullet, Indent: 1}
@@ -65,7 +72,7 @@ func TestDocInsertSplitsLines(t *testing.T) {
 	}
 }
 
-func TestDocSliceInsertDocRoundTrip(t *testing.T) {
+func subDocSliceInsertDocRoundTrip(t *testing.T) {
 	d := NewDoc()
 	d.Insert(0, "one\ntwo", Attr{Style: Bold})
 	d.Lines[1].Kind = Quote
@@ -87,7 +94,12 @@ func TestDocSliceInsertDocRoundTrip(t *testing.T) {
 	}
 }
 
-func TestAutoformatInline(t *testing.T) {
+func TestAutoformat(t *testing.T) {
+	t.Run("AutoformatInline", subAutoformatInline)
+	t.Run("AutoformatBlock", subAutoformatBlock)
+}
+
+func subAutoformatInline(t *testing.T) {
 	cases := []struct {
 		in    string
 		out   string
@@ -138,7 +150,7 @@ func TestAutoformatInline(t *testing.T) {
 	}
 }
 
-func TestAutoformatBlock(t *testing.T) {
+func subAutoformatBlock(t *testing.T) {
 	cases := []struct {
 		in   string
 		kind BlockKind
@@ -239,7 +251,7 @@ func TestTypingAutoformatAndUndo(t *testing.T) {
 	}
 }
 
-func TestUndoCoalescing(t *testing.T) {
+func subUndoCoalescing(t *testing.T) {
 	e := NewEditor()
 	edType(e, "hello world")
 	e.Undo()
@@ -290,6 +302,11 @@ func TestUndoCoalescing(t *testing.T) {
 	}
 }
 
+func TestEnter(t *testing.T) {
+	t.Run("EnterInLists", subEnterInLists)
+	t.Run("EnterIsSpecialInCode", subEnterIsSpecialInCode)
+}
+
 // Enter in lists, quotes and code, as Slack's composer takes it (Texty's
 // keyboard module: Quill's "list empty enter" binding first, then Slack's
 // enter bindings, on_enter_onEnter with shouldInsertNewline, xrjr, and
@@ -298,7 +315,7 @@ func TestUndoCoalescing(t *testing.T) {
 // item and on an empty one leaves the list, indent and all. Enter on an
 // empty quote line sends; Shift+Enter adds quote (or code) lines until
 // the second empty one in a row, where the two become a plain line.
-func TestEnterInLists(t *testing.T) {
+func subEnterInLists(t *testing.T) {
 	e := NewEditor()
 	edType(e, "- a")
 	e.events = nil
@@ -488,7 +505,14 @@ func TestBackspaceRemovesBlockFirst(t *testing.T) {
 	}
 }
 
-func TestAtomsDeleteAsUnit(t *testing.T) {
+func TestEditorMotion(t *testing.T) {
+	t.Run("AtomsDeleteAsUnit", subAtomsDeleteAsUnit)
+	t.Run("WordMotion", subWordMotion)
+	t.Run("GraphemeStops", subGraphemeStops)
+	t.Run("ListNumbers", subListNumbers)
+}
+
+func subAtomsDeleteAsUnit(t *testing.T) {
 	e := NewEditor()
 	edType(e, "hi @ka")
 	e.InsertAtom(3, 6, &Atom{Kind: AtomUser, ID: "U1", Text: "@karim"})
@@ -513,7 +537,7 @@ func TestAtomsDeleteAsUnit(t *testing.T) {
 	}
 }
 
-func TestWordMotion(t *testing.T) {
+func subWordMotion(t *testing.T) {
 	d := NewDoc()
 	d.Insert(0, "foo bar.baz\nqux", Attr{})
 	right := []int{3, 7, 8, 11, 12, 15}
@@ -554,7 +578,7 @@ func TestWordMotion(t *testing.T) {
 	}
 }
 
-func TestGraphemeStops(t *testing.T) {
+func subGraphemeStops(t *testing.T) {
 	e := NewEditor()
 	edType(e, "aé")
 	edPress(e, key.NameLeftArrow, 0)
@@ -654,7 +678,13 @@ func TestPendingStyleAndShortcuts(t *testing.T) {
 	}
 }
 
-func TestEventsAndIntercept(t *testing.T) {
+func TestEditorInput(t *testing.T) {
+	t.Run("EventsAndIntercept", subEventsAndIntercept)
+	t.Run("IMEEditsFollowRealSelection", subIMEEditsFollowRealSelection)
+	t.Run("UndoCoalescing", subUndoCoalescing)
+}
+
+func subEventsAndIntercept(t *testing.T) {
 	e := NewEditor()
 	edPress(e, key.NameUpArrow, 0)
 	if !edHas(e, EvEditLast) {
@@ -752,7 +782,7 @@ func TestSetLink(t *testing.T) {
 	}
 }
 
-func TestIMEEditsFollowRealSelection(t *testing.T) {
+func subIMEEditsFollowRealSelection(t *testing.T) {
 	// The window computes edit ranges from its own model; after the
 	// autoformat removes the markers our caret is two runes earlier.
 	e := NewEditor()
@@ -769,7 +799,7 @@ func TestIMEEditsFollowRealSelection(t *testing.T) {
 	}
 }
 
-func TestListNumbers(t *testing.T) {
+func subListNumbers(t *testing.T) {
 	cases := []struct {
 		n, indent int
 		want      string
@@ -795,7 +825,7 @@ func TestListNumbers(t *testing.T) {
 
 // Advanced > "When typing code with ```, Enter should not send the
 // message" (enter_is_special_in_tbt): Enter adds a line, Shift+Enter sends.
-func TestEnterIsSpecialInCode(t *testing.T) {
+func subEnterIsSpecialInCode(t *testing.T) {
 	t.Cleanup(uipref.Reset)
 	uipref.Set(store.Prefs{EnterIsSpecial: true})
 	e := NewEditor()
@@ -840,5 +870,188 @@ func TestSendOnModEnter(t *testing.T) {
 	edPress(e, key.NameReturn, 0)
 	if !edHas(e, EvSubmit) {
 		t.Fatal("Enter didn't send with the pref off")
+	}
+}
+
+// setEditorTrailingSpace turns Windows' trailing whitespace on a double
+// click's word (edSelectTrailingSpace) on or off for the test.
+func setEditorTrailingSpace(t *testing.T, on bool) {
+	t.Helper()
+	old := edSelectTrailingSpace
+	edSelectTrailingSpace = on
+	t.Cleanup(func() { edSelectTrailingSpace = old })
+}
+
+// The composer is editable text in Slack (a contenteditable), so its
+// clicks select as Blink's SelectionController does there: 2 a word (on
+// Windows with the whitespace after it, settings.json5
+// selectTrailingWhitespaceEnabled), 3 and more the paragraph with its
+// break (selection_adjuster.cc kParagraph). Taps select words here too:
+// multi-click selection from touch is allowed in editable text.
+
+// edPoint is the window point in the middle of rune i of the composer's
+// text.
+func edPoint(c *Composer, i int) image.Point {
+	a, b := c.ed.PosRect(i), c.ed.PosRect(i+1)
+	org := c.Origin.Add(c.ui.InputOffset()).Add(image.Pt(0, c.top))
+	return image.Pt((a.Min.X+b.Min.X)/2, (a.Min.Y+a.Max.Y)/2).Add(org)
+}
+
+func edClicksEnv(t *testing.T, text string) (*plusEnv, *Composer) {
+	t.Helper()
+	e := newPlusEnv(t)
+	c := e.open(tChGen, "")
+	d := NewDoc()
+	d.Insert(0, text, Attr{})
+	c.ed.SetDoc(d)
+	e.frame()
+	e.frame()
+	return e, c
+}
+
+func TestEditorTripleClickTakesParagraphBreak(t *testing.T) {
+	e, c := edClicksEnv(t, "hello brave world\nsecond line")
+	p := edPoint(c, 7)
+	t0 := e.ptr
+	for i := range 3 {
+		e.queueAt(p, t0+time.Duration(i)*100*time.Millisecond, 30*time.Millisecond)
+		e.frame()
+	}
+	e.frame()
+	e.ptr = t0 + time.Second
+	if got := c.ed.SelectedText(); got != "hello brave world\n" {
+		t.Errorf("triple click selected %q, want the paragraph with its break", got)
+	}
+}
+
+func TestEditorTrailingSpaceOnWindows(t *testing.T) {
+	setEditorTrailingSpace(t, true)
+	e, c := edClicksEnv(t, "hello brave world")
+	p := edPoint(c, 8)
+	t0 := e.ptr
+	for i := range 2 {
+		e.queueAt(p, t0+time.Duration(i)*100*time.Millisecond, 30*time.Millisecond)
+		e.frame()
+	}
+	e.frame()
+	e.ptr = t0 + time.Second
+	if got := c.ed.SelectedText(); got != "brave " {
+		t.Errorf("a double click with Windows' trailing whitespace selected %q, want \"brave \"", got)
+	}
+}
+
+// KeepFocus bridges a few frames without the editor (a plugin's tree
+// skipping it once), not two seconds of it: an editor that stays off the
+// screen for longer than keepFor and keepFrames frames lets go of the
+// focus. Release (its conversation left the screen) lets go at the end of
+// the next frame, unless that frame drew it anyway, and what is typed
+// afterwards isn't kept for it.
+func TestKeepFocusLetsGoOfUndrawnEditors(t *testing.T) {
+	var r input.Router
+	var ops op.Ops
+	st := DefaultEditorStyle(theme.NewShaper())
+	now := time.Now()
+	ed := NewEditor()
+	gtx := func() layout.Context {
+		return layout.Context{Ops: &ops, Source: r.Source(), Now: now, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(600, 120))}
+	}
+	frame := func(draw bool, step time.Duration) {
+		now = now.Add(step)
+		ops.Reset()
+		g := gtx()
+		if draw {
+			ed.Layout(g, st)
+		}
+		KeepFocus(g)
+		r.Frame(&ops)
+	}
+	focus := func() {
+		t.Helper()
+		frame(true, 16*time.Millisecond)
+		ed.Focus(gtx())
+		frame(true, 16*time.Millisecond)
+		frame(true, 16*time.Millisecond)
+		if !r.Source().Focused(ed) {
+			t.Fatal("the editor didn't take the focus")
+		}
+	}
+	text := func() string { return ed.Doc().Text() }
+
+	focus()
+	for range keepFrames {
+		frame(false, 16*time.Millisecond) // a glitch: a few frames without it
+	}
+	if !r.Source().Focused(ed) {
+		t.Fatal("the focus went over a few missed frames")
+	}
+	frame(true, 16*time.Millisecond)
+
+	// off the screen for good, with no Release: gone well before 2 s
+	for range keepFrames + 2 {
+		frame(false, 100*time.Millisecond)
+	}
+	if r.Source().Focused(ed) {
+		t.Fatal("an editor off the screen for 600 ms and 6 frames still has the focus (KeepFocus held it)")
+	}
+
+	// released: the next frame lets go, and typing then goes nowhere
+	focus()
+	Release(ed)
+	frame(false, 16*time.Millisecond)
+	if r.Source().Focused(ed) {
+		t.Fatal("a released editor kept the focus")
+	}
+	r.Queue(key.EditEvent{Text: "typed-elsewhere"})
+	frame(false, 16*time.Millisecond)
+	frame(true, 16*time.Millisecond)
+	frame(true, 16*time.Millisecond)
+	if strings.Contains(text(), "typed-elsewhere") {
+		t.Errorf("text typed after the release landed in the released editor: %q", text())
+	}
+
+	// released while it is still drawn (another pane shows it): it keeps
+	// the focus
+	focus()
+	Release(ed)
+	frame(true, 16*time.Millisecond)
+	if !r.Source().Focused(ed) {
+		t.Fatal("a released editor drawn in that frame lost the focus")
+	}
+
+	// slow frames: 4 missed frames 100 ms apart are past keepFor, but the
+	// hold lasts keepFrames frames whatever the clock says
+	frame(true, 16*time.Millisecond)
+	for range keepFrames {
+		frame(false, 100*time.Millisecond)
+	}
+	if !r.Source().Focused(ed) {
+		t.Fatal("the focus went over 4 slow missed frames (keepFrames)")
+	}
+	frame(true, 16*time.Millisecond)
+
+	// a glitch: what was typed while the editor missed a frame lands in it
+	// when it's back
+	r.Queue(key.EditEvent{Text: "glitch-typing"})
+	frame(false, 16*time.Millisecond)
+	frame(true, 16*time.Millisecond)
+	frame(true, 16*time.Millisecond)
+	if !strings.Contains(text(), "glitch-typing") {
+		t.Errorf("text typed over a glitch frame didn't reach the editor: %q", text())
+	}
+
+	// a hold that ends without the editor back drops what it read: drawn
+	// again later, it doesn't replay text typed while nobody saw it
+	r.Queue(key.EditEvent{Text: "hidden-typing"})
+	for range keepFrames + 2 {
+		frame(false, 100*time.Millisecond)
+	}
+	if r.Source().Focused(ed) {
+		t.Fatal("the hold didn't end")
+	}
+	frame(true, 16*time.Millisecond)
+	frame(true, 16*time.Millisecond)
+	if strings.Contains(text(), "hidden-typing") {
+		t.Errorf("text typed during a hold that ended came back in the editor: %q", text())
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/io/event"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/composer"
 
 	"github.com/some-du6e/clack/internal/ui/icons"
@@ -69,16 +71,87 @@ type ThreadView struct {
 }
 
 // ContentHeight is the height the pane needs to show the whole thread (header,
-// parent, divider and replies) as of its last layout, or 0 when the thread
-// is taller than the pane. Slack top-aligns a short thread with its reply
-// composer right under the last reply: the list draws a short thread from
-// its top (Gio patch 45), and the ui root reads this right after laying it
-// out to put the composer under it in the same frame.
+// parent, divider and replies) as of its last layout, its reply box's row
+// aside, or 0 when the thread and its box are taller than the pane. Slack
+// top-aligns a short thread with its reply box right under the last reply:
+// the list draws a short thread from its top (Gio patch 45).
 func (v *ThreadView) ContentHeight() int {
 	if v.s.contentH <= 0 || len(v.s.items) == 0 {
 		return 0
 	}
 	return v.top + v.s.contentH
+}
+
+// SetInputRow says whether the host draws the reply box in the thread's
+// "input" row (no footer in its place), before the frame's Prepare: the
+// row is then the list's last once its slice reaches the thread's end.
+// A host that never says so keeps the list without it.
+func (v *ThreadView) SetInputRow(on bool) {
+	if s := v.s; s.inputOn != on {
+		s.inputOn = on
+		s.snap.rev = 0 // the rows again, with or without it
+	}
+}
+
+// SetInputHeight gives the thread's "input" row the reply box's height
+// for the next Layout: Slack's reply box is the thread list's last row
+// (getThreadRowsAndKeys' "input", boot-shared eTbq), so it scrolls with
+// the replies, sits right under the last one at the thread's end, and
+// takes room nothing else does. 0 when the host draws no box there.
+func (v *ThreadView) SetInputHeight(h int) { v.s.inputH = max(h, 0) }
+
+// InputRow is where the last Layout put the "input" row, for the host to
+// draw the reply box there: its top in the view's coordinates (the list's
+// bottom when the row was below the list's view, the box then drawn
+// clipped away: Slack keeps the row mounted, getPersistentKeys), whether
+// the list ends with the row (not while a slice short of the thread's end
+// shows its "loading" row instead), and the list's box in the view, which
+// the reply box is clipped to.
+func (v *ThreadView) InputRow() (y int, ok bool, list image.Rectangle) {
+	s := v.s
+	n := len(s.items) - 1
+	if n < 0 || s.items[n].kind != itInput {
+		return 0, false, image.Rectangle{}
+	}
+	return v.top + s.inputY, true, image.Rect(0, v.top, s.size.X, v.top+s.size.Y)
+}
+
+// DrawScrollbar draws the thread list's scrollbar after what the host drew
+// on the list since Layout (the reply box in the "input" row): Slack's
+// thread pane is one scroll container with the input inside it, so the
+// scrollbar's track runs down beside the box in its row (the box keeps
+// 16px from the sides, the track 4px), the bar is above everything in the
+// container (z-index 1), and the pointer over the box counts as over the
+// list, showing the bar (.c-scrollbar:hover). Each Layout draws it once.
+func (v *ThreadView) DrawScrollbar(gtx layout.Context) {
+	s := v.s
+	if !s.sbDeferred {
+		return
+	}
+	s.sbDeferred = false
+	if !gtx.Now.Equal(s.sbAt) {
+		return // recorded in another frame: its ops are gone
+	}
+	t := op.Offset(image.Pt(0, v.top)).Push(gtx.Ops)
+	s.sbCall.Add(gtx.Ops)
+	// the pointer anywhere over the list's box, the reply box drawn on it
+	// and the bar included: on top, pass-through, so the box, the rows
+	// and the bar get it as before
+	area := clip.Rect(image.Rectangle{Max: s.size}).Push(gtx.Ops)
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &s.sb.over)
+	pass.Pop()
+	area.Pop()
+	t.Pop()
+}
+
+// ScrollThumb is the list's scrollbar thumb in window coordinates as the
+// last frame drew it, empty while it was hidden (tests).
+func (v *ThreadView) ScrollThumb() image.Rectangle {
+	if r := v.s.sb.thumb; !r.Empty() {
+		return r.Add(v.s.origin)
+	}
+	return image.Rectangle{}
 }
 
 // NewestRowBottom is the window y of the newest reply's (or, with none,
@@ -102,6 +175,7 @@ func NewThreadView(h Host, ch, ts string) *ThreadView { return NewThreadViewIn(h
 // Slack's split view), with a list state of its own (stateIn).
 func NewThreadViewIn(h Host, ch, ts, pane string) *ThreadView {
 	v := &ThreadView{h: h, ch: ch, ts: ts, s: stateIn(h, ch, ts, pane)}
+	v.s.kb.jumpTo = v.JumpTo // End's jumpToReply (kbnav.go focusInput)
 	v.s.closeEdits()
 	v.Reopen()
 	v.s.hb.ensureLoaded(v.s.m)
@@ -109,18 +183,24 @@ func NewThreadViewIn(h Host, ch, ts, pane string) *ThreadView {
 }
 
 // Reopen is the pane showing the thread again (Slack mounts a new
-// ThreadsFlexpane): the "New" marker is decided afresh from the
-// subscription's lastRead, and the reading position is kept, as Slack
-// restores the scrollmark it saved on close (maybeSaveThreadScrollmarks),
-// except in a public channel the viewer isn't in, where it saves none
-// and the pane opens at its start position again. The thread leaves
+// ThreadsFlexpane, or a new thread list after a thread switch): the "New"
+// marker is decided afresh from the subscription's lastRead, and the
+// reading position is kept, as Slack restores the scrollmark it saved on
+// close (maybeSaveThreadScrollmarks), except in a public channel the
+// viewer isn't in, where it saves none and the pane opens at its start
+// position again, as it does after a thread switch, which saves none
+// (CloseThread; the start picked again, repickThread). The thread leaves
 // ThreadsMarkedUnread, as the pane's componentDidMount and a thread switch
 // (componentDidUpdate) call removeThreadFromManuallyMarkedUnreadArray:
 // showing it is reading it.
 func (v *ThreadView) Reopen() {
-	v.closeFind(false) // ThreadSearchBar unmounts with the pane
+	v.s.thrOpening = true // a new pane: a jump starts it at getThreadStartPosition's message
+	v.closeFind(false)    // ThreadSearchBar unmounts with the pane
 	v.s.thr = threadRead{}
-	v.s.snap.rev = 0 // rebuild the rows with the new marker
+	v.s.mountLoaded = false    // initializing: a new mount loads first (HidesComposer)
+	v.s.rootHandedOn = false   // opened with a reply's ts again: hand on again (ReplyRootRedirector)
+	v.s.snap.rev = 0           // rebuild the rows with the new marker
+	v.s.hb.repickThread(v.s.m) // a list mounting after a thread switch: getThreadStartTs again
 	if app := v.h.Core(); app != nil {
 		app.ForgetThreadMarkedUnread(v.ch, v.ts)
 		if cv, ok := app.Conv(v.ch); ok && cv.Kind == "channel" && cv.Preview {
@@ -165,8 +245,10 @@ func (v *ThreadView) EditComposer() *composer.Composer { return v.s.editComposer
 // Typing returns the "X is typing" text for this thread.
 func (v *ThreadView) Typing() string { return typingText(v.s.snap.typing) }
 
-// ScrollToBottom jumps to the newest reply.
-func (v *ThreadView) ScrollToBottom() { v.s.list.Position = layout.Position{} }
+// ScrollToBottom jumps to the newest reply drawn: the list's end (toEnd:
+// Position{} is the top of a slice short of the thread's end, which
+// doesn't keep to its end).
+func (v *ThreadView) ScrollToBottom() { v.s.toEnd() }
 
 // JumpToOwnSend is the pane's reply box sending the viewer's reply, with
 // or without files (composer.OnSend): the list goes to its end, and its
@@ -184,9 +266,10 @@ func (v *ThreadView) ScrollToBottom() { v.s.list.Position = layout.Position{} }
 // list is, so the send puts the list where Slack's is when you send.
 func (v *ThreadView) JumpToOwnSend(cid string, files bool) {
 	s := v.s
-	s.list.Position = layout.Position{}
+	s.toEnd() // the list's end, kept to or not (a slice short of the thread's end)
 	s.positioned = true
 	s.pendingJump = "" // a JumpTo still waiting for its reply
+	s.place = jumpPlace{}
 	v.h.Invalidate()
 }
 
@@ -194,30 +277,53 @@ func (v *ThreadView) JumpToOwnSend(cid string, files bool) {
 // pane opens at a message (client-boot 6IaZ over CSo3 GC, from toThread's
 // replyTs and uiState.highlightTs): the list starts at ts (startTs) and,
 // with flash, ts is highlighted (highlightTs) the way a permalink's
-// message is (ChannelView.Highlight). The thread loads whole
-// (conversations.replies, every page), so a ts it doesn't hold is
-// dropped once it's in, and the pane keeps its own start position.
+// message is (ChannelView.Highlight). The pane draws the slice ts falls
+// in (thread_load.go): one that doesn't hold it gives way to the store's
+// slice at ts, read around ts (two pages of 28) when the store has none,
+// and a ts the thread doesn't have is dropped once that is in. Where the
+// list starts is the thread list's (ThreadsFlexpane, boot-shared 4M8N;
+// its BaseMessageList Twp/), once that slice is in (placeThreadJump waits
+// for it):
+//   - a pane that just opened starts at getThreadStartPosition's message,
+//     100px under the top or at the top (placeThreadJump, threadStart),
+//     and with no highlight its saved place wins (the scrollmark);
+//   - a pane already showing the thread scrolls the reply's top to the
+//     list's top unless that's on screen already (a new highlightKey:
+//     scrollToKey(startTs, {lazy: true}), the anchor line at the top).
+//
+// Nothing holds the reply there after (the anchor drops at the scroll's
+// echo).
 func (v *ThreadView) JumpTo(ts string, flash bool) {
 	s := v.s
-	s.highlight = ""
-	if flash {
-		s.highlight, s.highlightAt = ts, time.Now()
+	opening := s.thrOpening || !s.positioned
+	s.thrOpening = false
+	if !flash && opening && (s.positioned && s.laidOut || s.thrMark.key != "") {
+		s.highlight = ""
+		return // no highlight: the reopened pane's own place (getThreadStartPosition's scrollmark)
 	}
-	s.pendingJump = ts
-	for i, it := range s.items {
-		if it.kind == itMsg && it.idx < len(s.snap.msgs) && s.snap.msgs[it.idx].m.TS == ts {
-			// there now; the next sync places it again after any rebuild
-			s.list.Position = layout.Position{BeforeEnd: true, First: max(0, i-2)}
-			s.positioned = true
-			break
-		}
+	// the slice ts falls in first: placeThreadJump places and flashes the
+	// reply once it is loaded
+	if s.hb.jumpThread(s.m, ts) {
+		s.snap.rev = 0 // the slice at ts: rebuild from it
 	}
+	flashing := flash && s.highlight == ts && time.Since(s.highlightAt) < highlightFor && s.mounted()
+	switch {
+	case flashing: // a repeat jump: the running flash goes on (rFp4)
+	case flash:
+		s.highlight, s.highlightAt, s.hlSeen = ts, time.Now(), false
+	default:
+		s.highlight = ""
+	}
+	s.hlRestart = !flashing
+	s.pendingJump, s.jumpLazy, s.jumpExact = ts, !opening, false
+	s.place = jumpPlace{}
+	s.positioned = true // the jump places the list, not the thread's start position
 }
 
 // Highlighted is the message the pane highlights now (JumpTo's flash),
 // "" for none.
 func (v *ThreadView) Highlighted() string {
-	if s := v.s; s.highlight != "" && time.Since(s.highlightAt) < 4*time.Second {
+	if s := v.s; s.highlight != "" && time.Since(s.highlightAt) < highlightFor {
 		return s.highlight
 	}
 	return ""
@@ -327,7 +433,8 @@ type PrimaryHost interface {
 // Slack's threads Header (client-boot-shared NCqL). Channels draw
 // InlineChannelEntity (an icon from getChannelIconType, then the name,
 // " (archived)" after an archived one's); a DM the partner's name; a
-// group DM "Direct message with N others" with the members in a tooltip.
+// group DM "Direct message with N others" with the members in a tooltip;
+// a canvas's file channel the canvas (thread_file.go).
 type HeaderSubtitle struct {
 	Icon string // Slack icon name, "" for DMs
 	Text string
@@ -335,6 +442,13 @@ type HeaderSubtitle struct {
 	// Link: the name links to the root's permalink (once the root is
 	// loaded, like Slack's permalink prop).
 	Link bool
+	// File: a canvas's SmallFileEntity, Icon in its 20px box or the image
+	// Emoji instead, then the title Spans (Text their plain text) in bold.
+	// Without File, Spans is another file channel's name with its emoji
+	// (ChannelName's FormatText), drawn in place of Text.
+	File  bool
+	Emoji string
+	Spans []richtext.Span
 }
 
 // subtitle is what the header shows after "Thread", false for nothing:
@@ -353,7 +467,7 @@ type HeaderSubtitle struct {
 // be, is looked up through core (ResolveConv) and an unknown DM partner
 // with users.info.
 func (v *ThreadView) subtitle() (HeaderSubtitle, bool) {
-	if ph, ok := v.h.(PrimaryHost); ok && ph.PrimaryChannel() == v.ch {
+	if v.besideCanvas() { // hideChannelName (thread_file.go)
 		return HeaderSubtitle{}, false
 	}
 	app := v.h.Core()
@@ -393,6 +507,12 @@ func (v *ThreadView) subtitle() (HeaderSubtitle, bool) {
 		n, names := mpimMembers(app, cv) // members it misses are asked for
 		return HeaderSubtitle{Text: "Direct message with " + strconv.Itoa(n-1) + " others", Tip: names}, true
 	}
+	// a canvas's or list's conversation names its file (thread_file.go)
+	if cv.File {
+		if sub, ok := v.fileSubtitle(app, cv); ok {
+			return sub, true
+		}
+	}
 	// getChannelIconType: archived (or frozen) first, then private, else
 	// the channel hash; InlineChannelIcon asks for the filled variant for a
 	// private channel. Shared channels draw the same icons. ChannelName
@@ -417,8 +537,18 @@ func (v *ThreadView) subtitleWidth(gtx layout.Context, th *theme.Theme) int {
 	if !ok {
 		return 0
 	}
+	if sub.File {
+		return v.fileEntityWidth(gtx, th, sub)
+	}
 	ns := textStyle{size: 13, lineH: 18}
 	w := measure(gtx, th, ns, sub.Text).X
+	if len(sub.Spans) > 0 { // a file channel's name with its emoji (thread_file.go)
+		m := op.Record(gtx.Ops)
+		g := gtx
+		g.Constraints = layout.Constraints{Max: image.Pt(1<<20, gtx.Sp(unit.Sp(ns.lineH)))}
+		w = v.fileTitle(g, th, sub.Spans, ns).Size.X
+		m.Stop()
+	}
 	if sub.Icon != "" {
 		w += gtx.Sp(unit.Sp(ns.size)) + dp(gtx, 2)
 	}
@@ -475,12 +605,50 @@ func mpimMembers(app *core.App, cv core.Conv) (int, string) {
 	return n, strings.Join(names, ", ")
 }
 
-// root is the thread's parent message, once loaded.
+// replyRoot is the thread a thread list's root is a reply in, once its
+// messages loaded: its ts was a reply's (Slack's isReply, a thread_ts
+// that isn't its own ts). "" for a real root, or before the load.
+func (s *listState) replyRoot() string {
+	if !s.thread {
+		return ""
+	}
+	for i := range s.snap.msgs {
+		if m := &s.snap.msgs[i].m; m.TS == s.ts {
+			if m.ThreadTS != "" && m.ThreadTS != m.TS {
+				return m.ThreadTS
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// RootLoaded reports whether the pane's root message has loaded, and
+// whether it turned out to be a reply (the pane was opened with a reply's
+// ts and hands on to its thread): the ui root records the thread's visit
+// only for a root.
+func (v *ThreadView) RootLoaded() (isReply, loaded bool) {
+	m, ok := v.root()
+	if !ok {
+		return false, false
+	}
+	return m.ThreadTS != "" && m.ThreadTS != m.TS, true
+}
+
+// root is the thread's parent message, once loaded: the slice's row when
+// the slice holds it, else the store's copy (rootMsg) wherever the slice
+// is, as Slack's thread Header reads getMessage(channel, threadTs) (O+gL
+// mapStateToProps) for its permalink. A thread opened at a reply far from
+// its root (a mention deep in a huge thread) never has the root in its
+// slice, and its header's name was no link.
 func (v *ThreadView) root() (core.Message, bool) {
 	for i := range v.s.snap.msgs {
 		if m := &v.s.snap.msgs[i].m; m.TS == v.ts {
 			return *m, true
 		}
+	}
+	if r, ok := v.s.threadRoot(); ok {
+		return *r, true
 	}
 	return core.Message{}, false
 }
@@ -705,14 +873,28 @@ func (v *ThreadView) layoutSubtitle(gtx layout.Context, th *theme.Theme, c *colo
 	if !ok || maxX <= x {
 		return
 	}
+	// a known file's permalink comes from the file, not the root
+	// (O+gL: getFilePermalink with focus_thread_ts)
+	link = link || sub.File || sub.Icon == "lists"
 	if link && v.nameBtn.Clicked(gtx) {
 		v.h.Navigate("c/" + v.ch + "/m/" + v.ts)
 	}
 	ns := textStyle{size: 13, col: c.Text2, lineH: 18}
+	if sub.File { // SmallFileEntity's 20px line
+		ns.lineH = 20
+	}
 	top := bl - cssBaseline(gtx, ns.size, ns.lineH)
 	d := at(gtx, x, top, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(maxX-x, gtx.Sp(unit.Sp(ns.lineH)))}
 		w := func(gtx layout.Context) layout.Dimensions {
+			if sub.File {
+				d := v.layoutFileEntity(gtx, th, sub, ns.col)
+				if link {
+					defer clip.Rect{Max: d.Size}.Push(gtx.Ops).Pop()
+					pointer.CursorPointer.Add(gtx.Ops)
+				}
+				return d
+			}
 			// a channel is Slack's InlineChannelEntity (className
 			// p-threads_flexpane__header_channel_name, truncate): its icon
 			// and name are the elements plugins' rules see (StreamerMode
@@ -738,6 +920,9 @@ func (v *ThreadView) layoutSubtitle(gtx layout.Context, th *theme.Theme, c *colo
 			g.Constraints.Max.X = max(0, gtx.Constraints.Max.X-ix)
 			td := at(g, ix, 0, func(gtx layout.Context) layout.Dimensions {
 				name := func(gtx layout.Context) layout.Dimensions {
+					if len(sub.Spans) > 0 { // ChannelName formats a file channel's emoji (16px)
+						return v.fileTitle(gtx, th, sub.Spans, ns)
+					}
 					return lineBox(gtx, ns, func(gtx layout.Context) layout.Dimensions { return label(gtx, th, ns, sub.Text) })
 				}
 				if nst.Active() {
@@ -880,20 +1065,35 @@ func (s *listState) threadLoading() bool {
 //
 //   - with no timestamps, while initializing: ThreadsFlexpane starts with
 //     initializing = isEmpty(timestamps) and fetchReplies clears it, so a
-//     loading thread has no reply box;
+//     loading thread has no reply box; one loaded since it was shown and
+//     loading again keeps it (mountLoaded);
 //   - with timestamps, until reachedEnd or prevReachedEnd: the
-//     "loading-end" row takes its place. Clack fetches every page at once,
-//     and a model stays loaded once it was (both ends reached);
+//     "loading-end" row takes its place (a slice short of the thread's
+//     end: thread_load.go); a pane that was at the end when a slow
+//     connect made it stale keeps the box until its read past the old end
+//     lands (endGap: list.go build);
 //   - ThreadsError or LargeOfflineIndicator replaces the whole pane.
 //
 // Signed out, the list's sign-in prompt keeps the old composer.
 func (v *ThreadView) HidesComposer() bool {
 	s := v.s
+	if s.replyRoot() != "" {
+		return true // a reply as the root: loading until the Host moves on (layoutList)
+	}
+	if s.thread && s.snap.loaded && len(s.snap.msgs) > 0 && !s.snap.th.reachedEnd && !s.snap.th.prevReachedEnd && !s.snap.th.endGap {
+		return true // the "loading-end" row in its place
+	}
 	if !s.thread || s.snap.loaded {
 		return false
 	}
 	if s.threadOffline(v.h) {
 		return true
+	}
+	if s.mountLoaded && s.snap.err == nil {
+		// loaded since the pane was shown, now loading again (a history
+		// change let its replies go: hub_history_changed.go): Slack's
+		// initializing is the mount's, so the box stays, with its draft
+		return false
 	}
 	if s.snap.err != nil && !s.snap.loading {
 		return s.threadErrored(v.h) // with the root known, the list keeps the box

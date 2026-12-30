@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -41,6 +42,7 @@ import (
 type EditorStyle struct {
 	Shaper                                               *text.Shaper
 	TextSize, LineHeight                                 unit.Sp // 15, 22
+	PreLine                                              unit.Sp // a code block's line; 0: 18/22 of LineHeight
 	Color, Placeholder, Selection, Caret                 color.NRGBA
 	LinkColor                                            color.NRGBA
 	CodeColor, CodeBg, CodeBorder                        color.NRGBA // inline code
@@ -50,6 +52,10 @@ type EditorStyle struct {
 	PlaceholderText                                      string
 	MaxHeight                                            unit.Dp
 	EmojiSize                                            unit.Dp
+	// NativeEmojiGap is the space after a standard emoji, at 1x only (0:
+	// none): a canvas's native glyph span's margin-right on a 1x Mac, as
+	// richview.Style's NativeEmojiGap.
+	NativeEmojiGap unit.Dp
 	// Embolden strokes text glyphs this many pixels wider (0 = off), to
 	// match richview's text where the editor replaces it (canvas blocks).
 	Embolden float32
@@ -111,8 +117,14 @@ const (
 	EvDownEmpty  // Down in an empty editor (onDownArrowWhenEmpty); the caret still moves (it can't)
 	// Mod+K with text selected, when CmdKCoachmark is set
 	// (onCmdKWhenSelected): the composer shows the coachmark and opens
-	// the jumper
+	// main search
 	EvCmdKSelected
+	// PageUp, PageDown, Home and End in an empty editor (MessagePane's
+	// document keydown hands them to the message list)
+	EvPageUpEmpty
+	EvPageDownEmpty
+	EvHomeEmpty
+	EvEndEmpty
 )
 
 // EditorEvent is reported by Editor.Update.
@@ -147,15 +159,33 @@ const (
 // Editor is a rich text editor widget. Create it with NewEditor (the zero
 // value also works).
 type Editor struct {
+	// TautKind is the kind of composer this editor is for Taut's
+	// ComposerContext (chrome.tautKind; "draft" and "other" for the drafts
+	// list's editor and the Texty inputs), which PreparePaste is told: the
+	// editors that are Texty's Quill in Slack, whose clipboard module
+	// plugins patch. nil for one that isn't (a canvas's or a list cell's,
+	// Quip's editor in Slack), whose pastes no clipboard patch sees.
+	TautKind func() string
+
 	missed []event.Event // key events KeepFocus read while it wasn't drawn (editor_focus.go)
+	stolen stolenKeys    // shortcuts the window redirected here, run once focused (Composer.StealKeys)
 	// Intercept, if set, is offered Enter, Tab, Up, Down, Escape (with
 	// modifiers) before the editor handles them; returning true consumes
 	// the key (used by the autocomplete popup).
 	Intercept func(name key.Name, mods key.Modifiers) bool
+	// OwnsEscape, if set, says plain Escape is the editor's while it
+	// holds (shortcut.OwnEscape: not the shell's "Close / mark as read"),
+	// as escapeClearsFormat does for a quote or code line
+	OwnsEscape func() bool
+	// MaxIndent, if set, is the deepest list level Tab and a paste make
+	// (0-based) in place of the message composer's (a canvas's editor:
+	// maxListIndentationLevel 4).
+	MaxIndent int
 
 	doc           *Doc
 	anchor, caret int
 	version       uint64
+	atomGen       uint64 // refreshAtoms' changes
 
 	// pending is the style typed text gets at pendingPos (toggled with a
 	// collapsed caret); valid only while the caret and content stay put.
@@ -170,22 +200,46 @@ type Editor struct {
 	lastVer    uint64
 	lastSpace  bool
 
-	clipText   string
-	clipDoc    *Doc
-	slugs      edSlugs // pasted Slack links being resolved (slugs.go)
-	plainPaste bool
-	richRead   *clipRead     // HTML read started by Ctrl/Cmd+V
-	pendPaste  *pendingPaste // plain text waiting for richRead and filesRead
-	filesRead  *filePaste    // the composer's file probe for that paste
+	clipText string
+	clipDoc  *Doc
+	// clipWrote: copySel wrote the clipboard in the frame of clipWroteNow
+	// (its gtx.Now). Gio carries the write out only after the frame, so a
+	// paste in that same frame pastes clipDoc, not what the clipboard
+	// still holds (startPaste)
+	clipWrote    bool
+	clipWroteNow time.Time
+	slugs        edSlugs // pasted Slack links being resolved (slugs.go)
+	plainPaste   bool
+	richRead     *clipRead     // HTML read started by Ctrl/Cmd+V
+	pendPaste    *pendingPaste // plain text waiting for richRead and filesRead
+	filesRead    *filePaste    // the composer's file probe for that paste
+	// clipSnap is the paste's one read of the clipboard where the
+	// platform reads it at once (Windows: pasteSnap); clipSnapText, its
+	// text still to come (it stands for Gio's clipboard.ReadCmd there)
+	clipSnap     *pasteSnap
+	clipSnapText bool
 
 	events  []EditorEvent
 	filters []event.Filter
 	// filtersSel is filters plus Mod+K, read while text is selected and
-	// CmdKCoachmark is set; otherwise Mod+K goes on to the shell's jumper.
+	// CmdKCoachmark is set; otherwise Mod+K goes on to the shell's main search.
 	filtersSel []event.Filter
 	// CmdKCoachmark is MessageInput's onCmdKWhenSelected (not the edit
 	// composer's).
 	CmdKCoachmark bool
+
+	// OnElementContext, set by the composer, is TextyInput.onContextMenu
+	// for a right-click whose target is a link or a slug (link_target.go):
+	// it opens Texty's own menu (LinkContextMenu, SlugContextMenu) at
+	// at (window px) and reports true, and the desktop menu doesn't open
+	// (Texty calls preventDefault).
+	OnElementContext func(el edElem, at image.Point) bool
+	// OnLinkClick, set by the composer, is TextyInput.onLinkClick: a click
+	// in a link (maybeHandleLinkClick) with the link's range selected.
+	OnLinkClick func(gtx layout.Context, c linkClick)
+	linkPress   edElem      // what the last primary press targeted
+	linkPressOK bool        // linkPress is set
+	linkPressAt image.Point // where it was (editor-local px)
 
 	// Input state.
 	clicker    gesture.Click
@@ -239,6 +293,11 @@ type Editor struct {
 	// plainText is Slack's plain_text_mode ("Format messages with
 	// markup"): no live markup, the characters stay as typed.
 	plainText bool
+	// textOnly is a plain Texty input (TextyInputWithAutocomplete without
+	// rich text: a topic or a description, texty_input.go): no formatting
+	// keys, Tab moves the focus on, and Enter adds a line (their onEnter,
+	// onTextyEnter, returns true).
+	textOnly bool
 	// Snippets is MessageInput's enableSnippetCreation: Mod+Shift+Enter
 	// reports EvSnippet instead of adding a line.
 	Snippets bool
@@ -799,6 +858,59 @@ func (e *Editor) convertEmoji(from, to int) bool {
 	return true
 }
 
+// refreshAtoms gives the atoms that still show an id or a shortcode what r
+// calls them now. waiting: a mention still has no name. The caret, the
+// undo history and the typing run stay.
+func (e *Editor) refreshAtoms(r AtomResolver) (changed, waiting bool) {
+	e.init()
+	for i := range e.doc.Attrs {
+		at := e.doc.Attrs[i].Atom
+		if at == nil {
+			continue
+		}
+		n := *at // snapshots share the atom: never written in place
+		pre, name := "@", ""
+		switch at.Kind {
+		case AtomEmoji:
+			if at.URL != "" || at.Uni != "" {
+				continue
+			}
+			if u, t, ok := r.Emoji(at.ID); ok {
+				n = *emojiAtomFrom(at.ID, u, t)
+			}
+		case AtomUser, AtomChannel, AtomUsergroup:
+			if at.Kind == AtomChannel {
+				pre = "#"
+			}
+			if at.ID == "" || at.Text != pre+at.ID {
+				continue
+			}
+			switch at.Kind {
+			case AtomUser:
+				name = r.UserName(at.ID)
+			case AtomChannel:
+				name = r.ChannelName(at.ID)
+			default:
+				name = r.UsergroupName(at.ID)
+			}
+			if name == "" || name == at.ID {
+				waiting = true
+				continue
+			}
+			n.Text = rtEnsurePrefix(name, pre)
+		default:
+			continue
+		}
+		if n != *at {
+			e.doc.Attrs[i].Atom, changed = &n, true
+		}
+	}
+	if changed {
+		e.atomGen++ // laid out again; the version stays, so no draft is dirty
+	}
+	return changed, waiting
+}
+
 // ConvertEmoji converts every complete shortcode in the document (the
 // custom emoji set landed after they were typed). It reports a change.
 func (e *Editor) ConvertEmoji() bool {
@@ -933,7 +1045,11 @@ func (e *Editor) paste(s string) { e.pasteHTML(s, "") }
 // HTML's formatting, a list if the text looks like one, else plain text.
 // Code blocks and inline code take plain text, as does Shift (paste and
 // match style).
-func (e *Editor) pasteHTML(s, html string) {
+func (e *Editor) pasteHTML(s, html string) { e.pasteClip(s, html, nil) }
+
+// pasteClip is pasteHTML with what the clipboard's rich read found:
+// Slack's own copy (slack/texty, as textyDoc reads it) before the HTML.
+func (e *Editor) pasteClip(s, html string, texty *Doc) {
 	e.init()
 	// Under "Format messages with markup" the composer shows no
 	// formatting, so pastes go in as text like typing does.
@@ -954,7 +1070,11 @@ func (e *Editor) pasteHTML(s, html string) {
 	}
 	d := e.doc
 	lo, hi := e.sel()
-	if u := strings.TrimSpace(s); hi > lo && edIsURL(u) {
+	// a URL pasted over a selection links it (Texty's acceptSingleUrl),
+	// only with formatting: Slack's gate is useWysiwyg && !usePlainTextMode,
+	// so under markup mode and in a plain Texty input (no link format) it
+	// replaces the selection as text
+	if u := strings.TrimSpace(s); hi > lo && edIsURL(u) && !e.plainText {
 		e.begin(edOther, false)
 		d.SetLink(lo, hi, transformLink(u))
 		e.anchor, e.caret = hi, hi
@@ -963,24 +1083,64 @@ func (e *Editor) pasteHTML(s, html string) {
 	}
 	e.begin(edOther, false)
 	a := e.typingAttr(lo, hi)
+	// Texty's getLineAtCursor, read before the selection goes: whether the
+	// caret's line has anything on it (pasteQuoted)
+	lineHasText := d.LineEnd(d.LineOf(lo)) > d.LineStart(d.LineOf(lo))
 	d.Delete(lo, hi)
 	var end int
 	line := d.LineOf(lo)
-	own := !plain && e.clipDoc != nil && s == strings.ReplaceAll(e.clipText, "\r\n", "\n")
+	// pasting back what this editor copied keeps its pills (Texty's
+	// slack/texty clipboard), in a text-only input too: there with only
+	// the formats it has (textOnlyDoc)
+	own := (!plain || e.textOnly) && e.clipDoc != nil && s == strings.ReplaceAll(e.clipText, "\r\n", "\n")
 	var rich *Doc
 	if !plain && !own && a.Style&Code == 0 && d.Lines[line].Kind != CodeBlock {
-		if html != "" {
+		switch {
+		case texty != nil:
+			rich = texty
+		case html != "":
 			rich = docFromHTML(html)
 		}
 		if rich == nil {
 			rich = docFromPlainText(s, lo == d.LineStart(line))
 		}
 	}
+	ownDoc := e.clipDoc
+	if kind := e.tautKind(); PreparePaste != nil && kind != "" {
+		// Texty's handleOnPaste hands the pasted delta to the clipboard
+		// module's preparePastedDelta with the caret's formats before it
+		// goes in, whatever it came as; a plugin may have patched it. Only
+		// Slack's Texty inputs (TautKind) have it: a canvas or a list cell
+		// pastes as it is, never as a channel composer's paste
+		formats := pasteFormats(a, d.Lines[line])
+		switch {
+		case own:
+			if p := PreparePaste(kind, e.clipDoc.Clone(), formats); p != nil {
+				ownDoc = p
+			}
+		case rich != nil:
+			if p := PreparePaste(kind, rich, formats); p != nil {
+				rich = p
+			}
+		default: // text: in code, or a plain paste
+			src := NewDoc()
+			src.Insert(0, s, Attr{})
+			if p := PreparePaste(kind, src, formats); p != nil {
+				s = p.Text()
+			}
+		}
+	}
 	switch {
+	case own && e.textOnly:
+		end = d.InsertDoc(lo, textOnlyDoc(ownDoc))
+	case own && d.Lines[line].Kind == Quote:
+		// the composer's own copy is slack/texty in Slack: into a quote
+		// the same way as any other
+		end = d.pasteQuoted(lo, ownDoc.Clone(), lineHasText)
 	case own:
-		end = d.InsertDoc(lo, e.clipDoc)
+		end = d.InsertDoc(lo, ownDoc)
 	case rich != nil:
-		end = e.pasteRich(lo, rich)
+		end = e.pasteRich(lo, rich, lineHasText)
 		if LinkTransforms != nil {
 			end = transformPastedLinks(d, lo, end)
 		}
@@ -996,6 +1156,39 @@ func (e *Editor) pasteHTML(s, html string) {
 	if !plain {
 		e.notePastedLinks(lo, min(e.caret, e.doc.Len())) // Slack links → slugs (slugs.go)
 	}
+}
+
+// tautKind is TautKind's answer ("channel" when it gives none), "" for
+// an editor that isn't one of Slack's Texty inputs (no TautKind).
+func (e *Editor) tautKind() string {
+	if e.TautKind != nil {
+		if k := e.TautKind(); k != "" {
+			return k
+		}
+		return "channel"
+	}
+	return "" // not one of Slack's Texty inputs: no Quill, no clipboard module
+}
+
+// pasteFormats is Quill's getFormat at a paste's caret, as Texty's
+// handleOnPaste hands it to preparePastedDelta: the caret's inline code
+// and its line's block format.
+func pasteFormats(a Attr, l Line) map[string]any {
+	f := map[string]any{}
+	if a.Style&Code != 0 {
+		f["code"] = true
+	}
+	switch l.Kind {
+	case CodeBlock:
+		f["code-block"] = true
+	case Quote:
+		f["blockquote"] = true
+	case Bullet:
+		f["list"] = "bullet"
+	case Ordered:
+		f["list"] = "ordered"
+	}
+	return f
 }
 
 // edIsURL reports whether s is a single http(s) URL token.
@@ -1015,10 +1208,12 @@ func (e *Editor) ensureLayout() bool {
 	}
 	k := tlKey{
 		version: e.version,
+		atomGen: e.atomGen,
 		width:   e.width,
 		metric:  e.metric,
 		ts:      e.st.TextSize,
 		lh:      e.st.LineHeight,
+		preLH:   e.st.PreLine,
 		es:      e.st.EmojiSize,
 		images:  e.st.Images != nil,
 		loc:     e.loc,
@@ -1037,6 +1232,7 @@ func (e *Editor) Update(gtx layout.Context) (EditorEvent, bool) {
 	if ev, ok := e.pop(); ok {
 		return ev, true
 	}
+	e.flushSnap(gtx)
 	e.flushPaste(gtx)
 	e.processPointer(gtx)
 	if len(e.events) == 0 {
@@ -1079,6 +1275,23 @@ func (e *Editor) hitPos(pt image.Point) int {
 }
 
 func (e *Editor) onClick(gtx layout.Context, ev gesture.ClickEvent) {
+	macCtx := ev.Source == pointer.Mouse && ctxclick.Mac && ev.Modifiers.Contain(key.ModCtrl)
+	switch {
+	case macCtx:
+		// a macOS Ctrl+click is a context click (spellContextEvents): it
+		// opens the link menu, and its click opens no popover
+		e.linkPressOK = false
+		if ev.Kind == gesture.KindClick {
+			return
+		}
+	case ev.Kind == gesture.KindPress && ev.Source == pointer.Mouse:
+		defer e.noteLinkPress(ev) // after the press placed the caret
+	case ev.Kind == gesture.KindClick && ev.Source == pointer.Mouse:
+		e.onLinkRelease(gtx, ev) // the click event: Texty's onInputClick
+		return
+	case ev.Kind == gesture.KindCancel:
+		e.linkPressOK = false
+	}
 	if !((ev.Kind == gesture.KindPress && ev.Source == pointer.Mouse) ||
 		(ev.Kind == gesture.KindClick && ev.Source != pointer.Mouse)) {
 		return
@@ -1100,12 +1313,11 @@ func (e *Editor) onClick(gtx layout.Context, ev gesture.ClickEvent) {
 	clicks := e.seededClicks(gtx, ev)
 	switch {
 	case clicks == 2:
-		lo, hi := edWordAt(d, pos)
+		lo, hi := edClickWord(d, pos)
 		e.anchor, e.caret = lo, hi
 		e.dragMode, e.dragLo, e.dragHi = edDragWord, lo, hi
 	case clicks >= 3:
-		l := d.LineOf(pos)
-		lo, hi := d.LineStart(l), d.LineEnd(l)
+		lo, hi := edClickParagraph(d, pos)
 		e.anchor, e.caret = lo, hi
 		e.dragMode, e.dragLo, e.dragHi = edDragLine, lo, hi
 	default:
@@ -1136,10 +1348,9 @@ func (e *Editor) onDrag(gtx layout.Context, ev pointer.Event) {
 	case edDragWord, edDragLine:
 		var lo, hi int
 		if e.dragMode == edDragWord {
-			lo, hi = edWordAt(d, pos)
+			lo, hi = edClickWord(d, pos)
 		} else {
-			l := d.LineOf(pos)
-			lo, hi = d.LineStart(l), d.LineEnd(l)
+			lo, hi = edClickParagraph(d, pos)
 		}
 		if lo < e.dragLo {
 			e.anchor, e.caret = e.dragHi, lo
@@ -1155,7 +1366,26 @@ func (e *Editor) onDrag(gtx layout.Context, ev pointer.Event) {
 	}
 }
 
+// stolenKeys are shortcuts the window redirected to the editor (Mod+B,
+// Mod+I, Mod+V) in the frame at, for its next draw with the focus.
+type stolenKeys struct {
+	keys []key.Event
+	at   time.Time
+}
+
 func (e *Editor) processKeys(gtx layout.Context) {
+	if len(e.stolen.keys) > 0 {
+		// keys the window redirected here before the focus came
+		// (Composer.StealKeys): run with the focus there by now, else
+		// dropped
+		st := e.stolen
+		e.stolen = stolenKeys{}
+		if gtx.Focused(e) && gtx.Now.Sub(st.at) < time.Second {
+			for _, k := range st.keys {
+				e.command(gtx, k)
+			}
+		}
+	}
 	for {
 		ev, ok := e.nextKeyEvent(gtx)
 		if !ok {
@@ -1313,9 +1543,10 @@ func (e *Editor) Layout(gtx layout.Context, st EditorStyle) layout.Dimensions {
 			break
 		}
 	}
-	if e.escapeClearsFormat() {
-		// Escape clears this line's quote or code block (editor_keys.go):
-		// the key is the editor's, not the shell's "Close / mark as read"
+	if e.escapeClearsFormat() || e.OwnsEscape != nil && e.OwnsEscape() {
+		// Escape clears this line's quote or code block (editor_keys.go),
+		// or does what the editor's owner has for it: the key is the
+		// editor's, not the shell's "Close / mark as read"
 		shortcut.OwnEscape(e)
 	}
 	if !e.ensureLayout() {
@@ -1348,7 +1579,12 @@ func (e *Editor) Layout(gtx layout.Context, st EditorStyle) layout.Dimensions {
 		}
 	}
 	e.scrollY = min(max(e.scrollY, 0), max(0, e.contentH-viewH))
-	e.caretRect = image.Rect(cx, cbase-casc-e.scrollY, cx+lay.m.caretW, cbase+cdesc-e.scrollY)
+	// Blink's bar caret: max(1, device scale) wide (the zoom left out),
+	// snapped, centred on the pen's x (Gio patch 54's rules)
+	cwf := max(1, float64(widget.DeviceScale(gtx)))
+	cw := int(math.Floor(cwf + .5))
+	cx = lay.caretLeft(cli, e.caret, cwf)
+	e.caretRect = image.Rect(cx, cbase-casc-e.scrollY, cx+cw, cbase+cdesc-e.scrollY)
 	if e.resetBlink {
 		e.resetBlink = false
 		e.blinkStart = gtx.Now
@@ -1417,7 +1653,7 @@ func (e *Editor) Layout(gtx layout.Context, st EditorStyle) layout.Dimensions {
 		lay.paintPlaceholder(gtx, st.PlaceholderText, st.Placeholder)
 	}
 	if showCaret && gtx.Enabled() {
-		fillRect(gtx, image.Rect(cx, cbase-casc, cx+lay.m.caretW, cbase+cdesc), st.Caret)
+		fillRect(gtx, image.Rect(cx, cbase-casc, cx+cw, cbase+cdesc), st.Caret)
 	}
 	t.Pop()
 	return layout.Dimensions{Size: size}

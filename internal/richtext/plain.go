@@ -21,7 +21,26 @@ type SpanText func(s Span) (text string, ok bool)
 func PlainTextWith(d Doc, text SpanText) string {
 	var b strings.Builder
 	writeBlocks(&b, d.Blocks, text)
-	return strings.TrimRight(b.String(), "\n")
+	s := strings.TrimRight(b.String(), "\n")
+	if s == "" && len(d.Fallback) > 0 {
+		// convertMessageToPlainText: blocks that give no text (a carousel
+		// of cards) read as the message's own text (getMessageText)
+		return PlainTextWith(Doc{Blocks: d.Fallback}, text)
+	}
+	return s
+}
+
+// blocksHaveText reports whether bs give any plain text, the walk ending
+// at the first block that does.
+func blocksHaveText(bs []Block) bool {
+	var b strings.Builder
+	for i := range bs {
+		writeBlock(&b, &bs[i], nil)
+		if strings.TrimRight(b.String(), "\n") != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func writeBlocks(b *strings.Builder, bs []Block, text SpanText) {
@@ -48,7 +67,7 @@ func writeBlock(b *strings.Builder, blk *Block, text SpanText) {
 		for i, it := range blk.Items {
 			bullet := "• "
 			if blk.Ordered {
-				bullet = strconv.Itoa(blk.Offset+i+1) + ". "
+				bullet = strconv.Itoa(ListNumber(blk, i)) + ". "
 			}
 			b.WriteString(strings.Repeat("    ", blk.Indent) + bullet + spansText(it, text) + "\n")
 		}
@@ -61,6 +80,25 @@ func writeBlock(b *strings.Builder, blk *Block, text SpanText) {
 			line(b, strings.TrimRight(strings.Join(cells, "\t"), "\t")) // trailing empty cells add nothing (decision 2026-11-07: trim)
 		}
 	case Divider:
+	case CarouselBlock: // convertStringTitledBlockToPlainText: its label when it shows, not its cards
+		if c := blk.Carousel; c != nil && c.LabelVisible {
+			line(b, c.Label)
+		}
+	case CardBlock: // convertCardBlockToPlainText: nothing, but in a message_summary
+	case TimelineBlock: // its points' titles (convertTimelineBlocksToPlainText)
+		if t := blk.Timeline; t != nil {
+			line(b, timelinePlain(t, text))
+		}
+	case DataVizBlock: // a chart's text is its title
+		if v := blk.DataViz; v != nil && !v.Err {
+			line(b, v.Title)
+		}
+	case DataTableBlock: // a data_table's rows, as a table's
+		if t := blk.DataTable; t != nil && !t.Err {
+			for _, row := range t.TextRows() {
+				line(b, strings.TrimRight(strings.Join(row, "\t"), "\t"))
+			}
+		}
 	case ImageBlock:
 		if blk.Image != nil {
 			line(b, firstNonEmpty(blk.Image.Title, blk.Image.Alt))
@@ -69,6 +107,11 @@ func writeBlock(b *strings.Builder, blk *Block, text SpanText) {
 	case FileBlock:
 		if f := blk.File; f != nil {
 			line(b, firstNonEmpty(f.Title, f.Name))
+		}
+	case CallBlock: // the card's header: its title and status lines
+		if c := blk.Call; c != nil {
+			line(b, c.Title)
+			line(b, c.Status)
 		}
 	case AttachmentBlock:
 		if a := blk.Att; a != nil {

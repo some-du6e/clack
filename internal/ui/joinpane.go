@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"log"
+	"slices"
 	"time"
 
 	"gioui.org/font"
@@ -18,8 +19,11 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/logtag"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -213,8 +217,7 @@ func (a *App) layoutJoinPane(gtx layout.Context, c *convo, ci *convInfo, org ima
 	// .p-message_pane_input__description-text: the purpose, 2 lines
 	if ci.Purpose != "" {
 		add(func(gtx layout.Context) layout.Dimensions {
-			return th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Color: th.C.FgMuted,
-				MaxLines: 2, Align: text.Middle}, ci.Purpose)
+			return a.joinPurpose(gtx, ci.Purpose, th.C.FgMuted, text.Middle)
 		})
 	}
 	// .p-message_pane_input__button-wrapper: Details, Join Channel
@@ -286,6 +289,68 @@ func (a *App) layoutJoinPane(gtx layout.Context, c *convo, ci *convInfo, org ima
 	}
 	a.caretTooltip(gtx, jp, org, temp)
 	return layout.Dimensions{Size: image.Pt(W, h)}
+}
+
+// joinPurpose draws a channel's description, at most 2 lines (15/22), as
+// SlackMrkdwn reads it: mentions by name, never the raw <#C…> and <@U…>.
+// Custom emoji render as images on both single-line and wrapped descriptions.
+func (a *App) joinPurpose(gtx layout.Context, purpose string, col color.NRGBA, align text.Alignment) layout.Dimensions {
+	if c := a.Core(); c != nil {
+		bs := c.Mrkdwn(purpose)
+		if len(bs) == 1 && bs[0].Kind == richtext.Paragraph &&
+			!slices.ContainsFunc(bs[0].Spans, func(s richtext.Span) bool { return s.Kind == richtext.Break }) {
+			if w := a.spansWidth(gtx, bs[0].Spans, 15); w <= gtx.Constraints.Max.X {
+				x := 0
+				if align == text.Middle {
+					x = (gtx.Constraints.Max.X - w) / 2
+				}
+				t := op.Offset(image.Pt(x, 0)).Push(gtx.Ops)
+				a.inlineSpans(gtx, bs[0].Spans, 15, col, gtx.Sp(22))
+				t.Pop()
+				return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, gtx.Sp(22))}
+			}
+		}
+		if blocksHaveEmojiImage(bs) {
+			var imgs richview.Images
+			if a.images != nil {
+				imgs = a.images
+			}
+			pal := richview.LightPalette()
+			if a.th.Dark {
+				pal = richview.DarkPalette()
+			}
+			pal.Text = col
+			st := richview.NewStyle(a.th.Shaper, imgs, pal)
+			st.Face = theme.Typeface
+			st.EmojiURL = a.th.EmojiURL
+			rv := richview.New(richtext.Doc{Blocks: bs}, richview.Options{})
+			maxH := 2 * gtx.Sp(22)
+			cl := clip.Rect{Max: image.Pt(gtx.Constraints.Max.X, maxH)}.Push(gtx.Ops)
+			g := gtx
+			g.Constraints.Max.Y = maxH
+			d := rv.Layout(g, st, nil)
+			cl.Pop()
+			if d.Size.Y > maxH {
+				d.Size.Y = maxH
+			}
+			return d
+		}
+		if t := richtext.PlainText(richtext.Doc{Blocks: bs}); t != "" {
+			purpose = t
+		}
+	}
+	return a.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Color: col, MaxLines: 2, Align: align}, purpose)
+}
+
+func blocksHaveEmojiImage(bs []richtext.Block) bool {
+	for _, b := range bs {
+		for _, sp := range b.Spans {
+			if sp.Kind == richtext.Emoji && sp.URL != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // joinPaneActions handles the pane's clicks (read before drawing, Gio
@@ -495,10 +560,7 @@ func (a *App) joinPreview(c *convo, d core.TempJoin) {
 		return
 	}
 	c.jp.joining = true
-	svc, ch, name := a.data.core, c.ch, ""
-	if ci := a.convOf(ch); ci != nil {
-		name = ci.Name
-	}
+	svc, ch := a.data.core, c.ch
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -506,7 +568,9 @@ func (a *App) joinPreview(c *convo, d core.TempJoin) {
 		a.Post(func() {
 			c.jp.joining = false
 			if err != nil {
-				a.Toast("Couldn’t join #" + name + ": " + err.Error())
+				// ChannelPreviewJoinPane's joinAndFocusInput catches the join and
+				// returns: nothing on screen (build 83aff18a boot-shared)
+				log.Printf("ui: conversations.join %s: %v", logtag.ID(ch), err)
 				return
 			}
 			if ci := a.convOf(ch); ci != nil {
@@ -544,7 +608,7 @@ func (a *App) layoutArchivedBar(gtx layout.Context, c *convo, ci *convInfo) layo
 			ch := c.ch
 			go func() { // onUnarchiveLinkClicked: submitUnarchive
 				if err := svc.Unarchive(context.Background(), ch); err != nil {
-					log.Printf("unarchive %s: %v", ch, err)
+					log.Printf("unarchive %s: %v", logtag.ID(ch), err)
 				}
 			}()
 		}

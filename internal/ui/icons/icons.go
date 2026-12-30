@@ -36,10 +36,16 @@ type part struct {
 }
 
 type def struct {
+	name  string
 	parts []part
 	once  sync.Once
 	segs  [][]seg
 }
+
+// DrawHook, when set (tests), sees the name of each icon drawn, the
+// registry's (a Slack name draws its counterpart, an unknown one
+// "missing"), and of each illustration Art draws.
+var DrawHook func(name string)
 
 const view = 20
 
@@ -62,13 +68,16 @@ func f(d string) part             { return part{d: d} }
 // edge): narrower bands keep sharp points (sparkles) that a 0.72 inset
 // would round off. Bands under 1 unit double-cover the antialiased edge
 // pixels at 1x (the fill's edge and the stroke's both land in them), so
-// none is narrower.
+// none is narrower but where a wider band would be wider than the inset
+// core it strokes (brand-adobe-swf-filled's letters, 0.5): Gio's stroke of
+// a ring narrower than its width folds the ring's inner side out past the
+// far edge and inks that edge twice.
 func fl(d string) part             { return flw(flEdge, d) }
 func flw(w float32, d string) part { return part{d: d, stroke: w, fill: true} }
 
 const flEdge = 1.44
 
-func reg(name string, parts ...part) { registry[name] = &def{parts: parts} }
+func reg(name string, parts ...part) { registry[name] = &def{name: name, parts: parts} }
 
 // Get returns the named icon (a Clack name, or a Slack SvgIcon name the
 // set maps), or a visible placeholder box for unknown names (so a typo
@@ -92,11 +101,27 @@ func Get(name string) Icon {
 //
 //go:noinline
 func getMissing(name string) Icon {
+	return lookupMissing(name).draw
+}
+
+//go:noinline
+func lookupMissing(name string) *def {
 	if n, ok := slackLookup(name); ok {
-		return registry[n].draw
+		return registry[n]
 	}
 	noteMissing(name, "missing")
-	return registry["missing"].draw
+	return registry["missing"]
+}
+
+// DrawOn draws the named icon over a known opaque surface color bg using
+// theme.StrokeGammaOn(col, bg), avoiding dark-surface stroke thinning on
+// light chrome surfaces.
+func DrawOn(name string, gtx layout.Context, size unit.Dp, col, bg color.NRGBA) layout.Dimensions {
+	d, ok := registry[name]
+	if !ok {
+		d = lookupMissing(name)
+	}
+	return d.drawGamma(gtx, size, col, theme.StrokeGammaOn(col, bg))
 }
 
 var missing struct {
@@ -147,6 +172,13 @@ func Names() []string {
 }
 
 func (d *def) draw(gtx layout.Context, size unit.Dp, col color.NRGBA) layout.Dimensions {
+	return d.drawGamma(gtx, size, col, theme.StrokeGamma(col))
+}
+
+func (d *def) drawGamma(gtx layout.Context, size unit.Dp, col color.NRGBA, gam float32) layout.Dimensions {
+	if DrawHook != nil {
+		DrawHook(d.name)
+	}
 	d.once.Do(func() {
 		d.segs = make([][]seg, len(d.parts))
 		for i, p := range d.parts {
@@ -155,7 +187,6 @@ func (d *def) draw(gtx layout.Context, size unit.Dp, col color.NRGBA) layout.Dim
 	})
 	px := gtx.Dp(size)
 	sc := float32(px) / view
-	gam := theme.StrokeGamma(col)
 	for i, p := range d.parts {
 		segs := d.segs[i]
 		spec := pathSpec(gtx, segs, sc)

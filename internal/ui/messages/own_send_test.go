@@ -111,10 +111,25 @@ func ownSend(app *core.App, o core.SendOpts) <-chan error {
 	return done
 }
 
+// Where the list goes when you, or someone else, sends a message.
+func TestOwnSend(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"jumps to it", testOwnSendJumpsToTheMessage},
+		{"tall message", testOwnSendTallMessageShowsItsTop},
+		{"others keep place", testOthersMessagesKeepThePlace},
+		{"thread reply", testOwnReplyGoesToTheEnd},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // Sending from a channel read back in its history: the list jumps to the
 // message and stays on it once Slack confirms it; a message with files
 // doesn't move it.
-func TestOwnSendJumpsToTheMessage(t *testing.T) {
+func testOwnSendJumpsToTheMessage(t *testing.T) {
 	e, app, ch := ownSendEnv(t)
 	e.readBack(t)
 	s := e.v.s
@@ -159,7 +174,7 @@ func TestOwnSendJumpsToTheMessage(t *testing.T) {
 
 // A message taller than the list: jumpToTimestamp's anchor puts its top
 // ANCHOR_OFFSET (64px) under the list's top, not its bottom at the end.
-func TestOwnSendTallMessageShowsItsTop(t *testing.T) {
+func testOwnSendTallMessageShowsItsTop(t *testing.T) {
 	e, app, ch := ownSendEnv(t)
 	e.readBack(t)
 	s := e.v.s
@@ -191,7 +206,7 @@ func TestOwnSendTallMessageShowsItsTop(t *testing.T) {
 // Someone else's message while you read back keeps your place and draws
 // no "Latest messages" (the newest page is loaded); at the bottom the list
 // follows it.
-func TestOthersMessagesKeepThePlace(t *testing.T) {
+func testOthersMessagesKeepThePlace(t *testing.T) {
 	e, app, ch := ownSendEnv(t)
 	e.readBack(t)
 	s := e.v.s
@@ -235,7 +250,7 @@ func TestOthersMessagesKeepThePlace(t *testing.T) {
 // The thread pane opens a long thread you don't follow at its root;
 // someone else's reply leaves it there, your reply takes the list to its
 // end with the reply in view.
-func TestOwnReplyGoesToTheEnd(t *testing.T) {
+func testOwnReplyGoesToTheEnd(t *testing.T) {
 	app, _ := auditEnv(t)
 	root := fakeslack.ThreadsAuditLong
 	tv, _, frame := auditPane(t, app, root, false, 320)

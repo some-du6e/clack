@@ -230,6 +230,19 @@ func (c *Custom) Set(m map[string]string) {
 	c.mu.Unlock()
 }
 
+// SetIfEmpty installs m only while the map is empty (nothing loaded yet)
+// and reports whether it did: a fuller map installed meanwhile stays.
+func (c *Custom) SetIfEmpty(m map[string]string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.m) > 0 {
+		return false
+	}
+	c.m = m
+	c.ver++
+	return true
+}
+
 func (c *Custom) clone(extra int) map[string]string {
 	n := make(map[string]string, len(c.m)+extra)
 	for k, v := range c.m {
@@ -245,6 +258,27 @@ func (c *Custom) Put(name, v string) {
 	c.m = n
 	c.ver++
 	c.mu.Unlock()
+}
+
+// PutMissing adds m's names the map doesn't hold and returns them.
+func (c *Custom) PutMissing(m map[string]string) (added []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for name := range m {
+		if _, ok := c.m[name]; !ok {
+			added = append(added, name)
+		}
+	}
+	if len(added) == 0 {
+		return nil
+	}
+	n := c.clone(len(added))
+	for _, name := range added {
+		n[name] = m[name]
+	}
+	c.m = n
+	c.ver++
+	return added
 }
 
 func (c *Custom) Remove(names ...string) {

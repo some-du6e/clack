@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"runtime/cgo"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -460,7 +461,11 @@ type window struct {
 	displayLink *displayLink
 	// redraw is a single entry channel for making sure only one
 	// display link redraw request is in flight.
-	redraw      chan struct{}
+	redraw chan struct{}
+	// input is set while the person's input is queued, drawnAt is when draw
+	// last began (Clack patch 71). Main thread.
+	input       bool
+	drawnAt     time.Time
 	cursor      pointer.Cursor
 	pointerBtns pointer.Buttons
 	loop        *eventLoop
@@ -581,7 +586,8 @@ func (w *window) Configure(options []Option) {
 	w.config.trafficLight = cnf.trafficLight
 	w.titlebarHidden = cnf.Decorated && cnf.hiddenTitleBar
 
-	mask := C.getWindowStyleMask(window)
+	origMask := C.getWindowStyleMask(window)
+	mask := origMask
 	fullscreen := mask&C.NSWindowStyleMaskFullScreen != 0
 	// Clack patch (CLACK_PATCHES.md §25): the size limits hold in every
 	// mode (they were only set for Windowed, so a window opened maximized
@@ -676,7 +682,9 @@ func (w *window) Configure(options []Option) {
 	}
 	C.setWindowTitlebarAppearsTransparent(window, barTrans)
 	C.setWindowTitleVisibility(window, titleVis)
-	C.setWindowStyleMask(window, mask)
+	if mask != origMask {
+		C.setWindowStyleMask(window, mask)
+	}
 	C.setWindowStandardButtonHidden(window, C.NSWindowCloseButton, buttonsHidden)
 	C.setWindowStandardButtonHidden(window, C.NSWindowMiniaturizeButton, buttonsHidden)
 	C.setWindowStandardButtonHidden(window, C.NSWindowZoomButton, buttonsHidden)
@@ -690,6 +698,7 @@ func (w *window) Configure(options []Option) {
 	// When toggling the titlebar, the layer doesn't update its frame
 	// until the next resize. Force it.
 	C.resetLayerFrame(w.view)
+	windowReapplyCursor(w.cursor)
 }
 
 // boolInt is b as a C int (Clack patch, CLACK_PATCHES.md §24).
@@ -958,12 +967,19 @@ func (w *window) ShowTextInput(show bool) {}
 func (w *window) SetInputHint(_ key.InputHint) {}
 
 func (w *window) SetAnimating(anim bool) {
+	first := anim && !w.anim
 	w.anim = anim
 	window := C.windowForView(w.view)
 	// Clack patch (CLACK_PATCHES.md §24): not while Hide has it off screen;
 	// §32: nor while it's occluded or the screens are asleep.
 	if w.anim && window != 0 && C.isMiniaturized(window) == 0 && (!w.hidden || C.isWindowVisible(window) != 0) && !w.drawPaused() {
 		w.displayLink.Start()
+		// Clack patch (CLACK_PATCHES.md §71): the frame input asks for after
+		// a pause doesn't wait for the link's next tick. One asked for by a
+		// frame or an Invalidate, or sooner than the display refreshes, does.
+		if first && w.input && time.Since(w.drawnAt) >= w.displayLink.Period()*4/5 {
+			C.setNeedsDisplay(w.view)
+		}
 	} else {
 		w.displayLink.Stop()
 	}
@@ -988,6 +1004,7 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 	str := nsstringToString(cstr)
 	kmods := convertMods(mods)
 	cmd := kmods.Contain(key.ModCommand)
+	ctrl := kmods.Contain(key.ModCtrl)
 	ks := key.Release
 	commanded := false
 	if keyDown {
@@ -999,10 +1016,10 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 		C.interpretKeyEvents(w.view, event)
 		// Clack patch 29 (CLACK_PATCHES.md): AppKit's text system sends no
 		// command for a ⌘ press with ⌥ held (⌥⌘B, ⌥⇧⌘D, ⌃⌥⇧⌘D: neither
-		// doCommandBySelector: nor insertText:), and Gio lost those. Such
-		// a press is delivered below instead.
+		// doCommandBySelector: nor insertText:), nor for ⌃Tab / ⌃⇧Tab when
+		// unbound, and Gio lost those. Such presses are delivered below instead.
 		commanded = !w.cmdKeys.pending
-		if cmd && !commanded {
+		if (cmd || ctrl) && !commanded {
 			w.cmdKeys = cmdKeys{}
 		}
 	}
@@ -1015,9 +1032,10 @@ func gio_onKeys(h C.uintptr_t, event C.CFTypeRef, cstr C.CFTypeRef, ti C.double,
 			}
 			if keyDown {
 				w.keysDown[ke.Name] = struct{}{}
-				// doCommandBySelector already processed the event; a command
-				// key without ⌘ that got none went to an input method.
-				if _, isCmd := convertCommandKey(k); isCmd && !cmd || cmd && commanded {
+				// doCommandBySelector already processed command keys (when
+				// commanded) and ⌘ keys; an unmodified command key that got
+				// no selector went to an input method.
+				if _, isCmd := convertCommandKey(k); isCmd && (commanded || (!cmd && !ctrl)) || cmd && commanded {
 					return
 				}
 			} else {
@@ -1106,7 +1124,7 @@ func gio_onFileDrop(h C.uintptr_t, kind C.int, x, y C.CGFloat, paths C.CFTypeRef
 }
 
 //export gio_onMouse
-func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x, y, dx, dy C.CGFloat, ti C.double, mods C.NSUInteger, clicks C.NSInteger) {
+func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x, y, dx, dy C.CGFloat, ti C.double, mods C.NSUInteger, clicks C.NSInteger, pressed C.NSUInteger, moved C.int) {
 	w := windowFor(h)
 	switch cdir {
 	case C.MOUSE_DOWN:
@@ -1126,6 +1144,13 @@ func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x
 		btn = pointer.ButtonSecondary
 	case 2:
 		btn = pointer.ButtonTertiary
+	}
+	// Clack patch 68 (CLACK_PATCHES.md §68): a button Gio has down and
+	// AppKit has up, its release taken by a modal loop (a native menu's),
+	// ends its gesture here, before this event.
+	if stale := staleButtons(w.pointerBtns, btn, appKitButtons(uint64(pressed)), cdir == C.MOUSE_DOWN, cdir == C.MOUSE_MOVE && moved != 0); stale != 0 {
+		w.pointerBtns &^= stale
+		w.ProcessEvent(pointer.Event{Kind: pointer.Cancel, Source: pointer.Mouse, Time: t, Position: pos, Modifiers: convertMods(mods)})
 	}
 	var typ pointer.Kind
 	switch cdir {
@@ -1169,6 +1194,7 @@ func gio_onMouse(h C.uintptr_t, evt C.CFTypeRef, cdir C.int, cbtn C.NSInteger, x
 		Position:  pos,
 		Scroll:    f32.Point{X: dxf, Y: dyf},
 		Modifiers: convertMods(mods),
+		Clicks:    int(clicks), // Clack patch 48: AppKit's count, as Chromium's (CLACK_PATCHES.md §48)
 	})
 }
 
@@ -1195,9 +1221,15 @@ func gio_onWindowMove(h C.uintptr_t) {
 //export gio_onFocus
 func gio_onFocus(h C.uintptr_t, focus C.int) {
 	w := windowFor(h)
-	w.SetCursor(w.cursor)
+	windowReapplyCursor(w.cursor)
 	w.config.Focused = focus == 1
 	w.ProcessEvent(ConfigEvent{Config: w.config})
+}
+
+//export gio_onCursorUpdate
+func gio_onCursorUpdate(h C.uintptr_t) {
+	w := windowFor(h)
+	windowReapplyCursor(w.cursor)
 }
 
 //export gio_onChangeScreen
@@ -1409,6 +1441,7 @@ func (w *window) draw() {
 	if sz.X == 0 || sz.Y == 0 {
 		return
 	}
+	w.drawnAt = time.Now() // Clack patch (CLACK_PATCHES.md §71)
 	cfg := configFor(w.scale)
 	w.ProcessEvent(frameEvent{
 		FrameEvent: FrameEvent{
@@ -1425,7 +1458,14 @@ func (w *window) ProcessEvent(e event.Event) {
 }
 
 func (w *window) processEvent(e event.Event) bool {
+	// Clack patch (CLACK_PATCHES.md §71): only while the router takes it,
+	// not while the program handles what FlushEvents delivers
+	switch e.(type) {
+	case pointer.Event, key.Event, key.EditEvent:
+		w.input = true
+	}
 	handled := w.w.ProcessEvent(e)
+	w.input = false
 	w.loop.FlushEvents()
 	return handled
 }
@@ -1486,8 +1526,40 @@ func gio_onCloseRequest(h C.uintptr_t) C.int {
 	return 1
 }
 
+// gio_onStartupPoint is gio_main's and the app delegate's startup points
+// (Clack patch, CLACK_PATCHES.md §56): 0 NSApplication made, 1 its run
+// loop about to start, 2 applicationWillFinishLaunching, where the screens
+// are read for the launch's first displays.
+//
+//export gio_onStartupPoint
+func gio_onStartupPoint(p C.int) {
+	switch p {
+	case 0:
+		startupAppKitApp.mark()
+	case 1:
+		startupAppKitRun.mark()
+	case 2:
+		startupWillFinish.mark()
+		snapshotLaunchScreens() // the launch's first displays (clack_bounds_macos.go)
+	}
+}
+
+// gio_onQuit is the stub menu's Quit (Clack patch, CLACK_PATCHES.md §56):
+// 1 when the app's SetQuitHandler took it (on its own goroutine: never
+// the main thread's wait), 0 for terminate:.
+//
+//export gio_onQuit
+func gio_onQuit() C.int {
+	if f := quitHook.Load(); f != nil {
+		go (*f)()
+		return 1
+	}
+	return 0
+}
+
 //export gio_onFinishLaunching
 func gio_onFinishLaunching() {
+	startupLaunched.mark() // Clack patch (CLACK_PATCHES.md §56)
 	close(launched)
 }
 
@@ -1501,11 +1573,51 @@ func gio_onOpenURI(uri C.CFTypeRef) {
 	processGlobalEvent(evt)
 }
 
+// Windows asked for before NSApplication finished launching open in its
+// applicationDidFinishLaunching (Clack patch, CLACK_PATCHES.md §56), the
+// moment the launch is done and the app active, instead of after the main
+// thread's queue gets to them (AppKit serves it only once its post-launch
+// work is done: 30-50 ms on CI).
+var (
+	launchMu      sync.Mutex
+	launchWindows []func()
+	launchOpened  bool // applicationDidFinishLaunching ran
+)
+
+// openAtLaunch queues f for applicationDidFinishLaunching; false once that
+// ran (then f is the caller's to run).
+func openAtLaunch(f func()) bool {
+	launchMu.Lock()
+	defer launchMu.Unlock()
+	if launchOpened {
+		return false
+	}
+	launchWindows = append(launchWindows, f)
+	return true
+}
+
+// gio_onLaunchActivated runs at the end of the app delegate's
+// applicationDidFinishLaunching (after the activation): the windows
+// waiting for the launch. Main thread.
+//
+//export gio_onLaunchActivated
+func gio_onLaunchActivated() {
+	startupActivated.mark()
+	launchMu.Lock()
+	fs := launchWindows
+	launchWindows, launchOpened = nil, true
+	launchMu.Unlock()
+	for _, f := range fs {
+		f()
+	}
+	retireLaunchScreens() // the launch is over: later displays read afresh (clack_bounds_macos.go)
+}
+
 func newWindow(win *callbacks, options []Option) {
-	<-launched
 	res := make(chan struct{})
-	runOnMain(func() {
-		setCaretBlinkFromOS() // Clack patch (CLACK_PATCHES.md §47)
+	open := func() {
+		startupWindowCreate.mark() // Clack patch (CLACK_PATCHES.md §56)
+		setCaretBlinkFromOS()      // Clack patch (CLACK_PATCHES.md §47)
 		w := &window{
 			redraw: make(chan struct{}, 1),
 			w:      win,
@@ -1519,6 +1631,7 @@ func newWindow(win *callbacks, options []Option) {
 			w.ProcessEvent(DestroyEvent{Err: err})
 			return
 		}
+		startupWindowView.mark() // Clack patch (CLACK_PATCHES.md §56)
 		panel := C.int(0)
 		if cnf.panel {
 			panel = 1
@@ -1527,6 +1640,7 @@ func newWindow(win *callbacks, options []Option) {
 		// start, so the content is the size asked for.
 		hiddenTitlebar := boolInt(cnf.Decorated && cnf.hiddenTitleBar)
 		window := C.gio_createWindow(w.view, C.CGFloat(cnf.Size.X), C.CGFloat(cnf.Size.Y), panel, hiddenTitlebar)
+		startupWindowNS.mark() // Clack patch (CLACK_PATCHES.md §56)
 		// Release our reference now that the NSWindow has it.
 		C.CFRelease(w.view)
 		w.Configure(options)
@@ -1547,7 +1661,12 @@ func newWindow(win *callbacks, options []Option) {
 		} else {
 			C.makeKeyAndOrderFront(window)
 		}
-	})
+		startupWindowShown.mark() // Clack patch (CLACK_PATCHES.md §56)
+	}
+	if !openAtLaunch(open) { // Clack patch (CLACK_PATCHES.md §56)
+		<-launched
+		runOnMain(open)
+	}
 	<-res
 }
 

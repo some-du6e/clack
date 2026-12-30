@@ -3,6 +3,7 @@ package messages
 import (
 	"context"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -55,10 +56,34 @@ type model struct {
 	used     time.Time
 	fetched  time.Time // last full refresh
 	refreshQ bool
+	// caughtUp: core read the channel's stale end forward while a load
+	// was out ("history_caught_up"): the list loads again once that one
+	// lands, which may have read the window from before
+	caughtUp bool
+	epoch    uint64      // core's window the model holds (Page.Epoch, takeNewest)
 	renames  [][2]string // pending ts -> confirmed ts, consumed by views
 	jump     string      // a reply to scroll to (taut jumpToReply), consumed by views
-	// newestMissing: the window misses the newest page (snap.newestMissing)
-	newestMissing bool
+	// top is the message at the top edge of the thread pane that drew the
+	// model last, at topAt (noteTop)
+	top   string
+	topAt time.Time
+	// win: a window model, a list's own stretch of the conversation away
+	// from its newest messages (newWindow); newestMissing: it stops short
+	// of the newest message (snap.newestMissing, ArchivesBanner's "Latest
+	// messages"); merged: it met the newest messages and the list goes
+	// back to the conversation's model
+	win, newestMissing, merged bool
+	// cut, cutSet: a history change came while a load was out
+	// (historyChanged): what is before cut ("": everything) goes again
+	// when the load lands, its answer being maybe from before the change
+	cut    string
+	cutSet bool
+	// around: the message a window's load is out for; newer: loading the
+	// page after its end (loadNewer)
+	around string
+	newer  bool
+	// release lets core drop the window this model shows (HoldWindow)
+	release func()
 	// live: messages an event changed (true: deleted) while a load was
 	// out; the load's answer, read before them, keeps them (keepLive)
 	live map[string]bool
@@ -71,10 +96,25 @@ type model struct {
 	// the message) while a load was out: the answer takes the reactions
 	// over its own copy (keepLive)
 	liveReact map[string]liveUpdate
+	// liveReplace: Slack's copies of sends confirmed while a load was out,
+	// by the pending ts they replaced, where the model held neither copy
+	// (noteReplace): the answer takes each in the pending copy's place, or
+	// where it reaches (keepLive)
+	liveReplace map[string]liveUpdate
 
 	// failed loads back off (see backoff); no retries at all after auth fails
 	fails, olderFails     int
 	retryAt, olderRetryAt time.Time
+	// retryNow: the socket came back while a load was out, so if that one
+	// (sent before) fails it is asked again at once
+	retryNow bool
+	// a window's requestNewer backs off on its own: a failed newer page
+	// never holds up scrolling up (requestHistory's per-request limiter)
+	newerFails   int
+	newerRetryAt time.Time
+	// readGen counts the reads ensureLoaded started; readOK is the latest
+	// that landed (the hand-over waits for one begun after a join)
+	readGen, readOK uint64
 
 	// evictGen counts evict calls: sweepRows releases the rows of lists
 	// not on screen whose model was trimmed since they last looked
@@ -83,6 +123,9 @@ type model struct {
 	// drawn is the frame (gtx.Now) a list last drew the model at; the
 	// hub's mu guards it (markDrawn, onScreen)
 	drawn time.Time
+	// keptFrom is the frame its rows were last laid out in while a list is
+	// drawn again from it (noteKept), zero once laid out; the hub's mu too
+	keptFrom time.Time
 
 	// dropped: the hub let the model go (evict) and its list kept it.
 	// Out of the hub it took none of core's events, its "evicted" ones
@@ -107,8 +150,13 @@ type model struct {
 	// loadChanged are the messages a load's answer changed (setAll: a
 	// newer copy than the model's, which no event the hub applied
 	// brought): taut marks their views as an event's would
-	// (taut.MessagesChanged) before the answer is the model's
-	loadChanged []string
+	// (taut.MessagesChanged) before the answer is the model's. loadAdded
+	// are the ones it brought that the model didn't have, marked while JS
+	// holds an older copy of the conversation (taut.MessagesAdded)
+	loadChanged, loadAdded []string
+
+	// th is a thread model's slice of the thread (thread_load.go)
+	th threadState
 }
 
 // backoff is the wait after the n-th consecutive failed load: 1 s, 2 s,
@@ -146,6 +194,9 @@ func (m *model) failed(hb *hub, err error, older bool, now time.Time) {
 	} else {
 		m.fails++
 		m.retryAt = now.Add(backoff(m.fails))
+		if m.retryNow { // the socket came back while this load was out
+			m.retryNow, m.retryAt = false, time.Time{}
+		}
 	}
 	if authError(err) {
 		hb.authFailed.Store(true)
@@ -163,13 +214,17 @@ type hub struct {
 	mu     sync.Mutex
 	chans  map[string]*model
 	thread map[string]*model // key ch + "/" + ts
+	wins   map[*model]bool   // the lists' window models (newWindow)
 	nextID uint32            // the last model's id (guarded by mu)
 	userRv uint64            // bumps on profile, name, pref and members-cache events
+	// senders are the members rows resolved as their senders (readMember)
+	senders map[string]bool
 	// authFailed stops every load after core's auth_failed (or an auth
 	// error) until the connection comes back or the user hits Retry.
 	authFailed atomic.Bool
 	// frame is the latest frame a list drew at (markDrawn): the models
 	// drawn then are the ones on screen; prevFrame the one before it
+	// (latestFrames)
 	frame, prevFrame time.Time
 	// reconvMu runs one reconvertIn at a time (hub.run's, a landed
 	// load's): each converts after the last one wrote, so a conversion
@@ -183,11 +238,18 @@ type hub struct {
 // core's events, polls and resyncs change. One the eviction dropped while
 // its list was off screen took none of them; drawn again, it's kept again
 // and reads core's copy (what it missed), unless another list made a new
-// model for the conversation meanwhile, which is the one to draw then.
+// model for the conversation meanwhile, which is the one to draw then. A
+// window (newWindow) is the list's own, apart from the conversation's
+// models: it's the one to draw.
 func (hb *hub) markDrawn(m *model, at time.Time) *model {
 	hb.mu.Lock()
 	if at.After(hb.frame) {
 		hb.prevFrame, hb.frame = hb.frame, at
+	}
+	if m.win {
+		m.used, m.drawn = time.Now(), at
+		hb.mu.Unlock()
+		return m
 	}
 	ms, k := hb.chans, m.ch
 	if m.threadTS != "" {
@@ -211,6 +273,22 @@ func (hb *hub) markDrawn(m *model, at time.Time) *model {
 	return cur
 }
 
+// noteKept says m's list was drawn again in the latest frame from the
+// layout at from (zero: it is being laid out): that layout is when its rows
+// read their members (drawsMember).
+func (hb *hub) noteKept(m *model, from time.Time) {
+	hb.mu.Lock()
+	m.keptFrom = from
+	hb.mu.Unlock()
+}
+
+// latestFrames is the latest frame a list drew at and the one before it.
+func (hb *hub) latestFrames() (latest, before time.Time) {
+	hb.mu.Lock()
+	defer hb.mu.Unlock()
+	return hb.frame, hb.prevFrame
+}
+
 // onScreen reports whether a list of ch (the channel or one of its
 // threads) drew in the latest frame a list drew.
 func (hb *hub) onScreen(ch string) bool {
@@ -220,6 +298,11 @@ func (hb *hub) onScreen(ch string) bool {
 		return true
 	}
 	for _, m := range hb.thread {
+		if m.ch == ch && m.drawn.Equal(hb.frame) {
+			return true
+		}
+	}
+	for m := range hb.wins {
 		if m.ch == ch && m.drawn.Equal(hb.frame) {
 			return true
 		}
@@ -257,8 +340,46 @@ func (hb *hub) drawsMember(ev core.Event) bool {
 	if frame.IsZero() {
 		frame = hb.frame
 	}
+	earlier := func(m *model) {
+		if m.drawn.Equal(hb.frame) && !m.keptFrom.IsZero() && m.keptFrom.Before(frame) {
+			frame = m.keptFrom
+		}
+	}
+	for _, m := range hb.chans {
+		earlier(m)
+	}
+	for m := range hb.wins {
+		earlier(m)
+	}
 	hb.mu.Unlock()
 	return frame.IsZero() || seen.UnixMilli() >= frame.UnixMilli()
+}
+
+// readMember reports whether a row resolved ev's member as its sender
+// (noteSender): it holds what it resolved (the name, the picture, the
+// status) until usersRev moves. A member only a mention or a preview
+// names isn't one: those convert again (reconvert).
+func (hb *hub) readMember(ev core.Event) bool {
+	id := ev.UserID
+	if id == "" && ev.User != nil {
+		id = ev.User.ID
+	}
+	if id == "" {
+		return false
+	}
+	hb.mu.Lock()
+	defer hb.mu.Unlock()
+	return hb.senders[id]
+}
+
+// noteSender records that a row resolved member id as its sender.
+func (hb *hub) noteSender(id string) {
+	hb.mu.Lock()
+	if hb.senders == nil {
+		hb.senders = map[string]bool{}
+	}
+	hb.senders[id] = true
+	hb.mu.Unlock()
 }
 
 // redraws reports whether ev's change to the models shows: a
@@ -268,7 +389,7 @@ func (hb *hub) drawsMember(ev core.Event) bool {
 // connection's changes every list reads.
 func (hb *hub) redraws(ev core.Event) bool {
 	switch ev.Type {
-	case "message", "update", "sent", "delete", "evicted":
+	case "message", "update", "sent", "delete", "evicted", "history_caught_up":
 		return hb.onScreen(ev.Channel)
 	}
 	return true
@@ -278,6 +399,16 @@ var (
 	hubsMu sync.Mutex
 	hubs   = map[*core.App]*hub{}
 )
+
+// ForgetCore drops app's hub (its conversations' models, the host it
+// drew for): for a core App that's done, a stopped session's. A hub's
+// entry kept the session reachable for good (ci-speed-3).
+func ForgetCore(app *core.App) {
+	hubsMu.Lock()
+	delete(hubs, app)
+	hubsMu.Unlock()
+	forgottenCores.Add(1) // and its lists, at the next one drawn
+}
 
 const maxModels = 40
 
@@ -377,40 +508,23 @@ func (hb *hub) ensureLoaded(m *model) {
 	}
 	now := time.Now()
 	m.mu.Lock()
-	if m.loading || (m.loaded && now.Sub(m.fetched) < 30*time.Second) || now.Before(m.retryAt) {
+	// a window loads with loadWindow and its pages (never from the newest
+	// page, which would leave a gap); a thread's page out waits for it
+	// (thread_load.go)
+	if m.win || m.loading || (m.loaded && now.Sub(m.fetched) < 30*time.Second) || now.Before(m.retryAt) ||
+		m.threadTS != "" && (m.older || m.th.newer) {
 		m.mu.Unlock()
 		return
 	}
-	m.loading = true
+	m.loading, m.retryNow = true, false
+	m.readGen++
+	gen := m.readGen
 	m.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
 		if m.threadTS != "" {
-			msgs, err := hb.app.Replies(ctx, m.ch, m.threadTS)
-			seq := hb.app.EmitSeq()
-			if f := loadLanded.Load(); f != nil {
-				(*f)(m)
-			}
-			m.mu.Lock()
-			m.loadSeq = seq
-			m.loading = false
-			m.err = err
-			live := m.takeLive()
-			if err == nil {
-				m.setAll(msgs)
-				m.dropped = false // setAll is core's thread whole
-				m.keepLive(live)
-				m.loaded = true
-				m.fetched = time.Now()
-				m.fails, m.retryAt = 0, time.Time{}
-			} else {
-				m.failed(hb, err, false, time.Now())
-			}
-			m.markLoadChanged()
-			m.rev++
-			m.mu.Unlock()
-			hb.afterLoad(m)
+			hb.loadThreadSlice(ctx, m) // the slice at its start (thread_load.go)
 		} else {
 			p, err := hb.app.History(ctx, m.ch, "")
 			seq := hb.app.EmitSeq()
@@ -423,30 +537,22 @@ func (hb *hub) ensureLoaded(m *model) {
 			m.err = err
 			live := m.takeLive()
 			if err == nil {
-				if m.dropped {
-					// core's window as it is now (dropped), whole: setAll
-					// keeps the revisions of the messages it already had, as
-					// they were. No older page was asked meanwhile (loadOlder
-					// refuses a dropped model's), and keepLive below puts back
-					// only what's in this window. (msg-latency: this branch
-					// takes the window's epoch too, m.epoch = p.Epoch, or
-					// every older page after it is turned away as another
-					// window's until the next reload.)
-					m.setAll(p.Messages)
-					m.hasMore, m.dropped = p.HasMore, false
-				} else {
-					m.mergeNewest(p.Messages, p.HasMore)
-				}
+				m.takeNewest(p)
 				m.keepLive(live)
+				m.readOK = max(m.readOK, gen)
 				if !m.loaded {
 					m.lastRead = p.LastRead
 				}
 				m.loaded = true
 				m.fetched = time.Now()
 				m.fails, m.retryAt = 0, time.Time{}
+				if m.caughtUp { // the answer may be the window from before the catch-up
+					m.caughtUp, m.fetched, m.refreshQ = false, time.Time{}, true
+				}
 			} else {
 				m.failed(hb, err, false, time.Now())
 			}
+			m.applyCut() // the answer may be from before a history change (hub_history_changed.go)
 			m.markLoadChanged()
 			m.rev++
 			m.mu.Unlock()
@@ -462,12 +568,13 @@ func (hb *hub) ensureLoaded(m *model) {
 var loadLanded atomic.Pointer[func(m *model)]
 
 // HoldLoad (tests) holds every load of ch's list model (threadTS: a
-// thread pane's) once its answer is in, until release: a list whose load
-// is out, its model on what it held before (a dropped one's reload).
+// thread pane's; never a jump's window) once its answer is in, until
+// release: a list whose load is out, its model on what it held before (a
+// dropped one's reload).
 func HoldLoad(ch, threadTS string) (release func()) {
 	gate := make(chan struct{})
 	f := func(m *model) {
-		if m.ch == ch && m.threadTS == threadTS {
+		if m.ch == ch && m.threadTS == threadTS && !m.win {
 			<-gate
 		}
 	}
@@ -481,12 +588,25 @@ func HoldLoad(ch, threadTS string) (release func()) {
 	}
 }
 
+// CountLoads (tests) counts the loads of ch's list model that land until
+// stop: each converts every message core holds of the conversation.
+func CountLoads(ch string) (loads func() int, stop func()) {
+	var n atomic.Int64
+	f := func(m *model) {
+		if m.ch == ch && m.threadTS == "" && !m.win {
+			n.Add(1)
+		}
+	}
+	loadLanded.Store(&f)
+	return func() int { return int(n.Load()) }, func() { loadLanded.CompareAndSwap(&f, nil) }
+}
+
 // afterLoad converts again what of m's messages read something that
 // changed while its load was out (reconvert recorded it).
 func (hb *hub) afterLoad(m *model) {
 	m.mu.Lock()
 	c := m.reconv
-	if !m.loading && !m.older {
+	if !m.loading && !m.older && !m.newer && !m.th.newer {
 		m.reconv = core.RefChange{}
 	} else {
 		c = core.RefChange{} // another load is still out: it does this
@@ -495,6 +615,15 @@ func (hb *hub) afterLoad(m *model) {
 	if !c.Empty() {
 		hb.reconvertIn([]*model{m}, c)
 	}
+}
+
+// refresh reads model m again now (core changed what it holds under it:
+// a window joined its timeline).
+func (hb *hub) refresh(m *model) {
+	m.mu.Lock()
+	m.fetched = time.Time{}
+	m.mu.Unlock()
+	hb.ensureLoaded(m)
 }
 
 // retry is the Retry link: forget the backoff (and an auth stop) and load.
@@ -507,16 +636,20 @@ func (hb *hub) retry(m *model) {
 	hb.ensureLoaded(m)
 }
 
-// loadOlder fetches the page before the oldest loaded message, and
-// reports whether it asked for one. A dropped model's window is one core
-// may have reset since (dropped): it pages back only once its reload has
-// taken core's window. Paged back from the old window while the reload
-// was out (infinite scroll, a jump), the older page landed in front of
-// the reloaded newest one: every unread message between them was gone,
-// and paging back went on before them.
+// loadOlder fetches the page before the oldest loaded message (a jump
+// window's: within the window, loadWindowPage), and reports whether it
+// asked for one. A dropped model's window is one core may have reset
+// since (dropped): it pages back only once its reload has taken core's
+// window. Paged back from the old window while the reload was out
+// (infinite scroll, a jump), the older page landed in front of the
+// reloaded newest one: every unread message between them was gone, and
+// paging back went on before them.
 func (hb *hub) loadOlder(m *model) bool {
 	if hb.authFailed.Load() {
 		return false
+	}
+	if m.win {
+		return hb.loadWindowPage(m, true)
 	}
 	m.mu.Lock()
 	if m.older || !m.hasMore || len(m.msgs) == 0 || m.threadTS != "" || m.dropped || time.Now().Before(m.olderRetryAt) {
@@ -553,6 +686,7 @@ func (hb *hub) loadOlder(m *model) bool {
 			m.err = err
 			m.failed(hb, err, true, time.Now())
 		}
+		m.applyCut() // the answer may be from before a history change (hub_history_changed.go)
 		m.markLoadChanged()
 		m.rev++
 		m.mu.Unlock()
@@ -560,6 +694,270 @@ func (hb *hub) loadOlder(m *model) bool {
 		hb.invalidate()
 	}()
 	return true
+}
+
+// ---- windows: a conversation's history away from its newest messages ----
+//
+// A jump to a message the conversation's newest messages don't reach (a
+// link, a search result, an Activity item far back) shows the window
+// around it: Slack's message pane at startTs over its channelHistory slice
+// (client-boot 1qrw addTimestamps, invH insert, B0mF
+// getTimestampsByChannelId; build 2c0d02ca130f). The window is a model of
+// the list's own (newWindow), never the conversation's model, which every
+// list of the conversation shares and which keeps the newest messages and
+// every live one: the split view's jump leaves the main view where it was.
+// Core keeps the window as one of the conversation's windows
+// (store/windows.go), so its messages take live changes (an edit, a
+// reaction, a reply count, a pin: apply reaches the window models), but
+// a new message never joins it. Paging inside it extends it
+// (core.WindowOlder, WindowNewer: Slack's requestOlder and requestNewer)
+// and never writes the conversation's newest messages; one that meets
+// them (or reaches the newest) joins them, and the list goes back to the
+// conversation's model (merged). "Latest messages" (ArchivesBanner's
+// jumpToMostRecent) and a send go back to it too.
+
+// newWindow is a window model for a list of ch, which takes ch's live
+// changes until dropWindow.
+func (hb *hub) newWindow(ch string) *model {
+	m := &model{ch: ch, win: true, typing: map[string]typingEntry{}, used: time.Now()}
+	hb.mu.Lock()
+	if hb.wins == nil {
+		hb.wins = map[*model]bool{}
+	}
+	hb.wins[m] = true
+	m.id = hb.newID()
+	hb.mu.Unlock()
+	return m
+}
+
+// dropWindow is the list done with window model m: core may let its
+// window go (HoldWindow).
+func (hb *hub) dropWindow(m *model) {
+	if m == nil {
+		return
+	}
+	hb.mu.Lock()
+	delete(hb.wins, m)
+	hb.mu.Unlock()
+	m.mu.Lock()
+	release := m.release
+	m.release = nil
+	m.mu.Unlock()
+	if release != nil {
+		release()
+	}
+}
+
+// wantsWindowBack reports whether window model m is out of the hub
+// (dropWindow) though a list still shows it.
+func (hb *hub) wantsWindowBack(m *model) bool {
+	hb.mu.Lock()
+	defer hb.mu.Unlock()
+	return !hb.wins[m]
+}
+
+// takeBackWindow puts window model m back when the list cache let it go
+// (dropWindow) while a view still drew it: core's events reach it again,
+// core holds the window again, and it reloads around ts, since it missed
+// the events in between. markDrawn takes a dropped conversation model
+// back the same way, reading core's copy.
+func (hb *hub) takeBackWindow(m *model, ts string) {
+	hb.mu.Lock()
+	if hb.wins == nil {
+		hb.wins = map[*model]bool{}
+	}
+	hb.wins[m] = true
+	hb.mu.Unlock()
+	if hb.authFailed.Load() || hb.app == nil || ts == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.release == nil {
+		m.release = hb.app.HoldWindow(m.ch, ts)
+	}
+	m.mu.Unlock()
+	hb.loadWindow(m, ts)
+}
+
+// windowsOf is ch's window models.
+func (hb *hub) windowsOf(ch string) []*model {
+	hb.mu.Lock()
+	defer hb.mu.Unlock()
+	var out []*model
+	for m := range hb.wins {
+		if m.ch == ch {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// loadWindow loads window model m around message ts: the window core
+// holds that has it, else Slack's two calls (core.HistoryAround). Never
+// blocks.
+func (hb *hub) loadWindow(m *model, ts string) {
+	if hb.authFailed.Load() || ts == "" {
+		return
+	}
+	m.mu.Lock()
+	if m.around != "" {
+		m.mu.Unlock()
+		return
+	}
+	m.around, m.loading = ts, true
+	if m.release == nil {
+		// core keeps the window while the list shows it: the socket's
+		// reactions and edits keep finding its messages
+		m.release = hb.app.HoldWindow(m.ch, ts)
+	}
+	m.rev++
+	m.mu.Unlock()
+	hb.invalidate()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		w, err := hb.app.HistoryAround(ctx, m.ch, ts)
+		seq := hb.app.EmitSeq() // as ensureLoaded's: the entries it writes carry it (loadSeq)
+		if f := loadLanded.Load(); f != nil {
+			(*f)(m)
+		}
+		m.mu.Lock()
+		m.loadSeq = seq
+		m.around, m.loading, m.err = "", false, err
+		live := m.takeLive()
+		if err == nil {
+			m.setAll(w.Messages)
+			m.keepLive(live) // what the socket changed while the calls were out (a delete stays out)
+			// a window with nothing in it (the message gone and nothing near
+			// it) gives way to the newest messages, as one that met them
+			merged := w.Merged || len(w.Messages) == 0
+			m.hasMore, m.newestMissing, m.merged = w.HasOlder, !merged, merged
+			m.loaded, m.fetched = true, time.Now()
+			m.fails, m.retryAt = 0, time.Time{}
+		} else {
+			// the window didn't load: the list goes back to the newest
+			// messages (the jump gives up there)
+			m.failed(hb, err, false, time.Now())
+			m.loaded, m.merged, m.newestMissing = true, true, false
+		}
+		m.applyCut() // the answer may be from before a history change (hub_history_changed.go)
+		m.markLoadChanged()
+		m.rev++
+		m.mu.Unlock()
+		if err == nil {
+			tautOf().WindowLoaded(m.ch) // the plugins see the window now (messages[ch], channelHistory)
+		}
+		hb.afterLoad(m)
+		hb.invalidate()
+	}()
+}
+
+// loadWindowPage is a window's requestOlder (older) or requestNewer, and
+// reports whether it asked for the page: the
+// page past its start or its end, which core adds to the window
+// (WindowOlder, WindowNewer); the window as core holds it then is the
+// model's, merged once it met the conversation's newest messages.
+func (hb *hub) loadWindowPage(m *model, older bool) bool {
+	if hb.authFailed.Load() {
+		return false
+	}
+	m.mu.Lock()
+	n := len(m.msgs)
+	if n == 0 || m.older || m.newer || m.around != "" || m.merged ||
+		older && (!m.hasMore || time.Now().Before(m.olderRetryAt)) || !older && (!m.newestMissing || time.Now().Before(m.newerRetryAt)) {
+		m.mu.Unlock()
+		return false
+	}
+	edge := m.msgs[0].m.TS
+	if older {
+		m.older = true
+	} else {
+		m.newer, edge = true, m.msgs[n-1].m.TS
+	}
+	m.rev++
+	m.mu.Unlock()
+	hb.invalidate()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		var w core.Around
+		var err error
+		if older {
+			w, err = hb.app.WindowOlder(ctx, m.ch, edge)
+		} else {
+			w, err = hb.app.WindowNewer(ctx, m.ch, edge)
+		}
+		seq := hb.app.EmitSeq()
+		if f := loadLanded.Load(); f != nil {
+			(*f)(m)
+		}
+		m.mu.Lock()
+		m.loadSeq = seq
+		live := m.takeLive() // what the socket changed while the page was out
+		m.older, m.newer = false, false
+		if err == nil {
+			all := make([]core.Message, 0, len(m.msgs)+len(w.Messages))
+			for _, e := range m.msgs {
+				all = append(all, e.m)
+			}
+			m.setAll(dedupeTS(append(all, w.Messages...)))
+			m.keepLive(live) // the answer's copies are core's from before them (a delete stays out)
+			if older {
+				m.hasMore = w.HasOlder
+			}
+			if w.Merged {
+				m.merged, m.newestMissing = true, false
+			}
+			if older {
+				m.olderFails, m.olderRetryAt = 0, time.Time{}
+			} else {
+				m.newerFails, m.newerRetryAt = 0, time.Time{}
+			}
+		} else if older {
+			m.err = err
+			m.failed(hb, err, true, time.Now())
+		} else {
+			m.err = err
+			m.newerFails++
+			m.newerRetryAt = time.Now().Add(backoff(m.newerFails))
+			if authError(err) {
+				hb.authFailed.Store(true)
+			}
+		}
+		m.applyCut() // the answer may be from before a history change (hub_history_changed.go)
+		m.markLoadChanged()
+		m.rev++
+		m.mu.Unlock()
+		if err == nil {
+			tautOf().WindowLoaded(m.ch) // the page's messages reach the plugins now
+		}
+		hb.afterLoad(m)
+		hb.invalidate()
+	}()
+	return true
+}
+
+// loadNewer is a window's requestNewer, once its end is in view.
+func (hb *hub) loadNewer(m *model) {
+	if m.win {
+		hb.loadWindowPage(m, false)
+	}
+}
+
+// dedupeTS keeps each message once (the later copy), in ts order.
+func dedupeTS(msgs []core.Message) []core.Message {
+	at := make(map[string]int, len(msgs))
+	out := msgs[:0:0]
+	for _, x := range msgs {
+		if i, ok := at[x.TS]; ok {
+			out[i] = x
+			continue
+		}
+		at[x.TS] = len(out)
+		out = append(out, x)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return tsLess(out[i].TS, out[j].TS) })
+	return out
 }
 
 // ---- model mutation (callers hold m.mu) ----
@@ -592,7 +990,14 @@ func (m *model) setAll(msgs []core.Message) {
 			out = append(out, entry{m: x, rev: o.rev, seq: o.seq})
 			continue
 		}
-		if had && len(m.loadChanged) < maxLoadChanged && !sameExceptDoc(&o.m, &x) {
+		switch {
+		case !had && len(m.loadAdded) < maxLoadChanged:
+			// the plugins' copy of the conversation, read before the load (a
+			// thread pane's replies after the channel's rows), lacks it: its
+			// view waited for the mirror's sweep, ~650 ms on a thread pane's
+			// first open under a text patch (TestSliceFirstDraw)
+			m.loadAdded = append(m.loadAdded, x.TS)
+		case had && len(m.loadChanged) < maxLoadChanged && !sameExceptDoc(&o.m, &x):
 			m.loadChanged = append(m.loadChanged, x.TS)
 		}
 		out = append(out, entry{m: x, rev: m.bump(), seq: m.loadSeq})
@@ -614,13 +1019,16 @@ const maxLoadChanged = 200
 // count N, N-1, N after a poll while the socket was down. Made before the
 // answer is the model's (callers hold mu), so no frame reads it first.
 func (m *model) markLoadChanged() {
-	tss := m.loadChanged
-	m.loadChanged = nil
-	if len(tss) == 0 {
+	tss, added := m.loadChanged, m.loadAdded
+	m.loadChanged, m.loadAdded = nil, nil
+	if len(tss) == 0 && len(added) == 0 {
 		return
 	}
 	if t := tautOf(); t != nil {
-		t.MessagesChanged(m.ch, tss)
+		if len(tss) > 0 {
+			t.MessagesChanged(m.ch, tss)
+		}
+		t.MessagesAdded(m.ch, added)
 	}
 }
 
@@ -648,6 +1056,30 @@ func (m *model) mergeNewest(page []core.Message, hasMore bool) {
 	m.setAll(append(keep, page...))
 }
 
+// takeNewest puts a newest page core read (its window) into the model
+// (callers hold m.mu). A dropped model takes core's window as it is now,
+// whole: setAll keeps the revisions of the messages it already had, as
+// they were; no older page was asked meanwhile (loadOlder refuses a
+// dropped model's), and keepLive puts back only what's in this window. A
+// model holding another window's messages (core started the window over
+// at a newest page that didn't meet it: Page.Epoch) takes it whole too,
+// as Slack's newest view draws the newest slice alone: kept in front of
+// it, the old messages drew as one list with the ones between missing.
+// Any other keeps what it loaded before the window (mergeNewest).
+func (m *model) takeNewest(p core.Page) {
+	switch {
+	case m.dropped:
+		m.setAll(p.Messages)
+		m.hasMore, m.dropped = p.HasMore, false
+	case m.loaded && p.Epoch != m.epoch:
+		m.setAll(p.Messages)
+		m.hasMore = p.HasMore
+	default:
+		m.mergeNewest(p.Messages, p.HasMore)
+	}
+	m.epoch = p.Epoch
+}
+
 // evict drops the messages before oldest, or everything when oldest is ""
 // (the whole history went: the next view loads it again), as core's store
 // did. The callers hold m.mu.
@@ -666,6 +1098,15 @@ func (m *model) evict(oldest string) {
 	}
 	m.evictGen++
 	m.rev++
+}
+
+// evictThread is a thread model whose slice lost messages wherever they
+// were: the next draw reads the store's slice again (thread_load.go).
+// m.mu is held.
+func (m *model) evictThread() {
+	t := m.th
+	m.evict("")
+	m.th = threadState{start: t.start, picked: t.picked, repick: t.repick, root: t.root, gen: t.gen + 1}
 }
 
 func (m *model) prepend(page []core.Message, hasMore bool) {
@@ -716,17 +1157,47 @@ func (m *model) upsert(msg core.Message, seq uint64) {
 	m.msgs[i] = entry{m: msg, rev: m.bump(), seq: seq}
 }
 
+// recording reports whether a load is out whose answer replaces what the
+// model holds, so the events meanwhile are kept for it (takeLive,
+// keepLive): a first load and a thread's page (loadOut, thread_load.go),
+// and a window's page, whose answer is core's whole window as it was when
+// the page landed in core (WindowOlder, WindowNewer). The conversation's
+// older page only goes in front. Callers hold m.mu.
+func (m *model) recording() bool { return m.loadOut() || m.win && (m.older || m.newer) }
+
 // noteLive records that an event changed (or deleted) ts while a load is
 // out (callers hold m.mu).
 func (m *model) noteLive(ts string, gone bool) {
-	if !m.loading || ts == "" {
+	if !m.recording() || ts == "" {
 		return
 	}
 	if m.live == nil {
 		m.live = map[string]bool{}
 	}
 	m.live[ts] = gone
-	delete(m.livePlace, ts) // the model's entry (or its deletion) is newer
+	delete(m.livePlace, ts)   // the model's entry (or its deletion) is newer
+	delete(m.liveReplace, ts) // and than a swap of it
+}
+
+// noteReplace records that Slack's copy msg (seq: the "sent" event's
+// EmitSeq) replaced the pending message old while a load is out, where the
+// model held neither copy (a thread pane reloading its slice, or with
+// msg past it): the answer, read before the swap, may hold old, and msg
+// takes its place there, or goes where the answer reaches, as a new
+// reply does (keepLive). Recording only old gone, the answer lost its
+// pending copy and gained nothing. Callers hold m.mu.
+func (m *model) noteReplace(old string, msg core.Message, seq uint64) {
+	if !m.recording() || old == "" {
+		return
+	}
+	if m.liveReplace == nil {
+		m.liveReplace = map[string]liveUpdate{}
+	}
+	m.liveReplace[old] = liveUpdate{m: msg, seq: seq}
+	// the swap is newer than an update of the pending copy, or of Slack's
+	// recorded before it (an echo ahead of "sent"); ones after it are kept
+	delete(m.livePlace, old)
+	delete(m.livePlace, msg.TS)
 }
 
 // notePlace records an update of msg, which the model doesn't hold, while
@@ -735,7 +1206,7 @@ func (m *model) noteLive(ts string, gone bool) {
 // (never 0: a row would take JS's copy of the revision before as ready).
 // Callers hold m.mu.
 func (m *model) notePlace(msg core.Message, seq uint64) {
-	if !m.loading || msg.TS == "" {
+	if !m.recording() || msg.TS == "" {
 		return
 	}
 	if m.livePlace == nil {
@@ -744,17 +1215,18 @@ func (m *model) notePlace(msg core.Message, seq uint64) {
 	m.livePlace[msg.TS] = liveUpdate{m: msg, seq: seq}
 }
 
-// noteReact records a reaction change to ts (rs, its reactions now; seq,
+// noteReact records a reaction change (msg: its reactions now; seq,
 // the update's EmitSeq) while a load is out, whether or not the model
 // holds the message (callers hold m.mu).
-func (m *model) noteReact(ts string, rs []core.Reaction, seq uint64) {
-	if !m.loading || ts == "" {
+func (m *model) noteReact(msg *core.Message, seq uint64) {
+	ts := msg.TS
+	if !m.recording() || ts == "" {
 		return
 	}
 	if m.liveReact == nil {
 		m.liveReact = map[string]liveUpdate{}
 	}
-	m.liveReact[ts] = liveUpdate{m: core.Message{TS: ts, Reactions: rs}, seq: seq}
+	m.liveReact[ts] = liveUpdate{m: core.Message{TS: ts, Reactions: msg.Reactions, Refs: msg.Refs}, seq: seq}
 }
 
 // liveUpdate is an update an event made while a load was out, with the
@@ -767,11 +1239,14 @@ type liveUpdate struct {
 // liveChanges is what the events changed during a load: at, each
 // message's entry then (nil for one deleted); place, the updates of
 // messages the model didn't hold, which go only where the answer holds
-// them; react, the reaction changes, laid over the answer's copy.
+// them; react, the reaction changes, laid over the answer's copy;
+// replace, Slack's copies of sends the model held neither copy of, by the
+// pending ts each replaced.
 type liveChanges struct {
-	at    map[string]*entry
-	place map[string]liveUpdate
-	react map[string]liveUpdate
+	at      map[string]*entry
+	place   map[string]liveUpdate
+	react   map[string]liveUpdate
+	replace map[string]liveUpdate
 }
 
 // takeLive is what the events changed during the load that just answered
@@ -789,8 +1264,8 @@ func (m *model) takeLive() liveChanges {
 			}
 		}
 	}
-	out.place, out.react = m.livePlace, m.liveReact
-	m.live, m.livePlace, m.liveReact = nil, nil, nil
+	out.place, out.react, out.replace = m.livePlace, m.liveReact, m.liveReplace
+	m.live, m.livePlace, m.liveReact, m.liveReplace = nil, nil, nil, nil
 	return out
 }
 
@@ -807,9 +1282,11 @@ func (m *model) takeLive() liveChanges {
 // over the answer's copy (Slack's reactions reducer touches nothing else):
 // the copy it was applied to may be older than the answer's (a dropped
 // model's, which missed an edit while out), and put back whole it took
-// the edit and the reply count back. Each keeps its event's EmitSeq
-// (never 0: a row would take JS's copy of the revision before as ready).
-// Callers hold m.mu.
+// the edit and the reply count back. Slack's copy of a send the model held
+// neither copy of takes the pending copy's place where the answer holds
+// it, and goes where the answer reaches otherwise, as an event's new
+// message does. Each keeps its event's EmitSeq (never 0: a row would take
+// JS's copy of the revision before as ready). Callers hold m.mu.
 func (m *model) keepLive(live liveChanges) {
 	for ts, e := range live.at {
 		switch {
@@ -817,6 +1294,19 @@ func (m *model) keepLive(live liveChanges) {
 			m.remove(ts)
 		case m.find(ts) >= 0 || m.covers(ts):
 			m.upsert(e.m, e.seq)
+		}
+	}
+	for old, r := range live.replace {
+		if _, ok := live.at[old]; ok {
+			continue // an event after the swap had the last word on the pending copy
+		}
+		held := m.find(old) >= 0
+		m.remove(old)
+		if _, ok := live.at[r.m.TS]; ok {
+			continue // an event after it recorded Slack's copy: its record went in above
+		}
+		if held || m.find(r.m.TS) >= 0 || m.covers(r.m.TS) {
+			m.upsert(r.m, r.seq)
 		}
 	}
 	for ts, p := range live.place {
@@ -833,7 +1323,7 @@ func (m *model) keepLive(live liveChanges) {
 		}
 		if i := m.find(ts); i >= 0 && !reflect.DeepEqual(m.msgs[i].m.Reactions, r.m.Reactions) {
 			msg := m.msgs[i].m
-			msg.Reactions = r.m.Reactions
+			msg.Reactions, msg.Refs.Emoji = r.m.Reactions, mergeEmojiRefs(msg.Refs.Emoji, r.m.Refs.Emoji)
 			m.msgs[i] = entry{m: msg, rev: m.bump(), seq: max(m.msgs[i].seq, r.seq)}
 		}
 	}
@@ -856,6 +1346,9 @@ func (m *model) inRange(ts string) bool {
 // from Slack (msg-latency's oldestFromSlack), and the range is the same
 // (callers hold m.mu).
 func (m *model) covers(ts string) bool {
+	if m.threadTS != "" {
+		return m.threadCovers(ts) // the slice's range (thread_load.go)
+	}
 	if !m.hasMore {
 		return true
 	}
@@ -895,7 +1388,7 @@ func sameExceptDoc(a, b *core.Message) bool {
 // view of a message every viewRefresh: the fields a view change shows in.
 func sameView(a, b *core.Message) bool {
 	if a.Text != b.Text || a.EditedTS != b.EditedTS || a.ReplyCount != b.ReplyCount || a.LatestReply != b.LatestReply ||
-		a.Pinned != b.Pinned || a.Pending != b.Pending || len(a.Reactions) != len(b.Reactions) ||
+		a.Pinned != b.Pinned || a.Pending != b.Pending || a.Subtype != b.Subtype || len(a.Reactions) != len(b.Reactions) ||
 		len(a.Doc.Blocks) != len(b.Doc.Blocks) || a.Name != b.Name || a.Avatar != b.Avatar {
 		return false
 	}
@@ -954,6 +1447,28 @@ func (hb *hub) apply(ev core.Event) bool {
 		thread := ev.Msg.ThreadTS
 		chm, thm := hb.models(ev.Channel, thread)
 		changed := false
+		// a window takes a change to a message it holds, never a new one
+		// (that's the newest messages', the conversation's model's). With
+		// its load out it holds nothing yet: the answer, read before the
+		// change, may hold the message, and takes the change (keepLive),
+		// as the conversation's model's does
+		for _, w := range hb.windowsOf(ev.Channel) {
+			w.mu.Lock()
+			switch {
+			case w.find(ev.Msg.TS) >= 0:
+				w.upsert(*ev.Msg, ev.EmitSeq)
+				w.noteLive(ev.Msg.TS, false)
+				w.rev++
+				changed = true
+			case w.visible(ev.Msg):
+				w.notePlace(*ev.Msg, ev.EmitSeq)
+			}
+			w.mu.Unlock()
+		}
+		// past the end of core's window, stale since a slow connect: drawn
+		// after the list it left out what the socket missed; it comes with
+		// the window once that is read forward ("history_caught_up")
+		ahead := chm != nil && (ev.Ahead || hb.app != nil && hb.app.IsAhead(ev.Channel, ev.Msg.TS))
 		if chm != nil {
 			chm.mu.Lock()
 			// an update changes the list's message where it holds it, and
@@ -965,6 +1480,10 @@ func (hb *hub) apply(ev core.Event) bool {
 			// takes the event's EmitSeq: a row drawing it waits for the
 			// mirror to have handled the event (MessageViewState's need)
 			switch {
+			case ahead && chm.find(ev.Msg.TS) < 0:
+				if ev.Type == "message" { // it comes with the window; its sender stopped typing
+					delete(chm.typing, ev.Msg.User)
+				}
 			case ev.Type == "message" || chm.find(ev.Msg.TS) >= 0 || chm.visible(ev.Msg) && chm.inRange(ev.Msg.TS):
 				chm.upsert(*ev.Msg, ev.EmitSeq)
 				chm.noteLive(ev.Msg.TS, false)
@@ -979,23 +1498,19 @@ func (hb *hub) apply(ev core.Event) bool {
 			chm.mu.Unlock()
 		}
 		if thm != nil {
+			// the slice the pane draws takes it where it reaches
+			// (thread_load.go)
 			thm.mu.Lock()
-			thm.upsert(*ev.Msg, ev.EmitSeq)
-			thm.noteLive(ev.Msg.TS, false)
-			if ev.Type == "message" {
-				delete(thm.typing, ev.Msg.User)
+			if thm.applyThreadMsg(*ev.Msg, ev.EmitSeq, ev.Type == "message") {
+				changed = true
 			}
-			thm.rev++
 			thm.mu.Unlock()
-			changed = true
 		}
 		// A parent update (reply count) also refreshes an open thread's parent.
 		if ev.Msg.ThreadTS == "" || ev.Msg.ThreadTS == ev.Msg.TS {
 			if _, t2 := hb.models(ev.Channel, ev.Msg.TS); t2 != nil {
 				t2.mu.Lock()
-				t2.upsert(*ev.Msg, ev.EmitSeq)
-				t2.noteLive(ev.Msg.TS, false)
-				t2.rev++
+				t2.applyThreadMsg(*ev.Msg, ev.EmitSeq, false) // rootMsg, and its row where the slice holds it
 				t2.mu.Unlock()
 				changed = true
 			}
@@ -1004,29 +1519,52 @@ func (hb *hub) apply(ev core.Event) bool {
 	case "sent":
 		// A confirmed optimistic send: swap the pending copy (ReplacesTS) for
 		// the real message in place; views move the row to the new ts so it
-		// isn't re-laid out (no flicker).
+		// isn't re-laid out (no flicker). With a load out the swap is kept
+		// for its answer (noteLive), as an event's change is: read before the
+		// swap, the answer holds the pending copy core let go, or neither
+		// copy, and the list drew that until the next load. A member
+		// lookup's answer ("names") reloads the open channel: on
+		// msg-latency's busy socket one came as a send was confirmed, and
+		// the send drew 0.73 s late, at the next lookup's reload
+		// (TestSentAcrossALoad). Slack's views read the one store, where
+		// the confirmed message replaced the pending one at once. A thread
+		// pane that holds neither copy and doesn't reach Slack's (its slice
+		// reloading, or the reply past it) records the swap itself
+		// (noteReplace): the answer takes Slack's copy where it holds the
+		// pending one or reaches it (TestSentAcrossAThreadLoad).
 		if ev.Msg == nil {
 			return false
 		}
+		swap := ev.ReplacesTS != "" && ev.ReplacesTS != ev.Msg.TS
 		chm, thm := hb.models(ev.Channel, ev.Msg.ThreadTS)
 		for _, m := range []*model{chm, thm} {
 			if m == nil {
 				continue
 			}
 			m.mu.Lock()
-			if ev.ReplacesTS != "" && ev.ReplacesTS != ev.Msg.TS && m.find(ev.ReplacesTS) >= 0 {
+			held := false
+			if swap && m.find(ev.ReplacesTS) >= 0 {
 				m.remove(ev.ReplacesTS)
 				m.renames = append(m.renames, [2]string{ev.ReplacesTS, ev.Msg.TS})
+				held = true
 			}
-			m.upsert(*ev.Msg, ev.EmitSeq)
+			if m != thm || held || m.find(ev.Msg.TS) >= 0 || m.loaded && m.threadCovers(ev.Msg.TS) {
+				m.upsert(*ev.Msg, ev.EmitSeq) // a thread's slice: where it reaches (thread_load.go)
+				if swap {
+					m.noteLive(ev.ReplacesTS, true)
+				}
+				m.noteLive(ev.Msg.TS, false)
+			} else if swap {
+				m.noteReplace(ev.ReplacesTS, *ev.Msg, ev.EmitSeq)
+			}
 			m.rev++
 			m.mu.Unlock()
 		}
 		// a reply's parent (reply count) arrives as an "update"
 		return chm != nil || thm != nil
 	case "delete":
+		ms := hb.windowsOf(ev.Channel)
 		hb.mu.Lock()
-		var ms []*model
 		if m := hb.chans[ev.Channel]; m != nil {
 			ms = append(ms, m)
 		}
@@ -1042,10 +1580,21 @@ func (hb *hub) apply(ev core.Event) bool {
 				m.remove(ev.TS)
 				m.rev++
 			}
+			if m.threadTS != "" && ev.TS == m.threadTS && m.th.root != nil {
+				// the root's own delete (a root with no replies, or a
+				// tombstone whose last reply went): setMessageDeleted drops
+				// rootMsg, so the header links nothing and the ⋮ menu reads
+				// no root
+				m.th.root = nil
+				m.rev++
+			}
 			m.noteLive(ev.TS, true)
 			m.mu.Unlock()
 		}
-		return len(ms) > 0
+		// a message slug linking to it is "Private message" from now on
+		// (its conversion read the message: reconvert)
+		re := hb.reconvert(ev)
+		return len(ms) > 0 || re
 	case "evicted":
 		// core trimmed the conversation (or thread) to Slack's message
 		// cache budget (core/evict.go): its model drops the same messages,
@@ -1060,9 +1609,15 @@ func (hb *hub) apply(ev core.Event) bool {
 			return false
 		}
 		m.mu.Lock()
-		m.evict(ev.TS)
+		if m.threadTS != "" {
+			m.evictThread()
+		} else {
+			m.evict(ev.TS)
+		}
 		m.mu.Unlock()
 		return true
+	case "history_changed":
+		return hb.historyChanged(ev.Channel, ev.TS)
 	case "typing":
 		chm, thm := hb.models(ev.Channel, ev.ThreadTS)
 		m := chm
@@ -1084,11 +1639,19 @@ func (hb *hub) apply(ev core.Event) bool {
 		// new, many times a second on a busy workspace's socket (Karim
 		// 2026-11-14)
 		return false
-	case "emoji_changed", "canvas", "list", "list_record_info", "experiments":
-		// an emoji added or removed, a canvas's or a list's content, the
+	case "emoji_changed":
+		// and the statuses beside the senders' names, resolved with the
+		// rows' senders: read again when the rows next draw. A whole map
+		// (emoji.list: no names) draws them now; one new emoji, which a
+		// busy workspace adds all day, redraws only a list it changed
+		hb.mu.Lock()
+		hb.userRv++
+		hb.mu.Unlock()
+		return hb.reconvert(ev) || ev.Name == "" && len(ev.Users) == 0
+	case "canvas", "list", "list_record_info", "experiments":
+		// a canvas's or a list's content, the
 		// experiment groups (a huddle's sentence, the emoji set): the
-		// messages whose Doc read it are converted again (reconvert;
-		// Message.Refs records the emoji a message used, known or not),
+		// messages whose Doc read it are converted again (reconvert),
 		// and only a list that changed redraws
 		return hb.reconvert(ev)
 	case "user", "prefs", "names", "members_evicted":
@@ -1108,6 +1671,18 @@ func (hb *hub) apply(ev core.Event) bool {
 		// senders, so drawsMember never saw them read
 		re := hb.reconvert(ev)
 		if ev.Type == "user" && !hb.drawsMember(ev) {
+			// not on screen now: nothing to draw, but a row that drew the
+			// member before (one scrolled away, a list left open in
+			// another conversation) resolved it then and keeps what it
+			// resolved until usersRev moves, so it must move for any
+			// member a row has read (Karim, α.143: a thread broadcast kept
+			// a sender's old picture beside a newer message with the new
+			// one). The rows read it again when they next draw.
+			if hb.readMember(ev) {
+				hb.mu.Lock()
+				hb.userRv++
+				hb.mu.Unlock()
+			}
 			return re
 		}
 		hb.mu.Lock()
@@ -1123,6 +1698,21 @@ func (hb *hub) apply(ev core.Event) bool {
 		// core: the session is gone (signed out, token revoked). Stop
 		// loading anything until the connection is back or Retry.
 		hb.authFailed.Store(true)
+		return true
+	case "history_caught_up":
+		// core read the channel's window forward from the end it had at
+		// a slow connect (core reached_end.go): the list loads it again
+		hb.mu.Lock()
+		m := hb.chans[ev.Channel]
+		hb.mu.Unlock()
+		if m == nil {
+			return false
+		}
+		m.mu.Lock()
+		m.fetched, m.refreshQ = time.Time{}, true
+		m.caughtUp = m.loading
+		m.rev++
+		m.mu.Unlock()
 		return true
 	case "resync", "connection", "poll":
 		if ev.Type == "connection" && ev.Connected {
@@ -1141,7 +1731,12 @@ func (hb *hub) apply(ev core.Event) bool {
 			m.mu.Lock()
 			m.fetched = time.Time{}
 			if ev.Type == "connection" && ev.Connected {
+				m.retryNow = m.loading
 				m.fails, m.retryAt, m.olderFails, m.olderRetryAt = 0, time.Time{}, 0, time.Time{}
+				if !ev.Fast {
+					m.th.newerFails, m.th.newerRetryAt = 0, time.Time{}
+					m.staleThreadEnd() // the slow connect's reset, as core's store made it (thread_load.go)
+				}
 			}
 			m.refreshQ = true
 			m.rev++
@@ -1165,11 +1760,14 @@ func (hb *hub) reconvert(ev core.Event) bool {
 		return false
 	}
 	hb.mu.Lock()
-	ms := make([]*model, 0, len(hb.chans)+len(hb.thread))
+	ms := make([]*model, 0, len(hb.chans)+len(hb.thread)+len(hb.wins))
 	for _, m := range hb.chans {
 		ms = append(ms, m)
 	}
 	for _, m := range hb.thread {
+		ms = append(ms, m)
+	}
+	for m := range hb.wins {
 		ms = append(ms, m)
 	}
 	hb.mu.Unlock()
@@ -1192,7 +1790,7 @@ func (hb *hub) reconvertIn(ms []*model, c core.RefChange) bool {
 	changed := false
 	for _, m := range ms {
 		m.mu.Lock()
-		if m.loading || m.older {
+		if m.loading || m.older || m.newer {
 			m.reconv = mergeRefChange(m.reconv, c) // its answer may be older than c
 		}
 		type staleEnt struct {
@@ -1277,11 +1875,24 @@ func takeConverted(msg, f *core.Message) bool {
 	return changed
 }
 
+// mergeEmojiRefs is a and b's names together, in a slice of its own: a
+// reaction's emoji joins what the message read, so a change to it (an
+// alias's target added, its picture replaced) reaches the pill.
+func mergeEmojiRefs(a, b []string) []string {
+	out := append([]string(nil), a...)
+	for _, n := range b {
+		if !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // mergeRefChange is a and b together.
 func mergeRefChange(a, b core.RefChange) core.RefChange {
 	return core.RefChange{Members: append(a.Members, b.Members...), Channels: append(a.Channels, b.Channels...),
-		Files: append(a.Files, b.Files...), Bots: append(a.Bots, b.Bots...), Emoji: append(a.Emoji, b.Emoji...),
-		AnyMember: a.AnyMember || b.AnyMember, All: a.All || b.All}
+		Files: append(a.Files, b.Files...), Bots: append(a.Bots, b.Bots...), Emoji: append(a.Emoji, b.Emoji...), Groups: append(a.Groups, b.Groups...),
+		Messages: append(a.Messages, b.Messages...), AnyMember: a.AnyMember || b.AnyMember, All: a.All || b.All}
 }
 
 // applyReactions is a reaction change: each model holding the message
@@ -1291,8 +1902,8 @@ func mergeRefChange(a, b core.RefChange) core.RefChange {
 // message gains nothing.
 func (hb *hub) applyReactions(ev core.Event) bool {
 	ts := ev.Msg.TS
+	ms := hb.windowsOf(ev.Channel) // a window's messages take reactions too
 	hb.mu.Lock()
-	var ms []*model
 	if m := hb.chans[ev.Channel]; m != nil {
 		ms = append(ms, m)
 	}
@@ -1307,14 +1918,14 @@ func (hb *hub) applyReactions(ev core.Event) bool {
 		m.mu.Lock()
 		if i := m.find(ts); i >= 0 {
 			msg := m.msgs[i].m
-			msg.Reactions = ev.Msg.Reactions
+			msg.Reactions, msg.Refs.Emoji = ev.Msg.Reactions, mergeEmojiRefs(msg.Refs.Emoji, ev.Msg.Refs.Emoji)
 			m.msgs[i] = entry{m: msg, rev: m.bump(), seq: ev.EmitSeq}
 			m.rev++
 			changed = true
 		}
 		// a load out: its answer takes the reactions over its own copy
 		// (keepLive), held here or not
-		m.noteReact(ts, ev.Msg.Reactions, ev.EmitSeq)
+		m.noteReact(ev.Msg, ev.EmitSeq)
 		m.mu.Unlock()
 	}
 	return changed
@@ -1340,11 +1951,15 @@ type snap struct {
 	refresh  bool
 	renames  [][2]string
 	jump     string
-	// newestMissing is Slack's reachedEnd === false: the loaded window
-	// stops short of the newest message (ArchivesBanner's "Latest
-	// messages"). Clack loads history newest first and every refresh
-	// merges the newest page (mergeNewest), so nothing sets it yet.
+	// newestMissing is Slack's reachedEnd === false: the list shows a
+	// window that stops short of the newest message (ArchivesBanner's
+	// "Latest messages"), the one around a jump's message (loadWindow).
 	newestMissing bool
+	around        string // the window's load is out for this message
+	newer         bool   // loading the page after the window
+	merged        bool   // the window met the newest messages: the list goes back to them
+	// th is a thread model's slice as it was (thread_load.go)
+	th threadState
 }
 
 func (m *model) snapshot(dst *snap) bool {
@@ -1355,7 +1970,8 @@ func (m *model) snapshot(dst *snap) bool {
 	}
 	dst.msgs = append(dst.msgs[:0], m.msgs...)
 	dst.hasMore, dst.lastRead, dst.loaded, dst.loading, dst.older, dst.err = m.hasMore, m.lastRead, m.loaded, m.loading, m.older, m.err
-	dst.newestMissing = m.newestMissing
+	dst.newestMissing, dst.around, dst.newer, dst.merged = m.newestMissing, m.around, m.newer, m.merged
+	dst.th = m.th
 	dst.typing = dst.typing[:0]
 	now := time.Now()
 	for id, t := range m.typing {

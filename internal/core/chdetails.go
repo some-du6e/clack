@@ -255,6 +255,11 @@ func (a *App) UserHidden(user string) bool {
 	return hs.set[user]
 }
 
+// RealNamesInMentions is shouldDisplayRealNamesInMentions
+// (realNamesInMentions, msg_slug.go) for the UI: a notification's mention
+// names the member's real name under it (resolveMemberMentionName).
+func (a *App) RealNamesInMentions() bool { return a.realNamesInMentions() }
+
 // hiddenState is the hidden-people state message rows read: the parsed
 // hidden_users and the messages shown anyway.
 type hiddenState struct {
@@ -266,7 +271,7 @@ type hiddenState struct {
 	unhidden map[string]string
 }
 
-var hiddenIndex sync.Map // *App → *hiddenState
+var hiddenIndex = newPerApp() // *App → *hiddenState
 
 func (a *App) hidden() *hiddenState {
 	v, _ := hiddenIndex.LoadOrStore(a, &hiddenState{})
@@ -365,8 +370,10 @@ func (a *App) MentionsViewer(m *Message) bool {
 
 // mentionOpts are the checkForMentionInMessage options the callers tell
 // apart: here counts @here; broadcast @channel, @everyone and @group
-// (never in a reply); keywords the viewer's highlight words.
-type mentionOpts struct{ here, broadcast, keywords bool }
+// (never in a reply); keywords the viewer's highlight words; noUsergroups
+// is ignoreUserGroupMentions (the notification rules' check without
+// at-channel mentions: NotifyMention).
+type mentionOpts struct{ here, broadcast, keywords, noUsergroups bool }
 
 // hereMentionRe is @here in mrkdwn (client-boot p6HR $2), and
 // broadcastMentionRe @everyone, @channel and @group (K0, Oh, y7).
@@ -399,7 +406,7 @@ func (a *App) mentionsViewer(m *Message, o mentionOpts) bool {
 			return true
 		}
 		for _, g := range usergroupMentionRe.FindAllStringSubmatch(t, -1) {
-			if a.S.InUsergroup(g[1]) {
+			if !o.noUsergroups && a.S.InUsergroup(g[1]) {
 				return true
 			}
 		}
@@ -546,7 +553,7 @@ func (a *App) richMention(els []json.RawMessage, self string, o mentionOpts) boo
 				return true
 			}
 		case "usergroup":
-			if a.S.InUsergroup(e.UsergroupID) {
+			if !o.noUsergroups && a.S.InUsergroup(e.UsergroupID) {
 				return true
 			}
 		case "broadcast":

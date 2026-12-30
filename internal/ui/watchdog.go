@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"runtime/metrics"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/awake"
 	"github.com/some-du6e/clack/internal/jsrt"
 	"github.com/some-du6e/clack/internal/slack"
@@ -25,7 +25,7 @@ import (
 // Run marks when it starts handling a window event (a frame, the posted
 // work drained before it, the GPU submit) and when it's done. If one of
 // those takes longer than freezeAfter, a goroutine writes every
-// goroutine's stack to <config dir>/freeze-reports/freeze-<time>.txt and
+// goroutine's stack to <log dir>/freeze-reports/freeze-<time>.txt and
 // the app keeps running; at freezeSecond it adds a second snapshot, and
 // when the stuck work finishes, the report gets how long it took. Each
 // snapshot has the Go runtime's stop-the-world figures and what every
@@ -44,6 +44,13 @@ const freezeAfter = 2 * time.Second
 // snapshot in its report.
 const freezeSecond = 5 * time.Second
 
+// A freeze report dumps every goroutine's stack (a stop-the-world) at
+// most once per stackGap, or per stackSlowGap after a slow dump.
+const (
+	stackGap     = 2 * time.Minute
+	stackSlowGap = 5 * time.Minute
+)
+
 // Reports are kept for freezeKeepAge, and only the newest that fit in
 // freezeKeepBytes (the one just written always stays).
 const (
@@ -52,13 +59,14 @@ const (
 )
 
 type watchdog struct {
-	dir     string // freeze-reports directory ("" = off)
-	ui      string // ui.json, copied into the report
-	started time.Time
-	after   time.Duration // freezeAfter (shorter in tests)
-	second  time.Duration // freezeSecond
-	keepAge time.Duration // freezeKeepAge
-	keepMax int64         // freezeKeepBytes
+	stackRetry time.Time // owned by the reporting goroutine
+	dir        string    // freeze-reports directory ("" = off)
+	ui         string    // ui.json, copied into the report
+	started    time.Time
+	after      time.Duration // freezeAfter (shorter in tests)
+	second     time.Duration // freezeSecond
+	keepAge    time.Duration // freezeKeepAge
+	keepMax    int64         // freezeKeepBytes
 
 	// busy is when the current task began on the awake clock
 	// (internal/awake: ns, never 0); 0 = idle. It stands still while the
@@ -214,15 +222,54 @@ func (w *watchdog) notePage(p string) {
 // showFreezeReports is Help > Troubleshooting > Show Freeze Reports: the folder in Finder (or
 // a toast when there are none). Any goroutine.
 func (a *App) showFreezeReports() {
-	if a.opts.ConfigDir == "" {
+	dir := freezeDir(a.opts.LogDir, a.opts.ConfigDir)
+	if dir == "" {
 		return
 	}
-	dir := filepath.Join(a.opts.ConfigDir, "freeze-reports")
 	if ents, err := os.ReadDir(dir); err != nil || len(ents) == 0 {
 		a.Post(func() { a.Toast("No freeze reports: Clack hasn't frozen on this computer") })
 		return
 	}
 	_ = openurl.OpenFolder(dir)
+}
+
+// freezeDir is where freeze reports and traces go: freeze-reports next to
+// clack.log (the log folder, so one folder holds everything to send with
+// a bug report), or under the config dir when there's no log folder.
+func freezeDir(logDir, configDir string) string {
+	switch {
+	case logDir != "":
+		return filepath.Join(logDir, "freeze-reports")
+	case configDir != "":
+		return filepath.Join(configDir, "freeze-reports")
+	}
+	return ""
+}
+
+// moveOldFreezeReports moves what an older Clack wrote under the config
+// dir's freeze-reports into dir (the log folder's). Called off the UI
+// goroutine; a no-op once the old folder is gone.
+func moveOldFreezeReports(configDir, dir string) {
+	if configDir == "" || dir == "" {
+		return
+	}
+	old := filepath.Join(configDir, "freeze-reports")
+	if old == dir {
+		return
+	}
+	ents, err := os.ReadDir(old)
+	if err != nil {
+		return
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !e.IsDir() {
+			_ = os.Rename(filepath.Join(old, e.Name()), filepath.Join(dir, e.Name()))
+		}
+	}
+	_ = os.Remove(old) // only when empty
 }
 
 // run is the watchdog goroutine.
@@ -338,8 +385,21 @@ func (w *watchdog) snapshot(title string) string {
 	b.WriteString(runtimeFigures())
 	b.WriteString(jsFigures())
 	asked := time.Now()
+	if asked.Before(w.stackRetry) {
+		b.WriteString("\nstacks: skipped during stack capture cooldown\n")
+		return b.String()
+	}
 	stacks := allStacks()
 	got := time.Now()
+	// A dump stops the world, and under memory pressure that can itself
+	// stall the window for seconds: Karim's Mac after a wake from
+	// hibernation (2026-12-19 13:13-13:20) wrote 25 reports in 7 minutes,
+	// their dumps taking up to 5.1 s each. One dump per stackGap is plenty
+	// to tell what's stuck; a slow one (100 ms or more) waits stackSlowGap.
+	w.stackRetry = got.Add(stackGap)
+	if got.Sub(asked) >= 100*time.Millisecond {
+		w.stackRetry = got.Add(stackSlowGap)
+	}
 	// runtime.Stack stops the world first: a long wait here is something
 	// that wouldn't stop (a JS thread in a native loop, say)
 	fmt.Fprintf(&b, "\nstacks: asked for at %s, got at %s (%v)\n", asked.Format("15:04:05.000"), got.Format("15:04:05.000"), got.Sub(asked).Round(time.Millisecond))
@@ -467,54 +527,8 @@ func allStacks() []byte {
 // fit in keepMax bytes, and the execution traces of the reports it
 // deleted (flightrec.go); keep (the report just written) always stays.
 func (w *watchdog) prune(keep string) {
-	pruneFiles(w.dir, keep, func(n string) bool { return strings.HasPrefix(n, "freeze-") && strings.HasSuffix(n, ".txt") }, w.keepAge, w.keepMax)
+	applog.PruneFiles(w.dir, keep, func(n string) bool { return strings.HasPrefix(n, "freeze-") && strings.HasSuffix(n, ".txt") }, w.keepAge, w.keepMax)
 	pruneOrphanTraces(w.dir, keep)
-}
-
-// pruneFiles deletes the files in dir that match and are older than
-// keepAge, then the oldest until the rest fit in keepMax bytes; keep (the
-// file just written) always stays. Files rank by modification time, not
-// by name: a name is local wall time, which a DST fall-back or a westward
-// zone change turns back, so the newest file could sort below older ones
-// and go first.
-func pruneFiles(dir, keep string, match func(name string) bool, keepAge time.Duration, keepMax int64) {
-	ents, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	type rep struct {
-		name string
-		size int64
-		mod  time.Time
-	}
-	var reps []rep
-	for _, e := range ents {
-		n := e.Name()
-		if e.IsDir() || !match(n) {
-			continue
-		}
-		fi, err := e.Info()
-		if err != nil {
-			continue
-		}
-		reps = append(reps, rep{n, fi.Size(), fi.ModTime()})
-	}
-	// newest first; a clock set back can still date keep before older
-	// reports, which is why keep is exempt rather than first
-	sort.Slice(reps, func(i, j int) bool {
-		if !reps[i].mod.Equal(reps[j].mod) {
-			return reps[i].mod.After(reps[j].mod)
-		}
-		return reps[i].name > reps[j].name
-	})
-	keep = filepath.Base(keep)
-	var total int64
-	for _, r := range reps {
-		total += r.size
-		if r.name != keep && (time.Since(r.mod) > keepAge || total > keepMax) {
-			_ = os.Remove(filepath.Join(dir, r.name))
-		}
-	}
 }
 
 func appendFile(path, s string) {

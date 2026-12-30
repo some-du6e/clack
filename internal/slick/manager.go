@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
 )
@@ -143,6 +145,7 @@ func (s *Slick) loadInstalled() {
 			p.hash = "" // describe on first use
 		}
 		s.plugins[id] = p
+		s.pluginsGen.Add(1)
 	}
 }
 
@@ -219,15 +222,11 @@ func (s *Slick) lock(id string) func() {
 
 // settingsFor resolves a plugin's stored block (Slick's resolveSettings).
 func (s *Slick) settingsFor(p *plugin) map[string]any {
-	return p.meta.Settings.resolve(p.meta.DefaultEnabled, s.cfg.Plugins[p.id])
+	return p.meta.Settings.resolve(p.meta.DefaultEnabled, s.storedLocked(p.id))
 }
 
-// active is ConfigStore.isActive: globally on, the plugin on, this
-// workspace allowed.
+// active is ConfigStore.isActive: the plugin on, this workspace allowed.
 func (s *Slick) activeLocked(p *plugin) bool {
-	if !s.cfg.globallyEnabled() {
-		return false
-	}
 	if on, _ := s.settingsFor(p)["enabled"].(bool); !on {
 		return false
 	}
@@ -247,15 +246,19 @@ func (s *Slick) activeLocked(p *plugin) bool {
 	return false
 }
 
-// appWide are Slick's process-wide plugins (shared/pluginWorkspaces.ts):
-// workspace restrictions don't apply to them.
+// appWide are Slick's process-wide plugins (shared/pluginWorkspaces.ts
+// APP_WIDE, as of the slick workflow's pin): workspace restrictions don't
+// apply to them.
 var appWide = map[string]string{
 	"AccountSwitcher": "Account switching manages the shared Slack session.",
 	"Click2Load":      "Embed blocking applies to the shared Slack session.",
+	"CustomAppIcon":   "The dock and taskbar icon belongs to the whole app.",
 	"CustomSounds":    "Native notification sounds apply to the whole app.",
 	"NoTrack":         "Network tracking protection applies to the shared Slack session.",
 	"QuietSpotify":    "Embedded audio controls apply to the whole app.",
+	"SelfCare":        "Self-care breaks lock Slack and silence notifications across the whole app.",
 	"ShutUpSlackbot":  "Native notification filtering applies to the whole app.",
+	"SlickMCP":        "The local agent server connects to Slack windows across the whole app.",
 	"Snappy":          "Startup optimizations apply to the whole app.",
 	"StreamerMode":    "Streamer mode can silence notifications across the whole app.",
 }
@@ -496,6 +499,22 @@ func (s *Slick) saveConfigLocked() error {
 	return s.cfg.save(s.path("settings.json"))
 }
 
+// editConfigLocked publishes an edit only after its atomic write succeeds.
+// Settings are replaced as whole JSON values, so each block needs one copy.
+func (s *Slick) editConfigLocked(edit func(*storedConfig)) error {
+	next := *s.cfg
+	next.ImportedThemes = maps.Clone(next.ImportedThemes)
+	next.PluginWorkspaces = maps.Clone(next.PluginWorkspaces)
+	edit(&next)
+	prev := s.cfg
+	s.cfg = &next
+	if err := s.saveConfigLocked(); err != nil {
+		s.cfg = prev
+		return err
+	}
+	return nil
+}
+
 // SetEnabled turns a plugin on or off.
 func (s *Slick) SetEnabled(ctx context.Context, id string, on bool) error {
 	return s.setPluginValue(ctx, id, "enabled", on)
@@ -537,13 +556,7 @@ func (s *Slick) saveOption(id, key string, value any) error {
 
 // ResetOption removes a stored setting (back to its default).
 func (s *Slick) ResetOption(ctx context.Context, id, key string) error {
-	s.mu.Lock()
-	if b := s.cfg.Plugins[id]; b != nil {
-		delete(b, key)
-	}
-	err := s.saveConfigLocked()
-	s.mu.Unlock()
-	if err != nil {
+	if err := s.conf.Edit(pluginconf.Slick, id, func(b pluginconf.Block) { delete(b, key) }); err != nil {
 		return err
 	}
 	s.reconcile(ctx, id)
@@ -561,20 +574,17 @@ func (s *Slick) setPluginValue(ctx context.Context, id, key string, value any) e
 }
 
 func (s *Slick) store(id, key string, value any) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	// installed and saved in one step: Remove's own drops come after it
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.plugins[id] == nil {
-		s.mu.Unlock()
 		return fmt.Errorf("slick: %s isn't installed", id)
 	}
-	b := s.cfg.Plugins[id]
-	if b == nil {
-		b = map[string]any{}
-		s.cfg.Plugins[id] = b
-	}
-	b[key] = value
-	err := s.saveConfigLocked()
-	s.mu.Unlock()
-	return err
+	return s.conf.Edit(pluginconf.Slick, id, func(b pluginconf.Block) { b[key] = raw })
 }
 
 // normalize turns Go values into what JSON decoding gives (float64, maps).
@@ -588,41 +598,23 @@ func normalize(v any) any {
 	return out
 }
 
-// SetGlobalEnabled is Slick's global kill switch.
-func (s *Slick) SetGlobalEnabled(ctx context.Context, on bool) error {
-	s.mu.Lock()
-	if on {
-		s.cfg.Enabled = nil
-	} else {
-		f := false
-		s.cfg.Enabled = &f
-	}
-	err := s.saveConfigLocked()
-	s.mu.Unlock()
-	if err != nil {
-		return err
-	}
-	s.reconcileAll(ctx)
-	s.changed()
-	return nil
-}
-
 // SetWorkspaces restricts a plugin to workspaces (nil = all, empty = none).
 func (s *Slick) SetWorkspaces(ctx context.Context, id string, workspaces []string) error {
 	s.mu.Lock()
-	if workspaces == nil {
-		delete(s.cfg.PluginWorkspaces, id)
-	} else {
-		clean := []string{}
-		for _, w := range workspaces {
-			if workspaceID.MatchString(w) {
-				clean = append(clean, w)
+	err := s.editConfigLocked(func(c *storedConfig) {
+		if workspaces == nil {
+			delete(c.PluginWorkspaces, id)
+		} else {
+			clean := []string{}
+			for _, w := range workspaces {
+				if workspaceID.MatchString(w) {
+					clean = append(clean, w)
+				}
 			}
+			b, _ := json.Marshal(clean)
+			c.PluginWorkspaces[id] = b
 		}
-		b, _ := json.Marshal(clean)
-		s.cfg.PluginWorkspaces[id] = b
-	}
-	err := s.saveConfigLocked()
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -636,8 +628,9 @@ func (s *Slick) SetWorkspaces(ctx context.Context, id string, workspaces []strin
 // bundled theme id or an imported one.
 func (s *Slick) SetTheme(id string) error {
 	s.mu.Lock()
-	s.cfg.Theme = id
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		c.Theme = id
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -659,14 +652,10 @@ func (s *Slick) ImportTheme(data []byte, filename string) (string, error) {
 	}
 	id := "imported:" + newUUID()
 	s.mu.Lock()
-	s.cfg.ImportedThemes[id] = t
-	prev := s.cfg.Theme
-	s.cfg.Theme = id
-	err = s.saveConfigLocked()
-	if err != nil {
-		delete(s.cfg.ImportedThemes, id)
-		s.cfg.Theme = prev
-	}
+	err = s.editConfigLocked(func(c *storedConfig) {
+		c.ImportedThemes[id] = t
+		c.Theme = id
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return "", err
@@ -679,11 +668,12 @@ func (s *Slick) ImportTheme(data []byte, filename string) (string, error) {
 // RemoveTheme deletes an imported theme (selecting Slack's if it was picked).
 func (s *Slick) RemoveTheme(id string) error {
 	s.mu.Lock()
-	delete(s.cfg.ImportedThemes, id)
-	if s.cfg.Theme == id {
-		s.cfg.Theme = ""
-	}
-	err := s.saveConfigLocked()
+	err := s.editConfigLocked(func(c *storedConfig) {
+		delete(c.ImportedThemes, id)
+		if c.Theme == id {
+			c.Theme = ""
+		}
+	})
 	s.mu.Unlock()
 	if err != nil {
 		return err
@@ -906,6 +896,7 @@ func (s *Slick) install(ctx context.Context, code, source, expectedID string) (s
 		s.plugins[id] = p
 	}
 	p.meta, p.hash = *meta, h
+	s.pluginsGen.Add(1) // a new plugin or a replaced one
 	p.inJS, p.mainInJS, p.startError = false, false, ""
 	if !isMain {
 		if source != "" {
@@ -918,6 +909,9 @@ func (s *Slick) install(ctx context.Context, code, source, expectedID string) (s
 	s.mu.Unlock()
 	s.reconcileLocked(ctx, id)
 	s.changed()
+	if !s.opts.NoAutoStart {
+		s.startWatch()
+	}
 	if meta.Name != "" {
 		return meta.Name, nil
 	}
@@ -939,10 +933,15 @@ func (s *Slick) Remove(ctx context.Context, id string) error {
 	rt := s.rt
 	delete(s.plugins, id)
 	delete(s.sources, id)
-	delete(s.cfg.Plugins, id)
-	delete(s.cfg.PluginWorkspaces, id)
 	_ = writeJSON(s.path("plugins", "sources.json"), s.sources)
-	_ = s.saveConfigLocked()
+	if err := s.conf.Remove(pluginconf.Slick, id); err != nil {
+		log.Printf("slick: removed %s, but not its settings: %v", id, err)
+	}
+	if _, ok := s.cfg.PluginWorkspaces[id]; ok {
+		if err := s.editConfigLocked(func(c *storedConfig) { delete(c.PluginWorkspaces, id) }); err != nil {
+			log.Printf("slick: removed %s, but not its workspaces: %v", id, err)
+		}
+	}
 	s.mu.Unlock()
 	if rt != nil {
 		_ = s.call(ctx, rt, "unload", nil, id)
@@ -950,6 +949,10 @@ func (s *Slick) Remove(ctx context.Context, id string) error {
 	for _, f := range []string{id + ".js", id + ".main.js", id + ".meta.json"} {
 		_ = os.Remove(s.path("plugins", f))
 	}
+	// after its files are gone: a library read between the two would keep
+	// the removed plugin's hashes under the new count (InstalledSHA256
+	// reads the files), as Taut's Remove orders it
+	s.pluginsGen.Add(1)
 	s.dropSwitches(id)
 	s.clearData(id, true)
 	s.mu.Lock()

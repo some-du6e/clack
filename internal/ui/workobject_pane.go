@@ -6,6 +6,8 @@ import (
 	"image"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gioui.org/layout"
 	"gioui.org/widget"
@@ -16,6 +18,7 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/messages"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/workobject"
@@ -172,10 +175,11 @@ func (p *woPane) title(e *workobject.Entity) string {
 	if t == "" {
 		t = firstNonEmptyStr(e.DisplayType, i18n.T("solutions", "item")) // tK.t("item", {ns: "solutions"})
 	}
-	if t == "" {
+	r, n := utf8.DecodeRuneInString(t)
+	if n == 0 {
 		return t
 	}
-	return strings.ToUpper(t[:1]) + t[1:]
+	return string(unicode.ToUpper(r)) + t[n:]
 }
 
 // caption is tJ: the full header_subtitle, else the product or app name.
@@ -803,7 +807,7 @@ func (h woPaneHandler) OpenUser(id string, anchor image.Point) { h.a.OpenProfile
 func (h woPaneHandler) OpenChannel(id string)                  { h.a.Navigate("c/" + id) }
 func (h woPaneHandler) OpenUsergroup(string, image.Point)      {}
 func (h woPaneHandler) OpenImage(img richtext.Image)           { openURL(img.URL) }
-func (h woPaneHandler) OpenFile(f *richtext.File)              { openURL(firstNonEmptyStr(f.Permalink, f.URL)) }
+func (h woPaneHandler) OpenFile(f *richtext.File)              { popups.OpenFileCard(h.a, f, openURL) }
 func (h woPaneHandler) Button(b richtext.Button) {
 	if b.URL != "" {
 		openURL(b.URL)

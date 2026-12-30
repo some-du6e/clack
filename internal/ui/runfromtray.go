@@ -110,15 +110,22 @@ func (a *App) closeToTray() bool {
 	t := a.trayIcon()
 	keep := a.keepAppInTaskbar()
 	if t == nil && !keep && !closeHidesWithoutTray {
+		a.noteExit("the window closed (no notification-area icon to keep running in)")
 		return false
 	}
 	on := a.runFromTrayOn()
 	if !on && !keep || a.data == nil || a.login != nil { // 0 === zT(workspaces)
 		log.Printf("ui: main window closed, consider it a quit action (runFromTray %v, keepAppInTaskbar %v)", on, keep)
+		if a.data == nil || a.login != nil {
+			a.noteExit("the window closed while signed out")
+		} else {
+			a.noteExit("the window closed (Leave app running in notification area is off)")
+		}
 		return false
 	}
 	if keep {
 		if !a.minimizeWindow() {
+			a.noteExit("the window closed (it couldn't be minimized)")
 			return false
 		}
 		log.Print("ui: attempted to close the window, minimizing to preserve taskbar flash")
@@ -130,6 +137,7 @@ func (a *App) closeToTray() bool {
 			}
 		}
 		if !a.hideWindow() {
+			a.noteExit("the window closed (it couldn't be hidden)")
 			return false
 		}
 		log.Print("ui: attempted to close the window, hiding due to run from tray")
@@ -217,7 +225,7 @@ func (a *App) drainIdle() {
 		return
 	}
 	a.mu.Lock()
-	n := len(a.pending)
+	n, draws := len(a.pending), a.pendingDraws
 	a.mu.Unlock()
 	if n == 0 {
 		return
@@ -225,9 +233,11 @@ func (a *App) drainIdle() {
 	slackc.LockFrame()
 	a.wd.next(&stagePosted) // the freeze report's stage: posted work, not the event
 	a.drain()
-	// the work may have changed what the last frame drew (postLazy's
-	// doesn't Invalidate): the next frame is laid out, not shown again
-	// from the last one's ops (quiet.go)
-	a.layoutDue.Store(true)
+	if draws {
+		// the work may have changed what the last frame drew (postLazy's
+		// doesn't Invalidate): the next frame is laid out, not shown again
+		// from the last one's ops (quiet.go). postQuiet's says so itself.
+		a.layoutDue.Store(true)
+	}
 	slackc.UnlockFrame()
 }

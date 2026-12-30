@@ -148,9 +148,9 @@ func (p *SearchPopover) inputProps() slackc.Props {
 
 // baseSearchProps are BaseSearch's props.
 func (p *SearchPopover) baseSearchProps() slackc.Props {
-	team := ""
-	if snap, ok := actSnapshot(p.h); ok {
-		team = snap.Team.Name
+	team := "" // read in every frame: never from a snapshot, which files every conversation
+	if c := p.h.Core(); c != nil {
+		team = c.OwnTeam().Name
 	}
 	return slackc.Props{
 		"$key":                        "base-search",

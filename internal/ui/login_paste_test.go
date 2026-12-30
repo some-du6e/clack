@@ -81,11 +81,18 @@ func (s *pasteEnv) signedIn() slack.SignInInput {
 	return slack.SignInInput{}
 }
 
+func TestSmartPaste(t *testing.T) {
+	t.Run("JSONThenCookie", testSmartPasteJSONThenCookie)
+	t.Run("JSONIntoAField", testSmartPasteJSONIntoAField)
+	t.Run("TokenAndCookie", testSmartPasteTokenAndCookie)
+	t.Run("Link", testSmartPasteLink)
+}
+
 // The Advanced snippet's JSON, then the d cookie, each by Ctrl+V on the
 // card: the JSON fills Workspace, Token and Org token (the matching team)
 // and opens Advanced with the focus on d cookie; the cookie signs in
 // without a click. Each credential is taken off the clipboard.
-func TestSmartPasteJSONThenCookie(t *testing.T) {
+func testSmartPasteJSONThenCookie(t *testing.T) {
 	s := newPasteEnv(t)
 	l := s.a.login
 	s.ctrlV(pasteTeams)
@@ -125,7 +132,7 @@ func TestSmartPasteJSONThenCookie(t *testing.T) {
 // Karim's α.36 case: the whole JSON pasted into a field (here the link
 // field, then Token) goes where it belongs instead of staying in the
 // field as one long "token".
-func TestSmartPasteJSONIntoAField(t *testing.T) {
+func testSmartPasteJSONIntoAField(t *testing.T) {
 	s := newPasteEnv(t)
 	l := s.a.login
 	s.typeIn(pasteTeams) // the link field has the focus
@@ -157,7 +164,7 @@ func TestSmartPasteJSONIntoAField(t *testing.T) {
 // A bare token and a bare d cookie from the clipboard (Ctrl+V, and the
 // window coming to the front): each fills its field; with both the card
 // signs in. A bare xoxc pasted into Org token stays there.
-func TestSmartPasteTokenAndCookie(t *testing.T) {
+func testSmartPasteTokenAndCookie(t *testing.T) {
 	s := newPasteEnv(t)
 	l := s.a.login
 	s.ctrlV(pasteXoxc)
@@ -249,7 +256,7 @@ func TestAdvancedCookieByHand(t *testing.T) {
 }
 
 // A sign-in link by Ctrl+V signs in, as it does from the field.
-func TestSmartPasteLink(t *testing.T) {
+func testSmartPasteLink(t *testing.T) {
 	s := newPasteEnv(t)
 	s.ctrlV(testMagicLink)
 	if !s.cleared() {

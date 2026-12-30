@@ -30,6 +30,7 @@ type pendingSend struct {
 	realTS    string // set once confirmed
 	failed    bool
 	confirmed bool
+	done      chan struct{} // closed on confirmation or discard to stop queued posts and retries
 	// files: a file message's placeholder (Upload): never Failed (Slack
 	// removes it and gives the files back), and release frees its
 	// previews once it is gone.
@@ -84,11 +85,18 @@ func isTopLevel(m *slack.Message) bool {
 // putLocal inserts or replaces a message in the cached timeline / thread.
 func (a *App) putLocal(ch string, m slack.Message) {
 	if isTopLevel(&m) {
-		a.S.Upsert(ch, m)
+		a.S.UpsertLocal(ch, m) // the local clock's ts: the notifications' maxTs takes the server's alone
 	}
 	if m.ThreadTS != "" && m.ThreadTS != m.TS {
-		a.S.AddReply(ch, m)
+		a.S.AddReplyLocal(ch, m)
 	}
+}
+
+// putSent is putLocal for the server's copy of a send (the API's answer,
+// or its echo once confirmed): its ts is the server's.
+func (a *App) putSent(ch string, m slack.Message) {
+	a.S.NoteAdded(m.TS)
+	a.putLocal(ch, m)
 }
 
 // putChanged is putLocal for the socket's message_changed of a message no
@@ -118,23 +126,46 @@ func (a *App) Send(ctx context.Context, o SendOpts) (Message, error) {
 	return a.send(ctx, o, cid)
 }
 
-func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error) {
-	p := &pendingSend{opts: o, ts: a.pendingTS(o.Channel, o.ThreadTS)}
-	local := slack.Message{Type: "message", TS: p.ts, User: a.S.SelfID(), Text: o.Text, ThreadTS: o.ThreadTS,
-		ClientMsgID: cid, Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != ""}
+// registerPending reserves a unique timestamp for both text and file sends.
+func (a *App) registerPending(cid string, p *pendingSend) bool {
+	p.ts = a.pendingTS(p.opts.Channel, p.opts.ThreadTS)
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.pending[cid] != nil {
+		return false
+	}
+	// Concurrent sends can compute the same timestamp before either registers.
+	for _, other := range a.pending {
+		if !other.confirmed && !store.TSLess(other.ts, p.ts) {
+			p.ts = tsAfter(other.ts)
+		}
+	}
 	a.pending[cid] = p
-	a.mu.Unlock()
+	return true
+}
+
+func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error) {
+	p := &pendingSend{opts: o, done: make(chan struct{})}
+	if !a.registerPending(cid, p) {
+		return Message{}, errors.New("core: client_msg_id already in use")
+	}
+	local := slack.Message{Type: "message", TS: p.ts, User: a.S.SelfID(), Text: o.Text, ThreadTS: o.ThreadTS,
+		ClientMsgID: cid, Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != "", IsPending: true}
 	a.putLocal(o.Channel, local)
 	v := a.message(o.Channel, &local)
 	a.emit(Event{Type: "message", Channel: o.Channel, TS: p.ts, ThreadTS: o.ThreadTS, UserID: local.User, Msg: &v,
 		ClientMsgID: cid, Reply: !isTopLevel(&local), ConvKind: a.kindOf(o.Channel)})
 
-	m, err := a.C.Post(ctx, slack.PostOpts{Channel: o.Channel, Text: o.Text, ThreadTS: o.ThreadTS,
-		Broadcast: o.Broadcast, Blocks: o.Blocks, Attachments: o.Attachments, ClientMsgID: cid})
+	m, err := a.postWithRateLimitRetry(ctx, p.done, slack.PostOpts{Channel: o.Channel, Text: o.Text, ThreadTS: o.ThreadTS,
+		Broadcast: o.Broadcast, Blocks: o.Blocks, Attachments: o.Attachments, ClientMsgID: cid, BlocksOnly: o.BlocksOnly,
+		AgentMessageSourceType: o.AgentMessageSourceType})
 	if err != nil {
 		a.mu.Lock()
 		confirmed := p.confirmed
+		if !confirmed && a.pending[cid] != p {
+			a.mu.Unlock()
+			return Message{}, err // discarded while the request was in flight
+		}
 		if !confirmed {
 			p.failed = true
 		}
@@ -143,8 +174,24 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 			if got, ok := a.S.Find(o.Channel, p.realTS); ok {
 				return a.message(o.Channel, &got), nil
 			}
+			// Even if the confirmed message was evicted from the window, never
+			// fall through and re-insert the local copy as failed.
+			return Message{TS: p.realTS, ClientMsgID: cid, Text: o.Text, ThreadTS: o.ThreadTS}, nil
 		}
-		if fm, ok := a.S.Find(o.Channel, p.ts); ok {
+		fm, ok := a.S.Find(o.Channel, p.ts)
+		if !ok {
+			// its copy went meanwhile (a newest page that started the
+			// window over, an eviction): Slack's sendMessage puts the
+			// failed message back at the end (addMsgToEnd) so it can be
+			// retried
+			a.putLocal(o.Channel, local)
+			if !a.isPlaceholder(cid, p.ts) {
+				a.S.Remove(o.Channel, p.ts)
+				return Message{}, err
+			}
+			fm, ok = a.S.Find(o.Channel, p.ts)
+		}
+		if ok {
 			fv := a.message(o.Channel, &fm)
 			a.emit(Event{Type: "update", Channel: o.Channel, TS: p.ts, ThreadTS: o.ThreadTS, Msg: &fv, ClientMsgID: cid})
 		}
@@ -155,6 +202,9 @@ func (a *App) send(ctx context.Context, o SendOpts, cid string) (Message, error)
 	}
 	if m.ThreadTS == "" {
 		m.ThreadTS = o.ThreadTS
+	}
+	if o.Broadcast && o.ThreadTS != "" {
+		m.ReplyBroadcast = true
 	}
 	if m.User == "" {
 		m.User = local.User
@@ -177,11 +227,14 @@ func (a *App) confirmPending(ch string, m *slack.Message) bool {
 	}
 	a.mu.Lock()
 	p, ok := a.pending[m.ClientMsgID]
-	if !ok || p.confirmed {
+	if !ok || p.confirmed || p.opts.Channel != ch || m.TS == "" {
 		a.mu.Unlock()
 		return false
 	}
 	p.confirmed, p.failed, p.realTS = true, false, m.TS
+	if p.done != nil {
+		close(p.done)
+	}
 	cid := m.ClientMsgID
 	a.retireLocal(p.ts, m.TS)
 	release := p.release
@@ -203,36 +256,151 @@ func (a *App) confirmPending(ch string, m *slack.Message) bool {
 		a.mu.Unlock()
 	})
 	a.S.Remove(ch, p.ts)
-	a.putLocal(ch, *m)
+	a.putSent(ch, *m)
 	v := a.message(ch, m)
 	a.emit(Event{Type: "sent", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, ReplacesTS: p.ts, ClientMsgID: cid,
 		UserID: m.User, Msg: &v, Reply: !isTopLevel(m), ConvKind: a.kindOf(ch)})
 	return true
 }
 
+type sendLaneEntry struct {
+	busy chan struct{}
+	refs int
+}
+
+// sendLane serializes chat.postMessage per (channel, threadTS) so rapid or
+// ratelimited sends always land in FIFO order, and cleans up idle entries.
+func (a *App) sendLane(ctx context.Context, done <-chan struct{}, ch, threadTS string) (func(), error) {
+	key := ch + "\x00" + threadTS
+	a.mu.Lock()
+	if a.sendMu == nil {
+		a.sendMu = map[string]*sendLaneEntry{}
+	}
+	e := a.sendMu[key]
+	if e == nil {
+		e = &sendLaneEntry{busy: make(chan struct{}, 1)}
+		a.sendMu[key] = e
+	}
+	e.refs++
+	a.mu.Unlock()
+	release := func() {
+		a.mu.Lock()
+		e.refs--
+		if e.refs == 0 && a.sendMu[key] == e {
+			delete(a.sendMu, key)
+		}
+		a.mu.Unlock()
+	}
+	select {
+	case e.busy <- struct{}{}:
+		return func() { <-e.busy; release() }, nil
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	case <-done:
+		release()
+		return nil, context.Canceled
+	}
+}
+
+// postWithRateLimitRetry sends chat.postMessage, automatically queuing and
+// retrying on Slack 429 / ratelimited responses and transient 5xx/network
+// errors (respecting Retry-After and ctx cancellation) with the same
+// ClientMsgID so Slack deduplicates.
+func (a *App) postWithRateLimitRetry(ctx context.Context, done <-chan struct{}, opts slack.PostOpts) (*slack.Message, error) {
+	unlock, err := a.sendLane(ctx, done, opts.Channel, opts.ThreadTS)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	const maxRetries = 5
+	for attempt := 0; ; attempt++ {
+		select {
+		case <-done:
+			return nil, context.Canceled
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		default:
+		}
+		m, err := a.C.Post(ctx, opts)
+		if err == nil {
+			if m.TS == "" {
+				return nil, errors.New("core: chat.postMessage returned no timestamp")
+			}
+			return m, nil
+		}
+		if ctx.Err() != nil || errors.Is(err, slack.ErrSignedOut) {
+			return nil, err
+		}
+		var wait time.Duration
+		var he *slack.HTTPError
+		var se *slack.Error
+		retryable := false
+		if errors.As(err, &he) {
+			if he.RetryAfter > 0 {
+				wait = time.Duration(he.RetryAfter) * time.Second
+			}
+			retryable = he.Status == 429 || he.Status >= 500
+		} else if errors.As(err, &se) {
+			retryable = se.Code == "ratelimited" || se.Code == "internal_error" || se.Code == "service_unavailable"
+		} else {
+			// Transport / network error (EOF, connection reset, DNS, timeout)
+			retryable = true
+		}
+		if errors.Is(err, slack.RateLimited) {
+			retryable = true
+		}
+		if !retryable || attempt >= maxRetries {
+			return nil, err
+		}
+		if wait <= 0 {
+			wait = time.Duration(attempt+1) * 1500 * time.Millisecond
+		}
+		if wait > slack.MaxRetryAfter {
+			return nil, err // leave longer waits to an explicit retry
+		}
+		log.Printf("core: Send %s transient error (%v, attempt %d/%d), retrying in %s", opts.Channel, err, attempt+1, maxRetries, wait)
+		t := time.NewTimer(wait)
+		select {
+		case <-t.C:
+		case <-done:
+			t.Stop()
+			return nil, context.Canceled
+		case <-ctx.Done():
+			t.Stop()
+			return nil, ctx.Err()
+		}
+	}
+}
+
 // Resend retries a failed send (same client_msg_id, so Slack de-duplicates).
 func (a *App) Resend(ctx context.Context, ch, clientMsgID string) (Message, error) {
 	a.mu.Lock()
 	p, ok := a.pending[clientMsgID]
-	a.mu.Unlock()
-	if !ok || !p.failed || p.files {
+	if !ok || p.opts.Channel != ch || !p.failed || p.confirmed || p.files {
+		a.mu.Unlock()
 		return Message{}, errors.New("core: no failed message to resend")
 	}
+	p.failed = false // claim this resend atomically so concurrent Resend calls can't race
+	opts := p.opts
+	a.mu.Unlock()
 	a.DiscardPending(ch, clientMsgID)
-	return a.send(slack.NoBackoff(ctx), p.opts, clientMsgID) // a user retry: skip the backoff window
+	return a.send(slack.NoBackoff(ctx), opts, clientMsgID) // a user retry: skip the backoff window
 }
 
 // DiscardPending drops a pending or failed local message (emits "delete").
 func (a *App) DiscardPending(ch, clientMsgID string) {
 	a.mu.Lock()
 	p, ok := a.pending[clientMsgID]
-	if ok && !p.confirmed {
-		delete(a.pending, clientMsgID)
-	}
-	a.mu.Unlock()
-	if !ok || p.confirmed {
+	if !ok || p.confirmed || p.opts.Channel != ch {
+		a.mu.Unlock()
 		return
 	}
+	delete(a.pending, clientMsgID)
+	if p.done != nil {
+		close(p.done)
+	}
+	a.mu.Unlock()
 	if p.release != nil {
 		defer p.release()
 	}

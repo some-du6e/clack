@@ -222,10 +222,12 @@ func demoMain(args []string, stdout, stderr io.Writer) int {
 	images := imgcache.New(sess.Fetch, filepath.Join(cacheDir, "img"), nil)
 	banner := "Quillfeather Paper Co. and everyone in it are made up. Nothing here connects to Slack. (clack demo --reset starts over)"
 	uopts := ui.Options{ConfigDir: dir, Dark: *dark, Started: started, Demo: banner,
-		SignOut: func() {},
+		SignOut: func() error { return nil },
 		OnWindowEvent: func(e event.Event) {
 			desktop.SetWindowIcon(e, icon.PNG32, icon.PNG64, icon.PNG128, icon.PNG512)
 		},
+		SetAppIcon:  func(png []byte) { desktop.SetAppIcon(png, icon.PNG32, icon.PNG64, icon.PNG128, icon.PNG512) },
+		UserDefault: desktop.UserDefault,
 	}
 	ui.SetVersion(version)
 	a := ui.New(uopts, images)
@@ -250,7 +252,10 @@ func demoMain(args []string, stdout, stderr io.Writer) int {
 		}
 		os.Exit(code)
 	}()
-	for range app.Events { // macOS: keep the main thread's event loop; links are ignored in the demo
+	for e := range app.Events { // macOS: keep the main thread's event loop; links are ignored in the demo
+		if _, ok := e.(app.TerminateEvent); ok { // macOS asked to quit (Gio patch 58)
+			go os.Exit(0)
+		}
 	}
 	return 0
 }

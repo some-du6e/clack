@@ -2,9 +2,13 @@ package core
 
 // Slash commands, as Slack's web client runs them (gantry-v2, 2026-11):
 //
-//   - chatCommandApi (application.js "Send a slash command to the API"):
-//     chat.command {command, disp, text, blocks?, channel, client_token,
-//     thread_ts?, team_id?, app_id?}. client_token comes from
+//   - chatCommandApi (boot-render pymN "Send a slash command to the
+//     API"): chat.command {command, disp, blocks?, channel, client_token,
+//     thread_ts?, team_id?, app_id?}. executeCommand passes no text: the
+//     arguments go only as blocks (convertDeltaToBlocks of
+//     deltaWithoutCmd), and blank arguments send neither. command is the
+//     matched command's name (else the typed word, lowercased), disp the
+//     word as typed. client_token comes from
 //     clientToken.generateAndEnqueue, the same queue blocks.actions and
 //     apps.actions.v2.execute use. An app answering the command with
 //     views.open(trigger_id) makes Slack push view_opened {client_token}
@@ -36,10 +40,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/some-du6e/clack/internal/acrank"
 	"github.com/some-du6e/clack/internal/slack"
 )
 
@@ -172,23 +178,56 @@ func (f *failedCommands) mark(ch, cmd string, failed bool) {
 	f.m[ch+":"+cmd] = time.Now()
 }
 
-// knownCommand reports whether cmd is in the cached commands.list (false
-// before the list loaded), and its app.
+// knownCommand is executeCommand's lookup in the slash command store:
+// the first cached commands.list command cmd matches (false before the
+// list loaded).
 func (a *App) knownCommand(cmd string) (slack.Command, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	name := strings.ToLower(cmd)
 	for _, c := range a.cmdCache {
-		if strings.ToLower(c.Name) == name {
+		if commandMatches(c, cmd) {
 			return c, true
 		}
 	}
 	return slack.Command{}, false
 }
 
+// commandTrailingMark is is_match_for_command's /[`´ˆ¨˜]$/.
+var commandTrailingMark = regexp.MustCompile("[`" + `\x{b4}\x{2c6}\x{a8}\x{2dc}]$`)
+
+// commandMatches is is_match_for_command (JHuA) without partial matches:
+// the typed word lowercased, a leading full-width slash as "/",
+// deburred and without a trailing accent mark, is the command's deburred
+// name, canonical name or one of its aliases.
+func commandMatches(c slack.Command, typed string) bool {
+	if typed == "" {
+		return false
+	}
+	l := strings.ToLower(typed)
+	if rest, ok := strings.CutPrefix(l, "\uff0f"); ok {
+		l = "/" + rest
+	}
+	l = commandTrailingMark.ReplaceAllString(acrank.Deburr(l), "")
+	names := append([]string{c.Name, canonicalCommand(c)}, c.Aliases...)
+	for _, n := range names {
+		if acrank.Deburr(n) == l {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalCommand is getCommandCanonicalName: canonical_name ?? name.
+func canonicalCommand(c slack.Command) string {
+	if c.CanonicalName != "" {
+		return c.CanonicalName
+	}
+	return c.Name
+}
+
 // threadCommands and threadChannelCommands are isSlashCommandEnabled's
-// F and D (boot-shared yX/v): the commands that run in a thread, and
-// those that do outside DMs and huddle channels.
+// O and D (P+cE): the commands that run in a thread, and those that do
+// outside a huddle's channel.
 var (
 	threadCommands = map[string]bool{"/away": true, "/collapse": true, "/color": true, "/colour": true, "/dm": true,
 		"/expand": true, "/feedback": true, "/keys": true, "/me": true, "/msg": true, "/open": true, "/s": true,
@@ -198,21 +237,22 @@ var (
 	threadChannelCommands = map[string]bool{"/archive": true, "/remove": true, "/rename": true, "/topic": true, "/who": true}
 )
 
-// threadCommandOK is isSlashCommandEnabled's thread rule for a command
-// Slack knows (executeCommand checks only those): an allowed one, a
-// channel one outside a DM, /invite under invite_slash_command_in_threads,
-// or one marked is_runnable_from_thread.
-func (a *App) threadCommandOK(ch, cmd string, known slack.Command) bool {
-	name := strings.ToLower(cmd)
+// threadCommandOK is isSlashCommandEnabled's thread rule (P+cE mE) for
+// the store command of canonical name v in conv (slash_enabled.go):
+// O's commands; outside a file's conversation D's where it isn't a
+// huddle's channel (zdO/ cb), and /invite under
+// invite_slash_command_in_threads. The caller adds the command's own
+// is_runnable_from_thread.
+func (a *App) threadCommandOK(v string, conv *slack.Conversation) bool {
 	switch {
-	case threadCommands[name]:
+	case threadCommands[v]:
 		return true
-	case threadChannelCommands[name] && a.kindOf(ch) != "im":
-		return true
-	case name == "/invite" && a.experiment("invite_slash_command_in_threads") == "on":
+	case conv != nil && conv.IsFile:
+		return false
+	case threadChannelCommands[v] && !propsOf(conv).Huddles.IsHuddleChannel:
 		return true
 	}
-	return known.RunnableFromThread
+	return v == "/invite" && a.experiment("invite_slash_command_in_threads") == "on"
 }
 
 // appCommand is executeCommand's lookup by the picked app with
@@ -235,17 +275,17 @@ func (a *App) serverCommand(ctx context.Context, cmd string, o CommandOpts) (Com
 	ia4 := a.experiment("ia4_slash_command_fe") == "on"
 	if ia4 && o.AppID != "" {
 		// the slash command store keys commands by app and name: the one
-		// the autocomplete picked
-		if c, ok := a.appCommand(cmd, o.AppID); ok {
+		// the autocomplete picked (e.app === x && e.name === Y)
+		y := cmd
+		if isKnown {
+			y = known.Name
+		}
+		if c, ok := a.appCommand(y, o.AppID); ok {
 			known, isKnown = c, true
 		}
 	}
 	if ia4 && isKnown && len(known.Teams) == 1 {
 		o.TeamID = known.Teams[0] // teamId: $.teams[0] for a single workspace
-	}
-	if isKnown && o.ThreadTS != "" && !a.threadCommandOK(o.Channel, cmd, known) {
-		// executeCommand: isSlashCommandEnabled says no, before the API
-		return CommandResult{}, &CommandError{Command: cmd, Kind: CmdUnsupportedInThread}
 	}
 	dedupe := a.experiment("slash_command_failed_dedupe") == "on"
 	if dedupe && !isKnown && a.cmdFailed.recent(o.Channel, cmd) {
@@ -255,13 +295,18 @@ func (a *App) serverCommand(ctx context.Context, cmd string, o CommandOpts) (Com
 	if isKnown {
 		name = known.Name
 	}
-	p := url.Values{"command": {name}, "disp": {cmd}, "channel": {o.Channel},
+	disp := o.Disp
+	if disp == "" {
+		disp = cmd
+	}
+	p := url.Values{"command": {name}, "disp": {disp}, "channel": {o.Channel},
 		"client_token": {a.Interactive().ClientToken()}}
 	switch {
 	case len(o.Blocks) > 0:
 		// chatCommandApi from executeCommand: blocks and no text
 		p.Set("blocks", string(o.Blocks))
-	case o.Text != "":
+	case o.Text != "" && o.Params == nil:
+		// a caller without a composer (no parsed args): the text
 		p.Set("text", o.Text)
 	}
 	if o.ThreadTS != "" {

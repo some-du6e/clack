@@ -39,11 +39,16 @@ import (
 	"gioui.org/widget"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/expandable"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/chanent"
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/openurl"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/richview"
+	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -122,8 +127,11 @@ type thrCard struct {
 	// card again (membersIn)
 	waits []string
 	// icon is getChannelIconType's name for a channel's header
-	// (InlineChannelEntity), "" for a DM or group DM
-	icon string
+	// (InlineChannelEntity), "" for a DM or group DM; spans the name a
+	// file channel's entity draws (ChannelName: a canvas's title, a
+	// name's emoji), nil for text
+	icon  string
+	spans []richtext.Span
 
 	comp  *composer.Composer // the real reply composer, made on first click
 	compY int                // composer top within the list element (px)
@@ -188,6 +196,8 @@ type thrMsg struct {
 	top         unit.Dp
 	name, stamp string
 	missTip     missTip // the sender's BaseMissingMember tooltip
+	// time is MessageTimestamp's link to the message (popups.TimeLink)
+	time popups.TimeLink
 }
 
 // Threads is the Threads view.
@@ -280,7 +290,11 @@ type Threads struct {
 	// (get_rows_and_keys); kbRows maps a row key to its thread and ts.
 	kb     *vkList
 	kbRows map[string]thrKBRow
-	keyFs  []key.Filter
+	// kbAte is the letter whose key command just opened a popup
+	// (kbMsgKey): its typed text (the key.EditEvent after the key) stays
+	// out of the reply box
+	kbAte string
+	keyFs []key.Filter
 
 	// marks are thread_marked last_reads waiting for the UI goroutine
 	// (threadMarked patches the thread in place: no reload).
@@ -311,9 +325,11 @@ type thrKBRow struct {
 func NewThreads(h Host) *Threads {
 	v := &Threads{base: newBase(h), cards: map[string]*thrCard{}, read: map[string]string{}, sizes: map[int]int{},
 		kbRows: map[string]thrKBRow{}, marks: map[string]string{}}
+	v.viewCtx = expandable.ViewThreads // their previews' expandables (expander.go)
 	v.list.Axis = layout.Vertical
 	v.kb = newVKList(&v.list)
 	v.kb.onFocus = v.kbFocus
+	v.mediaPane = "threads"
 	return v
 }
 
@@ -942,6 +958,9 @@ func (v *Threads) body(gtx C) D {
 	v.kb.setItems(v.kbItems(page.items))
 	v.kb.update(gtx, gtx.Constraints.Max.Y, vkOpts{Click: v.kbClick, Key: func(e key.Event, active string) bool { return v.kbKey(gtx, e, active) },
 		Text: func(text, active string) { v.kbText(gtx, text, active) }, Extra: v.typeFilters()})
+	if v.kb.focused && v.kbMsgBinds("mod+shift+s") { // the message's save before the shell's Later
+		shortcut.OwnMessageKey(v.kb, "Mod+Shift+S")
+	}
 	v.kb.begin()
 	d := v.scrollList(gtx, &v.list, n+1, func(gtx C, i int) D {
 		if i >= n {
@@ -1030,12 +1049,12 @@ func (v *Threads) empty(gtx C) D {
 			}),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, nsThreads.T(thrEmptyTitle))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: v.p.Text, Align: text.Middle}, nsThreads.T(thrEmptyTitle))
 				})
 			}),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-					return v.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Sec, Align: text.Middle}, nsThreads.T(thrEmptyBody))
+					return popups.TextBox(gtx, v.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: v.p.Sec, Align: text.Middle}, nsThreads.T(thrEmptyBody))
 				})
 			}),
 			layout.Rigid(func(gtx C) D { return v.linkButton(gtx, &v.learn, 15, nsThreads.T("Learn about threads")) }),
@@ -1308,6 +1327,13 @@ func (v *Threads) cardFor(t *thrItem, convs map[string]core.ConvRef) *thrCard {
 			c.built = false
 		}
 	}
+	if c.built && c.icon == "file" && v.h.Core() != nil {
+		// a file channel whose file files.info hadn't named: again once it
+		// has (its "names" draws the page)
+		if _, known := v.h.Core().S.KnownCanvasRef(core.FileOfChannel(t.Channel)); known {
+			c.built = false
+		}
+	}
 	if c.built && len(c.waits) > 0 && v.waitOver(c.waits) {
 		// a member the card couldn't name is in the store now (or known
 		// not to exist) before a "names" said so: make it again
@@ -1336,7 +1362,16 @@ func (v *Threads) cardFor(t *thrItem, convs map[string]core.ConvRef) *thrCard {
 		if isDMKind(kind) {
 			c.also = nsThreads.T("Also send as direct message")
 		}
-		c.icon = channelIcon(v.h.Core(), t.Channel, kind)
+		c.icon, c.spans = channelIcon(v.h.Core(), t.Channel, kind), nil
+		// a canvas's or a list's file channel is its InlineChannelEntity
+		// (getChannelIconType's file channel icon, ChannelName's title or
+		// emoji), never a private channel's lock and raw name
+		if app := v.h.Core(); app != nil && app.IsFileChannelID(t.Channel) {
+			if ic, ok := app.KnownChannel(t.Channel); ok {
+				e := chanent.Of(t.Channel, ic, nil)
+				c.icon, c.name, c.spans = e.Icon, e.Text, e.Spans
+			}
+		}
 		c.built = true
 	}
 	return c
@@ -1391,7 +1426,12 @@ func (v *Threads) thread(gtx C, t *thrItem, convs map[string]core.ConvRef, y0 in
 								}
 								nst = thrHeaderEntity.Name(ent)
 							}
-							name := func(gtx C) D { return v.para(gtx, 15, 22, nameW, v.p.Text, 1, c.name) }
+							name := func(gtx C) D {
+								if len(c.spans) > 0 {
+									return v.canvasTitle(gtx, c.spans, 15, nameW, v.p.Text)
+								}
+								return v.para(gtx, 15, 22, nameW, v.p.Text, 1, c.name)
+							}
 							var d D
 							if nst.Active() {
 								d = nst.Wrap(gtx, name)
@@ -1593,16 +1633,33 @@ func (v *Threads) newLine(gtx C, w int, key string, ghost bool) {
 // after it, 15px/22px body. Hover paints #f8f8f8 (the hover overlay in
 // dark mode).
 func (v *Threads) msg(gtx C, s *thrMsg, m *core.Message, top unit.Dp) D {
+	s.time.Begin() // a time this frame doesn't draw holds no hover
 	hv := &s.hv
 	hovered := hv.Update(gtx.Source)
+	menu := false // opened once the body laid out: it may be the body's (content_menu.go)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &s.ctx, Kinds: pointer.Press})
 		if !ok {
 			break
 		}
 		if e, ok := ev.(pointer.Event); ok && ctxclick.Press(e) {
-			v.messageMenu(*m)
+			menu = true
 		}
+	}
+	if menu {
+		defer func() {
+			if ph, ok := v.h.(popups.Host); ok && s.time.Hovered() {
+				// the time is an <a> to the message's permalink: the
+				// shell's link menu
+				var at image.Point
+				if pp, ok := v.h.(interface{ PointerPos() image.Point }); ok {
+					at = pp.PointerPos()
+				}
+				ph.ShowOverlay(popups.TimeLinkMenu(ph, at, m.Channel, m.TS, m.ThreadTS))
+				return
+			}
+			v.messageMenu(gtx, *m)
+		}()
 	}
 	name, av := v.authorOf(m)
 	stamp, next := thrTime(tsTime(m.TS), gtx.Now)
@@ -1623,7 +1680,7 @@ func (v *Threads) msg(gtx C, s *thrMsg, m *core.Message, top unit.Dp) D {
 	rec := op.Record(gtx.Ops)
 	d := layout.Inset{Top: top, Bottom: 8, Left: thrMsgPad, Right: thrMsgPad}.Layout(gtx, func(gtx C) D {
 		return row(gtx, layout.Start,
-			layout.Rigid(func(gtx C) D { return v.avatar(gtx, av, 36) }),
+			layout.Rigid(func(gtx C) D { return v.msgAvatar(gtx, m, av, 36) }),
 			hgap(8),
 			layout.Flexed(1, func(gtx C) D {
 				return col(gtx,
@@ -1646,20 +1703,25 @@ func (v *Threads) msg(gtx C, s *thrMsg, m *core.Message, top unit.Dp) D {
 	if hovered {
 		fill(gtx, r, cs.Background(v.msgHover()))
 	}
-	call.Add(gtx.Ops)
+	// the row's hover and right-click target are the content's parent:
+	// every area the content pushed (the body's links and images, the
+	// reactions) is hit first, and the row stays hovered over them, as
+	// :hover on the message's element does (a sibling on top would take
+	// the pointer from all of them)
 	st := clip.Rect(r).Push(gtx.Ops)
 	hv.Add(gtx.Ops)
-	pass := pointer.PassOp{}.Push(gtx.Ops)
 	event.Op(gtx.Ops, &s.ctx)
-	pass.Pop()
+	call.Add(gtx.Ops)
 	st.Pop()
 	return d
 }
 
-// messageMenu opens m's message actions menu at the pointer, as Slack's
-// Threads view list does on a right-click (MessageActionsContextMenu with
-// messageContainerType threads_view: "View thread").
-func (v *Threads) messageMenu(m core.Message) {
+// messageMenu is a right-click on m in the Threads view (duay's thread
+// list): what it was on in the body (an image, a link, a mention, a file:
+// popups.ContentMenu), else m's message actions menu at the pointer
+// (MessageActionsContextMenu with messageContainerType threads_view:
+// "View thread").
+func (v *Threads) messageMenu(gtx C, m core.Message) {
 	ph, ok := v.h.(popups.Host)
 	if !ok {
 		v.h.OpenMessageMenu(image.Point{}, m)
@@ -1668,6 +1730,10 @@ func (v *Threads) messageMenu(m core.Message) {
 	var at image.Point
 	if pp, ok := v.h.(interface{ PointerPos() image.Point }); ok {
 		at = pp.PointerPos()
+	}
+	if o, ok := v.contentMenu(gtx, ph, at, m); ok {
+		ph.ShowOverlay(o)
+		return
 	}
 	ph.ShowOverlay(popups.NewMessageContextMenu(ph, at, m, popups.InThreadsView, popups.MessageMenuOpts{}))
 }
@@ -1912,11 +1978,30 @@ func (s *thrMsg) line(gtx C, st slackc.Styled, name, stamp string) D {
 		hgap(7),
 		layout.Rigid(func(gtx C) D {
 			if stamp == "" {
+				s.time.Skip()
 				return D{}
 			}
-			return v.para(gtx, 12, 17.6, wReg, v.meta(), 1, stamp)
+			d := v.para(gtx, 12, 17.6, wReg, v.meta(), 1, stamp)
+			s.timeLink(gtx, d)
+			return d
 		}),
 	)
+}
+
+// timeLink makes the time laid out at the current offset (d) the link
+// to s's message: the hand cursor, the underline, the full date's
+// tooltip, handleTimestampClick on a click (popups.TimeLink).
+func (s *thrMsg) timeLink(gtx C, d D) {
+	v, m := s.v, s.m
+	if m == nil {
+		return
+	}
+	tip := func() string { return richview.FullTimestampSeconds(m.TS, gtx.Now) }
+	if c := s.time.Layout(gtx, v.th, d.Size, d.Size.Y-d.Baseline, v.meta(), tip); c.Clicked {
+		if ph, ok := v.h.(popups.Host); ok {
+			popups.OpenMessageTime(ph, m.Channel, m.TS, m.ThreadTS, c.Cmd)
+		}
+	}
 }
 
 // ---- keyboard (ThreadsView over the virtual list) ----
@@ -2009,6 +2094,10 @@ func (v *Threads) focusBelowFooter(thread string) {
 // character.
 func (v *Threads) kbKey(gtx C, e key.Event, active string) bool {
 	r := v.kbRows[active]
+	v.kbAte = ""
+	if v.kbMsgKey(gtx, e, r) {
+		return true // onMessageAction stops the keydown: ThreadsView.onKeyDown never sees it
+	}
 	switch e.Name {
 	case key.NameReturn, key.NameEnter:
 		if (r.kind == "root" || r.kind == "reply") && active != "" {
@@ -2046,7 +2135,123 @@ func (v *Threads) kbKey(gtx C, e key.Event, active string) bool {
 // without a key Clack names (a dead key's letter, an IME's) runs
 // onKeyDown's move as well: isPrintableKeyEvent saw a one-character key.
 func (v *Threads) kbText(gtx C, text, active string) {
+	if ate := v.kbAte; ate != "" {
+		v.kbAte = ""
+		if strings.EqualFold(text, ate) { // CapsLock types the capital: the action's still
+			return
+		}
+	}
 	v.typeInto(gtx, active, text)
+}
+
+// kbMsgKey is the focused root's or reply's key commands (Slack's
+// MessageActions ones, popups/actions_keys.go, with messageContainerType
+// threads_view): R, T (View thread), P, S or F, U, A, M, L, Delete (and
+// Backspace on macOS), Mod+C and Mod+Shift+S, each where its action's
+// rule gives the message that action.
+//   - MessageActions binds them only while the viewer has keyboard focus
+//     (RwAt: hasKeyboardFocus && bindContextualShortcuts), which any
+//     mousedown ends (FocusEventManager): after a click on a row, a letter
+//     is no action's, and ThreadsView's onKeyDown moves it to the reply
+//     box, so typing a reply after a click types it.
+//   - A key an action takes goes no further: onMessageAction stops the
+//     keydown's propagation, so ThreadsView's onKeyDown never runs for it.
+//     The focus stays on the message and the letter is typed nowhere
+//     (kbAte drops its text); U's unread mark isn't undone by the reply
+//     box's focus marking the thread read.
+//
+// E and V aren't here: the view has no inline edit, no list adder.
+func (v *Threads) kbMsgKey(gtx C, e key.Event, r thrKBRow) bool {
+	if (r.kind != "root" && r.kind != "reply") || r.ts == "" {
+		return false
+	}
+	if km, ok := v.h.(interface{ KeyboardMode() bool }); !ok || !km.KeyboardMode() {
+		return false
+	}
+	id := thrKeyID(e)
+	if id == "" || id == "e" || id == "v" {
+		return false
+	}
+	ph, ok := v.h.(popups.Host)
+	if !ok {
+		return false
+	}
+	m, ok := v.thrMessage(r)
+	if !ok || !popups.ToolbarShown(v.h.Core(), &m) {
+		return false
+	}
+	var at image.Point
+	if pp, ok := v.h.(interface{ PointerPos() image.Point }); ok {
+		at = pp.PointerPos()
+	}
+	run, ok := popups.MessageKeyAction(ph, at, m, popups.InThreadsView, popups.MessageMenuOpts{}, id)
+	if !ok {
+		return false
+	}
+	run(gtx)
+	if len(id) == 1 { // the letter's text, which follows the key, is the action's too
+		v.kbAte = id
+	}
+	return true
+}
+
+// kbMsgBinds reports whether the active row's message binds key id now
+// (kbMsgKey's checks, without running it).
+func (v *Threads) kbMsgBinds(id string) bool {
+	r := v.kbRows[v.kb.active]
+	if (r.kind != "root" && r.kind != "reply") || r.ts == "" {
+		return false
+	}
+	if km, ok := v.h.(interface{ KeyboardMode() bool }); !ok || !km.KeyboardMode() {
+		return false
+	}
+	ph, ok := v.h.(popups.Host)
+	if !ok {
+		return false
+	}
+	m, ok := v.thrMessage(r)
+	if !ok || !popups.ToolbarShown(v.h.Core(), &m) {
+		return false
+	}
+	_, ok = popups.MessageKeyAction(ph, image.Point{}, m, popups.InThreadsView, popups.MessageMenuOpts{}, id)
+	return ok
+}
+
+// thrKeyID is key e's P2 key id for kbMsgKey: a letter alone (Mousetrap
+// matches modifiers exactly: Shift+R is no r), "mod+c", "mod+shift+s",
+// "del" or "backspace"; "" for any other.
+func thrKeyID(e key.Event) string {
+	mods := e.Modifiers
+	switch {
+	case e.Name == key.NameDeleteForward && mods == 0:
+		return "del"
+	case e.Name == key.NameDeleteBackward && mods == 0:
+		return "backspace"
+	case e.Name == "C" && mods == key.ModShortcut:
+		return "mod+c"
+	case e.Name == "S" && mods == key.ModShortcut|key.ModShift:
+		return "mod+shift+s"
+	case mods == 0 && len(e.Name) == 1 && e.Name[0] >= 'A' && e.Name[0] <= 'Z':
+		return strings.ToLower(string(e.Name))
+	}
+	return ""
+}
+
+// thrMessage is root or reply row r's message.
+func (v *Threads) thrMessage(r thrKBRow) (core.Message, bool) {
+	t, _ := v.item(r.key)
+	if t == nil {
+		return core.Message{}, false
+	}
+	if t.Root.TS == r.ts {
+		return t.Root, true
+	}
+	for _, m := range t.Replies {
+		if m.TS == r.ts {
+			return m, true
+		}
+	}
+	return core.Message{}, false
 }
 
 // typeInto is onKeyDown's move for a printable key: the keyboard thread's
@@ -2074,6 +2279,13 @@ func (v *Threads) typeInto(gtx C, active, text string) {
 	gtx.Execute(op.InvalidateCmd{})
 }
 
+// FocusList gives the threads list the key focus at its next draw
+// (onViewClosed: a thread opened from it, with →, closed again).
+func (v *Threads) FocusList() {
+	v.kb.focusIt = true
+	v.h.Invalidate()
+}
+
 // thrPrintable is isPrintableKeyEvent (client-boot 3NzO: e.key is one
 // character, no ⌘ or Ctrl) for the keys Gio names. The character itself
 // comes after, as the key.EditEvent the OS sends (kbText).
@@ -2097,6 +2309,9 @@ func (v *Threads) typeFilters() []key.Filter {
 	for _, s := range strings.Split("0 1 2 3 4 5 6 7 8 9 , . / ; ' [ ] \\ - = `", " ") {
 		fs = append(fs, key.Filter{Focus: v.kb, Name: key.Name(s), Optional: key.ModShift})
 	}
+	// a focused message's other keys (kbMsgKey)
+	fs = append(fs, key.Filter{Focus: v.kb, Name: key.NameDeleteForward}, key.Filter{Focus: v.kb, Name: key.NameDeleteBackward},
+		key.Filter{Focus: v.kb, Name: "C", Required: key.ModShortcut}, key.Filter{Focus: v.kb, Name: "S", Required: key.ModShortcut | key.ModShift})
 	v.keyFs = fs
 	return fs
 }

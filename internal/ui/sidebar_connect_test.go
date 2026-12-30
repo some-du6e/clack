@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"os"
 	"slices"
 	"testing"
@@ -13,7 +14,8 @@ import (
 // Slack Connect in the sidebar (sidebar_connect.go): the externally
 // shared channel's name tooltip ("Partner Co is in this channel" under
 // Partner Co's icon) after BaseChannelName's delay, and the external DM's
-// row with the partner's org after their name, light and dark
+// row with the partner's org after their name, then the channel: its
+// Slack Connect bar, whose link opens Members, light and dark
 // (THREAD_HEADER_SHOTS_DIR: slack-connect-*.png).
 func TestSidebarSlackConnectMarkers(t *testing.T) {
 	for _, dark := range []bool{false, true} {
@@ -26,6 +28,8 @@ func TestSidebarSlackConnectMarkers(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { fs.Close() })
+			fs.SetRoster(fakeslack.ThreadSharedID, fakeslack.SelfID, fakeslack.ProfileID, fakeslack.ExternalID)
+			fs.PostQuiet(fakeslack.ThreadSharedID, fakeslack.ExternalID, "Synthetic hello from the partner side")
 			e := startEnv(t, fs, t.TempDir())
 			if os.Getenv("THREAD_HEADER_SHOTS_DIR") != "" {
 				if e.gpu != nil {
@@ -69,6 +73,38 @@ func TestSidebarSlackConnectMarkers(t *testing.T) {
 			})
 			e.settle(200 * time.Millisecond)
 			e.threadHeaderShot("slack-connect-sidebar-" + mode)
+
+			// the channel itself: the Slack Connect bar over the composer
+			// (composer/connect_bar.go), the list told of it, and the
+			// partner's icon on their avatar
+			e.openChannel(ch)
+			type connectBar interface {
+				ConnectBar() (string, []string, image.Rectangle)
+			}
+			var link image.Rectangle
+			e.until("the Slack Connect bar", 15*time.Second, func() bool {
+				c := e.a.convos[ch+"/"]
+				if c == nil || c.comp == nil {
+					return false
+				}
+				b, ok := c.comp.(connectBar)
+				if !ok {
+					t.Fatalf("the composer %T has no ConnectBar", c.comp)
+				}
+				var text string
+				text, _, link = b.ConnectBar()
+				return text == "1 external person is from Partner Co" && e.a.ContextBarShowing(ch)
+			})
+			e.settle(300 * time.Millisecond)
+			e.threadHeaderShot("slack-connect-bar-" + mode)
+			_, _, link = e.a.convos[ch+"/"].comp.(connectBar).ConnectBar()
+			e.clickAt(link.Min.Add(link.Size().Div(2)), time.Hour)
+			e.until("the Members tab under Partner Co", 10*time.Second, func() bool {
+				o, ok := topOverlay[detailsOverlay](e.a)
+				return ok && o.d.MembersFilterSelected() == "Partner Co" && slices.Equal(o.d.MembersShown(), []string{fakeslack.ExternalID})
+			})
+			e.settle(300 * time.Millisecond)
+			e.threadHeaderShot("slack-connect-members-" + mode)
 		})
 	}
 }

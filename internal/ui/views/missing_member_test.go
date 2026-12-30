@@ -1,5 +1,27 @@
 package views
 
+import (
+	"context"
+	"encoding/json"
+	"image"
+	"net/url"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	"unicode/utf8"
+
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/fakeslack"
+	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/ui/theme"
+)
+
 // The views drew a member the store couldn't name yet by their raw U… id
 // (views.userName's fallback): Activity's senders, the Threads view's
 // people and DM titles; and kept it, since Activity described its rows
@@ -9,27 +31,6 @@ package views
 // title, names an IM "" until its member loads, and draws them all again
 // once the fetch upserts the member (missing_member.go). Synthetic people
 // and ids over fakeslack; users/info is held while the rows ask.
-
-import (
-	"context"
-	"encoding/json"
-	"image"
-	"net/url"
-	"strings"
-	"sync"
-	"testing"
-
-	"gioui.org/layout"
-	"gioui.org/op"
-	"gioui.org/unit"
-
-	"github.com/some-du6e/clack/internal/core"
-	"github.com/some-du6e/clack/internal/fakeslack"
-	"github.com/some-du6e/clack/internal/richtext"
-	"github.com/some-du6e/clack/internal/slack"
-	"github.com/some-du6e/clack/internal/store"
-	"github.com/some-du6e/clack/internal/ui/theme"
-)
 
 const (
 	mmKnown = "U0KNOWN0001" // in the store: Ada Example
@@ -453,7 +454,7 @@ func TestThreadsUnknownMembersNeverIDs(t *testing.T) {
 // ThreadParticipantList (oYYP) over the named participants: the simple
 // list for three people or fewer, else the overflow, both counting only
 // the named (Slack's output, worked from mapStateToProps by hand).
-func TestThreadParticipantsCountTheNamed(t *testing.T) {
+func testThreadParticipantsCountTheNamed(t *testing.T) {
 	cases := []struct {
 		names   []string
 		hasSelf bool
@@ -492,7 +493,7 @@ func TestThreadParticipantsCountTheNamed(t *testing.T) {
 // (Intl.Collator("en-US", {numeric: true}): case aside, 9 before 10),
 // the viewer and anyone the store can't name left out; userName is ""
 // for them, never the id; the DM title too.
-func TestGroupNamesAlphabeticalWithoutUnknown(t *testing.T) {
+func testGroupNamesAlphabeticalWithoutUnknown(t *testing.T) {
 	app, _, release := actNamesApp(t)
 	release()
 	app.S.PutUsers([]slack.User{
@@ -521,7 +522,7 @@ func TestGroupNamesAlphabeticalWithoutUnknown(t *testing.T) {
 
 // membersIn, on a "names" event's ids: the rows and cards that drew one
 // of them without a name are described again, the rest kept.
-func TestMembersInRedescribesWaiters(t *testing.T) {
+func testMembersInRedescribesWaiters(t *testing.T) {
 	app, _, release := actNamesApp(t)
 	release()
 	v := NewActivity(&slickHost{app: app, th: theme.New(false)})
@@ -545,7 +546,7 @@ func TestMembersInRedescribesWaiters(t *testing.T) {
 // missingBar is MissingText on the name's line box: the box an empty
 // name gets (so a row keeps its height), 120px wide or what fits, with
 // the line's baseline.
-func TestMissingBarKeepsTheLineBox(t *testing.T) {
+func testMissingBarKeepsTheLineBox(t *testing.T) {
 	app, _, release := actNamesApp(t)
 	release()
 	v := NewActivity(&slickHost{app: app, th: theme.New(false)})
@@ -574,7 +575,7 @@ func TestMissingBarKeepsTheLineBox(t *testing.T) {
 // none), never the "@U…" the doc was built with; once the member loads,
 // their name. An id that isn't member-shaped keeps the parsed text, as
 // MemberSlug draws "@id" for it (looksLikeMemberId).
-func TestPreviewMentionsReadWhenDrawn(t *testing.T) {
+func testPreviewMentionsReadWhenDrawn(t *testing.T) {
 	app, _, release := actNamesApp(t)
 	release()
 	app.S.PutUsers([]slack.User{{ID: "U0ALICE0001", Name: "alice", RealName: "Alice Example"}})
@@ -594,5 +595,100 @@ func TestPreviewMentionsReadWhenDrawn(t *testing.T) {
 	app.S.PutUsers([]slack.User{{ID: "U0NOTLOADED", Name: "nia", RealName: "Nia Now"}})
 	if got, want := b.preview(m), "ask @Nia Now and @Alice Example or @U1"; got != want {
 		t.Errorf("preview once the member loaded %q, want %q", got, want)
+	}
+}
+
+func TestMissingMembers(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"GroupNamesAlphabeticalWithoutUnknown", testGroupNamesAlphabeticalWithoutUnknown},
+		{"MembersInRedescribesWaiters", testMembersInRedescribesWaiters},
+		{"MissingBarKeepsTheLineBox", testMissingBarKeepsTheLineBox},
+		{"PreviewMentionsReadWhenDrawn", testPreviewMentionsReadWhenDrawn},
+		{"ThreadParticipantsCountTheNamed", testThreadParticipantsCountTheNamed},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// A message converted before its custom emoji loaded draws it once it has,
+// lays out again for it, and leaves core's document and typed text alone.
+func testLateEmoji(t *testing.T) {
+	app, _, release := actNamesApp(t)
+	release()
+	b := newBase(&slickHost{app: app, th: theme.New(false)})
+	text := func(s string) richtext.Span { return richtext.Span{Kind: richtext.Text, Text: s, Style: richtext.Bold} }
+	m := &core.Message{Channel: "C1", TS: "1700000001.000100", Refs: core.MsgRefs{Emoji: []string{"late-one"}},
+		Doc: richtext.Doc{Blocks: []richtext.Block{
+			{Kind: richtext.Paragraph, Spans: []richtext.Span{text("a :late-one: b :typed:")}},
+			{Kind: richtext.Preformatted, Spans: []richtext.Span{text(":late-one:")}},
+		}}}
+	got, sig := b.lateEmoji(m)
+	if got != m {
+		t.Fatal("an unknown emoji changed the message")
+	}
+	const url = "https://emoji.example/late.png"
+	app.S.CustomEmoji.Put("late-one", url)
+	app.S.CustomEmoji.Put("typed", url)
+	got, sig2 := b.lateEmoji(m)
+	ss := got.Doc.Blocks[0].Spans
+	if len(ss) != 3 || ss[1].Kind != richtext.Emoji || ss[1].URL != url || ss[2].Text != " b :typed:" || ss[0].Style != richtext.Bold {
+		t.Errorf("spans %+v", ss)
+	}
+	if got.Doc.Blocks[1].Spans[0].Kind != richtext.Text {
+		t.Error("an emoji in a code block")
+	}
+	if sig == sig2 {
+		t.Error("the layout's version didn't move")
+	}
+	if len(m.Doc.Blocks[0].Spans) != 1 {
+		t.Error("core's document was written")
+	}
+	r := core.Reaction{Name: "late-one"}
+	if u := b.reactionURL(&r); u != url {
+		t.Errorf("reaction image %q", u)
+	}
+	p := richLineCache{}.get("x :late-one:", app.EmojiVersion(), app.Mrkdwn, time.Now())
+	if len(p) != 2 || p[1].URL != url {
+		t.Errorf("purpose %+v", p)
+	}
+}
+
+// The search term's place in a title is a range of the title, whatever
+// lower case does to the term's length (it panicked).
+func testFoldIndex(t *testing.T) {
+	for _, c := range []struct {
+		s, q     string
+		from, to int
+	}{{"Go back", "BACK", 3, 7}, {"Quick", "\u212a", 4, 5}, {"Go", "x", -1, -1}, {"Go", "", -1, -1}} {
+		if f, to := foldIndex(c.s, c.q); f != c.from || to != c.to {
+			t.Errorf("%q in %q: %d,%d", c.q, c.s, f, to)
+		}
+	}
+}
+
+func testFriendlyErrCutsWholeCharacters(t *testing.T) {
+	s := "x"
+	for range 100 {
+		s += "é"
+	}
+	if got := friendlyErr(errString(s)); !utf8.ValidString(got) {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestTextHelpers(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"LateEmoji", testLateEmoji},
+		{"FoldIndex", testFoldIndex},
+		{"FriendlyErrCutsWholeCharacters", testFriendlyErrCutsWholeCharacters},
+		{"RichLineCache", testRichLineCache},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

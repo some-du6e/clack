@@ -112,6 +112,10 @@ const (
 	cdFiltMembers
 	cdFiltGuests
 	cdFiltFrontline
+	// the ones the server filters (an externally shared channel's)
+	cdFiltExternal // External organizations
+	cdFiltSelfOrg  // People from: the viewer's organization
+	cdFiltOrg      // People from: one external organization
 )
 
 // cdAgents is the state behind the Io parts.
@@ -119,8 +123,14 @@ type cdAgents struct {
 	// Members: KcBz's filter, rebuilt when its options change
 	filt     dirDropdown
 	filtKind []int
+	filtTeam []string // each option's organization (cdFiltSelfOrg, cdFiltOrg)
 	filtKey  string
-	kind     int // the filter drawn this frame
+	kind     int    // the filter drawn this frame
+	team     string // its organization
+	want     string // FilterMembers' filter until its option is there
+	// ext is the people under a filter the server applies, for extKey
+	ext    async[cdMembersPage]
+	extKey string
 
 	// Agents & apps: the roster
 	roster  async[cdMembersPage]
@@ -178,28 +188,86 @@ func (d *ChannelDetails) membersSearch() {
 	}
 }
 
-// membersFilter is KcBz's MembersFilter under Io: its options (rebuilt
-// when the counts change) and the selected filter. ok is false when the
-// filter has no options (a free team without external members).
+// FilterMembers opens the Members tab under a filter
+// (openAboutChannelModal's membersFilters): an organization's team id, or
+// "external_teams" for every external one.
+func (d *ChannelDetails) FilterMembers(filter string) { d.ag().want = filter }
+
+// externalOrgs is the external organizations with people in the
+// conversation (useAccountTypesFilter's connections with a
+// member_count_by_team), how many are connected, and their people.
+func (d *ChannelDetails) externalOrgs() (orgs []string, connected, people int) {
+	counts, _, _ := d.counts.get()
+	return d.externalOrgsIn(counts)
+}
+
+// externalOrgsIn is externalOrgs by counts.
+func (d *ChannelDetails) externalOrgsIn(counts core.MemberCounts) (orgs []string, connected, people int) {
+	cv, _ := d.h.Core().Conv(d.id)
+	for _, t := range cv.ConnectedTeams {
+		if n := counts.ByTeam[t]; n > 0 {
+			orgs = append(orgs, t)
+			people += n
+		}
+	}
+	return orgs, len(cv.ConnectedTeams), people
+}
+
+// membersFilterOn reports whether the Members tab has KcBz's filter: under
+// Io, and in any conversation with people from other organizations.
+func (d *ChannelDetails) membersFilterOn() bool {
+	if d.agentsImproved() || d.agents != nil && d.agents.want != "" {
+		return true
+	}
+	orgs, _, _ := d.externalOrgs()
+	return len(orgs) > 0
+}
+
+// membersFilter is KcBz's MembersFilter: its options (rebuilt when the
+// counts change) and the selected filter. ok is false when the filter has
+// no options (a free team without external members).
 func (d *ChannelDetails) membersFilter() (dd *dirDropdown, kind int, ok bool) {
 	ag := d.ag()
 	c := d.h.Core()
 	mpdm := cdGroup(d.kind) == "mpim"
-	if c.OnFreePlan() {
+	// read once: counts that land halfway would find no option for the
+	// organization asked for (want) among the ones made without them, and
+	// drop it
+	counts, counted, countErr := d.counts.get()
+	orgs, connected, external := d.externalOrgsIn(counts)
+	free := c.OnFreePlan()
+	if free && len(orgs) == 0 && ag.want == "" {
+		ag.team = ""
 		return &ag.filt, cdFiltEveryone, false
 	}
-	counts, _, _ := d.counts.get()
 	managers := len(d.managerIDs())
 	frontline := c.Experiment("frontline_users") == "on"
 	all := counts.People
-	members := max(0, all-managers-counts.Guests)
+	members := max(0, all-managers-counts.Guests-external)
 	kinds := []int{cdFiltEveryone}
-	if !mpdm {
-		kinds = append(kinds, cdFiltManagers)
+	if external > 0 && connected > 1 {
+		kinds = append(kinds, cdFiltExternal)
 	}
-	kinds = append(kinds, cdFiltMembers, cdFiltGuests)
-	if frontline {
-		kinds = append(kinds, cdFiltFrontline)
+	if !free {
+		if !mpdm {
+			kinds = append(kinds, cdFiltManagers)
+		}
+		kinds = append(kinds, cdFiltMembers, cdFiltGuests)
+		if frontline {
+			kinds = append(kinds, cdFiltFrontline)
+		}
+	}
+	teams := make([]string, len(kinds))
+	head := len(kinds) // "People from" goes before this option
+	if len(orgs) > 0 {
+		self := c.C.Creds.EnterpriseID
+		if self == "" {
+			self = c.C.Creds.Team
+		}
+		kinds, teams = append(kinds, cdFiltSelfOrg), append(teams, self)
+		for _, t := range orgs {
+			kinds, teams = append(kinds, cdFiltOrg), append(teams, t)
+		}
 	}
 	everyone := "Everyone"
 	if c.Experiment("agent_member_channel_count") == "on" { // lx
@@ -222,22 +290,121 @@ func (d *ChannelDetails) membersFilter() (dd *dirDropdown, kind int, ok bool) {
 			}
 		case cdFiltFrontline:
 			labels[i] = nsChannelDetails.T("Frontline")
+		case cdFiltExternal:
+			labels[i], nums[i] = nsChannelDetails.T("External organizations"), cdFilterCount(external)
+		case cdFiltSelfOrg, cdFiltOrg:
+			name, _, ok := c.TeamSoon(teams[i], 16)
+			if !ok || name == "" {
+				name = "\u2026"
+			}
+			labels[i], nums[i] = name, cdFilterCount(counts.ByTeam[teams[i]])
 		}
 	}
 	key := strings.Join(labels, "\x00") + "\x00" + strings.Join(nums, "\x00")
 	if key != ag.filtKey {
 		sel := 0
 		if ag.filt.sel < len(ag.filtKind) {
-			if i := slices.Index(kinds, ag.filtKind[ag.filt.sel]); i >= 0 {
-				sel = i
+			for i, k := range kinds {
+				if k == ag.filtKind[ag.filt.sel] && teams[i] == ag.filtTeam[ag.filt.sel] {
+					sel = i
+				}
 			}
 		}
 		ag.filt.labels, ag.filt.counts, ag.filt.sel = labels, nums, sel
 		ag.filt.items = nil
-		ag.filtKind, ag.filtKey = kinds, key
+		ag.filt.head, ag.filt.headAt = "", 0
+		if head < len(kinds) {
+			ag.filt.head, ag.filt.headAt = nsChannelDetails.T("People from"), head
+		}
+		ag.filtKind, ag.filtTeam, ag.filtKey = kinds, teams, key
+	}
+	if ag.want != "" {
+		if ag.filt.sel != 0 { // the viewer picked another one meanwhile
+			ag.want = ""
+		}
+		for i, k := range ag.filtKind {
+			if ag.want != "" && (k == cdFiltOrg && ag.filtTeam[i] == ag.want || k == cdFiltExternal && ag.want == "external_teams") {
+				ag.filt.sel, ag.want = i, ""
+			}
+		}
+		if counted || countErr != nil { // no option for it
+			ag.want = ""
+		}
 	}
 	ag.filt.applied = ag.filt.sel != 0
-	return &ag.filt, ag.filtKind[min(ag.filt.sel, len(ag.filtKind)-1)], true
+	switch ag.want {
+	case "":
+	case "external_teams": // applied at once, its option still to come (the counts load)
+		ag.team = ""
+		return &ag.filt, cdFiltExternal, true
+	default:
+		ag.team = ag.want
+		return &ag.filt, cdFiltOrg, true
+	}
+	i := min(ag.filt.sel, len(ag.filtKind)-1)
+	ag.team = ag.filtTeam[i]
+	return &ag.filt, ag.filtKind[i], true
+}
+
+// cdServerFilter reports whether kind's people are asked of the server.
+func cdServerFilter(kind int) bool {
+	return kind == cdFiltExternal || kind == cdFiltSelfOrg || kind == cdFiltOrg
+}
+
+// loadFiltered loads a page of the people under a server filter
+// (getInternalWorkspaceMemberFilter).
+func (d *ChannelDetails) loadFiltered(kind int, team, marker string) {
+	ag := d.ag()
+	var prev []core.User
+	if marker != "" {
+		cur, _, _ := ag.ext.get()
+		prev = append(prev, cur.users...)
+	}
+	filter, org := "", ""
+	switch kind {
+	case cdFiltExternal:
+		filter = "external"
+	case cdFiltSelfOrg:
+		filter = "people AND NOT deactivated AND NOT external"
+	case cdFiltOrg:
+		org = team
+	}
+	c, id := d.h.Core(), d.id
+	ag.ext.load(d.h, marker != "", func(ctx context.Context) (cdMembersPage, error) {
+		us, next, err := c.MembersMatching(ctx, id, marker, filter, org)
+		if err != nil {
+			return cdMembersPage{}, err
+		}
+		return cdMembersPage{users: append(prev, us...), next: next}, nil
+	})
+}
+
+// membersPage is the people the filter kind draws from: everyone loaded,
+// or the server's answer for it, asked for when the filter changes.
+func (d *ChannelDetails) membersPage(kind int) (mp cdMembersPage, loaded, busy bool, err error) {
+	if !cdServerFilter(kind) {
+		if d.agents != nil {
+			d.agents.extKey = ""
+		}
+		mp, loaded, err = d.members.get()
+		return mp, loaded, d.members.busy(), err
+	}
+	ag := d.ag()
+	if k := strconv.Itoa(kind) + ag.team; ag.extKey != k {
+		ag.extKey = k
+		d.loadFiltered(kind, ag.team, "")
+	}
+	mp, loaded, err = ag.ext.get()
+	return mp, loaded, ag.ext.busy(), err
+}
+
+// loadMoreMembers loads the page after next of what membersPage shows.
+func (d *ChannelDetails) loadMoreMembers(kind int, next string) {
+	if cdServerFilter(kind) {
+		d.loadFiltered(kind, d.ag().team, next)
+		return
+	}
+	d.loadMembers(next)
 }
 
 // cdFilterCount is KcBz formatMemberCount: "12.3k" from 10,000, else the
@@ -258,7 +425,7 @@ func (d *ChannelDetails) filteredImproved(us []core.User, q string, kind int) []
 	if q == "" && kind == cdFiltEveryone {
 		return us
 	}
-	k := "io\x00" + q + "\x00" + strconv.Itoa(kind) + "\x00" + humanCount(len(us)) + "\x00" + strconv.Itoa(len(d.managerIDs()))
+	k := "io\x00" + q + "\x00" + strconv.Itoa(kind) + d.ag().team + "\x00" + humanCount(len(us)) + "\x00" + strconv.Itoa(len(d.managerIDs()))
 	if k == d.filtKey && d.filt != nil {
 		return d.filt
 	}
@@ -428,7 +595,7 @@ func (d *ChannelDetails) updateAgentsTab(gtx C, cv core.Conv) {
 			uid := ag.adding
 			ag.adding = ""
 			if err != nil {
-				d.h.Toast(cdErr(err))
+				popups.FailedToast(d.h, "views: conversations.invite (agent)", err)
 			} else if u, ok := c.User(uid); ok {
 				ag.added = append([]core.User{u}, ag.added...) // a9: into the roster, out of the results
 			}
@@ -520,7 +687,7 @@ func (d *ChannelDetails) reworkedAgentsTab(gtx C, inf core.ChannelDetails) D {
 			layout.Rigid(func(gtx C) D {
 				dims := layout.Inset{Top: 16, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return dirSearchField(&d.base, gtx, ag.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+					return dirSearchField(&d.base, gtx, ag.find, cdFindStyle(d.p), nil)
 				})
 				if p := ag.list.Position; p.First > 0 || p.Offset > 0 {
 					fill(gtx, image.Rect(0, dims.Size.Y-max(1, gtx.Dp(1)), gtx.Constraints.Max.X, dims.Size.Y), dirRing(&d.base, d.p.Surface))
@@ -548,7 +715,7 @@ func (d *ChannelDetails) reworkedAgentsTab(gtx C, inf core.ChannelDetails) D {
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Top: 16, Bottom: 16, Left: cdPadX, Right: cdPadX}.Layout(gtx, func(gtx C) D {
 						gtx.Constraints.Min.X = gtx.Constraints.Max.X
-						return dirSearchField(&d.base, gtx, ag.find, dirFieldStyle{H: 36, Icon: 16, PadL: 8, Gap: 8, Border: d.p.Faint, Over: d.p.Surface}, nil)
+						return dirSearchField(&d.base, gtx, ag.find, cdFindStyle(d.p), nil)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
@@ -676,7 +843,7 @@ func (d *ChannelDetails) agentRosterRow(gtx C, u core.User, self string, out boo
 	if u.Agent || u.Agentforce {
 		badge = core.BadgeAgent
 	}
-	full, disp := cdMemberNames(u, self)
+	full, disp := cdMemberNamesPref(u, self, d.h.Core().Prefs().DisplayRealNames) // MediumMemberEntity's names, as the Members rows
 	body := func(gtx C) D {
 		padR, pill := unit.Dp(cdPadX), func(C, image.Point) {}
 		if secondary {
@@ -989,7 +1156,7 @@ func (d *ChannelDetails) PressAgents(name string) {
 // MembersFilterLabels are the Members filter's options as drawn (tests;
 // nil without a filter).
 func (d *ChannelDetails) MembersFilterLabels() []string {
-	if !d.agentsImproved() {
+	if !d.membersFilterOn() {
 		out := make([]string, len(d.memFilter.labels))
 		for i := range out {
 			out[i] = d.memFilter.text(i)
@@ -1003,9 +1170,17 @@ func (d *ChannelDetails) MembersFilterLabels() []string {
 	return append([]string(nil), dd.labels...)
 }
 
+// MembersFilterSelected is the Members filter's selected label (tests).
+func (d *ChannelDetails) MembersFilterSelected() string {
+	if ls := d.MembersFilterLabels(); d.membersFilterOn() && len(ls) > 0 {
+		return ls[min(d.ag().filt.sel, len(ls)-1)]
+	}
+	return ""
+}
+
 // SelectMembersFilter picks the Members filter's option i (tests).
 func (d *ChannelDetails) SelectMembersFilter(i int) {
-	if d.agentsImproved() {
+	if d.membersFilterOn() {
 		d.ag().filt.picked = i + 1
 	} else {
 		d.memFilter.picked = i + 1
@@ -1022,8 +1197,9 @@ func (d *ChannelDetails) MembersAddLabel() string    { return d.membersAddLabel(
 func (d *ChannelDetails) MembersShown() []string {
 	mp, _, _ := d.members.get()
 	var us []core.User
-	if d.agentsImproved() {
+	if d.membersFilterOn() {
 		_, kind, _ := d.membersFilter()
+		mp, _, _, _ = d.membersPage(kind)
 		us = d.filteredImproved(mp.users, d.find.text(), kind)
 	} else {
 		us = d.filtered(mp.users, d.find.text(), d.memFilter.sel)

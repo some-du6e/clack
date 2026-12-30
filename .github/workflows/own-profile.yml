@@ -11,31 +11,6 @@ name: own-profile
 # fakeslack's editable and locked groups, for an editor and a viewer.
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run own-profile.yml --ref <branch>)
-    paths:
-      - "internal/ui/popups/profile_*.go"
-      - "internal/ui/popups/app_card.go"
-      - "internal/ui/icons/profile.go"
-      - "internal/core/profile_actions*.go"
-      - "internal/ui/popups/style.go"
-      - "internal/ui/theme/text.go"
-      - "internal/ui/theme/emojislot*"
-      - "internal/ui/theme/embolden.go"
-      - "internal/core/profile_sections*.go"
-      - "internal/core/profile_write*.go"
-      - "internal/core/profile_photo*.go"
-      - "internal/core/profile_grants*.go"
-      - "internal/ui/popups/slick.go"
-      - "internal/fakeslack/profile.go"
-      - "internal/fakeslack/photo.go"
-      - "internal/exif/**"
-      - "internal/ui/popups/loading_button.go"
-      - "internal/fakeslack/usergroups.go"
-      - "internal/core/usergroup_members*.go"
-      - "internal/core/usergroup_edit*.go"
-      - "internal/ui/popups/usergroup_*.go"
-      - ".github/workflows/own-profile.yml"
   workflow_dispatch:
 
 env:
@@ -53,6 +28,7 @@ concurrency:
 jobs:
   own-profile:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.1 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -74,7 +50,11 @@ jobs:
           go test -count=1 -v -run 'TestEmoji' ./internal/ui/theme
           go test -count=1 -v -run 'TestProfileSections|TestPeopleBrowseCustomFields|TestProfileActionCalls|TestVIPError|TestValidateProfileFieldLikeSlack|TestPhotoCropLikeSlack|TestCheckPhoto|TestSaveProfileForm|TestSetProfileSectionLikeSlack|TestProfilePhoto|TestUsergroupMembersByKind|TestProfileGrantsLikeSlack|TestUsergroupRightsLikeSlack|TestUsergroupWritesLikeSlack' ./internal/core
           go test -count=1 -v -run 'TestEmojiTofu' ./internal/ui/richview ./internal/ui/slackc
-          xvfb-run -a go test -count=1 -v -run 'TestOwnProfilePane|TestOtherProfilePane|TestProfileNameIsRealName|TestProfileMoreMenu|TestProfilePresenceColor|TestProfileDate|TestProfileVIPToggle|TestProfileMenuViewFiles|TestProfileFieldLink|TestProfileOpenFullWithoutHooks|TestProfileViewAs|TestAppAddToChannel|TestUserGroupPane|TestProfilePaneBackButton|TestEditProfile|TestCropImageLikeChromium' ./internal/ui/popups
+          xvfb-run -a go test -count=1 -v -run 'TestOwnProfilePane|TestOtherProfilePane|TestProfileNameIsRealName|TestProfileMoreMenu|TestProfilePresenceColor|TestProfileDate|TestProfileVIPToggle|TestProfileMenuViewFiles|TestProfileFieldLink|TestProfileOpenFullWithoutHooks|TestProfileViewAs|TestAppAddToChannel|TestUserGroupPane|TestUserGroupCreate|TestProfilePaneBackButton|TestEditProfile|TestProfileNameRecording|TestCropImageLikeChromium' ./internal/ui/popups
+          # the user group dialogs' selects through the real shell (Escape)
+          go test -count=1 -v -run 'TestUserGroupEditEscapeThroughShell|TestUserGroupCreateEscapeThroughShell' ./internal/ui
+          # the DM foreword's member entity (BaseImForeword): its tests and shots
+          xvfb-run -a go test -count=1 -v -run 'TestIMForeword' ./internal/ui/messages
           ls -la "$PROFILE_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

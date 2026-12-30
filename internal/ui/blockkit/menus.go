@@ -6,6 +6,7 @@ import (
 	"image"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"gioui.org/io/event"
@@ -18,6 +19,7 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/ui/openurl"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -38,7 +40,7 @@ func openOverflow(w *ew) {
 			}
 			payload := overflowPayload(w.bid, w.e, &o)
 			if w.e.Confirm != nil {
-				showConfirm(h, w.e.Confirm, func() { w.send(payload) }, nil)
+				w.confirm(w.e.Confirm, func() { w.send(payload) }, nil)
 				return
 			}
 			w.send(payload)
@@ -94,6 +96,18 @@ type watch struct {
 	fired  bool
 }
 
+// Unwrap is the overlay watched (the inspect tool names the layer by it).
+func (x *watch) Unwrap() popups.Overlay { return x.Overlay }
+
+// Rect is the watched overlay's (its card, window coords): the inspect
+// tool boxes the layer with it.
+func (x *watch) Rect() image.Rectangle {
+	if r, ok := x.Overlay.(interface{ Rect() image.Rectangle }); ok {
+		return r.Rect()
+	}
+	return image.Rectangle{}
+}
+
 func (x *watch) Layout(gtx C) D {
 	d := x.Overlay.Layout(gtx)
 	if x.Overlay.Dismissed() && !x.fired {
@@ -115,18 +129,29 @@ func (x *watch) Dismiss() {
 
 // ---- confirm dialogs ----
 
+// confirm shows c for w's action: in a Block Kit modal its in-card speed
+// bump (the surface's confirmIn), elsewhere the confirm dialog.
+func (w *ew) confirm(c *Confirm, ok, deny func()) {
+	if ci, has := w.o.(interface {
+		confirmIn(c *Confirm, ok, deny func()) bool
+	}); has && ci.confirmIn(c, ok, deny) {
+		return
+	}
+	showConfirm(w.o.host(), c, ok, deny)
+}
+
 // showConfirm shows a Block Kit confirmation dialog; ok runs on
 // Confirm, deny (may be nil) on Cancel / Escape.
 func showConfirm(h Host, c *Confirm, ok, deny func()) {
+	// AttachmentActionConfirmDialog's title has no default (title = "",
+	// an empty h1); its body is "Are you sure?" when there's neither text
+	// nor title, and openConfirm's defaults give a Block Kit confirm
+	// without text that body too, with "OK" and "Cancel"
 	title := textOf(c.Title)
-	if title == "" {
-		title = appViewNS.T("Are you sure?")
-	}
 	body := ""
 	if c.Text != nil {
 		body = textOf(c.Text)
 	}
-	// openConfirm's defaults: "OK", "Cancel", body "Are you sure?"
 	yes, no := textOf(c.Confirm), textOf(c.Deny)
 	if yes == "" {
 		yes = appViewNS.T("OK")
@@ -134,7 +159,7 @@ func showConfirm(h Host, c *Confirm, ok, deny func()) {
 	if no == "" {
 		no = appViewNS.T("Cancel")
 	}
-	if c.Text == nil {
+	if c.Text == nil || (body == "" && title == "") {
 		body = appViewNS.T("Are you sure?")
 	}
 	kind := popups.BtnPrimary
@@ -143,7 +168,7 @@ func showConfirm(h Host, c *Confirm, ok, deny func()) {
 	}
 	decided := false
 	var tv *textView
-	if c.Text != nil {
+	if c.Text != nil && body == textOf(c.Text) {
 		tv = newTextView(h, *c.Text)
 	}
 	btns := []*popups.ModalButton{
@@ -151,8 +176,17 @@ func showConfirm(h Host, c *Confirm, ok, deny func()) {
 		{Label: yes, Kind: kind, Do: func() bool { decided = true; ok(); return true }},
 	}
 	m := popups.NewModal(h, popups.ModalOpts{
+		// AttachmentActionConfirmDialog (boot-shared RtPN), which Block Kit
+		// confirms open too (om6X openConfirm), is a DeprecatedDialog
+		// (FlDO): .c-dialog__content is 32.5rem wide, .c-dialog__header
+		// padding 16px 24px around the 30px title and the 36px close
+		// button (68px), .c-dialog__body and __footer 24px in. It passes no
+		// truncateTitle, so DeprecatedBaseDialog's default (true) puts
+		// .overflow_ellipsis on the h1: a long title stays on one line, cut
+		// with an ellipsis, as Slack shows it.
 		Title: title,
-		Width: 440,
+		Width: 520, CDialog: true,
+		TruncateTitle: true,
 		Body: func(gtx C) D {
 			if tv == nil {
 				return para(gtx, h.Theme(), 15, 22, theme.Regular, colorsOf(h.Theme()).Text, body)
@@ -206,7 +240,7 @@ type selectMenu struct {
 	sel    int
 	kbd    bool
 	query  string
-	gen    int
+	gen    atomic.Uint64
 	busy   bool
 	errMsg string
 	done   bool
@@ -214,6 +248,7 @@ type selectMenu struct {
 	focus  bool
 	local  []item // conversations from the sidebar
 	tag    int
+	card   image.Rectangle // the options card, window coords (Rect)
 }
 
 func openSelect(w *ew, anchor image.Rectangle) {
@@ -229,11 +264,15 @@ func openSelect(w *ew, anchor image.Rectangle) {
 
 func (m *selectMenu) Dismissed() bool { return m.done }
 
+// Rect is the options card as last laid out (window coords).
+func (m *selectMenu) Rect() image.Rectangle { return m.card }
+
 func (m *selectMenu) Dismiss() {
 	if m.done {
 		return
 	}
 	m.done = true
+	m.gen.Add(1)
 	m.w.open = false
 	m.w.o.changed()
 }
@@ -250,9 +289,12 @@ func (m *selectMenu) minQuery() int {
 
 // refresh recomputes the rows for the current query.
 func (m *selectMenu) refresh() {
+	if m.done {
+		return
+	}
 	q := strings.ToLower(strings.TrimSpace(m.query))
-	m.gen++
-	gen := m.gen
+	gen := m.gen.Add(1)
+	m.busy, m.errMsg = false, ""
 	h := m.w.o.host()
 	switch m.base() {
 	case "static_select":
@@ -293,7 +335,7 @@ func (m *selectMenu) refresh() {
 		query := m.query
 		run(h, 10*time.Second, func(ctx context.Context) ([]item, error) {
 			time.Sleep(200 * time.Millisecond) // Slack debounces typing
-			if gen != m.gen {
+			if gen != m.gen.Load() {
 				return nil, nil
 			}
 			opts, groups, err := h.Core().Interactive().Suggestions(ctx, b, e.ActionID, bid, query)
@@ -302,7 +344,7 @@ func (m *selectMenu) refresh() {
 			}
 			return suggestionItems(opts, groups), nil
 		}, func(its []item, err error) {
-			if gen != m.gen {
+			if gen != m.gen.Load() {
 				return
 			}
 			m.busy = false
@@ -319,6 +361,7 @@ func (m *selectMenu) refresh() {
 		// the member searcher allows an empty query (allowEmptyQuery,
 		// includeSelf): opening the menu lists people right away
 		m.busy = true
+		filter := m.w.e.Filter
 		run(h, 10*time.Second, func(ctx context.Context) ([]item, error) {
 			var us []core.User
 			if q == "" {
@@ -334,7 +377,7 @@ func (m *selectMenu) refresh() {
 				if u.Deleted {
 					continue
 				}
-				if f := m.w.e.Filter; f != nil && f.ExcludeBotUsers && u.IsBot {
+				if filter != nil && filter.ExcludeBotUsers && u.IsBot {
 					continue
 				}
 				name := u.Name
@@ -345,7 +388,7 @@ func (m *selectMenu) refresh() {
 			}
 			return its, nil
 		}, func(its []item, err error) {
-			if gen != m.gen {
+			if gen != m.gen.Load() {
 				return
 			}
 			m.busy = false
@@ -379,6 +422,9 @@ func (m *selectMenu) refresh() {
 				}
 				return its, nil
 			}, func(its []item, err error) {
+				if m.done {
+					return
+				}
 				m.local = its
 				m.refresh()
 			})
@@ -410,7 +456,7 @@ func (m *selectMenu) refresh() {
 				}
 				return its, nil
 			}, func(its []item, err error) {
-				if gen != m.gen {
+				if gen != m.gen.Load() {
 					return
 				}
 				m.busy = false
@@ -422,6 +468,9 @@ func (m *selectMenu) refresh() {
 					if !seen[it.id] {
 						m.items = append(m.items, it)
 					}
+				}
+				if m.sel < 0 { // nothing matched locally: Enter takes the first found
+					m.sel = firstRow(m.items)
 				}
 			})
 		}
@@ -558,7 +607,10 @@ func (m *selectMenu) pick(i int) {
 			v.SelectedChans = append(append([]string(nil), v.SelectedChans...), it.id)
 		}
 	}
-	if !multi {
+	if !multi || w.commitAsks() {
+		// a confirm takes the focus (its cancel button's autoFocus): the
+		// select blurs and its menu closes, so a second pick can't put a
+		// second confirm over the first
 		m.Dismiss()
 	} else {
 		m.ed.SetText("")
@@ -686,6 +738,17 @@ func (m *selectMenu) Layout(gtx C) D {
 		return D{}
 	})
 
+	// the rows' clicks, before the rows are counted: a multi-select's pick
+	// clears the search, which can leave fewer rows (an external select none)
+	for i := range m.rows {
+		if m.rows[i].clicked(gtx, h) {
+			m.pick(i)
+			if m.done {
+				return D{}
+			}
+		}
+	}
+
 	// options card
 	n := len(m.items)
 	rh := dp(gtx, rowH)
@@ -709,14 +772,8 @@ func (m *selectMenu) Layout(gtx C) D {
 	if len(m.rows) < n {
 		m.rows = append(m.rows, make([]tap, n-len(m.rows))...)
 	}
-	for i := 0; i < n; i++ {
-		if m.rows[i].clicked(gtx, h) {
-			m.pick(i)
-			if m.done {
-				return D{}
-			}
-		}
-	}
+	m.card = image.Rectangle{Min: pos, Max: pos.Add(image.Pt(fw, ch))}
+	defer slackc.InspectCard(gtx, m.card) // the inspect tool: the options card is the dropdown's box
 	at(gtx, pos, func(gtx C) D {
 		r := image.Rect(0, 0, fw, ch)
 		theme.Shadow(gtx, r, dp(gtx, 8), dp(gtx, 12), cl.Shadow)
@@ -742,11 +799,12 @@ func (m *selectMenu) Layout(gtx C) D {
 				sz := image.Pt(fw, rh)
 				if it.header {
 					at(gtx, image.Pt(dp(gtx, 24), 0), func(gtx C) D {
-						return vcenter(gtx, rh, func(gtx C) D { return label(gtx, th, 13, theme.Bold, cl.Text2, it.label) })
+						return vcenter(gtx, rh, func(gtx C) D { return drawEmojiLine(gtx, m.w.o.host(), it.label, 13, theme.Bold, cl.Text2, true) })
 					})
 					return D{Size: sz}
 				}
 				row := &m.rows[i]
+				defer bkOptionClass.Inspect(0).End(gtx, sz) // Slack's option, for the inspect tool
 				hot := i == m.sel && m.kbd || row.g.Hovered()
 				if row.g.Hovered() && !m.kbd {
 					m.sel = i
@@ -772,17 +830,19 @@ func (m *selectMenu) Layout(gtx C) D {
 				}
 				at(gtx, image.Pt(x, 0), func(gtx C) D {
 					gtx.Constraints = layout.Constraints{Max: image.Pt(max(right-x, 0), rh)}
+					mh := m.w.o.host()
+					optEmoji := it.opt == nil || it.opt.Text.emojiOn()
 					if it.sub != "" && rh > dp(gtx, rowH) {
-						at(gtx, image.Pt(0, dp(gtx, 3)), func(gtx C) D { return label(gtx, th, 15, theme.Regular, fg, it.label) })
-						at(gtx, image.Pt(0, dp(gtx, 23)), func(gtx C) D { return label(gtx, th, 13, theme.Regular, sub, it.sub) })
+						at(gtx, image.Pt(0, dp(gtx, 3)), func(gtx C) D { return drawEmojiLine(gtx, mh, it.label, 15, theme.Regular, fg, optEmoji) })
+						at(gtx, image.Pt(0, dp(gtx, 23)), func(gtx C) D { return drawEmojiLine(gtx, mh, it.sub, 13, theme.Regular, sub, true) })
 						return D{}
 					}
 					return vcenter(gtx, rh, func(gtx C) D {
-						d := label(gtx, th, 15, theme.Regular, fg, it.label)
+						d := drawEmojiLine(gtx, mh, it.label, 15, theme.Regular, fg, optEmoji)
 						if it.sub != "" && it.sub != it.label {
 							at(gtx, image.Pt(d.Size.X+dp(gtx, 8), 0), func(gtx C) D {
 								gtx.Constraints.Max.X = max(0, gtx.Constraints.Max.X-d.Size.X-dp(gtx, 8))
-								return label(gtx, th, 13, theme.Regular, sub, it.sub)
+								return drawEmojiLine(gtx, mh, it.sub, 13, theme.Regular, sub, true)
 							})
 						}
 						return d

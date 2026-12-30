@@ -9,8 +9,11 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/blockkit"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
+	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -23,6 +26,21 @@ func RegisterSlackHosts() {
 	slackc.RegisterHost(hostBlocks, "Blocks", "MessageBlocks")
 	slackc.RegisterHost(hostMrkdwn, "MrkdwnElement")
 	slackc.RegisterHost(hostMemberLink, "MemberLink")
+	// Slack's MemberLink is <button class="c-link--button c-member_link
+	// display_flex">, a flex box: a plugin's children are its flex items,
+	// so Better Typing Indicator's avatar (align-self: center) centres on
+	// the name instead of sitting on its baseline. It is inline-flex here,
+	// without display_flex (Clack loads no utility sheet), so the names
+	// keep to one line as in Slack's typing line.
+	slackc.RegisterHostElement(slackc.HostElement{
+		Tag:     "button",
+		Classes: func(slackc.Props) []string { return []string{"c-link--button", "c-member_link"} },
+		Style: func(_ slackc.Props, st *css.Style, has func(string) bool) {
+			if !has("display") {
+				st.Display = css.DisplayInlineFlex
+			}
+		},
+	}, "MemberLink")
 	slackc.RegisterHost(hostChannel, "BaseMrkdwnChannel")
 }
 
@@ -48,6 +66,12 @@ func hostAnchor(image.Point) image.Point {
 	return image.Point{}
 }
 
+// hostAvatarState is a hostAvatar's click and team badge.
+type hostAvatarState struct {
+	btn   widget.Clickable
+	badge popups.TeamBadge
+}
+
 // hostAvatar is ConnectedBaseAvatar {userId, botId, botProfile, size,
 // isInteractive}: a size×size (CSS px) avatar that opens the profile.
 func hostAvatar(gtx layout.Context, h *slackc.Host) layout.Dimensions {
@@ -57,18 +81,27 @@ func hostAvatar(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	id := p.StrOr("userId", "")
 	url := avatarURLIn(hostCore(), p, "", "")
 	c := colorsFor(h.Theme())
-	btn := h.State(func() any { return new(widget.Clickable) }).(*widget.Clickable)
+	st := h.State(func() any { return new(hostAvatarState) }).(*hostAvatarState)
+	btn := &st.btn
+	badge := func() {
+		if a := hostCore(); a != nil && lastHost != nil && (!p.Has("showBadge") || p.Bool("showBadge")) {
+			st.badge.OnAvatar(gtx, lastHost, h.Theme(), a.SenderTeam(id, "", nil), s, c.Bg)
+		}
+	}
 	if (!p.Has("isInteractive") || p.Bool("isInteractive")) && id != "" && lastHost != nil {
 		if btn.Clicked(gtx) {
 			lastHost.OpenProfile(hostAnchor(image.Point{}), id)
 		}
 		gtx.Constraints = layout.Exact(size)
-		return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		d := btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 			paintAvatar(gtx, h.Images(), url, image.Rectangle{Max: size}, c)
 			return layout.Dimensions{Size: size}
 		})
+		badge()
+		return d
 	}
 	paintAvatar(gtx, h.Images(), url, image.Rectangle{Max: size}, c)
+	badge()
 	return layout.Dimensions{Size: size}
 }
 
@@ -80,6 +113,9 @@ type docHost struct {
 	handler richHandler
 	msg     core.Message
 	el      richview.Elements // the message's Block Kit (blockkit.go hostElements)
+	// view is this tree's drawing of the message's elements
+	// (blockkit.InView): its plans' state is its own
+	view uint64
 }
 
 func docState(h *slackc.Host) *docHost {
@@ -133,13 +169,22 @@ func hostBlocks(gtx layout.Context, h *slackc.Host) layout.Dimensions {
 	msg := h.Props.Map("msg")
 	d := docState(h)
 	d.msg.TS, d.msg.Channel = msg.StrOr("ts", ""), msg.StrOr("channel", "")
-	d.set("", propsID(msg), richview.Options{}, func() richtext.Doc {
+	// the message's identity, as Slack's Blocks get it (its cards act on
+	// it), and its sender: its previews' expandables (a msg without a ts
+	// keeps the View's own toggles)
+	o := richview.Options{Channel: d.msg.Channel, TS: d.msg.TS, Sender: msg.StrOr("user", "")}
+	d.set("", propsID(msg), o, func() richtext.Doc {
 		d.el = hostElements(lastHost, hostCore(), msg)
 		return parseMessage(hostCore(), msg)
 	})
-	if o := d.v.Options(); d.el != nil && o.Elements != d.el {
-		o.Elements = d.el
-		d.v.SetOptions(o)
+	if d.view == 0 {
+		d.view = blockkit.NewViewID()
+	}
+	if want := blockkit.InView(d.el, d.view); d.el != nil {
+		if o := d.v.Options(); o.Elements != want {
+			o.Elements = want
+			d.v.SetOptions(o)
+		}
 	}
 	st := blocksClass.Enter(gtx, 0, 0)
 	defer st.Leave()

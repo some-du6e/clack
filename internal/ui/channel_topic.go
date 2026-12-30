@@ -26,6 +26,7 @@ package ui
 import (
 	"image"
 	"image/color"
+	"strconv"
 
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
@@ -67,16 +68,15 @@ func topicCardWidth(gtx layout.Context, buttonW, contentW int) int {
 	return buttonW
 }
 
-// topicCardView is the card's rich text view of ch's topic and its style
+// topicCardView is the card's rich text view of conv's topic and its style
 // (13/18 in fg, links in link blue).
-func (a *App) topicCardView(ch string, fg color.NRGBA) (*richview.View, *richview.Style) {
+func (a *App) topicCardView(ch string, conv *convInfo, fg color.NRGBA) (*richview.View, *richview.Style) {
 	x := a.hdrX()
 	core := a.Core()
 	if core == nil {
 		return nil, nil
 	}
-	cv, ok := core.Conv(ch)
-	if !ok || cv.Topic == "" {
+	if conv == nil || conv.Topic == "" {
 		return nil, nil
 	}
 	if x.cardStyle == nil || x.cardStyle.Shaper != a.th.Shaper || x.cardDark != a.th.Dark || x.cardFg != fg {
@@ -100,12 +100,13 @@ func (a *App) topicCardView(ch string, fg color.NRGBA) (*richview.View, *richvie
 	}
 	// keyed on what the topic reads too: a channel it mentions that was
 	// looked up after the card was made (a "names" resnapshot converts
-	// the topic again) reads #name, not its id
-	key := ch + "\x00" + cv.Topic + "\x00" + richtext.PlainText(richtext.Doc{Blocks: cv.TopicDoc})
+	// the topic again) reads #name, not its id. And on the emoji map: a
+	// custom emoji reads ":name:" with or without its image
+	blocks := a.topicBlocks(conv)
+	key := ch + "\x00" + conv.Topic + "\x00" + strconv.FormatUint(core.EmojiVersion(), 36) + "\x00" + richtext.PlainText(richtext.Doc{Blocks: blocks})
 	if x.card == nil || x.cardKey != key {
-		blocks := cv.TopicDoc
 		if len(blocks) == 0 {
-			blocks = []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Text: cv.Topic}}}}
+			blocks = []richtext.Block{{Kind: richtext.Paragraph, Spans: []richtext.Span{{Text: conv.Topic}}}}
 		}
 		x.card, x.cardKey = richview.New(richtext.Doc{Blocks: blocks}, richview.Options{Compact: true}), key
 	}
@@ -119,7 +120,7 @@ func (a *App) topicCardView(ch string, fg color.NRGBA) (*richview.View, *richvie
 // dialog when the topic is editable.
 func (a *App) layoutTopicCard(gtx layout.Context, ch string, conv *convInfo, org image.Point, w int, editable bool) {
 	c := &a.th.C
-	v, st := a.topicCardView(ch, c.FgMuted)
+	v, st := a.topicCardView(ch, conv, c.FgMuted)
 	if v == nil {
 		return
 	}
@@ -172,10 +173,24 @@ func (a *App) layoutTopicCard(gtx layout.Context, ch string, conv *convInfo, org
 	}
 }
 
-// cardHandler opens what the topic card's links point at.
+// cardHandler opens what the topic card's links point at: Slack's Link,
+// in the client, else the browser.
 type cardHandler struct{ a *App }
 
-func (h cardHandler) OpenURL(u string)                  { h.a.OpenURL(u) }
+func (h cardHandler) OpenURL(u string) {
+	if !h.a.FollowLink(u, false) {
+		openURL(u)
+	}
+}
+
+// OpenMrkdwnLink is a link in the topic's mrkdwn: BaseMrkdwnLink's
+// openThreadForRootMessage, so a link to a thread's parent opens its
+// thread.
+func (h cardHandler) OpenMrkdwnLink(u, _ string) {
+	if !h.a.FollowLink(u, true) {
+		openURL(u)
+	}
+}
 func (h cardHandler) OpenUser(id string, _ image.Point) { h.a.OpenProfile(h.a.PointerPos(), id) }
 func (h cardHandler) OpenChannel(id string)             { h.a.Navigate("c/" + id) }
 func (cardHandler) OpenUsergroup(string, image.Point)   {}

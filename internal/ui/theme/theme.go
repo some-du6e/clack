@@ -22,6 +22,7 @@ import (
 	"gioui.org/text"
 	"gioui.org/unit"
 	"gioui.org/widget"
+	"golang.org/x/image/math/fixed"
 
 	"github.com/some-du6e/clack/assets/fonts"
 )
@@ -111,11 +112,24 @@ func parseFace(b []byte) font.Face {
 // FacesFor returns the Lato collection (the same for both modes; text
 // weight is matched to Chrome with the Embolden stroke instead).
 func FacesFor(dark bool) []font.FontFace {
-	out := append(latoFaces(), keysFaces()...)
+	var (
+		lato, keys, mono []font.FontFace
+		emojiSlot        font.Face
+		wg               sync.WaitGroup
+	)
+	wg.Add(4)
+	go func() { defer wg.Done(); lato = latoFaces() }()
+	go func() { defer wg.Done(); keys = keysFaces() }()
+	go func() { defer wg.Done(); mono = MonoFaces() }()
+	go func() { defer wg.Done(); emojiSlot = parseFace(emojiSlotTTF) }()
+	wg.Wait()
+	out := make([]font.FontFace, 0, len(lato)+len(keys)+len(mono)+1)
+	out = append(out, lato...)
+	out = append(out, keys...)
 	// after Lato: the first face is the shaper's default. The emoji slot
 	// face goes last (slotIndex reads its index from the collection).
-	out = append(out, MonoFaces()...)
-	return append(out, font.FontFace{Font: font.Font{Typeface: EmojiSlotTypeface}, Face: parseFace(emojiSlotTTF)})
+	out = append(out, mono...)
+	return append(out, font.FontFace{Font: font.Font{Typeface: EmojiSlotTypeface}, Face: emojiSlot})
 }
 
 // latoFaces are the embedded Lato's eight faces under Family, in Slots
@@ -272,7 +286,16 @@ func LinearAlpha(c, bg color.NRGBA) color.NRGBA {
 			continue
 		}
 		want := float64(ch[0])*a + float64(ch[1])*(1-a)
-		lw := srgbLin(uint8(math.Round(want)))
+		w8 := math.Round(want)
+		lw := srgbLin(uint8(w8))
+		if w8 == float64(ch[0]) || w8 == float64(ch[1]) {
+			// The 8-bit blend lands on c or bg itself (c close to bg,
+			// or an alpha near 0 or 1), so the rounded value says the
+			// alpha is 1 or 0: Verdant Circuit's scrim rgba(13,24,16,.98)
+			// over its #101d14 card came out opaque and hid the app.
+			// The exact blend keeps the alpha.
+			lw = srgbLinF(want / 255)
+		}
 		best, bestD = (lw-lb)/(lc-lb), d
 	}
 	best = math.Max(0, math.Min(1, best))
@@ -280,8 +303,10 @@ func LinearAlpha(c, bg color.NRGBA) color.NRGBA {
 	return c
 }
 
-func srgbLin(v uint8) float64 {
-	c := float64(v) / 255
+func srgbLin(v uint8) float64 { return srgbLinF(float64(v) / 255) }
+
+// srgbLinF is srgbLin for c in [0, 1].
+func srgbLinF(c float64) float64 {
 	if c <= 0.04045 {
 		return c / 12.92
 	}
@@ -328,7 +353,7 @@ type TextStyle struct {
 	Italic     bool
 	Color      color.NRGBA
 	MaxLines   int     // 0 = unlimited
-	LineHeight unit.Sp // 0 = font default
+	LineHeight unit.Sp // 0 = SlackLineHeight(Size)
 	Align      text.Alignment
 	Wrap       text.WrapPolicy
 }
@@ -354,10 +379,15 @@ func (t *Theme) Para(gtx layout.Context, size, lineHeight unit.Sp, weight font.W
 
 // Measure returns the pixel width of single-line txt without drawing it.
 func (t *Theme) Measure(gtx layout.Context, size unit.Sp, weight font.Weight, txt string) int {
+	return t.MeasureFont(gtx, size, Font(weight), txt)
+}
+
+// MeasureFont is Measure in font f (ItalicFont's advances aren't Font's).
+func (t *Theme) MeasureFont(gtx layout.Context, size unit.Sp, f font.Font, txt string) int {
 	m := op.Record(gtx.Ops)
 	g := gtx
 	g.Constraints = layout.Constraints{Max: image.Pt(1<<20, 1<<20)}
-	d := t.text(g, LabelOpts{Font: Font(weight), Size: size, MaxLines: 1}, txt, false) // = Label, unrecorded
+	d := t.text(g, LabelOpts{Font: f, Size: size, MaxLines: 1}, txt, false) // = Label, unrecorded
 	m.Stop()
 	return d.Size.X
 }
@@ -366,10 +396,59 @@ func (t *Theme) Measure(gtx layout.Context, size unit.Sp, weight font.Weight, tx
 // emoji images (editoremoji.go).
 func (t *Theme) Editor(gtx layout.Context, e *widget.Editor, size unit.Sp, col, selection color.NRGBA) layout.Dimensions {
 	f := EditorFont(Font(Regular))
+	if !e.SingleLine && e.LineHeight == 0 {
+		// wrapped input is spaced as Slack's text, not at 1.2× the size
+		e.LineHeight, e.LineHeightScale = SlackLineHeight(size), 1
+	}
 	scanEditor(gtx, t.Shaper, e, f, size)
 	d := e.Layout(gtx, t.Shaper, f, size, TextMaterial(gtx, col), Material(gtx, selection))
 	EditorEmoji(gtx, t.Shaper, e, size, d)
 	return d
+}
+
+// EditorPlaceholder draws txt (Regular, one ellipsized line) on the
+// baseline a single-line Editor laid out with the same gtx puts its
+// line: an editor in a box taller than its line centres the line (Gio
+// patch 54: widget/text.go lineShift), and Blink puts an input's
+// placeholder on its editor's first baseline (BlockLayoutAlgorithm::
+// HandleTextControlPlaceholder). A label draws at its box's top whatever
+// the minimum height, so a placeholder drawn as a Label in the editor's
+// own box would sit above the text. Draw it just before the editor.
+func (t *Theme) EditorPlaceholder(gtx layout.Context, size unit.Sp, col color.NRGBA, txt string) layout.Dimensions {
+	minY := gtx.Constraints.Min.Y
+	g := gtx
+	g.Constraints.Min = image.Point{}
+	m := op.Record(gtx.Ops)
+	d := t.Label(g, size, Regular, col, txt)
+	call := m.Stop()
+	shift := 0
+	if free := minY - d.Size.Y; free > 0 {
+		asc, desc := t.lineMetrics(gtx, size)
+		b0 := d.Size.Y - d.Baseline
+		shift = min(max((minY-asc-desc)/2+asc-b0, 0), free)
+	}
+	st := op.Offset(image.Pt(0, shift)).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	st.Pop()
+	h := max(minY, d.Size.Y)
+	return layout.Dimensions{Size: image.Pt(d.Size.X, h), Baseline: h - (d.Size.Y - d.Baseline + shift)}
+}
+
+// lineMetrics is the UI font's ascent and descent at size, each rounded
+// (Blink's FontMetrics), as an editor's line has them.
+func (t *Theme) lineMetrics(gtx layout.Context, size unit.Sp) (asc, desc int) {
+	sh := t.Shaper
+	if sh == nil {
+		return 0, 0
+	}
+	sh.LayoutString(text.Parameters{Font: EditorFont(Font(Regular)), PxPerEm: fixed.I(gtx.Sp(size)), MaxWidth: 1 << 20, MaxLines: 1}, "x")
+	first := true
+	for g, ok := sh.NextGlyph(); ok; g, ok = sh.NextGlyph() {
+		if first {
+			asc, desc, first = g.Ascent.Round(), g.Descent.Round(), false
+		}
+	}
+	return asc, desc
 }
 
 // ---- drawing helpers ----
@@ -409,16 +488,39 @@ func rrClip(ops *op.Ops, size image.Point, radius int) clip.Op {
 	return clip.Outline{Path: CachedRRect(rr)}.Op()
 }
 
-// Border strokes a rounded rectangle outline of width w px.
+// Border draws a w px border just inside r, as a CSS border does: the
+// same width along the sides and round the corners, whatever clips at r
+// (a Clickable's area). A stroke centred on r's edge lost its outer half
+// along the sides under such a clip and kept it round the corners, so
+// every bordered button and card had thick corner "bumpers".
 //
-// A big outline's middle isn't touched: Gio draws a stroke of a rounded
-// rectangle in the bands around its hole, where it covers nothing (Gio
-// patch 42, clip.RRect.StrokeHole), when it draws at a whole-pixel offset.
+// The sides are rectangle fills and the corners one cached ring, so a big
+// outline's middle is never touched.
 func Border(gtx layout.Context, r image.Rectangle, radius, w int, c color.NRGBA) {
-	// a cached path at the origin, translated: stable op identity, so Gio
-	// tessellates the stroke once instead of every frame (see PathPen)
-	defer op.Offset(r.Min).Push(gtx.Ops).Pop()
-	paint.FillShape(gtx.Ops, c, clip.Stroke{Path: RRectPath(r.Dx(), r.Dy(), radius), Width: float32(w)}.Op())
+	dx, dy := r.Dx(), r.Dy()
+	if w <= 0 || dx <= 0 || dy <= 0 {
+		return
+	}
+	radius = max(0, min(radius, dx/2, dy/2))
+	if 2*w >= dx || 2*w >= dy { // no hole left
+		RRect(gtx, r, radius, c)
+		return
+	}
+	k := max(radius, w) // the side of each corner's square
+	Fill(gtx, image.Rect(r.Min.X+k, r.Min.Y, r.Max.X-k, r.Min.Y+w), c)
+	Fill(gtx, image.Rect(r.Min.X+k, r.Max.Y-w, r.Max.X-k, r.Max.Y), c)
+	Fill(gtx, image.Rect(r.Min.X, r.Min.Y+k, r.Min.X+w, r.Max.Y-k), c)
+	Fill(gtx, image.Rect(r.Max.X-w, r.Min.Y+k, r.Max.X, r.Max.Y-k), c)
+	ring := cachedRing(2*k, radius, w)
+	corner := func(at, quad image.Point) {
+		defer op.Offset(at.Sub(quad)).Push(gtx.Ops).Pop()
+		defer clip.Rect(image.Rectangle{Min: quad, Max: quad.Add(image.Pt(k, k))}).Push(gtx.Ops).Pop()
+		paint.FillShape(gtx.Ops, c, clip.Outline{Path: ring}.Op())
+	}
+	corner(r.Min, image.Pt(0, 0))
+	corner(image.Pt(r.Max.X-k, r.Min.Y), image.Pt(k, 0))
+	corner(image.Pt(r.Min.X, r.Max.Y-k), image.Pt(0, k))
+	corner(image.Pt(r.Max.X-k, r.Max.Y-k), image.Pt(k, k))
 }
 
 // FillPanel fills the rounded panel rr, whose clip the caller pushed,
@@ -489,6 +591,19 @@ func Image(gtx layout.Context, img paint.ImageOp, size image.Point, radius int) 
 		paint.PaintOp{}.Add(gtx.Ops)
 	}
 	return layout.Dimensions{Size: size}
+}
+
+// BorderRRect is Border for a panel with its own radius at each corner
+// (the first and last rows of a list, the ends of a split button): a
+// stroke twice as wide on rr's edge, clipped to rr, so the same w px show
+// along the sides and round the corners whatever else clips at rr.
+func BorderRRect(gtx layout.Context, rr clip.RRect, w int, c color.NRGBA) {
+	if w <= 0 || rr.Rect.Empty() {
+		return
+	}
+	path := CachedRRect(rr)
+	defer clip.Outline{Path: path}.Op().Push(gtx.Ops).Pop()
+	paint.FillShape(gtx.Ops, c, clip.Stroke{Path: path, Width: float32(2 * w)}.Op())
 }
 
 // Placeholder draws the neutral tile shown while an image loads.

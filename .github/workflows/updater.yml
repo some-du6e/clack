@@ -9,26 +9,6 @@ name: updater
 # Preferences > Clack > Updates and the update UI in each state, plus
 # the whole window against the fake Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run updater.yml --ref <branch>)
-    paths:
-      - 'internal/desktop/**'
-      - 'internal/ui/desktop.go'
-      - 'internal/ui/update_*.go'
-      - 'internal/ui/theme/progress.go'
-      - 'internal/ui/chrome.go'
-      - 'internal/ui/slackc_shell.go'
-      - 'internal/ui/secondary.go'
-      - 'internal/ui/macmenu*.go'
-      - 'internal/ui/actions.go'
-      - 'internal/ui/prefs_sections.go'
-      - 'internal/ui/clack_prefs*.go'
-      - 'internal/ui/prefs_form.go'
-      - 'internal/ui/popups/actions_menus.go'
-      - 'README.md'
-      - 'cmd/clack/**'
-      - 'packaging/windows/**'
-      - '.github/workflows/updater.yml'
   pull_request:
   workflow_dispatch:
 
@@ -49,6 +29,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15 # budget: 1.5 x p95 (4.5 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -70,6 +51,7 @@ jobs:
     # action card, restart dialog, message boxes) in each state, light and
     # dark; then the whole window against the fake Slack
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (4.7 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -87,7 +69,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$UPDATE_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestUpdatePrefsShots$|TestUpdateUIShots$|TestUpdateAppShots$' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 10m -run 'TestUpdatePrefsShots$|TestUpdateUIShots$|TestUpdateAppShots$' ./internal/ui/
           ls "$UPDATE_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
@@ -97,6 +79,7 @@ jobs:
 
   windows-installer-upgrade:
     runs-on: windows-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (6.4 min) + 3, docs/CI-SPEED.md
     defaults:
       run:
         shell: pwsh
@@ -152,7 +135,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
+            choco install innosetup -y --no-progress --execution-timeout=300
             if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
           }
           foreach ($v in '0.0.1', '0.0.2') {

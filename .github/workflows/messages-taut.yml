@@ -4,12 +4,6 @@ name: messages-taut
 # plugin acceptance tests (ShutUpSlackbot, Censorship, BringBackSlackbot,
 # UserPronouns, WhoReacted, ShowSendingBot, IdvStatus, ShowRealUser) plus the zero-cost benchmark, on synthetic state.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run messages-taut.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/**"
-      - ".github/workflows/messages-taut.yml"
   workflow_dispatch:
     inputs:
       ref:
@@ -19,7 +13,7 @@ on:
 # Taut is third-party code (GPLv3) built and run here: by default CI uses the
 # reviewed commit TAUT_PIN; dispatch with ref=main (or any ref) to test upstream.
 env:
-  TAUT_PIN: 6fe5123e3b4cffaa16c6dda71291ad5d82cdad37
+  TAUT_PIN: b1b9bd90466f8f60c98205c25019b1a87be6781c
   GIO_DEPS: libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config
 permissions:
   contents: read
@@ -34,6 +28,7 @@ concurrency:
 jobs:
   plugins:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.6 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

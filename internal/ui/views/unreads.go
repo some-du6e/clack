@@ -60,6 +60,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/expandable"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/popups"
@@ -150,8 +151,10 @@ type Unreads struct {
 func NewUnreads(h Host) *Unreads {
 	v := &Unreads{base: newBase(h), newCount: map[string]int{}, msgs: map[string]*unrMsg{}, active: -1,
 		rng: rand.New(rand.NewSource(time.Now().UnixNano()))}
+	v.viewCtx = expandable.ViewUnreads // their previews' expandables (expander.go)
 	v.list.Axis = layout.Vertical
 	v.pickEmpty()
+	v.mediaPane = "unreads"
 	return v
 }
 
@@ -1233,14 +1236,18 @@ func (v *Unreads) message(gtx C, r unrRow) D {
 		v.msgs[key] = s
 	}
 	hovered := s.hv.Update(gtx.Source)
+	menu := false // opened once the body laid out: it may be the body's (content_menu.go)
 	for {
 		ev, ok := gtx.Event(pointer.Filter{Target: &s.ctx, Kinds: pointer.Press})
 		if !ok {
 			break
 		}
 		if e, ok := ev.(pointer.Event); ok && ctxclick.Press(e) {
-			v.messageMenu(*m)
+			menu = true
 		}
+	}
+	if menu {
+		defer v.messageMenu(gtx, *m)
 	}
 	w := gtx.Constraints.Max.X
 	name, av := v.authorOf(m)
@@ -1282,7 +1289,7 @@ func (v *Unreads) message(gtx C, r unrRow) D {
 	if r.header {
 		func() {
 			defer op.Offset(image.Pt(gtx.Dp(20), gtx.Dp(8))).Push(gtx.Ops).Pop()
-			v.avatar(gtx, av, 36)
+			v.msgAvatar(gtx, m, av, 36)
 		}()
 	} else if hovered {
 		// the compact time, right-aligned in the 36px gutter
@@ -1301,24 +1308,30 @@ func (v *Unreads) message(gtx C, r unrRow) D {
 		}
 		fill(gtx, rr, bg)
 	}
-	call.Add(gtx.Ops)
+	// the row's hover and right-click target are the content's parent
+	// (threads.go msg: a sibling on top took the pointer from the body)
 	st := clip.Rect(rr).Push(gtx.Ops)
 	s.hv.Add(gtx.Ops)
-	pass := pointer.PassOp{}.Push(gtx.Ops)
 	event.Op(gtx.Ops, &s.ctx)
-	pass.Pop()
+	call.Add(gtx.Ops)
 	st.Pop()
 	return D{Size: rr.Size()}
 }
 
 // messageMenu opens the message's context menu at the pointer.
-func (v *Unreads) messageMenu(m core.Message) {
+func (v *Unreads) messageMenu(gtx C, m core.Message) {
 	ph, ok := v.h.(popups.Host)
 	if !ok {
 		v.h.OpenMessageMenu(image.Point{}, m)
 		return
 	}
 	at := v.menuAt().Min
+	// what the press was on in the body (an image, a link, a mention, a
+	// file: popups.ContentMenu), as the channel's list opens it
+	if o, ok := v.contentMenu(gtx, ph, at, m); ok {
+		ph.ShowOverlay(o)
+		return
+	}
 	ph.ShowOverlay(popups.NewMessageContextMenu(ph, at, m, popups.InChannel, popups.MessageMenuOpts{}))
 }
 
@@ -1391,13 +1404,13 @@ func (v *Unreads) emptyState(gtx C) D {
 				ts := theme.TextStyle{Size: 22, LineHeight: 30, Weight: wBlack, Color: col, Align: text.Middle}
 				if filtered {
 					name := v.filterLabel()
-					return v.th.Layout(gtx, ts, "You're caught up on "+name+"!")
+					return popups.TextBox(gtx, v.th, ts, "You're caught up on "+name+"!")
 				}
 				lines := v.empty.one
 				if v.empty.two != "" {
 					lines += "\n" + v.empty.two
 				}
-				return v.th.Layout(gtx, ts, lines)
+				return popups.TextBox(gtx, v.th, ts, lines)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if !filtered {

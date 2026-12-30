@@ -267,16 +267,28 @@ var on = []string{"on"}
 // experimentReads: every experiment Clack's code reads, with the groups it
 // compares against ("on" unless noted).
 var experimentReads = map[string][]string{
+	// a data_visualization block's More actions: Copy as image
+	// (popups/chart_menu.go, canvas-data-visualization-block v4Jz)
+	"data_visualization_copy_image": on,
+	// a split_button's chevron and its Menu of the secondary actions
+	// (ui/blockkit/splitbutton.go, boot-shared wAPv); not the account's
+	"bk_refresh_split_button": on,
 	// sidebar (sidebar_rules.go, section menus, prefs)
 	"filter_dormant_channels": on, "improve_mute_pref": on, "dm_recency_sort_rollout": {"without_edu", "with_edu"},
 	"programmable_sidebar_dm_history": on, "vip_section_pref": on, "agents_in_dm_sidebar": on, "agents_in_dm_sidebar_pref": on,
-	"sidebar_section_search": on, "add_channels_channel_sections_slackathon": on, "mute_channel_edu": on,
-	"sidebar_text_filter": on, "sidebar_text_filter_m2": on, "sidebar_text_filter_m3": on, "temp_mute": on, "manage_conversations_strings": on,
+	"sidebar_section_search": on, "mute_channel_edu": on,
+	"sidebar_text_filter": on, "sidebar_text_filter_m2": on, "sidebar_text_filter_m3": on, "temp_mute": on,
 	"thread_root_selected_state": on, "suggested_sections_auto_sort_v2": on, "suggested_sections_auto_sort_killswitch": on, "meeting_assistant": on,
 	"mpdm_naming": on, "sc_mpdm_naming": on, "mpdm_notifications_advanced_option": on, "silent_sidebar": on,
 	"channel_ia_header_refinements": on,
 	// bookmark folders' add menu (views/folder_tab_more.go: THeG, sUmX)
 	"unified_file_picker": on, "surfaces_skills_unipicker": on,
+	// the inline video player: a file titled "loop" loops (videoplayer, fIJO);
+	// clips_pip: the mini player (videoplayer/pip.go, yF7D, YPBt)
+	"looping_video_option": on, "clips_pip": on,
+	// the audio player's card gets the speed and transcript controls
+	// (videoplayer/audio.go, JG3p)
+	"transcribe_opt_in_ui_v2": on,
 	// rail (rail.go)
 	"unified_global_triage": on, "activity_in_home_prototype": on, "activity_inbox": on, "activity_with_sidebar": on,
 	// the Activity badge's entry types (activity_badges.go)
@@ -288,19 +300,23 @@ var experimentReads = map[string][]string{
 	"activity_entry_layout_revisions_2": on, "activity_inbox_remove_persistent_detail_panel": on,
 	"activity_bot_item_type_reads": on, "activity_automations_only": on, "exclude_automations_filter": on,
 	"agent_status_in_activity": on, "agent_command_center": on,
+	// the thread pane's first page (thread_pages.go: requestReplies, gOq3)
+	"threads_perf_quality": on,
 	// views
 	"activity_global_settings": on, "slackbot_unread_v2": on, "unified_files_3p_primary_custom_sections": on,
 	"lists_tabbing_navigation": on, "miles_davis_themes": on,
 	"availability_prefs_section": on, "status_improvements": on, "activity_bulk_unread_tool": on,
 	"lists_grid_todos": on,
 	// channel header, tabs and details (channel.go, views/details*.go)
-	"ai_channel_exclusions": on, "mcp_ai_channel_exclusions": on, "enable_new_channel_settings": on,
+	"ai_channel_exclusions": on, "enable_new_channel_settings": on,
 	"move_channel_tabs_settings": on, "mpdm_default_exclude_history_clients_webapp": on,
-	"channel_topic_purpose_setting_restrict_to_channel_managers": on, "channel_details_agents_apps_tab": on,
-	"list_channel_tab_show_view_name_fe": on, "lists_channel_tabs_default_view": on,
+	"channel_details_agents_apps_tab":        on,
+	"canvas_read_only_role":                  on,
+	"hide_add_canvas_tab_after_tab_creation": {"treatment"},
+	"list_channel_tab_show_view_name_fe":     on, "lists_channel_tabs_default_view": on,
 	ExpChannelJoinWithAgents: on, ExpChannelHeaderWithAgents: on, ExpAgentsInChannelsImprovements: on, // the join card and header count (channel_agents.go)
 	// secondary views, messages and workflows (merged from their branches)
-	"nested_secondary_view": on, "secondary_view_default_width": on, "unread_thread_indication_in_replybar": on,
+	"nested_secondary_view": on, "secondary_view_default_width": on, "unread_thread_indication_in_replybar": on, "replybar_unread_reliability_fix": on,
 	"workflow_execution_window": on, "enable_wfb_ai_answer_step": on,
 	// drafts (backend.go: the sidebar's draft pencil)
 	"draft_management_in_composer": {"treatment"}, "sidebar_draft_indicator_menu_and_thread_inclusion": on,
@@ -308,9 +324,14 @@ var experimentReads = map[string][]string{
 	"show_as_agent": on, "agent_badge": on, "support_lots_of_agents": on,
 	"system_messages_redesign_m1": on, "flat_message_heading_scale": on, "portable_content_composer": {"treatment"},
 	"message_actions_truncate": on, "agent_identity_overrides": on,
+	"mentions_full_names_only_pref": on, // a message slug's DM partner, a mention's name (msg_slug.go: N1tw's k, realNamesInMentions)
 	// composer and autocomplete
-	"composer_smart_symbols": on, "slash_command_failed_dedupe": on, "autocomplete_frequently_used_emojis_frecency": on,
+	"slash_command_failed_dedupe": on, "autocomplete_frequently_used_emojis_frecency": on,
+	"slack_seasonal_delight":         on, // the picker's Halloween emoji pack call to action (emoji_pack_cta.go: nkcv k)
 	"rich_text_headers_and_dividers": on, "updated_scheduled_sends_desktop": on, "giphy_fixed_width": on,
+	// /feedback's dialog and its note (composer/slash_local.go, popups/user_feedback.go: tCkD, VhHZ);
+	// feedback_disabled_orgs' treatment makes /feedback UNKNOWN_COMMAND (slash_local.go: P+cE, 9lMd)
+	"slash_feedback_in_modal": on, "slash_feedback_modal_warning": on, "feedback_disabled_orgs": {"treatment"},
 	"autocomplete_demote_flannel_passthrough_rltv_exact_match": {"on", "treatment"},
 	"ml_fuzzy_match_beyond_word_boundaries_v2":                 {"on", "treatment"},
 	"emoji_exact_match_boost":                                  on,
@@ -319,6 +340,7 @@ var experimentReads = map[string][]string{
 	"invite_slash_command_in_threads":                          on,
 	"ia4_slash_command_fe":                                     on,
 	"unarchive_channel_banner_polish":                          on,
+	ExpExternalHuddles:                                         on, // the + button's and menu's upload gates (upload_gates.go), and the audio clip button (clips.go)
 	// code channels
 	"session_channels": on, "session_channels_code_tab_pr": on,
 	"session_channels_inline_diff": on, "code_channels_naming": on, "session_channel_views": on,
@@ -335,20 +357,22 @@ var experimentReads = map[string][]string{
 	"huddles_new_grids":    on,
 	"huddles_status_ultra": on, // the rail's status emoji drops the huddle's headphones (dnd.go SelfStatusEmoji)
 	// search and the switcher (search*.go, popups/search_*)
-	"desktop_search_recents_read": on, "desktop_search_recents_write": on, "omni_quick_message_results": on,
+	"desktop_search_recents_read": on, "desktop_search_recents_write": on,
 	"search_autocomplete_promote_exact_name_matches": {"treatment_3", "treatment_5"},
-	"search_explore_freshness_signals":               on,
 	// the search box's completers (popups/search_filter_*): the date
 	// modifiers go to the date picker; type: lists Surfaces
 	"omni_date_quick_filters": on, "surfaces_synth_view": on,
 	// prefs, status, focus, notifications, emoji picker
 	"emoji_skin_tone_picker_improvement": on, "focus_mode_custom_duration": {"treatment"},
-	"defer_notification_3p_streaming": on,
+	"defer_notification_3p_streaming": on, "message_sound_debounce": on,
 	// the standard emoji set everything reads (emoji_set.go)
 	ExpEmojiV17: on,
 	// desktop notifications (ui/notify.go, huddleui/invite.go): Slack's
 	// notification ids and groups, translated buttons, an invite's Decline
 	"desktop_notification_actions": on,
+	// a thread link to its latest reply (ui/jump.go jumpLatest, cdTA Mz):
+	// on, the thread opens at its newest reply; off, at its root
+	"thread_latest_reply_permalink": on,
 	// files
 	"file_trash_updates": on,
 	// Edit profile's photo panes (ui/popups/profile_edit.go epPhotoComp):
@@ -359,7 +383,6 @@ var experimentReads = map[string][]string{
 	"slack_kit_v2_button":                        on,
 	"a11y_no_auto_highlight_search_multi_select": {"on", "treatment"},
 	"basic_select_placeholder_option":            {"on", "treatment"},
-	"custom_file_sections":                       on, // the Files sidebar's starred file collection (views/files.go)
 	// message actions (ui/popups actions_forward.go, actions_flag.go): the
 	// share dialog's schedule caret and Save Draft; the flag row's custom
 	// group DM names and its cross-org rules

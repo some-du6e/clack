@@ -19,25 +19,6 @@ name: emoji-picker
 # (internal/ui/messages) shoots a channel with three :grin: (jumbomoji),
 # inline emoji, reactions and a status emoji at 100%, 125% and 150%.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run emoji-picker.yml --ref <branch>)
-    paths:
-      - "internal/frecency/**"
-      - "internal/core/frecency*.go"
-      - "internal/emoji/**"
-      - "internal/imgcache/**"
-      - "internal/ui/theme/emoji*"
-      - "internal/ui/theme/theme.go"
-      - "internal/ui/theme/text.go"
-      - "internal/ui/messages/emoji_sharp*"
-      - "internal/ui/richview/emoji.go"
-      - "internal/ui/slackc/paint.go"
-      - ".github/scripts/emoji_render_compare.py"
-      - "internal/ui/popups/emoji*"
-      - "internal/ui/popups/style.go"
-      - "internal/ui/messages/quickreact*"
-      - "internal/fakeslack/fakeslack.go"
-      - ".github/workflows/emoji-picker.yml"
   workflow_dispatch:
     inputs:
       only:
@@ -62,6 +43,7 @@ jobs:
   emoji-picker:
     if: ${{ inputs.only != 'emoji-sharp' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (4.8 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -90,7 +72,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$EMOJI_SHOTS_DIR"
-          xvfb-run -a go test -p 1 -count=1 -v -run 'TestEmojiPickerShots|TestEmojiTabRow' ./internal/ui/popups 2>&1 | tee dist/emoji-picker-shots.log
+          xvfb-run -a go test -p 1 -count=1 -v -run 'TestEmojiPickerShots|TestEmojiTabRow|TestEmojiPackCTAPixels' ./internal/ui/popups 2>&1 | tee dist/emoji-picker-shots.log
           ls -la "$EMOJI_SHOTS_DIR"
       # Slack's light picker: its markup rebuilt from the web client's
       # source with Slack's own CSS (popups/testdata/slack-picker), drawn
@@ -121,6 +103,7 @@ jobs:
 
   emoji-sharp-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.3 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -171,6 +154,7 @@ jobs:
 
   emoji-sharp-windows:
     runs-on: windows-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.4 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

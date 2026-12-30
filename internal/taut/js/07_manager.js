@@ -1,7 +1,7 @@
 // The plugin runtime half of the manager: evaluating plugin code, scoping
 // each running plugin's TautAPI (everything it registers is undone when it
 // stops), and start/stop with Taut's 5 second timeout. Go (manager.go) owns
-// the files, config.json, secrets and the order of operations.
+// the files, plugins.json, secrets and the order of operations.
 
 const LIFECYCLE_MS = 5000
 
@@ -26,15 +26,16 @@ function createScope() {
   let tail = Promise.resolve()
   const controller = new AbortController()
   const pending = new Set()
-  const cleanups = []
+  const cleanups = new Set()
   const track = (cleanup) => {
     let done = false
     const wrapped = () => {
       if (done) return
       done = true
+      cleanups.delete(wrapped)
       cleanup?.()
     }
-    if (active) cleanups.push(wrapped)
+    if (active) cleanups.add(wrapped)
     else wrapped()
     return wrapped
   }
@@ -64,9 +65,9 @@ function createScope() {
       if (!active) return
       active = false
       controller.abort()
-      for (let i = cleanups.length - 1; i >= 0; i--) {
+      for (const cleanup of [...cleanups].reverse()) {
         try {
-          cleanups[i]()
+          cleanup()
         } catch (err) {
           error('Error disposing plugin resource:', err)
         }
@@ -142,8 +143,12 @@ function createScopedAPI(id, scope) {
   const base = makeBaseAPI()
   const tracked =
     (fn) =>
-    (...args) =>
-      scope.track(fn(...args))
+    (...args) => {
+      // Registering and immediately undoing a keyed resource can still
+      // overwrite its replacement before cleanup runs.
+      if (scope.signal.aborted) return () => {}
+      return scope.track(fn(...args))
+    }
   const experiments = new ForcedExperiments()
   scope.track(experiments.dispose)
   const openModal = (options) => {
@@ -303,7 +308,10 @@ T.check = (id, key, value) => {
 T.start = async (id, config) => {
   const entry = plugins.get(id)
   if (!entry) return `Plugin ${id} is not loaded`
-  if (entry.instance) await T.stop(id)
+  if (entry.instance) {
+    await T.stop(id)
+    if (plugins.get(id) !== entry || entry.instance) return null
+  }
   const scope = createScope()
   let instance = null
   try {
@@ -312,13 +320,14 @@ T.start = async (id, config) => {
     entry.instance = instance
     entry.scope = scope
     await withLifecycleTimeout(id, 'start', Promise.resolve().then(() => instance.start()))
+    if (entry.scope !== scope) return null
     log(`Plugin ${id} started successfully`)
     return null
   } catch (err) {
     error(`Plugin ${id} failed to start:`, err)
-    await stopRuntime(id, { instance, scope })
-    entry.instance = null
-    entry.scope = null
+    // Detach before awaiting stop. A replacement may already be running.
+    if (entry.scope === scope) await T.stop(id)
+    else if (!instance) await scope.dispose()
     return `Failed to start: ${errorText(err)}`
   }
 }
@@ -347,8 +356,11 @@ T.stop = async (id) => {
 }
 
 T.unload = async (id) => {
+  const entry = plugins.get(id)
+  if (!entry) return
   await T.stop(id)
-  plugins.delete(id)
+  // A reload or restart can claim the id while the old stop hook runs.
+  if (plugins.get(id) === entry && !entry.instance) plugins.delete(id)
 }
 
 T.running = () => [...plugins].filter(([, p]) => p.instance).map(([id]) => id)
@@ -374,6 +386,11 @@ T.dataPanelElement = (id) => {
   return G.React.createElement(Panel)
 }
 
+// Taut's manager, as far as plugins reach into it
+G.__tautPluginManager = {
+  setPluginSecret: (id, key, value) => go('setPluginSecret', id, key, String(value)),
+}
+
 /** Go → JS: once per runtime, after the host functions exist */
 T.init = () => {
   makeBaseAPI()
@@ -395,6 +412,7 @@ T.introspect = () => ({
   linkTransforms: linkTransforms.size,
   inlineMarkup: !!activeMarkup,
   sendTransforms: sendTransforms.size,
+  clipboardPatched: clipboardPatched(),
   actionable: actionableTransforms.size,
   styles: [...sheets.keys()],
   slices: [...sliceLayers.keys()],

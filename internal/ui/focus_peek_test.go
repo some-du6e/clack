@@ -184,10 +184,15 @@ func TestFocusPeekHover(t *testing.T) {
 	}
 }
 
+func TestFocusCases(t *testing.T) {
+	t.Run("PeekEscape", testFocusPeekEscape)
+	t.Run("ToggleFade", testFocusToggleFade)
+}
+
 // Escape closes the peek; with the pointer still on the button it opens
 // again only after two moves on it (PeekTrigger's ep / eh). A right press
 // on the button closes it too.
-func TestFocusPeekEscape(t *testing.T) {
+func testFocusPeekEscape(t *testing.T) {
 	e := newFocusEnv(t, func(fs *fakeslack.Server) {
 		fs.SetPrefs(map[string]any{"focus_mode_expiration_ts": focusForever})
 	})
@@ -364,7 +369,7 @@ func TestFocusButtonTransitions(t *testing.T) {
 // Turning focus mode on fades the palette into the silent sidebar's
 // (eLK8's view transition: 0.35s ease-in-out; 0.25s, Chromium's own,
 // under reduced motion), and ends on it exactly.
-func TestFocusToggleFade(t *testing.T) {
+func testFocusToggleFade(t *testing.T) {
 	for _, reduce := range []bool{false, true} {
 		e := newFocusEnv(t, nil)
 		a := e.a

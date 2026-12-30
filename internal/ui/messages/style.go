@@ -33,16 +33,26 @@ func rgba(v uint32, a float32) color.NRGBA {
 
 // colors are the message-pane colors measured from the 2026 client.
 type colors struct {
+	// raw is the see-through fills drawn inside a row (a reaction pill, a
+	// badge) as their rgba, before flatten pre-blended them over the pane
+	// (zero where one is opaque): a row over a fill of its own (the jump
+	// highlight, the hover) blends that over it instead (row.seeFill), as
+	// Slack's rgba fills do
+	raw                                          rowSee
 	Bg, Hover, Text, Text2, Text3                color.NRGBA
 	Edited, PinIcon, Muted70, TimeSystem         color.NRGBA
 	Pinned, PinnedHover, Highlight, ActiveThread color.NRGBA
 	CustomTint                                   color.NRGBA // .c-message_kit__background--labels--custom_response
 	Important                                    color.NRGBA // --dt_color-content-imp (the reply bar's Unread)
 	BadgeBg, BadgeText                           color.NRGBA
-	ReactBg, ReactHoverBorder                    color.NRGBA
-	ReactSelfBg, ReactSelfHoverBg                color.NRGBA
-	ReactSelfBorder, ReactSelfText               color.NRGBA
-	Link, NewLine, DayLine, PillBorder           color.NRGBA
+	// the deleted message's square and its trash glyph
+	// (.c-message_kit__tombstone__icon: rgba(fg_low,.13) under
+	// rgba(fg_high,.5), the glyph blended over the square)
+	TombBg, TombGlyph                  color.NRGBA
+	ReactBg, ReactHoverBorder          color.NRGBA
+	ReactSelfBg, ReactSelfHoverBg      color.NRGBA
+	ReactSelfBorder, ReactSelfText     color.NRGBA
+	Link, NewLine, DayLine, PillBorder color.NRGBA
 	// .c-message_actions__button (client-boot-styles cf726c4f): the icon
 	// rgba(var(--sk_foreground_max_solid)), and under the pointer
 	// rgba(var(--sk_foreground_min), .04) behind
@@ -83,6 +93,7 @@ var lightColors = colors{
 	Pinned: rgba(0xf2c744, 0.1), PinnedHover: rgba(0xf2c744, 0.14), Highlight: rgba(0xf2c744, 0.2),
 	// CustomTint is #1d9bd11a in both modes
 	CustomTint: rgba(0x1d9bd1, 0x1a/255.0), BadgeBg: rgba(0x1d1c1d, 0.06), BadgeText: rgb(0x454447), Important: rgb(0xc01343),
+	TombBg: rgba(0x1d1c1d, 0.13), TombGlyph: rgba(0x1d1c1d, 0.5),
 	ReactBg: rgba(0x1d1c1d, 0.06), ReactHoverBorder: rgb(0x7c7a7f),
 	// .c-reaction--reacted(:hover): base-hgl-1, content-hgl-1 bold and a
 	// 1px base-inv-hgl-1 ring; hover changes nothing
@@ -93,7 +104,9 @@ var lightColors = colors{
 	Tooltip: theme.LightPalette.Tooltip, TooltipText: theme.LightPalette.TooltipText, Skeleton: rgb(0xeaeaea), // theme/tooltip.go
 	ThreadBorder: rgba(0x1d1c1d, 0.13), ThreadBg: rgb(0xffffff), JumpBg: rgb(0x1264a3),
 	JumpText: rgb(0xffffff), FailedText: rgb(0xe01e5a), BorderStrong: rgba(0x1d1c1d, 0.3),
-	Editing: rgba(0xf2c744, 0.2), ScrollThumb: rgba(0x1d1c1d, 0.3), ScrollThumbHover: rgba(0x1d1c1d, 0.5), Selection: rgba(0x1d9bd1, 0.3),
+	// .c-scrollbar__bar: rgba(var(--sk_primary_foreground), .52), the same
+	// under the pointer (hover only shows it)
+	Editing: rgba(0xf2c744, 0.2), ScrollThumb: rgba(0x1d1c1d, 0.52), ScrollThumbHover: rgba(0x1d1c1d, 0.52), Selection: rgba(0x1d9bd1, 0.3),
 	SystemText: rgb(0x454447), HeaderBorder: rgba(0x1d1c1d, 0.13), CloseHover: rgba(0x1d1c1d, 0.06),
 	HuddleLive: rgb(0x007a5a), HuddleJoin: rgb(0x007a5a), HuddleJoinHover: rgba(0x0a4032, 0x21/255.0),
 	HuddleTile: rgba(0x1d1c1d, 0.13), HuddleTileLive: rgb(0x178f65), HuddleMissedBg: rgb(0xffe8ef),
@@ -111,8 +124,9 @@ var darkColors = colors{
 	Bg: rgb(0x1a1d21), Hover: rgb(0x222529), Text: rgb(0xf8f8f8), // --dt_color-content-pry (sender names)
 	Text2: rgb(0xababad), Text3: rgb(0xd1d2d3),
 	Edited: rgb(0x868686), PinIcon: rgb(0xe8912d), Muted70: rgba(0xe8e8e8, 0.7), TimeSystem: rgb(0xababad),
-	Pinned: rgba(0xf2c744, 0.1), PinnedHover: rgba(0xf2c744, 0.14), Highlight: rgba(0xf2c744, 0.1),
+	Pinned: rgba(0xf2c744, 0.1), PinnedHover: rgba(0xf2c744, 0.14), Highlight: rgba(0xf2c744, 0.2), // no dark override of #f2c74433
 	CustomTint: rgba(0x1d9bd1, 0x1a/255.0), BadgeBg: rgba(0xe8e8e8, 0.13), BadgeText: rgba(0xe8e8e8, 0.7), Important: rgb(0xde678a),
+	TombBg: rgba(0xe8e8e8, 0.13), TombGlyph: rgba(0xe8e8e8, 0.5),
 	ReactBg: rgba(0xe8e8e8, 0.06), ReactHoverBorder: rgba(0xe8e8e8, 0.3),
 	// .sk-client-theme--dark .c-reaction--reacted: a solid base-inv-hgl-1
 	// pill, no ring, content-pry text (bold), the same under the pointer
@@ -123,7 +137,9 @@ var darkColors = colors{
 	Tooltip: theme.DarkPalette.Tooltip, TooltipText: theme.DarkPalette.TooltipText, Skeleton: rgb(0x2c2d30), // theme/tooltip.go
 	ThreadBorder: rgba(0xe8e8e8, 0.13), ThreadBg: rgb(0x1a1d21), JumpBg: rgb(0x1d9bd1),
 	JumpText: rgb(0xffffff), FailedText: rgb(0xe01e5a), BorderStrong: rgba(0xe8e8e8, 0.3),
-	Editing: rgba(0xf2c744, 0.14), ScrollThumb: rgba(0xe8e8e8, 0.3), ScrollThumbHover: rgba(0xe8e8e8, 0.5), Selection: rgba(0x1d9bd1, 0.4),
+	// .c-scrollbar__bar over the dark theme's sk_primary_foreground
+	// (209, 210, 211)
+	Editing: rgba(0xf2c744, 0.14), ScrollThumb: rgba(0xd1d2d3, 0.52), ScrollThumbHover: rgba(0xd1d2d3, 0.52), Selection: rgba(0x1d9bd1, 0.4),
 	SystemText: rgb(0xababad), HeaderBorder: rgba(0xe8e8e8, 0.13), CloseHover: rgba(0xe8e8e8, 0.06),
 	HuddleLive: rgb(0x3daa7c), HuddleJoin: rgb(0x177e56), HuddleJoinHover: rgba(0xd8f5e9, 0x14/255.0),
 	HuddleTile: rgba(0xe8e8e8, 0.13), HuddleTileLive: rgb(0x3daa7c), HuddleMissedBg: rgb(0x300005),
@@ -155,18 +171,36 @@ var (
 	lightFlat, darkFlat colors
 )
 
+// rowSee is colors' see-through fills before flatten (colors.raw).
+type rowSee struct {
+	BadgeBg, ReactBg, ReactSelfBg, ReactSelfHoverBg, TombBg, HuddleTile color.NRGBA
+}
+
 // flatten pre-blends the translucent row/pill fills over the pane color in
 // sRGB, the way browsers composite CSS rgba(). Gio blends in linear light,
 // which makes e.g. rgba(242,199,68,.1) on the dark pane look far brighter
 // than Slack's.
 func flatten(c colors) colors {
 	bg := c.Bg
+	for _, p := range []struct{ fill, raw *color.NRGBA }{{&c.BadgeBg, &c.raw.BadgeBg}, {&c.ReactBg, &c.raw.ReactBg},
+		{&c.ReactSelfBg, &c.raw.ReactSelfBg}, {&c.ReactSelfHoverBg, &c.raw.ReactSelfHoverBg}, {&c.TombBg, &c.raw.TombBg},
+		{&c.HuddleTile, &c.raw.HuddleTile}} {
+		*p.raw = color.NRGBA{}
+		if p.fill.A > 0 && p.fill.A < 255 {
+			*p.raw = *p.fill
+		}
+	}
 	for _, p := range []*color.NRGBA{&c.Hover, &c.Pinned, &c.PinnedHover, &c.Highlight, &c.Editing, &c.CustomTint,
-		&c.BadgeBg, &c.ReactBg, &c.ReactSelfBg, &c.ReactSelfHoverBg, &c.ToolbarHoverBg, &c.CloseHover,
+		&c.BadgeBg, &c.ReactBg, &c.ReactSelfBg, &c.ReactSelfHoverBg, &c.TombBg, &c.ToolbarHoverBg, &c.CloseHover,
 		&c.DayLine, &c.PillBorder, &c.ThreadBorder, &c.HeaderBorder, &c.BorderStrong, &c.ReactHoverBorder, &c.Muted70, &c.HuddleTile,
 		&c.FindBorder} {
 		*p = richview.Over(*p, bg)
 	}
+	// the scrollbar's bar stays see-through (over rows, images, the
+	// hover), its alpha such that over the pane it lands where Slack's
+	// sRGB blend does
+	c.ScrollThumb = theme.LinearAlpha(c.ScrollThumb, bg)
+	c.ScrollThumbHover = theme.LinearAlpha(c.ScrollThumbHover, bg)
 	return c
 }
 
@@ -225,9 +259,15 @@ func fill(ops *op.Ops, r image.Rectangle, c color.NRGBA) {
 	paint.FillShape(ops, c, clip.Rect(r).Op())
 }
 
+// rrectHook sees every rounded fill rrect paints (tests).
+var rrectHook func(r image.Rectangle, c color.NRGBA)
+
 func rrect(ops *op.Ops, r image.Rectangle, radius int, c color.NRGBA) {
 	if c.A == 0 || r.Empty() {
 		return
+	}
+	if rrectHook != nil {
+		rrectHook(r, c)
 	}
 	paint.FillShape(ops, c, clip.UniformRRect(r, radius).Op(ops))
 }
@@ -314,7 +354,22 @@ func lineBox(gtx layout.Context, s textStyle, w layout.Widget) layout.Dimensions
 	call.Add(gtx.Ops)
 	t.Pop()
 	h := max(gtx.Sp(unit.Sp(s.lineH)), bl)
+	// a wrapped label: Gio's baselines are lineH apart, so each line past
+	// the first adds a whole line box (d is the first ascent, those
+	// pitches and the last descent)
+	if lh := gtx.Sp(unit.Sp(s.lineH)); lh > 0 {
+		content := int((uiExt.Ascent + uiExt.Descent) * s.size * gtx.Metric.PxPerSp)
+		h += max(0, (d.Size.Y-content+lh/2)/lh) * lh
+	}
 	return layout.Dimensions{Size: image.Pt(d.Size.X, h), Baseline: h - bl}
+}
+
+// wrapLabel draws txt wrapped at the constraints' width in CSS line boxes:
+// Slack's foreword and intro text wraps (text-wrap: wrap), where label
+// alone cuts it to one line.
+func wrapLabel(gtx layout.Context, th *theme.Theme, s textStyle, txt string) layout.Dimensions {
+	s.maxLines = 1 << 10
+	return lineBox(gtx, s, func(gtx layout.Context) layout.Dimensions { return label(gtx, th, s, txt) })
 }
 
 // measure returns the width of single-line text.
@@ -347,7 +402,30 @@ func at(gtx layout.Context, x, y int, w layout.Widget) layout.Dimensions {
 
 // drawAvatar paints an avatar (or a placeholder while it loads).
 func drawAvatar(gtx layout.Context, h Host, url string, r image.Rectangle, c *colors) {
-	paintAvatar(gtx, h.Images(), url, r, c)
+	paintAvatar(gtx, h.Images(), avatarFor(h, url, r.Dx()), r, c)
+}
+
+// avatarFor is the picture to paint for a member's avatar url in a box px
+// device pixels across (core.AvatarAt: a larger image past 72px, not the
+// 72px one scaled up), the one asked for drawn while the larger one loads.
+func avatarFor(h Host, url string, px int) string {
+	a := h.Core()
+	if a == nil {
+		return url
+	}
+	big := a.AvatarAt(url, px)
+	if big == url || h.Images() == nil {
+		return url
+	}
+	if _, ok := h.Images().Get(big, px); ok {
+		return big
+	}
+	// the larger one isn't there: the one asked for while it loads, and
+	// for good if it failed (never an empty box where a picture loads)
+	if h.Images().Failed(big, px) || h.Images().Loaded(url) {
+		return url
+	}
+	return big
 }
 
 // paintAvatar is BaseAvatar (client-boot xc3R) in r: the picture, or
@@ -359,7 +437,12 @@ func drawAvatar(gtx layout.Context, h Host, url string, r image.Rectangle, c *co
 // .c-avatar--no_image, rgba(var(--sk_foreground_low_solid)) in the
 // avatar's rounded square, until "names" resolves the row again.
 func paintAvatar(gtx layout.Context, imgs *imgcache.Cache, url string, r image.Rectangle, c *colors) {
-	radius := avatarRadius(r.Dx())
+	paintAvatarRadius(gtx, imgs, url, r, c, avatarRadius(r.Dx()))
+}
+
+// paintAvatarRadius is paintAvatar with the corners a class gives the
+// avatar (the DM foreword's .p-new_im_foreword-entity__avatar: 9px).
+func paintAvatarRadius(gtx layout.Context, imgs *imgcache.Cache, url string, r image.Rectangle, c *colors, radius int) {
 	if isDefaultBotAvatar(url) {
 		if img, ok := defaultBotAvatarImage(); ok {
 			richview.DrawImage(gtx.Ops, img, r, radius, true)
@@ -385,7 +468,7 @@ func avatarFill(url string, c *colors) color.NRGBA {
 }
 
 // drawEmoji paints an emoji image contained in r.
-func drawEmoji(gtx layout.Context, h Host, url string, r image.Rectangle) bool {
+func drawEmoji(gtx layout.Context, h TipHost, url string, r image.Rectangle) bool {
 	if url == "" || h.Images() == nil {
 		return false
 	}
@@ -398,7 +481,7 @@ func drawEmoji(gtx layout.Context, h Host, url string, r image.Rectangle) bool {
 
 // drawEmojiAt is drawEmoji with the picture decoded at px (sharper under
 // a transform that grows it), else at r's size while that loads.
-func drawEmojiAt(gtx layout.Context, h Host, url string, r image.Rectangle, px int) bool {
+func drawEmojiAt(gtx layout.Context, h TipHost, url string, r image.Rectangle, px int) bool {
 	if url != "" && h.Images() != nil && px != r.Dx() {
 		if img, ok := h.Images().Get(url, px); ok {
 			richview.DrawImage(gtx.Ops, img, r, 0, false)

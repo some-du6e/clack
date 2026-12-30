@@ -494,6 +494,7 @@ func (v *View) layoutFlex(b *box, cw, ch, avail, lo, hi, hlo, hhi float32, c lc)
 	}
 
 	// final item layout and placement
+	firstBaseAln := false // b.base is a baseline-aligned item's
 	for li := range lines {
 		ln := &lines[li]
 		its := items[ln.i0:ln.i1]
@@ -625,8 +626,15 @@ func (v *View) layoutFlex(b *box, cw, ch, avail, lo, hi, hlo, hhi float32, c lc)
 				k.y = cy + mpos
 			}
 			pos += it.mm0 + mainB + it.mm1 + gapMain + between
-			if b.base < 0 && k.base >= 0 && li == 0 {
-				b.base = k.y + k.base
+			// the first line's baseline (CSS Flexbox 8.5): a baseline-aligned
+			// item's, else the first item's that has one. A flex member link's
+			// centred avatar then neither sets the row's baseline nor puts
+			// the name after it below the text beside the link.
+			if li == 0 && k.base >= 0 {
+				if baseFromAln := row && al == css.AlignBaseline && ln.hasBaseAln; b.base < 0 || baseFromAln && !firstBaseAln {
+					b.base = k.y + k.base
+					firstBaseAln = firstBaseAln || baseFromAln
+				}
 			}
 			if k.lastBase >= 0 {
 				b.lastBase = k.y + k.lastBase
@@ -651,10 +659,34 @@ func abs32(x float32) float32 {
 	return x
 }
 
+type gridRow struct {
+	i0, i1 int
+	w, h   float32 // the items' column width; the row's height
+}
+
+// gridWidth sets how wide item k is laid out in a column w wide and
+// returns its justification: an auto width fills the column, unless
+// justify-self or the grid's justify-items places it, at its content's
+// width.
+func (v *View) gridWidth(grid, k *box, w float32, kc *lc) css.Align {
+	js := k.st.JustifySelf
+	if js == css.AlignAuto {
+		js = grid.st.JustifyItems
+	}
+	if k.st.Width.IsAuto() {
+		if js == css.AlignStart || js == css.AlignCenter || js == css.AlignEnd {
+			kc.shrink = true
+		} else {
+			kc.fixedW, kc.fixW = true, max(w-k.m[1]-k.m[3], 0)
+		}
+	}
+	return js
+}
+
 // layoutGrid lays out a grid as an N-column flow (grid-template-columns
 // repeat(N, …) / N tracks): equal columns, rows as tall as their tallest
-// item, items stretched.
-func (v *View) layoutGrid(b *box, cw, ch, avail, lo, hi float32, c lc) (float32, float32) {
+// item and sharing any spare height, items stretched unless aligned.
+func (v *View) layoutGrid(b *box, cw, ch, avail, lo, hi, hlo, hhi float32, c lc) (float32, float32) {
 	st := &b.st
 	cx := b.bd[3] + b.pad[3]
 	cy := b.bd[0] + b.pad[0]
@@ -695,35 +727,88 @@ func (v *View) layoutGrid(b *box, cw, ch, avail, lo, hi float32, c lc) (float32,
 	if colW < 0 {
 		colW = 0
 	}
+	// size the rows first: a definite height leaves space that
+	// align-content shares out below
+	var rows []gridRow
 	y := float32(0)
-	for r := 0; r*n < len(items); r++ {
-		row := items[r*n : min((r+1)*n, len(items))]
-		rh := float32(0)
-		for i := range row {
-			k := row[i].b
-			v.edges(k, cw)
-			fw := colW - k.m[1] - k.m[3]
-			if !k.st.Width.IsAuto() {
-				v.layout(k, lc{availW: colW, cbW: colW, cbH: -1, measure: true, bfc: true})
-			} else {
-				v.layout(k, lc{availW: colW, cbW: colW, cbH: -1, measure: true, bfc: true, fixedW: true, fixW: max(fw, 0)})
-			}
-			rh = max(rh, k.h+k.m[0]+k.m[2])
+	for i0, i1 := 0, 0; i0 < len(items); i0 = i1 {
+		// a row: up to n items, or one that spans every column
+		span := items[i0].b.st.GridSpanAll
+		for i1 = i0 + 1; !span && i1 < len(items) && i1-i0 < n && !items[i1].b.st.GridSpanAll; i1++ {
 		}
-		for i := range row {
-			k := row[i].b
-			kc := lc{availW: colW, cbW: colW, cbH: rh, measure: c.measure, bfc: true}
-			if k.st.Width.IsAuto() {
-				kc.fixedW, kc.fixW = true, max(colW-k.m[1]-k.m[3], 0)
+		r := gridRow{i0: i0, i1: i1, w: colW}
+		if span {
+			r.w = cw
+		}
+		for i := i0; i < i1; i++ {
+			k := items[i].b
+			v.edges(k, cw)
+			kc := lc{availW: r.w, cbW: r.w, cbH: -1, measure: true, bfc: true}
+			v.gridWidth(b, k, r.w, &kc)
+			v.layout(k, kc)
+			r.h = max(r.h, k.h+k.m[0]+k.m[2])
+		}
+		rows = append(rows, r)
+		y += r.h + rowGap
+	}
+	if len(rows) > 0 {
+		y -= rowGap
+	}
+	if ch < 0 {
+		ch = clampF(y, hlo, hhi)
+	}
+	b.contentH = y + b.pad[0] + b.pad[2] // rows past a max-height scroll
+	// align-content: "normal" stretches the (auto) rows over a definite
+	// height, so an item centres in the box, not in its own line
+	pos, between := float32(0), float32(0)
+	if free, nr := ch-y, float32(len(rows)); nr > 0 {
+		switch st.AlignContent {
+		case css.AlignAuto, css.AlignStretch:
+			if free > 0 {
+				for i := range rows {
+					rows[i].h += free / nr
+				}
 			}
+		case css.AlignEnd:
+			pos = free
+		case css.AlignCenter:
+			pos = free / 2
+		case css.AlignSpaceBetween:
+			if nr > 1 && free > 0 {
+				between = free / (nr - 1)
+			}
+		case css.AlignSpaceAround:
+			if free > 0 {
+				between = free / nr
+				pos = between / 2
+			}
+		case css.AlignSpaceEvenly:
+			if free > 0 {
+				between = free / (nr + 1)
+				pos = between
+			}
+		}
+	}
+	for _, r := range rows {
+		rh := r.h
+		for i := r.i0; i < r.i1; i++ {
+			k := items[i].b
+			kc := lc{availW: r.w, cbW: r.w, cbH: rh, measure: c.measure, bfc: true}
+			js := v.gridWidth(b, k, r.w, &kc)
 			al := v.alignSelf(b, k)
 			if al == css.AlignStretch && k.st.Height.IsAuto() {
 				kc.fixedH, kc.fixH = true, max(rh-k.m[0]-k.m[2], 0)
 			}
 			v.layout(k, kc)
 			k.lp = b
-			k.x = cx + float32(i)*(colW+colGap) + k.m[3]
-			k.y = cy + y + k.m[0]
+			k.x = cx + float32(i-r.i0)*(colW+colGap) + k.m[3]
+			switch js {
+			case css.AlignCenter:
+				k.x += (r.w - k.w - k.m[1] - k.m[3]) / 2
+			case css.AlignEnd:
+				k.x += r.w - k.w - k.m[1] - k.m[3]
+			}
+			k.y = cy + pos + k.m[0]
 			switch al {
 			case css.AlignCenter:
 				k.y += (rh - k.h - k.m[0] - k.m[2]) / 2
@@ -734,14 +819,8 @@ func (v *View) layoutGrid(b *box, cw, ch, avail, lo, hi float32, c lc) (float32,
 				b.base = k.y + k.base
 			}
 		}
-		y += rh + rowGap
-	}
-	if len(items) > 0 {
-		y -= rowGap
+		pos += rh + rowGap + between
 	}
 	b.fitems = items
-	if ch < 0 {
-		ch = y
-	}
 	return cw, ch
 }

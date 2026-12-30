@@ -6,20 +6,6 @@ name: canvas-shots
 # Synthetic only: nothing here talks
 # to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run canvas-shots.yml --ref <branch>)
-    paths:
-      - "internal/canvas/**"
-      - "internal/ui/canvasview/**"
-      - "internal/fakeslack/canvas*"
-      - "internal/fakeslack/canvases/**"
-      - "internal/core/canvas*.go"
-      - "internal/ui/icons/canvas*.go"
-      - "internal/ui/file_section_button*.go"
-      - "internal/ui/canvas_comments*.go"
-      - "internal/ui/views/canvas_comments*.go"
-      - "internal/ui/messages/thread_comment*.go"
-      - ".github/workflows/canvas-shots.yml"
   workflow_dispatch:
 
 env:
@@ -37,6 +23,7 @@ concurrency:
 jobs:
   canvas-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # budget: 1.5 x p95 (9.4 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -55,7 +42,7 @@ jobs:
         run: |
           mkdir -p "$CANVAS_SHOTS_DIR"
           xvfb-run -a go test -count=1 -v -run 'TestRender|TestLiveUpdate|TestEdit|TestDefaultLine|TestAddCover|TestFocusSection|TestTitleEmoji|TestEmojiTrigger|TestSectionButton' ./internal/ui/canvasview/
-          xvfb-run -a go test -count=1 -v -run 'TestCanvasEmojiSource|TestFileSectionHeaderWiring|TestCanvasComments' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -run 'TestCanvasEmojiSource|TestFileSectionHeaderWiring|TestCanvasComments|TestHoverCardAnchorCanvas' ./internal/ui/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:

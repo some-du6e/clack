@@ -8,15 +8,6 @@ name: spellcheck
 # frame blocking) and screenshots of the underline and the menu, light
 # and dark (spellcheck-shots artifact).
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run spellcheck.yml --ref <branch>)
-    paths:
-      - "internal/spell/**"
-      - "internal/ui/composer/spellcheck*.go"
-      - "internal/ui/composer/editor.go"
-      - "internal/ui/prefs_spell.go"
-      - "internal/ui/spellcheck_wire.go"
-      - ".github/workflows/spellcheck.yml"
   workflow_dispatch:
 
 env:
@@ -34,6 +25,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (1.8 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -75,6 +67,7 @@ jobs:
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.5 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -90,6 +83,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (1.5 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

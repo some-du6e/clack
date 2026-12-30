@@ -7,7 +7,7 @@ import (
 )
 
 // The model for Preferences > Slick, shaped like Slick's own settings UI
-// (src/app/settings.tsx): an overview tab (global switch), Plugins (filter
+// (src/app/settings.tsx): Plugins (filter
 // pills, search, plugins grouped by category, a detail view with the
 // settings form, workspaces and source), Themes (cards, imported themes,
 // custom CSS) and Install plugins (file, URL, updates). ui-shell draws it
@@ -16,9 +16,8 @@ import (
 
 // Settings is everything Preferences > Slick shows.
 type Settings struct {
-	// Enabled is Slick's global switch (off: plugins and the theme don't run).
-	Enabled bool
-	// ConfigError is set when settings.json can't be parsed (nothing is saved until fixed).
+	// ConfigError is set when settings.json can't be parsed (no theme or
+	// workspace choice is saved until it's fixed). plugins.json's is Taut's.
 	ConfigError string
 	// Plugins are every installed plugin, sorted by name.
 	Plugins []PluginInfo
@@ -63,7 +62,7 @@ type PluginInfo struct {
 	Source                string // the URL it updates from, "" for a file
 	DefaultEnabled        bool
 	Enabled               bool // its switch
-	Active                bool // should run here (global, switch, workspace)
+	Active                bool // should run here (switch, workspace)
 	Running               bool
 	StartError            string
 	WorkspaceAllowed      bool
@@ -91,7 +90,7 @@ type PluginInfo struct {
 type OptionInfo struct {
 	Key, Type, Label, Description string
 	Value, Default                any
-	Stored                        bool // set in settings.json (Reset applies)
+	Stored                        bool // set in plugins.json (Reset applies)
 	Min, Max                      *float64
 	MaxLength                     int
 	Accept                        string
@@ -99,6 +98,9 @@ type OptionInfo struct {
 	Live                          bool // applies without restarting the plugin
 	Relaunch                      bool // needs an app restart
 	RestartRequired               bool
+	// Hidden: the plugin edits it from its own panel, so Preferences
+	// draws no row for it (Slick's PluginDetail filters it out)
+	Hidden bool
 }
 
 // ThemeCard is one theme choice.
@@ -120,7 +122,6 @@ func (s *Slick) Settings() Settings {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := Settings{
-		Enabled:     s.cfg.globallyEnabled(),
 		Theme:       s.cfg.theme(),
 		UserCSS:     s.userCSS,
 		AutoUpdates: s.prefs["autoUpdate"] != "off",
@@ -230,7 +231,7 @@ func (s *Slick) infoLocked(p *plugin, ws string) PluginInfo {
 	for _, k := range m.RelaunchSettings {
 		relaunch[k] = true
 	}
-	stored := s.cfg.Plugins[p.id]
+	stored := s.storedLocked(p.id)
 	for _, k := range m.Settings.Keys {
 		set := m.Settings.Settings[k]
 		_, isStored := stored[k]
@@ -239,7 +240,7 @@ func (s *Slick) infoLocked(p *plugin, ws string) PluginInfo {
 			Value: resolved[k], Default: set.defaultValue(), Stored: isStored,
 			Min: set.Min, Max: set.Max, MaxLength: set.MaxLength, Accept: set.Accept,
 			Options: set.Options, Statuses: set.Statuses,
-			Live: live[k], Relaunch: relaunch[k], RestartRequired: set.RestartRequired,
+			Live: live[k], Relaunch: relaunch[k], RestartRequired: set.RestartRequired, Hidden: !m.Settings.settingShown(set, resolved),
 		})
 	}
 	return info

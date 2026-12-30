@@ -44,7 +44,21 @@ func setDense(t *testing.T, on bool) {
 	t.Cleanup(uipref.Reset)
 }
 
-func TestCompactGeometryChannel(t *testing.T) {
+// Compact display's geometry and live toggle.
+func TestCompactLayout(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"channel", testCompactGeometryChannel},
+		{"thread", testCompactGeometryThread},
+		{"toggle live", testCompactToggleLive},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testCompactGeometryChannel(t *testing.T) {
 	setDense(t, true)
 	for _, scale := range []float32{1, 2} {
 		h := spacingHost(t, false)
@@ -97,7 +111,7 @@ func TestCompactGeometryChannel(t *testing.T) {
 	}
 }
 
-func TestCompactGeometryThread(t *testing.T) {
+func testCompactGeometryThread(t *testing.T) {
 	setDense(t, true)
 	for _, scale := range []float32{1, 2} {
 		h := spacingHost(t, false)
@@ -117,7 +131,7 @@ func TestCompactGeometryThread(t *testing.T) {
 
 // Switching the pref relays the list out in place: Compact rows, then
 // Clean ones again, with no stale heights (the scroll-gap invariant).
-func TestCompactToggleLive(t *testing.T) {
+func testCompactToggleLive(t *testing.T) {
 	setDense(t, false)
 	h := spacingHost(t, false)
 	v := NewChannelView(h, tSpacing)

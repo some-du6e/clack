@@ -13,6 +13,14 @@ import (
 	"testing"
 )
 
+func TestTransportBehavior(t *testing.T) {
+	t.Run("HonestHeaders", testHonestHeaders)
+	t.Run("LegacyUserAgentIgnored", testLegacyUserAgentIgnored)
+	t.Run("DownloadRefusesHTML", testDownloadRefusesHTML)
+	t.Run("AgentVersionStable", testAgentVersionStable)
+	t.Run("PastedJSONUserAgentIgnored", testPastedJSONUserAgentIgnored)
+}
+
 // The one User-Agent names Clack and nothing that looks like a browser.
 func TestUserAgentIsHonest(t *testing.T) {
 	defer SetVersion("dev")
@@ -50,7 +58,7 @@ func browserToken(ua string) string {
 
 // HonestHeaders drops every browser-only header, whatever its case, and
 // keeps the rest.
-func TestHonestHeaders(t *testing.T) {
+func testHonestHeaders(t *testing.T) {
 	h := http.Header{}
 	for _, k := range []string{"sec-ch-ua", "Sec-CH-UA-Platform", "sec-ch-ua-mobile", "Sec-Fetch-Site", "sec-fetch-mode", "Origin", "Referer"} {
 		h[k] = []string{"x"} // raw keys: a header map need not be canonical
@@ -101,7 +109,7 @@ func TestNoBrowserUserAgentInSource(t *testing.T) {
 }
 
 // An old creds.json's browser user agent is read and never sent.
-func TestLegacyUserAgentIgnored(t *testing.T) {
+func testLegacyUserAgentIgnored(t *testing.T) {
 	legacy := "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0.0.0 Safari/537.36"
 	var gotUA, gotPlat string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +164,7 @@ func TestDownloadRefusesSlackPages(t *testing.T) {
 }
 
 // A file URL that answers with HTML (Slack's sign-in page) isn't returned.
-func TestDownloadRefusesHTML(t *testing.T) {
+func testDownloadRefusesHTML(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write([]byte("<html>sign in</html>"))
@@ -170,7 +178,7 @@ func TestDownloadRefusesHTML(t *testing.T) {
 
 // agent_version is fixed for the client's life and is a past unix time,
 // like the web client's build timestamp.
-func TestAgentVersionStable(t *testing.T) {
+func testAgentVersionStable(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"ok":true,"primary_websocket_url":"wss://wss-primary.slack.com/","routing_context":"TE1-2"}`))
 	}))
@@ -193,7 +201,7 @@ func TestAgentVersionStable(t *testing.T) {
 
 // Pasted JSON from the old snippet ({"ua": …, "teams": …}) still signs in;
 // its user agent is ignored.
-func TestPastedJSONUserAgentIgnored(t *testing.T) {
+func testPastedJSONUserAgentIgnored(t *testing.T) {
 	ua := "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/157.0.0.0 Safari/537.36"
 	for _, raw := range []string{
 		`{"ua":"` + ua + `","teams":{"T1":{"id":"T1","url":"https://hackclub.slack.com/","token":"xoxc-team"},"E1":{"id":"E1","token":"xoxc-org"}}}`,

@@ -43,6 +43,7 @@ const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)
 
 const PLUGIN_APIS = Object.freeze([
   'redux',
+  'notifications',
   'rtm',
   'messages',
   'members',
@@ -86,16 +87,33 @@ S.SlickPlugin = SlickPlugin
 
 // ---- loading user plugin files ----
 
+// A QuickJS timeout interrupt unwinds past factoryFrom's finally block;
+// restore the global queue property so an interrupted load leaves nothing behind.
+let activeQueue = null
+function restoreQueue(entry) {
+  if (entry.previous) Object.defineProperty(G, entry.queue, entry.previous)
+  else delete G[entry.queue]
+}
+host.onInterrupt?.(() => {
+  while (activeQueue) {
+    const entry = activeQueue
+    activeQueue = entry.parent
+    restoreQueue(entry)
+  }
+})
+
 /** runs a plugin file, which pushes one factory onto globalThis[queue] */
 function factoryFrom(code, queue, what) {
   const previous = Object.getOwnPropertyDescriptor(G, queue)
   const found = []
+  const entry = { queue, previous, parent: activeQueue }
+  activeQueue = entry
   G[queue] = found
   try {
     new Function(code)()
   } finally {
-    if (previous) Object.defineProperty(G, queue, previous)
-    else delete G[queue]
+    if (activeQueue === entry) activeQueue = entry.parent
+    restoreQueue(entry)
   }
   if (found.length !== 1 || typeof found[0] !== 'function') throw new Error(`That file is not a Slick ${what}.`)
   return found[0]
@@ -154,9 +172,16 @@ S.load = (code) => {
 S.describe = (code) => describe(rendererClass(code))
 
 S.unload = async (id) => {
+  const entry = plugins.get(id)
+  if (!entry) return
+  const main = entry.main
+  const ctx = main?.ctx
+  const current = () => plugins.get(id) === entry && !entry.instance && entry.main === main
   await S.stop(id)
+  // A replacement can start during either asynchronous stop hook.
+  if (!current() || main?.ctx !== ctx) return
   await S.stopMain(id)
-  plugins.delete(id)
+  if (current() && !main?.ctx) plugins.delete(id)
 }
 
 // ---- scopes (Slick's: dispose aborts, then reverses registrations) ----
@@ -218,7 +243,10 @@ function withTimeout(id, phase, promise) {
 S.start = async (id, settings) => {
   const entry = plugins.get(id)
   if (!entry?.Class) return `${id} is not loaded`
-  if (entry.instance) await S.stop(id)
+  if (entry.instance) {
+    await S.stop(id)
+    if (plugins.get(id) !== entry || entry.instance) return null
+  }
   const scope = createScope()
   let instance
   try {
@@ -229,19 +257,16 @@ S.start = async (id, settings) => {
     entry.instance = instance
     entry.scope = scope
     await withTimeout(id, 'start', Promise.resolve().then(() => instance.start()))
-    if (scope.signal.aborted) {
-      await S.stop(id)
-      return null
-    }
+    // A stop or restart may have taken ownership while start was pending.
+    if (entry.scope !== scope) return null
     entry.running = true
     console.log(`[slick] started ${id}`)
     panelPage.update((n) => n + 1)
     return null
   } catch (err) {
     console.error(`[slick] ${id} failed to start:`, err)
-    entry.instance = instance ?? null
-    entry.scope = scope
-    await S.stop(id)
+    if (entry.scope === scope) await S.stop(id)
+    else scope.dispose() // constructor failure, or already stopped
     return errorText(err)
   }
 }
@@ -330,14 +355,22 @@ S.setPage = (href, css) => {
  * (getCurrentChannelId, the active team) and Slack's view state
  * (Taut's setView: ChatTabs' current tab)
  */
-S.setRoute = (team, channel, thread) => {
+S.setRoute = (team, channel, thread, tabView) => {
   const path = team ? `/client/${team}${channel ? '/' + channel : ''}` : '/client'
   try {
     if (G.location?.pathname !== path) G.history?.replaceState?.(G.history.state ?? null, '', path)
   } catch (err) {
     console.warn('[slick] could not set the route', err)
   }
-  T.setView?.(channel || '', thread || '')
+  // tabView: the channel's header tab the window shows (Slick.SetTabView's
+  // JSON), "" for the channel itself
+  let tab = null
+  if (tabView) {
+    try {
+      tab = JSON.parse(tabView)
+    } catch {}
+  }
+  T.setView?.(channel || '', thread || '', tab)
 }
 
 S.introspect = () => ({
@@ -345,6 +378,7 @@ S.introspect = () => ({
   mains: [...plugins].filter(([, p]) => p.main?.running).map(([id]) => id),
   deltaTransforms: deltaTransforms.size,
   documentListeners: documentListeners.size,
+  exportHooks: [...exportHooks].flatMap(([name, wraps]) => wraps.map(() => name)),
   mainListeners: [...plugins].reduce((n, [, p]) => n + (p.mainListeners?.size ?? 0), 0),
   protocols: [...protocols.keys()],
   netRules: netRules.size,

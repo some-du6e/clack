@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image"
 	"io"
 	"strings"
 
@@ -21,6 +22,7 @@ type keyBinding struct {
 	mods key.Modifiers
 	desc string
 	do   func(a *App)
+	over shortcutOver // whether it fires with a dialog or popover open
 }
 
 // shortcuts is the global shortcut registry. Feature packages register more
@@ -32,8 +34,8 @@ type shortcuts struct {
 
 // RegisterShortcut adds a global binding (e.g. "Mod+Shift+K": ⇧⌘K on
 // macOS, Ctrl+Shift+K elsewhere; see internal/ui/shortcut). Bindings are
-// matched when no focused widget consumes the key. shortcut.Format(combo)
-// is its hint.
+// matched when no focused widget consumes the key and no dialog or popover
+// is open. shortcut.Format(combo) is its hint.
 func (a *App) RegisterShortcut(combo, desc string, do func()) {
 	n, m := parseCombo(combo)
 	a.keys.list = append(a.keys.list, keyBinding{name: n, mods: m, desc: desc, do: func(*App) { do() }})
@@ -49,16 +51,32 @@ func (a *App) defaultShortcuts() *shortcuts {
 		n, m := parseCombo(combo)
 		s.list = append(s.list, keyBinding{name: n, mods: m, desc: desc, do: do})
 	}
-	add("Mod+K", "Jump to a conversation", func(a *App) { a.openSwitcher() })
-	add("Mod+T", "Jump to a conversation", func(a *App) { a.openSwitcher() })
+	// over sets when the binding just added fires with a popup open
+	over := func(o shortcutOver) { s.list[len(s.list)-1].over = o }
+	add("Mod+K", "Search", func(a *App) { a.toggleSearch(a.searchQuery) })
+	over(overSearch)
+	add("Mod+T", "Jump to a conversation", func(a *App) { a.toggleSwitcher() })
+	over(overSearch)
 	add("Mod+G", "Search", func(a *App) { a.openSearch("") })
 	add("Mod+F", "Search in conversation", func(a *App) { a.findInConversation() })
 	add("Mod+J", "Jump to the first unread reply", func(a *App) { a.threadJumpUnread() })
+	// Slack's "View all downloads" (the shortcuts list's Navigation):
+	// openDownloadsModal, the desktop's Downloads
+	add("Mod+Shift+J", "View all downloads", func(a *App) { a.openDownloadsModal() })
 	add("Mod+Shift+A", "All unreads", func(a *App) { a.Navigate("unreads") })
 	add("Mod+Shift+T", "Threads", func(a *App) { a.Navigate("threads") })
 	add("Mod+Shift+K", "DMs", func(a *App) { a.Navigate("dms") })
 	add("Mod+Shift+M", "Activity", func(a *App) { a.Navigate("activity") })
-	add("Mod+Shift+S", "Later", func(a *App) { a.Navigate("later") })
+	// Slack IA4 binds Mod+Shift+S to Open workspace switcher when multiple
+	// workspaces / switcher are available; fall back to Later otherwise.
+	add("Mod+Shift+S", "Open workspace switcher", func(a *App) {
+		if a.canOpenWorkspaceSwitcher() {
+			a.toggleWorkspaceSwitcher(image.Rectangle{})
+			return
+		}
+		a.Navigate("later")
+	})
+	over(overWorkspaces)
 	add("Mod+Shift+E", "People & user groups", func(a *App) { a.Navigate(peopleRoute) })
 	add("Mod+Shift+L", "Channel browser", func(a *App) { a.Navigate(channelsRoute) })
 	add("Mod+Shift+D", "Toggle sidebar", func(a *App) {
@@ -71,6 +89,7 @@ func (a *App) defaultShortcuts() *shortcuts {
 	add("Mod+Shift+Y", "Set a status", func(a *App) { a.openStatusFromShortcut() })
 	// Slack's mod+shift+h (menuitem-huddle-action): "Toggle huddles start / stop"
 	add("Mod+Shift+H", "Toggle huddle", func(a *App) { a.toggleHuddle() })
+	over(overAny) // Slack's menuitem-huddle-action has no attention check
 	add("Mod+N", "Compose", func(a *App) { a.compose() })
 	add("Mod+Shift+N", "New canvas", func(a *App) { a.CreateCanvas() }) // the Create menu's Canvas hint
 	add("Mod+,", "Preferences", func(a *App) { a.openPrefs() })
@@ -87,6 +106,7 @@ func (a *App) defaultShortcuts() *shortcuts {
 	// 0, = or + (shifted or not, by keyboard), -.
 	mod := shortcut.Mod()
 	add("Mod+0", "Actual size", func(a *App) { a.zoom(0) })
+	over(overAny)
 	for _, z := range []struct {
 		name key.Name
 		mods key.Modifiers
@@ -96,14 +116,33 @@ func (a *App) defaultShortcuts() *shortcuts {
 		{"-", mod, -1},
 	} {
 		d := z.d
-		s.list = append(s.list, keyBinding{name: z.name, mods: z.mods, desc: "Zoom", do: func(a *App) { a.zoom(d) }})
+		s.list = append(s.list, keyBinding{name: z.name, mods: z.mods, desc: "Zoom", over: overAny, do: func(a *App) { a.zoom(d) }})
 	}
+	// Slack's "A specific workspace" (Mod+1-9) takes the first nine saved
+	// workspaces in the switcher's order. Next / Previous workspace are Ctrl+Tab
+	// and Ctrl+Shift+Tab, spelled with key.ModCtrl as navBindings does (a
+	// literal "Ctrl+" string would need shortcut.Format).
+	for i := 1; i <= 9; i++ {
+		n := i - 1
+		add("Mod+"+itoa(i), "Switch to workspace "+itoa(i), func(a *App) { a.switchWorkspaceAt(n) })
+		over(overWorkspaces)
+	}
+	s.list = append(s.list,
+		keyBinding{name: key.NameTab, mods: key.ModCtrl, desc: "Next workspace", over: overWorkspaces, do: func(a *App) { a.cycleWorkspace(1) }},
+		keyBinding{name: key.NameTab, mods: key.ModCtrl | key.ModShift, desc: "Previous workspace", over: overWorkspaces, do: func(a *App) { a.cycleWorkspace(-1) }},
+		// Slack Desktop / macOS tab-switch convention: Mod+Shift+[ / Mod+Shift+]
+		// (charactersIgnoringModifiers reports "{" / "}" when Shift is held on macOS).
+		keyBinding{name: "[", mods: mod | key.ModShift, desc: "Previous workspace", over: overWorkspaces, do: func(a *App) { a.cycleWorkspace(-1) }},
+		keyBinding{name: "{", mods: mod | key.ModShift, desc: "Previous workspace", over: overWorkspaces, do: func(a *App) { a.cycleWorkspace(-1) }},
+		keyBinding{name: "]", mods: mod | key.ModShift, desc: "Next workspace", over: overWorkspaces, do: func(a *App) { a.cycleWorkspace(1) }},
+		keyBinding{name: "}", mods: mod | key.ModShift, desc: "Next workspace", over: overWorkspaces, do: func(a *App) { a.cycleWorkspace(1) }},
+	)
 	for _, b := range navBindings(shortcut.GOOS) {
 		desc, dir := "Back", b.dir
 		if dir > 0 {
 			desc = "Forward"
 		}
-		s.list = append(s.list, keyBinding{name: b.name, mods: b.mods, desc: desc, do: func(a *App) { a.navigate(dir) }})
+		s.list = append(s.list, keyBinding{name: b.name, mods: b.mods, desc: desc, over: overAny, do: func(a *App) { a.navigate(dir) }})
 	}
 	// on the Activity tab they're the inbox's (activityStep)
 	add("Alt+Up", "Previous conversation", func(a *App) {
@@ -151,6 +190,7 @@ func (a *App) defaultShortcuts() *shortcuts {
 			a.markRead(ch)
 		}
 	})
+	over(overAny)
 	add("Shift+Esc", "Mark all as read", func(a *App) { a.confirmMarkAllRead() })
 	return s
 }
@@ -179,6 +219,21 @@ func (s *shortcuts) process(gtx layout.Context, a *App) {
 	// the Escape bindings take it, and what nothing stopped goes on to the
 	// layer at the end of the frame (slackc layers.go)
 	pluginEsc := slackc.EscapeToFocus(gtx)
+	// a focused message's own key commands come first (MessageActions'
+	// bindings on the message element): its Mod+Shift+S saves it
+	type keyCombo struct {
+		name key.Name
+		mods key.Modifiers
+	}
+	msgOwned := map[keyCombo]bool{}
+	for combo, tags := range shortcut.TakeMessageKeyOwners() {
+		for _, t := range tags {
+			if gtx.Focused(t) {
+				n, m := parseCombo(combo)
+				msgOwned[keyCombo{n, m}] = true
+			}
+		}
+	}
 	// a modal dialog makes the page inert (its keys go to it), and so does
 	// a replayed introduction (intro.go)
 	if !slackc.ModalOpen() && a.intro == nil {
@@ -191,18 +246,25 @@ func (s *shortcuts) process(gtx layout.Context, a *App) {
 			if sc.name == key.NameEscape && (pluginEsc || escOwned && sc.mods == 0) {
 				continue
 			}
+			if msgOwned[keyCombo{sc.name, sc.mods}] {
+				continue
+			}
 			if activity && sc.mods&key.ModAlt != 0 && (sc.name == key.NameUpArrow || sc.name == key.NameDownArrow) &&
 				!composerEdgeOK(compEd, sc.name == key.NameUpArrow) {
 				// the composer's own: text before / after the caret that way
 				// (ddmY cannotMovePrevious / cannotMoveNext)
 				continue
 			}
+			if !a.shortcutAllowed(sc.over) {
+				continue // the popup's widgets get the key
+			}
 			filters = append(filters, key.Filter{Name: sc.name, Required: sc.mods, Optional: 0})
 		}
 	}
 	globalKeys := slackc.WantsGlobal("keydown") || slackc.WantsGlobal("keyup")
-	a.secondary.keyFocus = a.threadPaneFocused(gtx) || a.secChannelFocused(gtx) // for the pane's Escape
+	a.secondary.keyFocus = a.threadPaneFocused(gtx) || a.threadListFocused(gtx) || a.secChannelFocused(gtx) // for the pane's Escape
 	a.secondary.findFocus = a.threadFindFocused(gtx)
+	a.noteFocusedContainer(gtx) // focus_container.go
 	for {
 		e, ok := gtx.Event(filters...)
 		if !ok {
@@ -226,8 +288,11 @@ func (s *shortcuts) process(gtx layout.Context, a *App) {
 		}
 		for _, sc := range s.list {
 			if sc.name == ke.Name && sc.mods == ke.Modifiers {
-				sc.do(a)
-				a.Invalidate()
+				// asked again: an earlier key this frame may have opened one
+				if a.shortcutAllowed(sc.over) {
+					sc.do(a)
+					a.Invalidate()
+				}
 				break
 			}
 		}
@@ -255,8 +320,10 @@ func (s *shortcuts) escape(gtx layout.Context, a *App, ke key.Event) {
 	}
 	for _, sc := range s.list {
 		if sc.name == ke.Name && sc.mods == ke.Modifiers {
-			sc.do(a)
-			a.Invalidate()
+			if a.shortcutAllowed(sc.over) {
+				sc.do(a)
+				a.Invalidate()
+			}
 			return
 		}
 	}
@@ -351,4 +418,57 @@ func (a *App) threadJumpUnread() {
 			j.JumpToUnread()
 		}
 	}
+}
+
+// shortcutWorkspaces is the saved workspaces in the switcher's order, or nil
+// while the caller lists none or a sign-in or switch is already in progress
+// (a second switch would race the first).
+func (a *App) shortcutWorkspaces() []Workspace {
+	if a.ws.list == nil {
+		return nil
+	}
+	if l := a.login; l != nil && (l.switching || l.busy) {
+		return nil
+	}
+	return a.ws.list()
+}
+
+// switchWorkspaceAt asks for the i-th saved workspace (0-based) through
+// requestSwitch, which ignores the open one. Nothing happens past the end.
+func (a *App) switchWorkspaceAt(i int) {
+	ws := a.shortcutWorkspaces()
+	if i < 0 || i >= len(ws) {
+		return
+	}
+	a.requestSwitch(ws[i].ID)
+}
+
+// cycleWorkspace asks for the saved workspace dir steps from the open one
+// (+1 next, -1 previous), wrapping at the ends. With no open workspace in the
+// list, next is the first and previous is the last. A single workspace is the
+// open one, so requestSwitch does nothing.
+func (a *App) cycleWorkspace(dir int) {
+	ws := a.shortcutWorkspaces()
+	n := len(ws)
+	if n == 0 {
+		return
+	}
+	cur := a.currentWorkspaceID()
+	at := -1
+	for i, w := range ws {
+		if cur != "" && w.ID == cur {
+			at = i
+			break
+		}
+	}
+	var next int
+	switch {
+	case at >= 0:
+		next = (at + dir + n) % n
+	case dir > 0:
+		next = 0
+	default:
+		next = n - 1
+	}
+	a.requestSwitch(ws[next].ID)
 }

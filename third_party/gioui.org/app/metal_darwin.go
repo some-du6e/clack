@@ -47,6 +47,10 @@ static void setupLayer(CFTypeRef layerRef, CFTypeRef devRef) {
 		layer.device = dev;
 		// Package gpu assumes an sRGB-encoded framebuffer.
 		layer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
+		// Clack patch (CLACK_PATCHES.md §32): CAMetalLayer's own 3 drawables.
+		// With 2, one on screen and one queued for it, a window drawing
+		// frame after frame (a scroll) has none free: nextDrawable held the
+		// main thread until the display took the queued one.
 		if (@available(iOS 11.0, *)) {
 			// Clack patch (CLACK_PATCHES.md §32): nextDrawable waits a second
 			// at most (CAMetalLayer's default) and gives nil when no drawable

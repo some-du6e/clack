@@ -11,14 +11,14 @@ import (
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/core"
-	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
-	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 // AppDM is an app's DM: Slack shows its tabs (Home when the app has an
-// App Home, Messages, About) instead of the channel tab bar.
+// App Home, Messages, About, and Tasks for an agent app that turns its
+// Tasks tab on) instead of the channel tab bar.
 //
 // Slack opens it with conversations.info {return_app_home: true} (tab
 // flags + the published home view), tells the app which tab is open
@@ -32,20 +32,32 @@ type AppDM struct {
 	home    core.AppHome
 	known   bool // app_home loaded
 	tab     string
-	tabs    [3]tap
+	tabs    [4]tap
 	surf    *Surface
 	list    layout.List
 	about   *core.AppProfile
-	aboutV  *richview.View
+	aboutV  *textView
+	asking  bool              // About's profile is being fetched
+	retryAt time.Time         // when a failed load may run again
 	page    *popups.AboutPage // the About page (agent_about_page)
 	loading bool
 	opened  map[string]bool
+	// cardWait: the app profile the Tasks tab's rule reads is being
+	// fetched (AppCardOf)
+	cardWait bool
+}
+
+// dmKey is an app DM per session: the core it reads (a new session, or
+// a test's next App in the same process, gets its own) and the DM.
+type dmKey struct {
+	c  *core.App
+	ch string
 }
 
 var (
 	dmsMu sync.Mutex
-	dms   = map[string]*AppDM{}
-	notDM = map[string]bool{} // conversations known not to be app DMs
+	dms   = map[dmKey]*AppDM{}
+	notDM = map[dmKey]bool{} // conversations known not to be app DMs
 )
 
 // AppDMFor returns the app DM state for conversation ch, or nil when ch
@@ -55,10 +67,14 @@ func AppDMFor(h Host, ch string) *AppDM {
 	if c == nil {
 		return nil
 	}
+	k := dmKey{c, ch}
 	dmsMu.Lock()
-	d, no := dms[ch], notDM[ch]
+	d, no := dms[k], notDM[k]
 	dmsMu.Unlock()
 	if d != nil {
+		if !d.known && !d.retryAt.IsZero() && time.Now().After(d.retryAt) {
+			d.load() // the first read failed (a boot offline): Home and About would stay missing
+		}
 		return d.ready()
 	}
 	if no {
@@ -70,7 +86,7 @@ func AppDMFor(h Host, ch string) *AppDM {
 	}
 	if cv.Kind != "im" || cv.User == "" || cv.User == "USLACKBOT" {
 		dmsMu.Lock()
-		notDM[ch] = true
+		notDM[k] = true
 		dmsMu.Unlock()
 		return nil
 	}
@@ -80,14 +96,14 @@ func AppDMFor(h Host, ch string) *AppDM {
 	}
 	if !u.IsBot {
 		dmsMu.Lock()
-		notDM[ch] = true
+		notDM[k] = true
 		dmsMu.Unlock()
 		return nil
 	}
 	d = &AppDM{h: h, ch: ch, user: u, tab: "messages", opened: map[string]bool{}}
 	d.list.Axis = layout.Vertical
 	dmsMu.Lock()
-	dms[ch] = d
+	dms[k] = d
 	dmsMu.Unlock()
 	d.load()
 	return d.ready()
@@ -99,6 +115,9 @@ func (d *AppDM) ready() *AppDM {
 	}
 	return d
 }
+
+// appHomeRetry is the wait after a failed App Home read.
+const appHomeRetry = 30 * time.Second
 
 func (d *AppDM) load() {
 	if d.loading {
@@ -121,7 +140,10 @@ func (d *AppDM) load() {
 		h core.AppHome
 		v *core.View
 	}, err error) {
-		d.loading = false
+		d.loading, d.retryAt = false, time.Time{}
+		if err != nil {
+			d.retryAt = time.Now().Add(appHomeRetry)
+		}
 		if err != nil || r.h.AppID == "" {
 			return
 		}
@@ -136,10 +158,10 @@ func (d *AppDM) load() {
 	})
 }
 
-// homeUpdated applies a realtime home view.
-func homeUpdated(ch string, v *core.View) {
+// homeUpdated applies a realtime home view to the session c's DM ch.
+func homeUpdated(c *core.App, ch string, v *core.View) {
 	dmsMu.Lock()
-	d := dms[ch]
+	d := dms[dmKey{c, ch}]
 	dmsMu.Unlock()
 	if d == nil || v == nil {
 		return
@@ -187,8 +209,11 @@ func initialTab(want string, messages, home bool) string {
 // deepLinkFromAppIdToApp: "home" unless the link names one).
 func (d *AppDM) OpenTab(want string) { d.SetTab(initialTab(want, d.home.MessagesTab, d.home.HomeTab)) }
 
-// Tabs lists the DM's tabs in Slack's order: Home and Messages when the
-// app enables them, then About.
+// Tabs lists the DM's tabs in Slack's order (getSortedStaticTabs over
+// 3HCD's s3: AppHome, Channel, AppSessions, AppAbout, App3pAgentTasks):
+// Home and Messages when the app enables them, About, then Tasks when
+// L1V2's rule shows it (core.AgentTasksTab). The agent DM's Sessions tab
+// (agentic_ia_agent_dm_sessions_tab) isn't in Clack.
 func (d *AppDM) Tabs() []string {
 	var out []string
 	if d.home.HomeTab {
@@ -197,11 +222,46 @@ func (d *AppDM) Tabs() []string {
 	if d.home.MessagesTab {
 		out = append(out, "messages")
 	}
-	return append(out, "about")
+	out = append(out, "about")
+	if d.tasksTab() {
+		out = append(out, "tasks")
+	}
+	return out
 }
 
-// Tab is the open tab: "home", "messages" or "about".
-func (d *AppDM) Tab() string { return d.tab }
+// tasksTab is L1V2's App3pAgentTasks entry for this DM. Until the app's
+// profile is in (is_agent_app, is_shown_as_agent) it reads as off and
+// the profile is fetched.
+func (d *AppDM) tasksTab() bool {
+	c := d.h.Core()
+	if c == nil {
+		return false
+	}
+	shown, pending := c.AgentTasksTab(d.ch, d.home)
+	if pending && !d.cardWait {
+		d.cardWait = true
+		user := d.user.ID
+		run(d.h, 15*time.Second, func(ctx context.Context) (core.AppCard, error) {
+			return c.AppCardOf(ctx, user, "")
+		}, func(core.AppCard, error) {
+			d.cardWait = false
+			d.h.Invalidate()
+		})
+	}
+	return shown
+}
+
+// Tab is the open tab: "home", "messages", "about" or "tasks" (the
+// agent's Tasks tab, which the ui root draws: views.AgentTasks). A Tasks
+// tab that went away (its rule no longer holds) falls back to the tab
+// Slack opens.
+func (d *AppDM) Tab() string {
+	if d.tab == "tasks" && !d.tasksTab() {
+		d.tab = initialTab("", d.home.MessagesTab, d.home.HomeTab)
+		d.dispatchOpen(d.tab)
+	}
+	return d.tab
+}
 
 // ReadOnly reports whether the Messages tab is read-only (Slack replaces
 // the composer with "Sending messages to this app has been turned off.").
@@ -256,8 +316,28 @@ func (d *AppDM) AboutPage() *popups.AboutPage {
 	return d.page
 }
 
-var tabLabel = map[string]string{"home": "Home", "messages": "Messages", "about": "About"}
-var tabIcon = map[string]string{"home": "home", "messages": "threads", "about": "info"}
+var tabLabel = map[string]string{"home": "Home", "messages": "Messages", "about": "About", "tasks": "Tasks"}
+
+// tabIcon is useTabIconProps' icon per tab (X2Ko: App3pAgentTasks is
+// ai-workflow, Clack's "workflow"); the open tab's is the -filled one
+// (useFilledIcon), as the channel tab bar draws it (tabContent).
+var tabIcon = map[string]string{"home": "home", "messages": "threads", "about": "info", "tasks": "workflow"}
+
+// tabIconFor is the tab's icon, filled while it is open, as the channel
+// tab bar's tabContent does: Messages' bubble is messages-filled, the
+// others their -filled twin (home-filled, info-filled, workflow-filled).
+func tabIconFor(t string, open bool) string {
+	name := tabIcon[t]
+	switch {
+	case !open:
+		return name
+	case t == "messages":
+		return "messages-filled"
+	case icons.Has(name + "-filled"):
+		return name + "-filled"
+	}
+	return name
+}
 
 // LayoutTabs draws the tab bar (Slack's channel tabs look: 13/700,
 // 16px icon, 2px aubergine underline on the open tab).
@@ -290,7 +370,7 @@ func (d *AppDM) LayoutTabs(gtx C) D {
 			if cur {
 				col = th.C.Fg
 			}
-			at(gtx, image.Pt(dp(gtx, 8), (sz.Y-dp(gtx, 16))/2), func(gtx C) D { return icon(gtx, tabIcon[t], 16, col) })
+			at(gtx, image.Pt(dp(gtx, 8), (sz.Y-dp(gtx, 16))/2), func(gtx C) D { return icon(gtx, tabIconFor(t, cur), 16, col) })
 			at(gtx, image.Pt(dp(gtx, 28), 0), func(gtx C) D {
 				return vcenter(gtx, sz.Y, func(gtx C) D { return label(gtx, th, 13, theme.Bold, col, lbl) })
 			})
@@ -318,8 +398,14 @@ func (d *AppDM) LayoutBody(gtx C) D {
 		}
 		return d.list.Layout(gtx, 1, func(gtx C, _ int) D {
 			w := min(sz.X-dp(gtx, 40), dp(gtx, 1000))
-			// Slack: blocks at (24, 31) under the tabs, 969 wide at 1440 (45 right).
-			return layout.Inset{Left: unit.Dp(24), Right: unit.Dp(45), Top: unit.Dp(31), Bottom: unit.Dp(24)}.Layout(gtx, func(gtx C) D {
+			// Slack: blocks at (24, 31) under the tabs, 969 wide at 1440 (45
+			// right), the fidelity audit's header-first Home (2026-11-08).
+			// The blocks' box (.p-app_home__blockkit, flow-root, padding-top
+			// 0 in a channel tab) starts 24 down: the first block's own top
+			// margin is inside it (Surface.Layout), so that Home's header
+			// stays where Clack drew it, 31 + 4 + 4 (the old first gap and
+			// the header's first margin), now 24 + its 1em.
+			return layout.Inset{Left: unit.Dp(24), Right: unit.Dp(45), Top: unit.Dp(24), Bottom: unit.Dp(24)}.Layout(gtx, func(gtx C) D {
 				gtx.Constraints = layout.Constraints{Max: image.Pt(w, 1<<20)}
 				return d.surf.Layout(gtx)
 			})
@@ -346,9 +432,10 @@ func (d *AppDM) empty(gtx C, msg string) D {
 }
 
 func (d *AppDM) loadAbout() {
-	if d.about != nil {
+	if d.about != nil || d.asking { // the About tab asks on every frame until it's here
 		return
 	}
+	d.asking = true
 	bot, app := "", d.home.AppID
 	if c := d.h.Core(); c != nil {
 		if u, ok := c.User(d.user.ID); ok {
@@ -359,13 +446,14 @@ func (d *AppDM) loadAbout() {
 	run(d.h, 15*time.Second, func(ctx context.Context) (core.AppProfile, error) {
 		return ix.AppProfileOf(ctx, bot, app)
 	}, func(p core.AppProfile, err error) {
+		d.asking = false
 		if err != nil {
 			p = core.AppProfile{Name: firstNonEmpty(d.user.RealName, d.user.Name)}
 		}
 		sort.Slice(p.Commands, func(i, j int) bool { return p.Commands[i].Name < p.Commands[j].Name })
 		d.about = &p
 		if p.LongDesc != "" {
-			d.aboutV = richview.New(richtext.Doc{Blocks: d.h.Core().Mrkdwn(p.LongDesc)}, richview.Options{})
+			d.aboutV = newTextView(d.h, Text{Type: "mrkdwn", Text: p.LongDesc})
 		}
 		d.h.Invalidate()
 	})
@@ -399,13 +487,15 @@ func (d *AppDM) layoutAbout(gtx C, w int) D {
 		at(gtx, image.Pt(dd.Size.X+dp(gtx, 8), dp(gtx, 6)), func(gtx C) D { return popups.Tag(gtx, th, "APP", false, false) })
 		return dd
 	})
+	headH := is
 	if desc != "" {
-		at(gtx, image.Pt(tx, y+dp(gtx, 42)), func(gtx C) D {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(cw-is-dp(gtx, 16), dp(gtx, 44))}
+		dd := at(gtx, image.Pt(tx, y+dp(gtx, 42)), func(gtx C) D {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(cw-is-dp(gtx, 16), 1<<20)}
 			return para(gtx, th, 15, 22, theme.Regular, cl.Text2, desc)
 		})
+		headH = max(headH, dp(gtx, 42)+dd.Size.Y)
 	}
-	y += is + dp(gtx, 24)
+	y += headH + dp(gtx, 24)
 	if p == nil {
 		s := dp(gtx, 24)
 		at(gtx, image.Pt(x, y), func(gtx C) D { spinner(gtx, s, cl.Text2); return D{} })
@@ -418,8 +508,7 @@ func (d *AppDM) layoutAbout(gtx C, w int) D {
 	if d.aboutV != nil {
 		section("Description")
 		dd := at(gtx, image.Pt(x, y), func(gtx C) D {
-			gtx.Constraints = layout.Constraints{Max: image.Pt(cw, 1<<20)}
-			return d.aboutV.Layout(gtx, styleFor(th, d.h.Images()), &surfHandler{h: d.h})
+			return D{Size: image.Pt(cw, d.aboutV.layout(gtx, cw, cl.Text))}
 		})
 		y += dd.Size.Y + dp(gtx, 20)
 	}

@@ -16,12 +16,12 @@ import (
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
-// The beats' illustrations. "Your Slack, 1:1" is the app itself over the
+// The beats' illustrations. The workspace preview is the app itself over the
 // demo workspace, one frame rendered by it in its own process
 // (intro_preview.go); the others are drawn from
 // Clack's own pieces at a smaller scale: the aubergine window with its
 // rail, sidebar and message pane, Preferences' plugin rows and their
-// switches, a workspace tile and channel names. Every piece comes in on
+// switches. Every piece comes in on
 // its own spring, staggered, and multiplies the stage's look (its slide
 // and fade).
 
@@ -43,7 +43,7 @@ var (
 // avatar colours for the illustration's people
 var introPeople = map[string]color.NRGBA{
 	"Ava": hexc(0xe8912d), "Leo": hexc(0x2bac76), "Zara": hexc(0x1d9bd1),
-	"Orpheus": hexc(0xe01e5a), "Malik": hexc(0x9b59b6), "You": hexc(0x7b5cff), "orphie": hexc(0xe01e5a),
+	"Samira": hexc(0xe01e5a), "Malik": hexc(0x9b59b6), "You": hexc(0x7b5cff), "Sam": hexc(0xe01e5a),
 }
 
 // stageKit places illustration pieces in stage units (dp at the window's
@@ -122,9 +122,6 @@ func (f *introFrame) avatar(r image.Rectangle, name string) {
 	theme.RRect(f.gtx, r, r.Dx()/4, c)
 	s := float32(r.Dy()) / f.u * 0.5
 	ch := string([]rune(name)[0])
-	if name == "orphie" {
-		ch = "O"
-	}
 	tw := f.measure(s, theme.Black, ch)
 	f.label(image.Pt(r.Min.X+(r.Dx()-tw)/2, r.Min.Y+(r.Dy()-f.d(s*1.25))/2), s, theme.Black, introWhite, ch)
 }
@@ -146,20 +143,22 @@ func (in *intro) drawStage(f *introFrame, b int, g introGeom, start time.Time, s
 	case beatSlack:
 		in.drawSlackStage(f, g, start, stage)
 	case beatPlugins:
-		in.drawPluginsStage(f, g, start, stage)
-	case beatHackClub:
-		in.drawHackClubStage(f, g, start, stage)
+		if in.importing(f.a) {
+			in.drawImportStage(f, g, start, stage) // Slick's and Taut's plugins on this computer (intro_import.go)
+		} else {
+			in.drawPluginsStage(f, g, start, stage)
+		}
 	}
 }
 
 // ---- native and fast: Clack's window assembling, switching instantly ----
 
-var nativeChannels = []string{"announcements", "ship", "lounge", "code", "scrapbook", "hq"}
+var nativeChannels = []string{"news", "product", "coffee", "dev", "design", "team"}
 
 var nativeMessages = [3][3][3]string{
-	{{"Zara", "2:41 PM", "shipped the arcade leaderboard!"}, {"Orpheus", "2:43 PM", "reviewing it now"}, {"Malik", "2:44 PM", "it loads before I can blink"}},
+	{{"Zara", "2:41 PM", "the new dashboard is live!"}, {"Samira", "2:43 PM", "reviewing it now"}, {"Malik", "2:44 PM", "it loads before I can blink"}},
 	{{"Ava", "3:02 PM", "who's around for a call later?"}, {"Leo", "3:05 PM", "me, after dinner"}, {"Zara", "3:06 PM", "count me in"}},
-	{{"Malik", "4:10 PM", "anyone tried the new Gio release?"}, {"Orpheus", "4:12 PM", "text shaping got a lot faster"}, {"Leo", "4:15 PM", "and the window resizes smoothly"}},
+	{{"Malik", "4:10 PM", "anyone tried the new Gio release?"}, {"Samira", "4:12 PM", "text shaping got a lot faster"}, {"Leo", "4:15 PM", "and the window resizes smoothly"}},
 }
 
 func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, stage fx) {
@@ -186,7 +185,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 		at(f.gtx, k.pt(wx+ww*0.3+8, wy+10.5), image.Pt(f.d(12), f.d(12)), func(gtx layout.Context) layout.Dimensions {
 			return icons.Get("search")(gtx, f.idp(12), alphaMul(introWhite, 0.8))
 		})
-		f.label(k.pt(wx+ww*0.3+25, wy+10), 10.5, theme.Regular, alphaMul(introWhite, 0.75), "Search Hack Club")
+		f.label(k.pt(wx+ww*0.3+25, wy+10), 10.5, theme.Regular, alphaMul(introWhite, 0.75), "Search Acme")
 	})
 	// the rail: the workspace, then Home, DMs, Activity
 	for i, name := range []string{"", "home", "dms", "bell"} {
@@ -195,8 +194,8 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 		f.with("native-rail", e, center(r), func() {
 			if i == 0 {
 				theme.RRect(f.gtx, r, f.d(7), hexc(0xec3750))
-				tw := f.measure(15, theme.Black, "h")
-				f.label(image.Pt(r.Min.X+(r.Dx()-tw)/2, r.Min.Y+(r.Dy()-f.d(15*1.25))/2-f.d(1)), 15, theme.Black, introWhite, "h")
+				tw := f.measure(15, theme.Black, "A")
+				f.label(image.Pt(r.Min.X+(r.Dx()-tw)/2, r.Min.Y+(r.Dy()-f.d(15*1.25))/2-f.d(1)), 15, theme.Black, introWhite, "A")
 				return
 			}
 			if i == 1 {
@@ -214,12 +213,12 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 	se := f.slideX(start.Add(msec(90)), -f.df(30)).fade(A)
 	f.with("native-sidebar", se, f32.Point{}, func() {
 		theme.RRect(f.gtx, sb, f.d(8), alphaMul(miniActive, 0.07))
-		f.label(k.pt(sx+12, wy+42), 13.5, theme.Black, introWhite, "Hack Club")
+		f.label(k.pt(sx+12, wy+42), 13.5, theme.Black, introWhite, "Acme")
 		at(f.gtx, k.pt(sx+86, wy+44), image.Pt(f.d(12), f.d(12)), func(gtx layout.Context) layout.Dimensions {
 			return icons.Get("chevron-down")(gtx, f.idp(11), alphaMul(introWhite, 0.8))
 		})
 	})
-	// which channel is open: #ship, then #lounge, then #code
+	// which channel is open: #product, then #coffee, then #dev
 	t1, t2 := start.Add(msec(1750)), start.Add(msec(3050))
 	pos := 1 + f.mc.spring(springBouncy, t1) + f.mc.spring(springBouncy, t2)
 	rowY := func(i float64) float32 { return wy + 72 + float32(i)*24 }
@@ -261,7 +260,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 				return icons.Get("hash")(gtx, f.idp(12), c)
 			})
 			f.label(k.pt(sx+31, y), 12.5, w, c, ch)
-			if ch == "scrapbook" {
+			if ch == "design" {
 				br := k.rect(sx+126, y+0.5, 20, 15)
 				theme.RRect(f.gtx, br, br.Dy()/2, hexc(0xeabdfb))
 				tw := f.measure(10, theme.Black, "2")
@@ -305,7 +304,7 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 			})
 		}
 	}
-	// a pointer clicks #lounge, then #code
+	// a pointer clicks #coffee, then #dev
 	if !f.reduced {
 		appear := start.Add(msec(1150))
 		ca := float32(clamp01(f.mc.spring(springSmooth, appear))) * A
@@ -334,14 +333,11 @@ func (in *intro) drawNativeStage(f *introFrame, g introGeom, start time.Time, st
 	}
 }
 
-// ringAt strokes a circle (centre c, radius r).
+// ringAt strokes a circle (centre c, radius r): theme.RingPath, which
+// closes exactly (ArcTo 2π + Close left a near-zero closing segment, the
+// stray line under the check badge).
 func ringAt(f *introFrame, c f32.Point, r float32, col color.NRGBA, w float32) {
-	var p clip.Path
-	p.Begin(f.gtx.Ops)
-	p.MoveTo(f32.Pt(c.X+r, c.Y))
-	p.ArcTo(c, c, 2*math.Pi)
-	p.Close()
-	paint.FillShape(f.gtx.Ops, col, clip.Stroke{Path: p.End(), Width: w}.Op())
+	paint.FillShape(f.gtx.Ops, col, clip.Stroke{Path: theme.RingPath(f.gtx.Ops, c, r), Width: w}.Op())
 }
 
 // drawPointer is a mouse pointer with its tip at p, h tall.
@@ -471,7 +467,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 	A := ce.a
 	f.with("plugins-conv", fx{a: A, s: 1}, f32.Point{}, func() {
 		f.card(conv, f.d(14), introWhite)
-		f.label(k.pt(rx+20, 18), 16, theme.Black, miniFg, "# lounge")
+		f.label(k.pt(rx+20, 18), 16, theme.Black, miniFg, "# coffee")
 		theme.Fill(f.gtx, k.rect(rx, 50, pw, 0.7), miniBorder)
 	})
 	// ChatTabs: a tab bar slides in under the header, the messages make room
@@ -483,7 +479,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 	if !f.reduced {
 		shift = f.df(36) * float32(tabsOn)
 	}
-	for i, t := range []string{"lounge", "ship", "code"} {
+	for i, t := range []string{"coffee", "product", "dev"} {
 		e := f.enter(flips[0].Add(msec(160+60*float64(i))), -f.df(10), springBouncy, false).fade(A)
 		x := rx + 14 + float32(i)*92
 		r := k.rect(x, 58, 86, 28)
@@ -506,22 +502,22 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 	me.dy += shift
 	f.with("plugins-message", me, f32.Point{}, func() {
 		y := float32(64)
-		f.avatar(k.rect(rx+20, y, 30, 30), "Orpheus")
+		f.avatar(k.rect(rx+20, y, 30, 30), "Samira")
 		np := k.pt(rx+60, y-1)
-		// Nicknames: Orpheus becomes orphie
+		// Nicknames: Samira becomes Sam
 		if 1-nick > 0.004 {
-			f.label(image.Pt(np.X, np.Y-f.d(6*nick)), 13.5, theme.Black, alphaMul(miniFg, 1-nick), "Orpheus")
+			f.label(image.Pt(np.X, np.Y-f.d(6*nick)), 13.5, theme.Black, alphaMul(miniFg, 1-nick), "Samira")
 		}
 		if nick > 0.004 {
-			hl := image.Rect(np.X-f.d(3), np.Y-f.d(1), np.X+f.measure(13.5, theme.Black, "orphie")+f.d(3), np.Y+f.d(18))
+			hl := image.Rect(np.X-f.d(3), np.Y-f.d(1), np.X+f.measure(13.5, theme.Black, "Sam")+f.d(3), np.Y+f.d(18))
 			glow := float32(math.Max(0, 1-math.Abs(float64(f.now.Sub(flips[1].Add(msec(500))).Seconds()))*1.6))
 			if glow > 0.004 {
 				theme.RRect(f.gtx, hl, f.d(4), alphaMul(hexc(0xffe9a8), glow))
 				f.mc.moving = true
 			}
-			f.label(image.Pt(np.X, np.Y+f.d(6*(1-nick))), 13.5, theme.Black, alphaMul(miniFg, nick), "orphie")
+			f.label(image.Pt(np.X, np.Y+f.d(6*(1-nick))), 13.5, theme.Black, alphaMul(miniFg, nick), "Sam")
 		}
-		f.label(k.pt(rx+60, y+17), 13, theme.Regular, miniFg, "the arcade build is live")
+		f.label(k.pt(rx+60, y+17), 13, theme.Regular, miniFg, "the dashboard is live")
 	})
 	m2 := f.enter(start.Add(msec(220)), f.df(12), springBouncy, false).fade(A)
 	m2.dy += shift
@@ -530,7 +526,7 @@ func (in *intro) drawPluginsStage(f *introFrame, g introGeom, start time.Time, s
 		k.msgRow(rx+20, y, "Ava", "5:20 PM", "release notes:", 1)
 		// ClearURLs: the tracking part turns red and is gone
 		lp := k.pt(rx+60, y+36)
-		host := "hackclub.com/arcade"
+		host := "example.com/updates"
 		tail := "?utm_source=slack"
 		hw := f.label(lp, 13, theme.Regular, miniLink, host)
 		redden := float32(clamp01(f.mc.spring(springSnappy, flips[2].Add(msec(160)))))
@@ -600,110 +596,11 @@ func (in *intro) drawSwitch(f *introFrame, r image.Rectangle, flip time.Time) {
 	theme.RRect(f.gtx, kr, kd/2, introWhite)
 }
 
-// ---- made for Hack Club: the workspace, a burst, its channels ----
-
-var hcChips = []struct {
-	name string
-	x, y float32 // from the stage's centre, units
-	dot  bool
-}{
-	{"#ship", -238, -92, true}, {"#scrapbook", -262, 22, false}, {"#code", -150, 112, false},
-	{"#lounge", 200, -104, false}, {"#hq", 262, 4, true}, {"#arcade", 176, 108, false}, {"#announcements", -8, -146, false},
-}
-
-var hcConfetti = []color.NRGBA{hexc(0xec3750), hexc(0xff8c37), hexc(0xf1c40f), hexc(0x33d6a6), hexc(0x5bc0de), hexc(0x338eda), hexc(0xa633d6)}
-
-func (in *intro) drawHackClubStage(f *introFrame, g introGeom, start time.Time, stage fx) {
-	k := f.kit(g)
-	c := k.fpt(k.w/2, k.h/2-8)
-	ts := f.df(96)
-	tile := image.Rect(int(c.X-ts/2), int(c.Y-ts/2), int(c.X+ts/2), int(c.Y+ts/2))
-	pop := f.transform(fx{dx: stage.dx, dy: stage.dy, s: 1}, c)
-	defer pop()
-	A := stage.a
-	// the burst, behind the tile, kept to the stage (it never rains on
-	// the line under it)
-	burstAt := start.Add(msec(220))
-	if bt := f.now.Sub(burstAt).Seconds(); bt > 0 && bt < 1.4 && !f.reduced {
-		f.mc.moving = true
-		cl := clip.Rect(image.Rect(g.stage.Min.X-f.d(60), g.stage.Min.Y-f.d(40), g.stage.Max.X+f.d(60), g.stage.Max.Y+f.d(6))).Push(f.gtx.Ops)
-		for i := 0; i < 46; i++ {
-			h := uint32(i*2654435761 + 12345)
-			ang := float64(h%6283) / 1000
-			spd := 360 + float64((h>>13)%300)
-			vx, vy := math.Cos(ang)*spd, math.Sin(ang)*spd*0.8-140
-			const drag, grav = 2.3, 540.0
-			e := (1 - math.Exp(-drag*bt)) / drag
-			x := vx * e
-			y := vy*e + grav/drag*(bt-e)
-			life := 1 - clamp01((bt-0.75)/0.6)
-			if life <= 0.004 {
-				continue
-			}
-			rot := float32(ang*3 + bt*float64(4+int(h%5)))
-			p := c.Add(f32.Pt(f.df(float32(x)/1.5), f.df(float32(y)/1.5)))
-			w, hh := f.df(9), f.df(4.6)
-			col := hcConfetti[i%len(hcConfetti)]
-			func() {
-				t := op.Affine(f32.Affine2D{}.Rotate(f32.Point{}, rot).Offset(p)).Push(f.gtx.Ops)
-				defer t.Pop()
-				r := image.Rect(int(-w/2), int(-hh/2), int(w/2), int(hh/2))
-				theme.RRect(f.gtx, r, max(1, int(hh/3)), alphaMul(col, float32(life)*A))
-			}()
-		}
-		cl.Pop()
-	}
-	// the workspace tile
-	te := f.pop(start.Add(msec(40)), 0.4, springPop).fade(A)
-	f.with("hc-tile", te, c, func() {
-		theme.Shadow(f.gtx, tile.Add(image.Pt(0, f.d(10))), f.d(26), f.d(30), alphaMul(hexc(0xec3750), 0.35))
-		theme.RRect(f.gtx, tile, f.d(26), hexc(0xec3750))
-		tw := f.measure(62, theme.Black, "h")
-		f.label(image.Pt(tile.Min.X+(tile.Dx()-tw)/2, tile.Min.Y+(tile.Dy()-f.d(62*1.25))/2-f.d(3)), 62, theme.Black, introWhite, "h")
-	})
-	de := f.enter(start.Add(msec(300)), f.df(8), springSmooth, false).fade(A)
-	f.with("hc-domain", de, f32.Point{}, func() {
-		s := "hackclub.slack.com"
-		w := f.measure(13, theme.Bold, s)
-		f.label(image.Pt(int(c.X)-w/2, tile.Max.Y+f.d(18)), 13, theme.Bold, alphaMul(introWhite, 0.5), s)
-	})
-	// its channels, popping in around it, drifting
-	for i, ch := range hcChips {
-		when := start.Add(msec(360 + 50*float64(i)))
-		e := f.pop(when, 0.6, springPop).fade(A)
-		if !f.reduced {
-			ph := f.now.Sub(start).Seconds()*1.15 + float64(i)*1.3
-			e.dy = f.df(3.2) * float32(math.Sin(ph))
-			f.mc.moving = true
-		}
-		tw := f.measure(13.5, theme.Bold, ch.name)
-		pad := f.d(14)
-		dotW := 0
-		if ch.dot {
-			dotW = f.d(14)
-		}
-		w, h := tw+2*pad+dotW, f.d(32)
-		p := c.Add(f32.Pt(f.df(ch.x), f.df(ch.y)))
-		r := image.Rect(int(p.X)-w/2, int(p.Y)-h/2, int(p.X)-w/2+w, int(p.Y)-h/2+h)
-		f.with("hc-chip", e, p, func() {
-			theme.RRect(f.gtx, r, h/2, alphaMul(introWhite, 0.075))
-			theme.Border(f.gtx, r, h/2, max(1, f.d(1)), alphaMul(introWhite, 0.16))
-			f.label(image.Pt(r.Min.X+pad, r.Min.Y+(h-f.d(13.5*1.25))/2), 13.5, theme.Bold, alphaMul(introWhite, 0.88), ch.name)
-			if ch.dot {
-				theme.Circle(f.gtx, image.Pt(r.Max.X-pad-f.d(3), r.Min.Y+h/2), f.d(7), hexc(0xff6b7f))
-			}
-		})
-	}
-}
-
-// ---- the replay's last beat: you're all set ----
-
-func (in *intro) drawFinalBeat(f *introFrame, g introGeom, start time.Time, parent fx) {
-	sz := f.sz
-	cx := float32(sz.X) / 2
-	cy := float32(sz.Y)*0.40 - f.df(20)
-	d := f.df(88)
-	c := f32.Pt(cx, cy)
+// drawDoneBadge is the last beat's badge at c (diameter d): it pops in,
+// its ring and the tint inside, the check drawing itself, then the ripple
+// it sends out.
+func drawDoneBadge(f *introFrame, c f32.Point, d float32, start time.Time, parent fx) {
+	cx, cy := c.X, c.Y
 	e := f.pop(start.Add(msec(80)), 0.6, springBouncy).mul(parent)
 	f.with("done-badge", e, c, func() {
 		ringAt(f, c, d/2, alphaMul(hexc(0x9d8cff), 0.9), f.df(2.4))
@@ -735,6 +632,17 @@ func (in *intro) drawFinalBeat(f *introFrame, g introGeom, start time.Time, pare
 			ringAt(f, c, d/2+f.df(60)*float32(q), alphaMul(hexc(0xb7a8ff), 0.45*float32(1-q)*(1-float32(q))*parent.a), f.df(2))
 		}
 	}
+}
+
+// ---- the replay's last beat: you're all set ----
+
+func (in *intro) drawFinalBeat(f *introFrame, g introGeom, start time.Time, parent fx) {
+	sz := f.sz
+	cx := float32(sz.X) / 2
+	cy := float32(sz.Y)*0.40 - f.df(20)
+	d := f.df(88)
+	c := f32.Pt(cx, cy)
+	drawDoneBadge(f, c, d, start, parent)
 	// the line and the sentence
 	ty := int(cy + d/2 + f.df(40))
 	words := splitWords(introCopy[beatFinal].title)

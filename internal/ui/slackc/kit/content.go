@@ -22,6 +22,7 @@ import (
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -51,7 +52,11 @@ type ctPointer struct {
 }
 
 // update reads last frame's events; call before register.
+// KeepMove: a move inside changes nothing (keepmove).
+func (p *ctPointer) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move && p.hovered }
+
 func (p *ctPointer) update(gtx layout.Context, org *origin) {
+	keepmove.Moves(gtx, &p.tag, p)
 	p.clicked = false
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &p.tag, Kinds: pointer.Enter | pointer.Leave | pointer.Move | pointer.Press | pointer.Release | pointer.Cancel | pointer.Drag})
@@ -284,6 +289,14 @@ var (
 	rvStyles = map[*text.Shaper]*rvStyleEntry{}
 )
 
+func init() { // a finished App's shapers leave the cache (theme.ForgetShaper)
+	theme.OnForgetShaper(func(sh *text.Shaper) {
+		rvMu.Lock()
+		delete(rvStyles, sh)
+		rvMu.Unlock()
+	})
+}
+
 // richStyle is the richview.Style for th's shaper, like
 // messages.styleFor: Lato, theme emoji, palette and embolden per mode.
 func richStyle(th *theme.Theme) *richview.Style {
@@ -330,18 +343,19 @@ func (richHandler) OpenUser(id string, anchor image.Point) {
 func (richHandler) OpenChannel(id string)                       { navigate("c/" + id) }
 func (richHandler) OpenUsergroup(id string, anchor image.Point) {}
 func (richHandler) OpenImage(img richtext.Image)                { openURL(img.URL) }
+
+// OpenFile is handleFileContainerClick (popups.OpenFileCardWith): a file
+// Slack downloads goes to the shell's download (Env.DownloadFile), never
+// the browser.
 func (richHandler) OpenFile(f *richtext.File) {
-	if f == nil {
-		return
-	}
-	switch {
-	case f.Permalink != "":
-		openURL(f.Permalink)
-	case f.URL != "":
-		openURL(f.URL)
-	default:
-		openURL(f.Download)
-	}
+	popups.OpenFileCardWith(f, openURL, func(f *richtext.File) {
+		if d := envOf().DownloadFile; d != nil {
+			d(f)
+		}
+	}, func(f *richtext.File) bool {
+		v := envOf().ViewFile
+		return v != nil && v(f)
+	})
 }
 func (richHandler) Button(b richtext.Button) {}
 

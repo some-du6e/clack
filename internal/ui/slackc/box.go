@@ -2,6 +2,7 @@ package slackc
 
 import (
 	"image/color"
+	"slices"
 	"strings"
 
 	"gioui.org/op"
@@ -73,8 +74,21 @@ type box struct {
 	native     bool   // "@" drawn by a Clack widget (<Original> or a registered host)
 	hostFn     HostComponent
 	host       Host
-	nprops     Props     // n.P plus "children" (the rendered children) for natives
-	rctx       renderCtx // curRender while this native draws
+	// hostEl is the DOM element a registered host draws as (Slack's
+	// button.c-button for Button); cls is then its classes, Slack's
+	// component's own and then the className a plugin passed.
+	hostEl *HostElement
+	cls    []string
+	// slotOwn: the Slot behind the "@" box draws its own box (Slot.OwnBox)
+	slotOwn bool
+	// none: an "@" host that renders no element of its own in Slack
+	// (RegisterHostNoElement: Tooltip): selectors see through it; tip is
+	// the hidden span Slack's puts after its child
+	none   bool
+	wraps  bool // a none box that is a wrapper (RegisterHostWrapper)
+	tip    *tipSpanEl
+	nprops Props     // n.P plus "children" (the rendered children) for natives
+	rctx   renderCtx // curRender while this native draws
 
 	// topLayer: a modal <dialog> (showModal): positioned against the
 	// window and painted above everything else in its tree, over
@@ -85,6 +99,9 @@ type box struct {
 	// up is the CSS parent of an extra tree's root laid out inside the
 	// elements a native entered (nativeAnchor); nil: parent.
 	up css.Element
+	// xt is the extra tree whose root b is (layoutNodesIn): its roots are
+	// b's siblings.
+	xt *extraTree
 
 	tc  *textCache // text node shaping cache
 	svg *svgDoc
@@ -109,6 +126,13 @@ type box struct {
 	neg, pos           []*box
 	fitems             []fitem
 	flines             []fline
+
+	// a table cell's intrinsic widths (View.intrinsic), for layout intrGen
+	intrGen          uint32
+	intrMin, intrMax float32
+	// unplaced: the last layout holds a table that was only sized, so it
+	// can't stand in for a final one
+	unplaced bool
 
 	// layout caches
 	last    lc
@@ -136,6 +160,8 @@ type box struct {
 	vis    bool
 	rect   rectF
 	rectFr uint64
+	// rectPaint is the scope paint (scope.paintSeq) rect is from
+	rectPaint uint64
 }
 
 type rectF struct{ x0, y0, x1, y1 float32 }
@@ -191,6 +217,9 @@ func (b *box) Tag() string {
 	case kElem:
 		return b.n.T
 	case kComp:
+		if b.hostEl != nil && b.hostEl.Tag != "" {
+			return b.hostEl.Tag
+		}
 		return "div"
 	}
 	return ""
@@ -204,10 +233,7 @@ func (b *box) ID() string {
 }
 
 func (b *box) HasClass(c string) bool {
-	if b.n == nil {
-		return false
-	}
-	for _, x := range b.n.Class {
+	for _, x := range b.Classes() {
 		if x == c {
 			return true
 		}
@@ -216,6 +242,9 @@ func (b *box) HasClass(c string) bool {
 }
 
 func (b *box) Classes() []string {
+	if b.hostEl != nil {
+		return b.cls
+	}
 	if b.n == nil {
 		return nil
 	}
@@ -226,6 +255,9 @@ func (b *box) Attr(name string) (string, bool) {
 	if b.n == nil {
 		return "", false
 	}
+	if name == "data-sk" && b.parent != nil && b.parent.none && !b.parent.wraps && b.xt == nil {
+		return "tooltip_parent", true // BaseTooltip's clone of its child sets it last
+	}
 	return b.n.AttrString(name)
 }
 
@@ -234,7 +266,10 @@ func (b *box) Parent() css.Element {
 		return b.up
 	}
 	p := b.parent
-	for p != nil && (p.kind == kAnon || p.kind == kPseudo) {
+	for p != nil && (p.kind == kAnon || p.kind == kPseudo || p.none) {
+		if p.none && p.up != nil {
+			return p.up // an extra tree's root without an element of its own
+		}
 		p = p.parent
 	}
 	if p != nil {
@@ -246,34 +281,21 @@ func (b *box) Parent() css.Element {
 	return nil
 }
 
+// Prev is the element before b among its parent's children, as selectors
+// see them (a host without an element stands for its own).
 func (b *box) Prev() css.Element {
 	if b.n == nil {
 		return nil
 	}
-	var sibs []*box
-	if b.parent != nil {
-		sibs = b.parent.kids
-	} else if b.v != nil {
-		sibs = b.v.top
-	}
-	var prev *box
-	for _, s := range sibs {
-		if s == b {
-			break
-		}
-		if s.kind == kElem || s.kind == kComp {
-			prev = s
-		}
-	}
-	if prev == nil {
-		return nil
-	}
-	return prev
+	return prevIn(b, siblingsOf(b))
 }
 
 func (b *box) Index() (int, int) {
 	if b.n == nil {
 		return 0, 0
+	}
+	if b.v != nil && b.v.anyNone { // a host without an element: positions as selectors see the siblings
+		return flatIndex(b, siblingsOf(b), "")
 	}
 	return b.n.index, b.n.nsib
 }
@@ -282,6 +304,9 @@ func (b *box) TypeIndex() (int, int) {
 	if b.n == nil {
 		return 0, 0
 	}
+	if b.v != nil && b.v.anyNone {
+		return flatIndex(b, siblingsOf(b), b.Tag())
+	}
 	return b.n.tindex, b.n.ntsib
 }
 
@@ -289,8 +314,15 @@ func (b *box) State() css.State { return b.state }
 
 // HostNode marks a plugin's own elements for the host base sheet
 // (Slack's rules for the classes plugins put on them, pluginElementCSS);
-// a Slack component ("@") in the tree draws its own look.
-func (b *box) HostNode() bool { return b.kind == kElem }
+// a Slack component ("@") in the tree draws its own look, unless its host
+// declares the element it stands for (RegisterHostElement: kit's Button
+// is Slack's button.c-button, which those rules style in Slack).
+func (b *box) HostNode() bool { return b.kind == kElem || b.kind == kComp && b.hostEl != nil }
+
+// OwnBox keeps the host element sheet's rules (Slack's full c-button
+// look) off a host component that draws its own box (kit's Button): it
+// draws that look itself, and would take Slack's rules as a plugin's.
+func (b *box) OwnBox() bool { return b.kind == kComp && b.hostEl != nil && b.hostEl.OwnBox }
 
 // Modal reports an open <dialog> JS showed with showModal() (:modal).
 func (b *box) Modal() bool {
@@ -304,13 +336,113 @@ func (b *box) Modal() bool {
 func (b *box) Kids() []css.Element {
 	if !b.ekidsOK {
 		b.ekidsOK = true
-		for _, k := range b.kids {
-			if k.kind == kElem || k.kind == kComp {
-				b.ekids = append(b.ekids, k)
-			}
-		}
+		b.ekids = appendElementKids(b.ekids, b.kids)
 	}
 	return b.ekids
+}
+
+// appendElementKids appends the elements among kids, as selectors see
+// them: a host without an element of its own (Tooltip) by its children and
+// the hidden span Slack's BaseTooltip puts after them.
+func appendElementKids(out []css.Element, kids []*box) []css.Element {
+	for _, k := range kids {
+		switch {
+		case k.none:
+			out = appendElementKids(out, k.kids)
+			if k.wraps {
+				continue
+			}
+			if k.tip == nil {
+				k.tip = &tipSpanEl{tip: k}
+			}
+			out = append(out, k.tip)
+		case k.kind == kElem || k.kind == kComp:
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// siblingsOf is the elements of b's parent as selectors see them (b among
+// them): its element parent's children, the roots of the extra tree it's
+// in, or the tree's top elements.
+func siblingsOf(b *box) []css.Element {
+	c, p := b, b.parent
+	for c.xt == nil && p != nil && (p.kind == kAnon || p.kind == kPseudo || p.none) {
+		c, p = p, p.parent
+	}
+	switch {
+	case c.xt != nil:
+		return c.xt.elements()
+	case p != nil:
+		return p.Kids()
+	case b.v != nil:
+		return b.v.topElements()
+	}
+	return nil
+}
+
+// prevIn is the element before el in sibs (nil: first, or not in them).
+func prevIn(el css.Element, sibs []css.Element) css.Element {
+	var prev css.Element
+	for _, s := range sibs {
+		if s == el {
+			return prev
+		}
+		prev = s
+	}
+	return nil
+}
+
+// flatIndex is el's position among sibs (of tag's elements only, for
+// :nth-of-type, when tag isn't ""), and their number.
+func flatIndex(el css.Element, sibs []css.Element, tag string) (int, int) {
+	i, n := 0, 0
+	for _, s := range sibs {
+		if tag != "" && s.Tag() != tag {
+			continue
+		}
+		if s == el {
+			i = n
+		}
+		n++
+	}
+	return i, n
+}
+
+// tipSpanEl is the hidden span[data-sk=tooltip] Slack's BaseTooltip
+// renders after the child it clones (client-boot F2XN): no box of its own
+// (it's hidden), but one of the Tooltip's parent's children to selectors,
+// so its child isn't :last-child there and "+" doesn't reach past it.
+type tipSpanEl struct{ tip *box }
+
+func (e *tipSpanEl) Tag() string          { return "span" }
+func (e *tipSpanEl) ID() string           { return "" }
+func (e *tipSpanEl) HasClass(string) bool { return false }
+func (e *tipSpanEl) Classes() []string    { return nil }
+func (e *tipSpanEl) Attr(name string) (string, bool) {
+	switch name {
+	case "hidden":
+		return "", true
+	case "data-sk":
+		return "tooltip", true
+	}
+	return "", false
+}
+func (e *tipSpanEl) Parent() css.Element   { return e.tip.Parent() }
+func (e *tipSpanEl) Prev() css.Element     { return prevIn(e, siblingsOf(e.tip)) }
+func (e *tipSpanEl) Index() (int, int)     { return flatIndex(e, siblingsOf(e.tip), "") }
+func (e *tipSpanEl) TypeIndex() (int, int) { return flatIndex(e, siblingsOf(e.tip), "span") }
+func (e *tipSpanEl) State() css.State      { return css.StateEmpty }
+
+// topElements is the tree's top-level elements as selectors see them
+// (appendElementKids): a FlexItems native's children in Slack's DOM.
+func (v *View) topElements() []css.Element {
+	if !v.topElsOK {
+		v.topElsOK = true
+		v.topEls = appendElementKids(v.topEls[:0], v.top)
+	}
+	return v.topEls
 }
 
 // HasText reports text children (so :empty doesn't match).
@@ -325,6 +457,11 @@ func (b *box) HasText() bool {
 
 // isElem reports a host element or component (event targets, CSS).
 func (b *box) isElem() bool { return b.kind == kElem || b.kind == kComp }
+
+// ownBox reports a native that draws its own box from its CSS
+// (HostElement.OwnBox, Slot.OwnBox): the engine leaves its padding,
+// borders, background and shadows to it.
+func (b *box) ownBox() bool { return b.native && (b.slotOwn || b.hostEl != nil && b.hostEl.OwnBox) }
 
 // k returns the node's host id (0 for text/generated boxes).
 func (b *box) k() int64 {
@@ -386,6 +523,14 @@ func (v *View) buildBox(n *Node, parent *box) *box {
 		return b
 	case n.IsComponent():
 		b.kind = kComp
+		// a host without an element (Tooltip), unless it stands for a
+		// native here: a slot, or the patched component's <Original>
+		if wraps := hostWraps(n.N); (wraps || hostWithoutElement(n.N)) && n.N != v.name {
+			if _, slot := SlotOf(n); !slot {
+				b.none, b.wraps = true, wraps
+				v.anyNone = true
+			}
+		}
 	default:
 		b.kind = kElem
 		b.repl = replFor(n)
@@ -445,6 +590,94 @@ func replFor(n *Node) replKind {
 // may be a stub). It returns ok=false to fall back to the cascade.
 var styleHook func(n *Node, parent *css.Style) (css.Style, bool)
 
+// slackLineHeight is Slack's body line height (sk.base), which every
+// element of a plugin's DOM inherits.
+var slackLineHeight = css.Length{Pct: 146.668}
+
+// initialStyle is the style a View's root inherits from: in the app,
+// Slack's body; in a Page, the browser's initial style.
+func (v *View) initialStyle(fg color.NRGBA) css.Style {
+	if v.page != nil {
+		return css.Initial(fg)
+	}
+	return slackInitial(fg)
+}
+
+// slackInitial is css.Initial as Slack's body passes it down.
+func slackInitial(fg color.NRGBA) css.Style {
+	s := css.Initial(fg)
+	s.LineHeight = slackLineHeight
+	return s
+}
+
+// slackBase applies Slack's sk.base element rules (slack-kit styles),
+// which replace the browser's margins and heading sizes everywhere in
+// the app's DOM: margin and padding reset to 0, then p, ul, ol 16px
+// below, lists 20px in, items 4px below, a quote 16px below and in, and
+// h1 to h4 on their own type scale.
+func (v *View) slackBase(b *box, c *css.Cascaded) {
+	st := &b.st
+	px := func(dst *css.Length, n float32, long string, short ...string) {
+		if !has(c, append(short, long)...) {
+			*dst = css.Px(n)
+		}
+	}
+	mb := func(n float32) { px(&st.Margin[2], n, "margin-bottom", "margin", "margin-block", "margin-block-end") }
+	ml := func(n float32) {
+		px(&st.Margin[3], n, "margin-left", "margin", "margin-inline", "margin-inline-start")
+	}
+	pl := func(n float32) {
+		px(&st.Padding[3], n, "padding-left", "padding", "padding-inline", "padding-inline-start")
+	}
+	head := func(size, line float32, weight int) {
+		if !has(c, "font-size", "font") {
+			st.FontSize = size
+		}
+		if !has(c, "line-height", "font") {
+			st.LineHeight = css.Length{Pct: line * 100}
+		}
+		if !has(c, "font-weight", "font") {
+			st.FontWeight = weight
+		}
+	}
+	switch b.n.T {
+	case "h1":
+		head(28, 1.2143, 900)
+	case "h2":
+		head(22, 1.36365, 900)
+	case "h3":
+		head(18, 1.33334, 900)
+	case "h4":
+		head(15, 1.46668, 400)
+	case "h5", "h6":
+		if !has(c, "font-weight", "font") {
+			st.FontWeight = 400
+		}
+	case "p":
+		mb(16)
+	case "ul", "ol":
+		mb(16)
+		ml(20)
+	case "li":
+		mb(4)
+	case "blockquote":
+		mb(16)
+		pl(16)
+	case "hr":
+		mb(16)
+	}
+}
+
+// formControl reports an element whose line-height the browser resets to
+// normal (its font shorthand), which Slack's base leaves alone.
+func formControl(t string) bool {
+	switch t {
+	case "button", "input", "select", "textarea":
+		return true
+	}
+	return false
+}
+
 // inheritOnly is the initial style with parent's inherited properties.
 func inheritOnly(parent *css.Style, fg color.NRGBA) css.Style {
 	s := css.Initial(fg)
@@ -477,12 +710,13 @@ func inheritOnly(parent *css.Style, fg color.NRGBA) css.Style {
 
 // restyle recomputes every box's style (tree, sheet, state or env change).
 func (v *View) restyle() {
+	v.dropHosted() // under the last styleGen's box keys
 	v.styleGen++
-	e := cssEnv()
+	e := v.cssEnv()
 	v.cenv = e
 	pst := v.topStyle
 	if pst == nil {
-		v.rootStyle = css.Initial(e.Fg)
+		v.rootStyle = v.initialStyle(e.Fg)
 		pst = &v.rootStyle
 	}
 	v.main.root.st = inheritOnly(pst, e.Fg)
@@ -528,14 +762,22 @@ func (v *View) computeStyle(b *box, parent *css.Style, e *css.Env) {
 	b.topLayer, b.backdrop = false, nil
 	b.listMarker = 0
 	b.key = mix(uint64(n.K)*0x9e3779b97f4a7c15 ^ v.root<<17 ^ uint64(v.styleGen)<<1 ^ uint64(b.n.index))
-	b.native, b.hostFn = false, nil
+	b.native, b.hostFn, b.slotOwn = false, nil, false
+	el := b.hostEl
+	b.hostEl = nil
 	if b.kind == kComp {
-		if _, ok := SlotOf(n); ok {
-			b.native = true
+		if sl, ok := SlotOf(n); ok {
+			b.native, b.slotOwn = true, sl.OwnBox
 		} else if v.name != "" && n.N == v.name {
-			b.native = true
+			b.native, b.slotOwn = true, v.ownRoot
 		} else if fn, ok := LookupHost(n.N); ok {
 			b.native, b.hostFn = true, fn
+			if he := lookupHostElement(n.N); he != nil {
+				if he != el || b.cls == nil {
+					b.cls = hostClasses(he, n)
+				}
+				b.hostEl = he
+			}
 		}
 	}
 	if styleHook != nil {
@@ -547,33 +789,49 @@ func (v *View) computeStyle(b *box, parent *css.Style, e *css.Env) {
 			return
 		}
 	}
-	if Styles.Empty() && len(n.Style) == 0 && !Styles.HostStyled(b) {
+	if b.none {
+		// no element of its own (RegisterHostNoElement): no rule reaches
+		// it, its children inherit their parent's, and it is as big as
+		// what it holds (an inline-flex box of one child)
+		b.st = inheritOnly(parent, e.Fg)
+		b.set = 0
+		b.st.Display = css.DisplayInlineFlex
+		if b.wraps {
+			b.st.Display = css.DisplayBlock
+		}
+		b.cursor = b.st.Cursor
+		return
+	}
+	if v.page == nil && Styles.Empty() && len(n.Style) == 0 && !Styles.HostStyled(b) {
 		// No CSS anywhere: the UA style alone.
 		b.st = inheritOnly(parent, e.Fg)
 		b.set = 0
 		v.uaDefaults(b, nil, parent)
 		v.uaPost(b, nil, parent)
+		b.hostStyle()
 		v.topLayerStyle(b, e)
 		return
 	}
-	c := Styles.Cascade(b, css.PseudoNone, n.Style, *e)
-	stripNative(&c)
+	styles := v.engine()
+	c := styles.Cascade(b, css.PseudoNone, n.Style, *e)
+	stripNative(&c, b.kind == kComp)
+	withHints(&c, n.hints)
 	b.st = css.Compute(&c, parent, *e)
 	b.set = propsOf(&c)
 	v.uaDefaults(b, &c, parent)
-	if !Styles.Empty() {
-		if bc := Styles.Cascade(b, css.PseudoBefore, nil, *e); len(bc.Decls) > 0 {
+	if !styles.Empty() {
+		if bc := styles.Cascade(b, css.PseudoBefore, nil, *e); len(bc.Decls) > 0 {
 			if s := css.Compute(&bc, &b.st, *e); s.HasContent && s.Display != css.DisplayNone {
 				b.before = v.pseudoBox(b, s)
 			}
 		}
-		if ac := Styles.Cascade(b, css.PseudoAfter, nil, *e); len(ac.Decls) > 0 {
+		if ac := styles.Cascade(b, css.PseudoAfter, nil, *e); len(ac.Decls) > 0 {
 			if s := css.Compute(&ac, &b.st, *e); s.HasContent && s.Display != css.DisplayNone {
 				b.after = v.pseudoBox(b, s)
 			}
 		}
 		if b.repl == rInput || b.repl == rTextarea {
-			if pc := Styles.Cascade(b, css.PseudoPlaceholder, nil, *e); len(pc.Decls) > 0 {
+			if pc := styles.Cascade(b, css.PseudoPlaceholder, nil, *e); len(pc.Decls) > 0 {
 				s := css.Compute(&pc, &b.st, *e)
 				b.ph = &s
 			}
@@ -589,7 +847,38 @@ func (v *View) computeStyle(b *box, parent *css.Style, e *css.Env) {
 		}
 	}
 	v.uaPost(b, &c, parent)
+	b.hostStyle()
 	v.topLayerStyle(b, e)
+}
+
+// hostStyle gives a declared host element its own look where no rule set
+// a property (HostElement.Style), before its children inherit from it.
+func (b *box) hostStyle() {
+	if b.hostEl == nil || b.hostEl.Style == nil {
+		return
+	}
+	set := b.set
+	b.hostEl.Style(b.n.P, &b.st, func(prop string) bool { return set&propBits[prop] != 0 })
+	b.cursor = b.st.Cursor
+}
+
+// hostClasses is the class list of a host element: the classes Slack's
+// component adds for n's props, then the className the plugin passed (as
+// clsx joins them: Button's "c-button", its modifiers, then className).
+// Never nil, so it is computed once per box.
+func hostClasses(e *HostElement, n *Node) []string {
+	var own []string
+	if e.Classes != nil {
+		own = e.Classes(n.P)
+	}
+	out := make([]string, 0, len(own)+len(n.Class))
+	out = append(out, own...)
+	for _, c := range n.Class {
+		if !slices.Contains(out, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // topLayerStyle puts an open modal dialog in the top layer and computes
@@ -636,6 +925,7 @@ func markerFor(v string, def int8) int8 {
 }
 
 func (v *View) pseudoBox(b *box, s css.Style) *box {
+	v.pageStyle(&s)
 	p := &box{kind: kPseudo, parent: b, v: v, st: s}
 	t := &box{kind: kText, parent: p, v: v, text: s.Content}
 	p.kids = []*box{t}
@@ -672,8 +962,20 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 	if !has(c, "display") {
 		st.Display = uaDisplay(t, b.repl)
 	}
+	if formControl(t) && !has(c, "line-height", "font") {
+		st.LineHeight = css.Auto
+	}
 	em := st.FontSize
+	// the browser's margins and heading sizes are a Page's only; the
+	// app's elements get Slack's (slackBase)
+	page := v.page != nil
+	if !page {
+		v.slackBase(b, c)
+	}
 	setM := func(top, bottom float32) {
+		if !page {
+			return
+		}
 		if !has(c, "margin", "margin-top", "margin-block", "margin-block-start") {
 			st.Margin[0] = css.Px(top)
 		}
@@ -687,6 +989,9 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 		}
 	}
 	size := func(f float32) {
+		if !page && len(t) == 2 && t[0] == 'h' {
+			return
+		}
 		if !has(c, "font-size", "font") {
 			ps := float32(15)
 			if parent != nil {
@@ -705,46 +1010,58 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 		}
 	case "h1":
 		size(2)
-		bold()
+		if page {
+			bold()
+		}
 		setM(0.67*em, 0.67*em)
 	case "h2":
 		size(1.5)
-		bold()
+		if page {
+			bold()
+		}
 		setM(0.83*em, 0.83*em)
 	case "h3":
 		size(1.17)
-		bold()
+		if page {
+			bold()
+		}
 		setM(em, em)
 	case "h4":
-		bold()
+		if page {
+			bold()
+		}
 		setM(1.33*em, 1.33*em)
 	case "h5":
 		size(0.83)
-		bold()
+		if page {
+			bold()
+		}
 		setM(1.67*em, 1.67*em)
 	case "h6":
 		size(0.67)
-		bold()
+		if page {
+			bold()
+		}
 		setM(2.33*em, 2.33*em)
 	case "p", "dl":
 		setM(em, em)
 	case "blockquote", "figure":
 		setM(em, em)
-		if !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
+		if page && !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
 			st.Margin[3] = css.Px(40)
 		}
-		if !has(c, "margin", "margin-right", "margin-inline", "margin-inline-end") {
+		if page && !has(c, "margin", "margin-right", "margin-inline", "margin-inline-end") {
 			st.Margin[1] = css.Px(40)
 		}
 	case "ul", "ol", "menu":
 		if parent == nil || parent.Display != css.DisplayListItem {
 			setM(em, em)
 		}
-		if !has(c, "padding", "padding-left", "padding-inline", "padding-inline-start") {
+		if page && !has(c, "padding", "padding-left", "padding-inline", "padding-inline-start") {
 			st.Padding[3] = css.Px(40)
 		}
 	case "dd":
-		if !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
+		if page && !has(c, "margin", "margin-left", "margin-inline", "margin-inline-start") {
 			st.Margin[3] = css.Px(40)
 		}
 	case "pre":
@@ -799,6 +1116,12 @@ func (v *View) uaDefaults(b *box, c *css.Cascaded, parent *css.Style) {
 		}
 		if !has(c, "text-align") {
 			st.TextAlign = css.TextCenter
+		}
+		// Chromium's html.css sizes a button's border box (button
+		// {box-sizing: border-box}): Slack's .c-button--small height:28px
+		// is 28 with its padding and border
+		if !has(c, "box-sizing") {
+			st.BoxSizing = css.BorderBox
 		}
 	case "hr":
 		setM(0.5*em, 0.5*em)
@@ -976,6 +1299,7 @@ func (v *View) uaPost(b *box, c *css.Cascaded, parent *css.Style) {
 			st.Display = css.DisplayNone
 		}
 	}
+	v.pageStyle(st)
 	b.cursor = st.Cursor
 }
 

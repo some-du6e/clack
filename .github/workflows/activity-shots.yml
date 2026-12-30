@@ -16,33 +16,6 @@ name: activity-shots
 # tooltips, light and dark.
 # Nothing here talks to Slack's API or opens the Slack client.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run activity-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/views/activity*.go"
-      - "internal/ui/activity_shell_test.go"
-      - "internal/ui/activity_badge_test.go"
-      - "internal/fakeslack/activity_badges.go"
-      - "internal/ui/secondary_channel.go"
-      - "internal/core/activity*.go"
-      - "internal/core/testdata/activity_feed.json"
-      - "internal/core/manage.go"
-      - "internal/fakeslack/activity.go"
-      - "internal/fakeslack/views.go"
-      - "internal/core/connect_accept.go"
-      - "internal/ui/popups/sc_accept.go"
-      - "internal/ui/views/reactions_slack.go"
-      - "internal/ui/popups/activity_exports.go"
-      - "internal/ui/popups/speed_bump.go"
-      - "internal/ui/popups/menu_badge.go"
-      - "internal/ui/views/dir_filters.go"
-      - "internal/ui/blockkit/message.go"
-      - "internal/core/search_suggest.go"
-      - "internal/fakeslack/unreads.go"
-      - "internal/ui/views/kit.go"
-      - "internal/ui/theme/account.go"
-      - ".github/scripts/activity_ref.py"
-      - ".github/workflows/activity-shots.yml"
   workflow_dispatch:
 
 env:
@@ -60,6 +33,7 @@ concurrency:
 jobs:
   activity-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (4.6 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -79,7 +53,7 @@ jobs:
         run: |
           mkdir -p "$ACTIVITY_SHOTS_DIR"
           go test -count=1 -v -run 'TestActivityItemShapes|TestActivityFakeslack|TestActivityClearBefore|TestActivityFeedParams|TestActivityDensityRoundTrip|TestActivityInvite|TestActivityReminderWrites|TestActivityClearAllViewsAndSuppress|TestActivityRepliedReacted|TestConnectChannelAccept|TestActivityStringInvite|TestActivityOddEntries|TestActivityRealtimeOddShape|TestActivityBadgeAgreesWithPagedList' ./internal/core
-          xvfb-run -a go test -count=1 -v -run 'TestActivity' ./internal/ui/views
+          xvfb-run -a go test -count=1 -v -run 'TestActivity|TestLaterFileChannel|TestThreadsFileChannel' ./internal/ui/views
       - name: the Activity tab in the whole window
         # the inbox with an item open beside it in the app's secondary
         # column, and Slack's global keys there (activity_shell_test.go)
@@ -89,7 +63,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: |
           mkdir -p "$ACTIVITY_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -run 'TestActivityShellShots|TestActivityItemOpensBesideTheInbox|TestActivityGlobalShortcutsLikeSlack' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -run 'TestActivityShellShots|TestActivityItemOpensBesideTheInbox|TestActivityGlobalShortcutsLikeSlack|TestActivityCanvasMention|TestActivityCanvasCommentClicks|TestCanvasMention|TestCanvasJump|TestCanvasCommentJumpOpensCanvas|TestCanvasCommentSplitOpensThread|TestCanvasTabTitleEmojiLate|TestResolveEmojiKeepsHiddenEmoji|TestFileChannelThreadHeader|TestListFileChannelOpensList|TestFileLinkInSplitStaysInSplit|TestSplitFileWaitKeepsBackStack|TestActivityPane|TestSidebarDocsListsPinOnly|TestLaterRowOpensSavedCanvasMention|TestNavigationWaitDropped|TestHiddenFilesDontWait|TestNotificationOpensCanvasUnfocused|TestFileChannelOpeners|TestCommentThreadBesidePaneCanvas' ./internal/ui/
       - name: the rail's Activity badge
         # activity_v2 at boot, badge_counts_updated, client.counts and a
         # mark read; light and dark rail crops with 1, 9, 10 and 99+
@@ -106,7 +80,7 @@ jobs:
           python3 -m pip install --quiet pillow
           mkdir -p /tmp/slack-ref
           curl -sfL --compressed --retry 5 -o /tmp/slack-ref/client-boot-styles.css https://a.slack-edge.com/bv1-13-br/client-boot-styles.cf726c4f2eaecc74.min.css
-          curl -sfL --retry 5 -o /tmp/slack-ref/icons.json https://raw.githubusercontent.com/IzieStratt/slack-datamine-plus/main/build/icons.json
+          curl -sfL --retry 5 -o /tmp/slack-ref/icons.json https://raw.githubusercontent.com/IzieStratt/sdmp/6123cf26c17cdc08c8e669458194e4f170cdd0f1/build/icons.json
           python3 .github/scripts/activity_ref.py dist/shots /tmp/slack-ref/client-boot-styles.css internal/ui/slackc/css/slackvars.go /tmp/slack-ref/icons.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

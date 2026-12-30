@@ -49,6 +49,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/slack"
 )
 
@@ -62,6 +63,9 @@ type PinsTabItem struct {
 	CreatedBy string // who pinned it
 	Msg       *Message
 	File      *File
+	// raw is pins.list's copy, converted at each read while the store holds
+	// none (PinsTab); nil once an update brought Msg
+	raw *slack.Message
 }
 
 // Key is the row's key (usePinsV2: id ?? ts ?? fileId).
@@ -98,7 +102,7 @@ type pinsTabChan struct {
 	items []PinsTabItem
 }
 
-var pinsTabs sync.Map // *App -> *pinsTabState
+var pinsTabs = newPerApp() // *App -> *pinsTabState
 
 func (a *App) pinsTab() *pinsTabState {
 	v, _ := pinsTabs.LoadOrStore(a, &pinsTabState{chs: map[string]*pinsTabChan{}, seen: map[string]bool{}})
@@ -133,6 +137,9 @@ func (a *App) PinsTab(ch string) (items []PinsTabItem, loaded bool) {
 		if items[i].Type == "message" {
 			if m, ok := a.liveMessage(items[i].Channel, items[i].TS); ok {
 				items[i].Msg = m
+			} else if raw := items[i].raw; raw != nil {
+				// the names and emoji it draws as they are now
+				items[i].Msg = a.messagePtr(items[i].Channel, raw)
 			}
 		}
 	}
@@ -149,9 +156,12 @@ func (a *App) liveMessage(ch, ts string) (*Message, bool) {
 }
 
 // slowConnections is the socket store's slowConnectionCount.
-var slowConnections sync.Map // *App → *atomic.Int64
+var slowConnections = newPerApp() // *App → *atomic.Int64
 
 func (a *App) slowConnectionCount() *atomic.Int64 {
+	if v, ok := slowConnections.Load(a); ok { // read every frame (the + button's gate): no allocation
+		return v.(*atomic.Int64)
+	}
 	v, _ := slowConnections.LoadOrStore(a, new(atomic.Int64))
 	return v.(*atomic.Int64)
 }
@@ -159,12 +169,16 @@ func (a *App) slowConnectionCount() *atomic.Int64 {
 // socketConnected is the socket store's connected(isFast): a slow
 // connect bumps slowConnectionCount. The open Pins tabs read again (the
 // store update reruns their selectors), and so refetch when the count
-// moved.
+// moved; so do the app cards (app_card.go).
 func (a *App) socketConnected(fast bool) {
+	a.memberFreshConnected(fast) // the members' subscriptions start over (member_fresh.go)
 	if fast {
 		return
 	}
 	a.slowConnectionCount().Add(1)
+	a.emojiReconnected() // resolve_emoji.go
+	a.appCardsReconnected()
+	a.memberDNDReconnected() // dnd_members.go
 	v, ok := pinsTabs.Load(a)
 	if !ok {
 		return
@@ -224,7 +238,7 @@ func (a *App) pinsTabItemOf(ch string, it pinsListItem) (PinsTabItem, bool) {
 		}
 		c := firstNonEmpty(it.Channel, ch)
 		return PinsTabItem{Type: "message", Channel: c, TS: it.Message.TS, Created: it.Created, CreatedBy: it.CreatedBy,
-			Msg: a.messagePtr(c, it.Message)}, true
+			Msg: a.messagePtr(c, it.Message), raw: it.Message}, true
 	case "file":
 		if it.File == nil || it.File.ID == "" {
 			return PinsTabItem{}, false
@@ -251,7 +265,7 @@ func (a *App) fetchPinsTab(ch string) {
 		st.chs[ch] = c
 	}
 	if err != nil {
-		log.Printf("pins tab %s: pins.list: %v", ch, err)
+		log.Printf("pins tab %s: pins.list: %v", logtag.ID(ch), err)
 		c.state = pinsNotLoaded
 		delete(st.seen, ch) // the next read tries again
 		st.mu.Unlock()
@@ -377,7 +391,7 @@ func (a *App) pinsTabSee(ev Event) {
 		c.items = slices.Delete(c.items, i, i+1)
 	} else if ev.Msg != nil {
 		m := *ev.Msg
-		c.items[i].Msg = &m
+		c.items[i].Msg, c.items[i].raw = &m, nil
 	}
 	st.mu.Unlock()
 	if ev.Type == "delete" {
@@ -417,6 +431,7 @@ func (a *App) UnpinFromTab(ctx context.Context, it PinsTabItem) error {
 	}
 	err := a.C.Call(ctx, "pins.remove", url.Values{"channel": {ch}, "timestamp": {it.TS}, "reason": {"unpin-message"}}, nil)
 	if err == nil || isCode(err, "no_pin") {
+		a.ownMutation(ch, false) // history_changed.go
 		return nil
 	}
 	st.mu.Lock()

@@ -1,19 +1,47 @@
 package demo
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/draw"
+	"image/png"
+	"io/fs"
+	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
-
+	"github.com/some-du6e/clack/internal/emoji"
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/slack/tlsfp"
 )
+
+func TestDemoWorld(t *testing.T) {
+	t.Run("WorldBoot", testWorldBoot)
+	t.Run("WorldReplies", testWorldReplies)
+	t.Run("WorldPoll", testWorldPoll)
+	t.Run("WorldAgent", testWorldAgent)
+	t.Run("WorldHuddle", testWorldHuddle)
+	t.Run("WorldScenes", testWorldScenes)
+	t.Run("WorldAmbient", testWorldAmbient)
+	t.Run("WorldBuilt", testWorldBuilt)
+	t.Run("Build", testBuild)
+	t.Run("BuildDeterministic", testBuildDeterministic)
+	t.Run("BuildImages", testBuildImages)
+	t.Run("BuildEmoji", testBuildEmoji)
+	t.Run("BuildOriginal", testBuildOriginal)
+}
 
 // The world against the fake over HTTP and its socket. Speed is high and
 // the ambient timers are off (Quiet): replies to the viewer, polls, the
@@ -224,7 +252,7 @@ func (s *socket) types() map[string]int {
 	return out
 }
 
-func TestWorldBoot(t *testing.T) {
+func testWorldBoot(t *testing.T) {
 	tw := newTestWorld(t)
 	if a := tw.call("auth.test"); a["team"] != TeamName || a["user_id"] != SelfID {
 		t.Errorf("auth.test: %v", a)
@@ -329,7 +357,7 @@ func TestWorldBoot(t *testing.T) {
 	}
 }
 
-func TestWorldReplies(t *testing.T) {
+func testWorldReplies(t *testing.T) {
 	tw := newTestWorld(t)
 	sock := tw.socket()
 	before := tw.w.ActivityCount()
@@ -393,7 +421,7 @@ func TestWorldReplies(t *testing.T) {
 	}
 }
 
-func TestWorldPoll(t *testing.T) {
+func testWorldPoll(t *testing.T) {
 	tw := newTestWorld(t)
 	ts := tw.w.PostPoll(LunchID)
 	if ts == "" {
@@ -427,7 +455,7 @@ func TestWorldPoll(t *testing.T) {
 	tw.idle()
 }
 
-func TestWorldAgent(t *testing.T) {
+func testWorldAgent(t *testing.T) {
 	tw := newTestWorld(t)
 	sock := tw.socket()
 	ts := tw.w.Post(SelfID, CodeID, "", "what's the status of the PR?")
@@ -467,7 +495,7 @@ func TestWorldAgent(t *testing.T) {
 	}
 }
 
-func TestWorldHuddle(t *testing.T) {
+func testWorldHuddle(t *testing.T) {
 	tw := newTestWorld(t)
 	sock := tw.socket()
 	tw.w.RingHuddle("gordon")
@@ -497,7 +525,7 @@ func TestWorldHuddle(t *testing.T) {
 	tw.idle()
 }
 
-func TestWorldScenes(t *testing.T) {
+func testWorldScenes(t *testing.T) {
 	tw := newTestWorld(t)
 	if len(tw.w.scripts.Scenes) == 0 || len(tw.w.scripts.Replies.Lines) == 0 {
 		t.Fatal("no scripts loaded")
@@ -526,7 +554,7 @@ func TestWorldScenes(t *testing.T) {
 	}
 }
 
-func TestWorldAmbient(t *testing.T) {
+func testWorldAmbient(t *testing.T) {
 	fs, err := fakeslack.Start(fakeslack.Size{Users: 3})
 	if err != nil {
 		t.Fatal(err)
@@ -568,9 +596,9 @@ func TestWorldAmbient(t *testing.T) {
 	}
 }
 
-// TestWorldBuilt runs the world on the real content (Build): every
+// testWorldBuilt runs the world on the real content (Build): every
 // conversation serves, the cast answers, nothing is Fake Club's.
-func TestWorldBuilt(t *testing.T) {
+func testWorldBuilt(t *testing.T) {
 	fs, err := fakeslack.Start(fakeslack.Size{Users: 3})
 	if err != nil {
 		t.Fatal(err)
@@ -652,3 +680,709 @@ func TestWorldBuilt(t *testing.T) {
 }
 
 const activityAll = "at_user,at_user_group,at_channel,at_everyone,keyword,thread_v2,message_reaction,bot_dm_bundle,dm,internal_channel_invite,channel"
+
+const testBase = "http://127.0.0.1:41234/"
+
+// buildNows are the clocks Build is checked against: a Monday morning
+// (the first workday back is the previous Friday), a Saturday night and
+// an early Wednesday, so the workday arithmetic and the clamp to "never
+// in the future" are both exercised.
+func buildNows() []time.Time {
+	ny := location(branchTZ)
+	return []time.Time{
+		time.Date(2026, 11, 9, 10, 30, 0, 0, ny),
+		time.Date(2026, 11, 14, 22, 5, 0, 0, ny),
+		time.Date(2026, 7, 1, 6, 45, 0, 0, ny), // daylight saving time
+	}
+}
+
+var (
+	tsRE      = regexp.MustCompile(`^\d{10}\.\d{6}$`)
+	userRefRE = regexp.MustCompile(`<@([UW][A-Z0-9]+)(?:\|[^>]*)?>`)
+	chanRefRE = regexp.MustCompile(`<#([CDG][A-Z0-9]+)(?:\|[^>]*)?>`)
+	emojiRE   = regexp.MustCompile(`:([a-z0-9_+'-]+):`)
+)
+
+func testBuild(t *testing.T) {
+	for _, now := range buildNows() {
+		ws, err := Build(testBase, now)
+		if err != nil {
+			t.Fatalf("Build(%v): %v", now, err)
+		}
+		checkWorkspace(t, ws, now)
+	}
+}
+
+func testBuildDeterministic(t *testing.T) {
+	now := buildNows()[0]
+	a, err := Build(testBase, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := Build(testBase, now)
+	ja, _ := json.Marshal(a)
+	jb, _ := json.Marshal(b)
+	if !bytes.Equal(ja, jb) {
+		t.Fatal("two Builds at the same now differ")
+	}
+}
+
+func checkWorkspace(t *testing.T, ws *Workspace, now time.Time) {
+	t.Helper()
+	users := map[string]bool{}
+	for _, u := range ws.Users {
+		if users[u.ID] {
+			t.Errorf("user %s twice", u.ID)
+		}
+		users[u.ID] = true
+	}
+	for _, id := range []string{SelfID, InkwellID, PulseID} {
+		if !users[id] {
+			t.Errorf("no user %s", id)
+		}
+	}
+	if ws.Self.ID != SelfID {
+		t.Errorf("Self is %q", ws.Self.ID)
+	}
+	convs := map[string]slack.Conversation{}
+	for _, c := range ws.Convs {
+		if _, dup := convs[c.ID]; dup {
+			t.Errorf("conversation %s twice", c.ID)
+		}
+		convs[c.ID] = c
+		if c.Created == 0 || c.ContextTeamID != TeamID {
+			t.Errorf("%s: Created %d, ContextTeamID %q", c.ID, c.Created, c.ContextTeamID)
+		}
+		if c.IsIM {
+			if !users[c.User] {
+				t.Errorf("%s: IM with unknown %s", c.ID, c.User)
+			}
+			continue
+		}
+		if !users[c.Creator] {
+			t.Errorf("%s: unknown creator %q", c.ID, c.Creator)
+		}
+		if c.NumMembers == 0 || !contains(c.Members, SelfID) {
+			t.Errorf("%s: %d members, viewer included %v", c.ID, c.NumMembers, contains(c.Members, SelfID))
+		}
+		for _, m := range c.Members {
+			if !users[m] {
+				t.Errorf("%s: unknown member %s", c.ID, m)
+			}
+		}
+		if c.Purpose == nil || c.Purpose.Value == "" {
+			t.Errorf("%s: no purpose", c.ID)
+		}
+	}
+	for _, id := range []string{GeneralID, RandomID, SalesID, PartyID, ITHelpID, WareID, LunchID, KudosID, SantaID, CodeID, GroupDMID} {
+		if _, ok := convs[id]; !ok {
+			t.Errorf("no conversation %s", id)
+		}
+	}
+	if c := convs[CodeID]; len(c.Properties) == 0 || !json.Valid(c.Properties) {
+		t.Error("the code channel has no properties")
+	}
+
+	seen := map[string]string{} // ts -> channel: unique across the workspace
+	checkMsg := func(ch string, m slack.Message) {
+		if !tsRE.MatchString(m.TS) {
+			t.Errorf("%s: ts %q", ch, m.TS)
+		}
+		if prev, dup := seen[m.TS]; dup {
+			t.Errorf("%s: ts %s also in %s", ch, m.TS, prev)
+		}
+		seen[m.TS] = ch
+		if !tsLess(m.TS, fmt.Sprintf("%d.000000", now.Unix())) {
+			t.Errorf("%s %s: in the future of %v", ch, m.TS, now)
+		}
+		if !users[m.User] {
+			t.Errorf("%s %s: unknown author %q", ch, m.TS, m.User)
+		}
+		for _, r := range m.Reactions {
+			if r.Count != len(r.Users) || r.Count == 0 {
+				t.Errorf("%s %s: reaction %s count %d of %d", ch, m.TS, r.Name, r.Count, len(r.Users))
+			}
+			for _, u := range r.Users {
+				if !users[u] {
+					t.Errorf("%s %s: reaction by unknown %s", ch, m.TS, u)
+				}
+			}
+		}
+		for _, ref := range userRefRE.FindAllStringSubmatch(m.Text+string(m.Blocks), -1) {
+			if !users[ref[1]] {
+				t.Errorf("%s %s: mentions unknown %s", ch, m.TS, ref[1])
+			}
+		}
+		for _, ref := range chanRefRE.FindAllStringSubmatch(m.Text, -1) {
+			if _, ok := convs[ref[1]]; !ok {
+				t.Errorf("%s %s: links unknown %s", ch, m.TS, ref[1])
+			}
+		}
+		if strings.Contains(m.Text, "@") && regexp.MustCompile(`(^|\s)@[a-z]+\b`).MatchString(m.Text) {
+			t.Errorf("%s %s: unresolved mention in %q", ch, m.TS, m.Text)
+		}
+		if len(m.Blocks) > 0 && !json.Valid(m.Blocks) {
+			t.Errorf("%s %s: invalid blocks", ch, m.TS)
+		}
+		if m.BotID != "" && m.BotProfile == nil {
+			t.Errorf("%s %s: a bot message without bot_profile", ch, m.TS)
+		}
+	}
+	for _, c := range ws.Convs {
+		h := ws.History[c.ID]
+		if len(h) == 0 {
+			t.Errorf("%s: no history", c.ID)
+			continue
+		}
+		for i, m := range h {
+			checkMsg(c.ID, m)
+			if i > 0 && !tsLess(m.TS, h[i-1].TS) {
+				t.Errorf("%s: history not newest first at %s", c.ID, m.TS)
+			}
+			if m.ThreadTS != "" && m.ThreadTS != m.TS {
+				t.Errorf("%s %s: a reply in the history", c.ID, m.TS)
+			}
+			replies := ws.Replies[c.ID][m.TS]
+			if m.ReplyCount != len(replies) {
+				t.Errorf("%s %s: ReplyCount %d, %d replies", c.ID, m.TS, m.ReplyCount, len(replies))
+			}
+			if len(replies) == 0 {
+				continue
+			}
+			if m.LatestReply != replies[len(replies)-1].TS {
+				t.Errorf("%s %s: LatestReply %s", c.ID, m.TS, m.LatestReply)
+			}
+			authors := map[string]bool{}
+			prev := m.TS
+			for _, r := range replies {
+				checkMsg(c.ID, r)
+				authors[r.User] = true
+				if r.ThreadTS != m.TS || !tsLess(prev, r.TS) {
+					t.Errorf("%s %s: reply %s out of order or thread", c.ID, m.TS, r.TS)
+				}
+				prev = r.TS
+			}
+			if len(authors) != len(m.ReplyUsers) {
+				t.Errorf("%s %s: ReplyUsers %v", c.ID, m.TS, m.ReplyUsers)
+			}
+		}
+	}
+	for ch, threads := range ws.Replies {
+		for ts := range threads {
+			found := false
+			for _, m := range ws.History[ch] {
+				found = found || m.TS == ts
+			}
+			if !found {
+				t.Errorf("%s: replies to missing parent %s", ch, ts)
+			}
+		}
+	}
+
+	// pins, read states, sections
+	for ch, pins := range ws.Pins {
+		for _, ts := range pins {
+			if _, ok := seen[ts]; !ok || seen[ts] != ch {
+				t.Errorf("%s: pin of missing %s", ch, ts)
+			}
+		}
+	}
+	for _, c := range ws.Convs {
+		u := ws.Unread[c.ID]
+		h := ws.History[c.ID]
+		var unread []slack.Message
+		for _, m := range h {
+			if u.LastRead != "" && tsLess(u.LastRead, m.TS) {
+				unread = append(unread, m)
+			}
+		}
+		mentions := 0
+		for _, m := range unread {
+			if m.User == SelfID {
+				t.Errorf("%s: the viewer's own %s is unread", c.ID, m.TS)
+			}
+			if c.IsIM || strings.Contains(m.Text, "<@"+SelfID+">") || strings.Contains(m.Text, "<!channel>") || strings.Contains(m.Text, "<!here>") {
+				mentions++
+			}
+		}
+		if u.Mentions > mentions {
+			t.Errorf("%s: %d mentions, only %d unread messages mention the viewer", c.ID, u.Mentions, mentions)
+		}
+	}
+	if ws.Unread[GeneralID].Mentions == 0 || len(ws.History[GeneralID]) == 0 {
+		t.Error("#general should start with an unread mention")
+	}
+	if len(ws.Sections) < 4 {
+		t.Errorf("%d sections", len(ws.Sections))
+	}
+	secIDs := map[string]bool{}
+	for _, s := range ws.Sections {
+		if secIDs[s.ID] || !strings.HasPrefix(s.ID, "L0DEMO") {
+			t.Errorf("section id %q", s.ID)
+		}
+		secIDs[s.ID] = true
+		for _, ch := range s.Channels {
+			if _, ok := convs[ch]; !ok {
+				t.Errorf("section %s: unknown %s", s.ID, ch)
+			}
+		}
+	}
+
+	// files: canvases and lists shared are in the workspace
+	canv, lst := map[string]bool{}, map[string]bool{}
+	for _, c := range ws.Canvases {
+		canv[c.ID] = len(c.Doc.Blocks) > 0
+	}
+	for _, l := range ws.Lists {
+		lst[l.ID] = len(l.Records) > 0
+	}
+	for _, id := range []string{PartyCanvasID, PlanCanvasID} {
+		if !canv[id] {
+			t.Errorf("canvas %s missing or empty", id)
+		}
+	}
+	if !lst[RestockListID] {
+		t.Errorf("list %s missing or empty", RestockListID)
+	}
+	eachMsg(ws, func(ch string, m slack.Message) {
+		for _, f := range m.Files {
+			switch f.Mode {
+			case "quip":
+				if !canv[f.ID] || f.Title == "" {
+					t.Errorf("%s: shared canvas %s unknown or untitled", ch, f.ID)
+				}
+			case "list":
+				if !lst[f.ID] || f.Title == "" {
+					t.Errorf("%s: shared list %s unknown or untitled", ch, f.ID)
+				}
+			}
+		}
+	})
+	if len(ws.Scheduled) == 0 || !ws.Scheduled[0].At.After(now) || !json.Valid(ws.Scheduled[0].Blocks) {
+		t.Errorf("scheduled: %+v", ws.Scheduled)
+	}
+	if len(ws.Bots) != 2 {
+		t.Errorf("%d bots", len(ws.Bots))
+	}
+	// Slack Connect: the shared channel has Papertrail Freight's people,
+	// who are in no other channel
+	sc := convs[ConnectID]
+	ext := 0
+	for _, m := range sc.Members {
+		if u, _ := ws.UserByID(m); u.TeamID == PartnerTeamID {
+			ext++
+		}
+	}
+	if !sc.IsExtShared || ext < 2 || len(sc.ConnectedTeamIDs) == 0 || sc.ConnectedTeamIDs[0] != PartnerTeamID {
+		t.Errorf("Slack Connect channel: ext_shared %v, %d external members, connected %v", sc.IsExtShared, ext, sc.ConnectedTeamIDs)
+	}
+	for _, c := range ws.Convs {
+		if c.ID == ConnectID {
+			continue
+		}
+		for _, m := range c.Members {
+			if u, _ := ws.UserByID(m); u.TeamID == PartnerTeamID {
+				t.Errorf("%s: external member %s outside the shared channel", c.ID, m)
+			}
+		}
+	}
+	// the org's user groups: members are people, the viewer is in some
+	mine := 0
+	for _, g := range ws.Usergroups {
+		if g.Group.ID == "" || g.Group.Handle == "" || len(g.Members) == 0 {
+			t.Errorf("user group %+v", g.Group)
+		}
+		for _, m := range g.Members {
+			if !users[m] {
+				t.Errorf("user group %s: unknown member %s", g.Group.Handle, m)
+			}
+			if m == SelfID {
+				mine++
+			}
+		}
+	}
+	if len(ws.Usergroups) < 4 || mine < 2 {
+		t.Errorf("%d user groups, the viewer in %d", len(ws.Usergroups), mine)
+	}
+	// the unfurls carry a picture
+	unfurls := 0
+	eachMsg(ws, func(_ string, m slack.Message) {
+		for _, a := range m.Attachments {
+			if a.FromURL != "" && a.ImageURL != "" {
+				unfurls++
+			}
+		}
+	})
+	if unfurls < 2 {
+		t.Errorf("%d unfurls with a picture", unfurls)
+	}
+}
+
+func eachMsg(ws *Workspace, f func(ch string, m slack.Message)) {
+	for ch, h := range ws.History {
+		for _, m := range h {
+			f(ch, m)
+		}
+	}
+	for ch, th := range ws.Replies {
+		for _, rs := range th {
+			for _, m := range rs {
+				f(ch, m)
+			}
+		}
+	}
+}
+
+// imageURLs is every image URL the workspace hands out.
+func imageURLs(ws *Workspace) []string {
+	set := map[string]bool{}
+	add := func(ss ...string) {
+		for _, s := range ss {
+			if s != "" {
+				set[s] = true
+			}
+		}
+	}
+	for _, u := range ws.Users {
+		p := u.Profile
+		add(p.Image24, p.Image32, p.Image48, p.Image72, p.Image192, p.Image512, p.ImageOriginal)
+	}
+	for _, b := range ws.Bots {
+		for _, u := range b.Icons {
+			add(u)
+		}
+	}
+	for _, u := range ws.Emoji {
+		if !strings.HasPrefix(u, "alias:") {
+			add(u)
+		}
+	}
+	eachMsg(ws, func(_ string, m slack.Message) {
+		if bp := m.BotProfile; bp != nil {
+			add(bp.Icons.Image36, bp.Icons.Image48, bp.Icons.Image72)
+		}
+		for _, f := range m.Files {
+			if f.Mimetype == "image/png" {
+				add(f.URLPrivate, f.Thumb360, f.Thumb480, f.Thumb720, f.Thumb1024)
+			}
+			add(f.ThumbPDF)
+		}
+		for _, a := range m.Attachments { // the unfurls
+			add(a.ImageURL, a.ServiceIcon)
+		}
+	})
+	for _, px := range []string{"34", "44", "68", "88", "102", "132", "230"} {
+		add(testBase+"img/"+imgTeam+px+".png", testBase+"img/"+imgPartner+px+".png")
+	}
+	var out []string
+	for u := range set {
+		out = append(out, u)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func testBuildImages(t *testing.T) {
+	ws, err := Build(testBase, buildNows()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	urls := imageURLs(ws)
+	var mu sync.Mutex
+	var bad []string
+	work := make(chan string)
+	var wg sync.WaitGroup
+	for i := 0; i < 3; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for u := range work {
+				if !strings.HasPrefix(u, testBase+"img/") {
+					mu.Lock()
+					bad = append(bad, u+" (not on the fake)")
+					mu.Unlock()
+					continue
+				}
+				b, typ, ok := Image(strings.TrimPrefix(u, testBase+"img/"))
+				if !ok || typ != "image/png" || !bytes.HasPrefix(b, []byte("\x89PNG")) {
+					mu.Lock()
+					bad = append(bad, u)
+					mu.Unlock()
+				}
+			}
+		}()
+	}
+	for _, u := range urls {
+		work <- u
+	}
+	close(work)
+	wg.Wait()
+	for _, u := range bad {
+		t.Errorf("not served: %s", u)
+	}
+	t.Logf("%d image URLs", len(urls))
+}
+
+// testBuildEmoji checks every emoji the workspace uses is either custom or
+// a standard one StandardEmoji draws.
+func testBuildEmoji(t *testing.T) {
+	ws, err := Build(testBase, buildNows()[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	used := map[string]bool{}
+	scan := func(s string) {
+		for _, m := range emojiRE.FindAllStringSubmatch(s, -1) {
+			used[m[1]] = true
+		}
+	}
+	eachMsg(ws, func(_ string, m slack.Message) {
+		for _, r := range m.Reactions {
+			used[r.Name] = true
+		}
+		scan(m.Text)
+		var blocks any
+		_ = json.Unmarshal(m.Blocks, &blocks)
+		walkEmoji(blocks, used)
+	})
+	for _, p := range ws.People {
+		scan(p.Status.Emoji)
+		for _, s := range p.Statuses {
+			scan(s.Emoji)
+		}
+	}
+	for _, s := range ws.Sections {
+		scan(s.Emoji)
+	}
+	drawn := map[string]bool{}
+	for _, n := range standardDrawn {
+		drawn[n] = true
+	}
+	var plain []string
+	for name := range used {
+		if strings.HasPrefix(name, "skin-tone-") {
+			continue
+		}
+		if _, ok := ws.Emoji[name]; ok {
+			continue
+		}
+		u, ok := emoji.StandardURL(name, "", "")
+		if !ok {
+			t.Errorf(":%s: is neither custom nor standard", name)
+			continue
+		}
+		b, ok := StandardEmoji(u)
+		if !ok || !bytes.HasPrefix(b, []byte("\x89PNG")) {
+			t.Errorf(":%s: (%s) not drawn", name, u)
+		}
+		if _, _, ok := emoji.Standard(name); ok && !drawn[name] {
+			plain = append(plain, name)
+		}
+	}
+	sort.Strings(plain)
+	if len(plain) > 0 {
+		t.Logf("standard emoji drawn as the fallback face: %v", plain)
+	}
+	// a skin tone and an unknown codepoint still draw
+	for _, raw := range []string{emoji.CDN + "apple-medium/1f44d-1f3fd.png", emoji.CDN + "apple-medium/1fae8.png"} {
+		if b, ok := StandardEmoji(raw); !ok || len(b) == 0 {
+			t.Errorf("StandardEmoji(%s) failed", raw)
+		}
+	}
+}
+
+func walkEmoji(v any, used map[string]bool) {
+	switch x := v.(type) {
+	case map[string]any:
+		if x["type"] == "emoji" {
+			if n, ok := x["name"].(string); ok {
+				used[n] = true
+			}
+		}
+		for _, c := range x {
+			walkEmoji(c, used)
+		}
+	case []any:
+		for _, c := range x {
+			walkEmoji(c, used)
+		}
+	case string: // mrkdwn in sections and context blocks
+		for _, m := range emojiRE.FindAllStringSubmatch(x, -1) {
+			used[m[1]] = true
+		}
+	}
+}
+
+// testBuildOriginal keeps the demo its own: none of a certain sitcom paper
+// company's names appear in the data.
+func testBuildOriginal(t *testing.T) {
+	deny := []string{"dunder", "mifflin", "scranton", "schrute", "michael scott", "dwight", "jim halpert", "halpert",
+		"pam beesly", "beesly", "sabre", "stamford", "kevin malone", "angela martin", "creed", "toby flenderson",
+		"ryan howard", "andy bernard", "stanley hudson", "phyllis", "kelly kapoor", "oscar martinez", "meredith palmer",
+		"darryl", "jan levinson", "bears, beets", "beet farm", "that's what she said", "dundie"}
+	// every data file, the bots' scripts included
+	data := os.DirFS("data")
+	err := fs.WalkDir(data, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		b, _ := fs.ReadFile(data, p)
+		low := strings.ToLower(string(b))
+		for _, w := range deny {
+			if strings.Contains(low, w) {
+				t.Errorf("%s mentions %q", p, w)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A demo session refuses any host that isn't the loopback fake: demo
+// credentials for another host don't make a client, and once the process
+// is locked (clack demo locks it first thing) every transport refuses
+// every other host, whatever the URL, with or without credentials. No
+// request in this test leaves the machine: the lock comes first.
+func TestDemoRefusesNonLoopbackHosts(t *testing.T) {
+	LockNetwork()
+	if !tlsfp.IsLoopbackOnly() {
+		t.Fatal("LockNetwork didn't turn loopback-only mode on")
+	}
+	for _, u := range []string{"https://slack.com/", "https://hackclub.slack.com/", "https://app.slack.com/",
+		"https://hackclub.enterprise.slack.com/", "http://10.0.0.1/", "http://192.168.1.1:8080/", "http://example.com/",
+		"http://127.0.0.1.nip.io/", "http://user@127.0.0.1/", "ftp://127.0.0.1/", "", "127.0.0.1"} {
+		if _, err := NewClient(slack.Creds{Token: "xoxc-x", TeamURL: u}); err == nil {
+			t.Errorf("NewClient accepted team URL %q", u)
+		}
+		if _, err := NewClient(slack.Creds{Token: "xoxc-x", TeamURL: "http://127.0.0.1:1/", EnterpriseURL: u}); err == nil && u != "" {
+			t.Errorf("NewClient accepted enterprise URL %q", u)
+		}
+	}
+
+	s, err := Start(Options{Quiet: true, Speed: 50, Seed: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(s.Close)
+	cr := s.Creds()
+	for _, u := range []string{cr.TeamURL, cr.EnterpriseURL} {
+		if err := CheckLoopback(u); err != nil {
+			t.Fatalf("the session's own credentials: %v", err)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c, err := s.NewClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var who struct {
+		Team   string `json:"team"`
+		UserID string `json:"user_id"`
+	}
+	if err := c.Call(ctx, "auth.test", nil, &who); err != nil || who.UserID != SelfID || who.Team != TeamName {
+		t.Fatalf("auth.test on the fake: %+v %v", who, err)
+	}
+
+	refused := func(what string, err error) {
+		t.Helper()
+		if err == nil {
+			t.Errorf("%s: went through", what)
+		} else if !strings.Contains(err.Error(), "non-loopback") {
+			t.Errorf("%s: %v, want the loopback guard's refusal", what, err)
+		}
+	}
+	// a Slack client pointed at real Slack (as a bug might build one)
+	real := slack.New(slack.Creds{Token: "xoxc-x", Cookie: "xoxd-x", TeamURL: "https://slack.com/"})
+	refused("slack client to slack.com", real.Call(ctx, "auth.test", nil, nil))
+	// the credential-free public client (CDN, image proxy)
+	_, err = slack.PublicHTTP.Get("https://a.slack-edge.com/production-standard-emoji-assets/16.0/apple-large/1f600.png")
+	refused("slack.PublicHTTP", err)
+	// tlsfp's mixed client (plugins, themes, the update check, ring sounds)
+	_, err = tlsfp.Client.Get("https://slack.com/api/api.test")
+	refused("tlsfp.Client to Slack", err)
+	_, err = tlsfp.Client.Get("https://example.com/")
+	refused("tlsfp.Client elsewhere", err)
+	// Go's default client (anything else)
+	_, err = http.Get("http://93.184.216.34/")
+	refused("http.DefaultClient", err)
+
+	// the session's image fetcher: the fake and locally drawn standard
+	// emoji only, never the CDN or anything else
+	u, ok := emoji.StandardURL("smile", "apple", "large")
+	if !ok {
+		t.Fatal("no standard URL for smile")
+	}
+	if b, err := s.Fetch(ctx, u); err != nil || len(b) == 0 {
+		t.Errorf("standard emoji drawn locally: %d bytes, %v", len(b), err)
+	}
+	// Slack's static images (huddle backgrounds, Slackbot) are drawn, not fetched
+	if b, err := s.Fetch(ctx, "https://a.slack-edge.com/bv1-13-br/slackbot_72-5b8ea22.png"); err != nil || len(b) == 0 {
+		t.Errorf("Slack's static image drawn locally: %d bytes, %v", len(b), err)
+	}
+	if _, err := s.Fetch(ctx, "https://example.com/cat.png"); err == nil {
+		t.Error("Fetch fetched a non-demo URL")
+	}
+	if b, err := s.Fetch(ctx, s.FS.URL+"img/demo/team/88.png"); err != nil || len(b) == 0 {
+		t.Errorf("the team icon from the fake: %d bytes, %v", len(b), err)
+	}
+	// and the session still works after all that
+	if err := c.Call(ctx, "auth.test", nil, &who); err != nil {
+		t.Fatalf("auth.test after the refusals: %v", err)
+	}
+}
+
+// TestEmojiSheet draws the first 480 standard emoji (the picker's order)
+// as the demo shows them, into one sheet (CLACK_DEMO_SHOTS only), and
+// checks every one draws.
+func TestEmojiSheet(t *testing.T) {
+	list := emoji.StandardList()
+	if len(list) > 480 {
+		list = list[:480]
+	}
+	const px, cols = 48, 24
+	rows := (len(list) + cols - 1) / cols
+	sheet := image.NewRGBA(image.Rect(0, 0, cols*(px+4), rows*(px+4)))
+	draw.Draw(sheet, sheet.Bounds(), image.White, image.Point{}, draw.Src)
+	for i, e := range list {
+		u, ok := emoji.StandardURL(e.Names[0], "google", "large")
+		if !ok {
+			continue
+		}
+		b, ok := StandardEmoji(strings.Replace(u, ".png", "@2x.png", 1))
+		if !ok {
+			b, ok = StandardEmoji(u)
+		}
+		if !ok {
+			t.Errorf("%s: not drawn", e.Names[0])
+			continue
+		}
+		img, err := png.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s: %v", e.Names[0], err)
+		}
+		x, y := (i%cols)*(px+4), (i/cols)*(px+4)
+		r := image.Rect(x, y, x+px, y+px)
+		// nearest-neighbour down to px (the drawings are 64px)
+		ib := img.Bounds()
+		for yy := 0; yy < px; yy++ {
+			for xx := 0; xx < px; xx++ {
+				sheet.Set(r.Min.X+xx, r.Min.Y+yy, img.At(ib.Min.X+xx*ib.Dx()/px, ib.Min.Y+yy*ib.Dy()/px))
+			}
+		}
+	}
+	dir := os.Getenv("CLACK_DEMO_SHOTS")
+	if dir == "" {
+		return
+	}
+	f, err := os.Create(filepath.Join(dir, "demo-emoji-sheet.png"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := png.Encode(f, sheet); err != nil {
+		t.Fatal(err)
+	}
+}

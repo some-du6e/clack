@@ -9,17 +9,6 @@ name: login-shots
 # ffmpeg: MP4s, GIFs, key frames and contact sheets. Synthetic only:
 # nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run login-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/login*.go"
-      - "internal/ui/intro*.go"
-      - "internal/demo/**"
-      - "internal/ui/motion*.go"
-      - "internal/ui/osmotion*"
-      - "internal/slack/magic*.go"
-      - "internal/slack/login*.go"
-      - ".github/workflows/login-shots.yml"
   workflow_dispatch:
 
 env:
@@ -37,6 +26,7 @@ concurrency:
 jobs:
   login-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.8 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -62,7 +52,7 @@ jobs:
 
   intro-video:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 20 # budget: 1.5 x p95 (10.3 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -80,7 +70,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: |
           mkdir -p "$INTRO_VIDEO_DIR"
-          xvfb-run -a -s "-screen 0 1440x900x24" go test -count=1 -v -timeout 50m -run 'TestIntroVideo$|TestSignInVideo$' ./internal/ui/
+          xvfb-run -a -s "-screen 0 1440x900x24" go test -count=1 -v -timeout 15m -run 'TestIntroVideo$|TestSignInVideo$' ./internal/ui/
       - name: GIF, contact sheets
         if: ${{ !cancelled() }}
         working-directory: dist/intro

@@ -4,13 +4,16 @@ import (
 	"image"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
+	"time"
 
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
 
+	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/uipref"
 )
@@ -158,9 +161,41 @@ func shown(a *richtext.Attachment) bool {
 	return media && blocksBlank(a.Text)
 }
 
-// mediaExpanded is isAttachmentExpanded (maUm) without a toggle: Slack
-// collapses attachment media when expand_inline_imgs is off.
-func mediaExpanded() bool { return !uipref.Get().NoInlineImgs }
+// mediaKey is attachment a's media expandable in this view
+// (getExpandableKey("attachment", the message's ts, {id, imageUrl,
+// audioHtml, videoHtml, thumbUrl, viewContext})): "" without media or
+// outside a message.
+func (l *lay) mediaKey(a *richtext.Attachment) string {
+	if a == nil || a.MediaKey == "" || l.opts.TS == "" {
+		return ""
+	}
+	return a.MediaKey + l.opts.ViewContext
+}
+
+// mediaBytes is AttachmentMedia's imageBytes: the image's, which only
+// its image's container passes.
+func mediaBytes(a *richtext.Attachment) int64 {
+	if a.Image != nil {
+		return a.Image.Bytes
+	}
+	return 0
+}
+
+// mediaShown is AttachmentMedia's ExpandableContainer (pOD6 with the
+// attachment rules, expander.go) for a's media: the key's state, else
+// the defaults. Without a key (a doc drawn outside a message) the
+// defaults alone, the 20 MB rule with them, as isAttachmentExpanded reads
+// an empty key.
+func (l *lay) mediaShown(a *richtext.Attachment) bool {
+	return xp().AttachmentExpanded(l.mediaKey(a), mediaBytes(a), l.opts.Sender, l.opts.Channel)
+}
+
+// mediaDisclosure reports whether a's collapsed media show the
+// UnverifiedDisclosure in their place.
+func (l *lay) mediaDisclosure(a *richtext.Attachment) bool {
+	k := l.mediaKey(a)
+	return k != "" && xp().UnverifiedDisclosure(k, mediaBytes(a), l.opts.Sender, l.opts.Channel)
+}
 
 // isV3 reports whether b draws in a v3 hover wrapper (MessageAttachmentDefaultV3's tm).
 func isV3(b *richtext.Block) bool {
@@ -330,6 +365,82 @@ func (l *lay) removeButton(a *richtext.Attachment, cardT int16, r image.Rectangl
 	}
 }
 
+// fileRemoveButton is FileRemoveButton's PreviewRemoveButton on a file
+// card r (cardT its target): the attachment remove button's look (20px,
+// top -9px right -9px, while the card is hovered), its tooltip getRemoveLabel's
+// "Remove {fileName} from message" or "Delete {fileName}".
+func (l *lay) fileRemoveButton(f *richtext.File, cardT int16, r image.Rectangle) {
+	del, ok := fileRemoval(l.opts.FileRemoves, f.ID)
+	if !ok || f.ID == "" || f.Pending {
+		return
+	}
+	s, off := l.dp(20), l.dp(9)
+	br := image.Rect(r.Max.X+off-s, r.Min.Y-off, r.Max.X+off, r.Min.Y-off+s)
+	id := ""
+	if del {
+		id = "delete"
+	}
+	t := l.d.addTarget(target{kind: tRemoveFile, file: f, id: id})
+	l.d.hits = append(l.d.hits, hit{r: br, t: t})
+	l.d.removes = append(l.d.removes, removeBtn{r: br, card: cardT, del: t, cardTo: t - 1, tip: fileRemoveLabel(f, del)})
+}
+
+// FileRemovesOf is Options.FileRemoves for removable file ids (true:
+// the x deletes the file): "id=r" or "id=d" for each, sorted, ";"
+// between them.
+func FileRemovesOf(m map[string]bool) string {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var b strings.Builder
+	for i, id := range ids {
+		if i > 0 {
+			b.WriteByte(';')
+		}
+		b.WriteString(id)
+		if m[id] {
+			b.WriteString("=d")
+		} else {
+			b.WriteString("=r")
+		}
+	}
+	return b.String()
+}
+
+// fileRemoval reads FileRemovesOf's s for file id: whether it has an x,
+// and whether the x deletes it.
+func fileRemoval(s, id string) (del, ok bool) {
+	for s != "" {
+		var e string
+		e, s, _ = strings.Cut(s, ";")
+		k, v, _ := strings.Cut(e, "=")
+		if k == id {
+			return v == "d", true
+		}
+	}
+	return false, false
+}
+
+// fileRemoveLabel is getRemoveLabel for a file: the title, else the
+// name, in "Delete {fileName}" or "Remove {fileName} from message".
+func fileRemoveLabel(f *richtext.File, del bool) string {
+	name := f.Title
+	if name == "" {
+		name = f.Name
+	}
+	switch {
+	case del && name != "":
+		return i18n.T("files", "Delete {fileName}", "fileName", name)
+	case del:
+		return i18n.T("files", "Delete file")
+	case name != "":
+		return i18n.T("files", "Remove {fileName} from message", "fileName", name)
+	}
+	return i18n.T("files", "Remove from message")
+}
+
 // ---------- shared rows ----------
 
 // v3TitleRow is .c-message_attachment__left__title_author: a flex row
@@ -406,12 +517,13 @@ func (l *lay) v3TitleRow(a *richtext.Attachment, title []richtext.Span, author s
 
 // spansWidth is the one-line width of spans in fs (no layout recorded).
 func (l *lay) spansWidth(ss []richtext.Span, fs *flowStyle) int {
+	ss = richtext.Expand(ss) // a raw span's lines (rawtext.go)
 	w := 0
 	for _, s := range ss {
 		switch s.Kind {
 		case richtext.Emoji:
 			if s.URL != "" {
-				w += fs.emoji + 2*l.dp(1)
+				w += fs.emoji // its size, no margin: as flow lays it out (.c-emoji)
 				continue
 			}
 		case richtext.Break:
@@ -577,8 +689,8 @@ func (l *lay) v3Side(a *richtext.Attachment, r image.Rectangle, radii [4]int, ca
 		}
 		return
 	}
-	if !thumbOnly(a) && !mediaExpanded() {
-		return // the collapsed ExpandableContainer: an empty box
+	if !thumbOnly(a) && !l.mediaShown(a) {
+		return // the collapsed ExpandableContainer: an empty box (v3 hides the disclosure)
 	}
 	tg := cardT // the thumb and a video's poster: the card's link
 	if img == a.Image {
@@ -709,12 +821,12 @@ func (l *lay) fixedMedia(a *richtext.Attachment, k attKind, x, y, w int, cardT i
 	}
 	// everything from here is AttachmentMedia's (the right box's hairline
 	// above isn't): compBlock makes it its own component
-	defer l.noteMedia(r, radii, len(l.d.frags), len(l.d.boxes), len(l.d.imgs))
+	defer l.noteMedia(r, radii, len(l.d.frags), len(l.d.boxes), len(l.d.imgs), len(l.d.overlayIcons))
 	l.d.boxes = append(l.d.boxes, box{kind: bFill, r: r, fill: rgb(255, 255, 255), target: -1, perCorner: true, corners: radii})
 	s := r.Dy() * 60 / 200
 	c := r.Min.Add(r.Max).Div(2)
 	l.d.imgs = append(l.d.imgs, imgPrim{r: image.Rect(c.X-s/2, c.Y-s/2, c.X-s/2+s, c.Y-s/2+s), url: iconURL + "image", target: -1, px: s, tint: rgb(142, 141, 142)})
-	if !mediaExpanded() {
+	if !l.mediaShown(a) {
 		return r, true
 	}
 	img := a.Image
@@ -819,7 +931,7 @@ func (l *lay) imageCard(a *richtext.Attachment, x, y, w int) int {
 	if img == nil {
 		img = a.Thumb
 	}
-	if img != nil && mediaExpanded() {
+	if img != nil && l.mediaShown(a) {
 		rr := l.dp(12) - bw
 		ir := r.Inset(bw)
 		tg := cardT // a thumb_url alone: the card's link
@@ -890,7 +1002,11 @@ func (l *lay) v2Card(b *richtext.Block, x, y, w int) int {
 	p := &l.st.Palette
 	bar := l.dp(4)
 	bi := len(l.d.boxes)
-	l.d.boxes = append(l.d.boxes, box{kind: bFill, fill: parseColor(a.Color, p.Placeholder), radius: l.dp(8), target: -1})
+	barCol := parseColor(a.Color, p.Placeholder)
+	if a.HideBorder { // renderV2Attachment drops the border as v1 does
+		bar, barCol.A = 0, 0
+	}
+	l.d.boxes = append(l.d.boxes, box{kind: bFill, fill: barCol, radius: l.dp(8), target: -1})
 	cx := x + bar + l.dp(12)
 	cy := y + l.dp(2)
 	h := l.blocks(a.Text[min(a.KitFrom, len(a.Text)):], cx, cy, x+w-cx, false)
@@ -903,6 +1019,38 @@ func (l *lay) v2Card(b *richtext.Block, x, y, w int) int {
 	l.removeRail(a, image.Rect(x, y, x+w, y+total), false)
 	return total
 }
+
+// removeAt is the remove button the hover target is (its index in
+// removes), or -1.
+func (v *View) removeAt() int {
+	if !v.hovering || v.hover < 0 {
+		return -1
+	}
+	for i := range v.d.removes {
+		if v.d.removes[i].del == v.hover {
+			return i
+		}
+	}
+	return -1
+}
+
+// removeTip is AttachmentDeleteButton's Tooltip (boot-shared, CDN build
+// 36d315d11944: position top, BaseTooltip's delay) over remove button i
+// while the pointer is on it: "Remove preview" (its aria-label; "Remove
+// contact info" for a contact_card, which Clack doesn't draw).
+func (v *View) removeTip(gtx layout.Context, st *Style, i int) {
+	if v.remHot != i+1 {
+		return
+	}
+	tip := v.d.removes[i].tip
+	if tip == "" {
+		tip = i18n.T("inline_attachments", "Remove preview")
+	}
+	v.btnTip(gtx, st, v.d.removes[i].r, tip, false, removeTipDelay)
+}
+
+// removeTipDelay is BaseTooltip's default delay.
+const removeTipDelay = 150 * time.Millisecond
 
 // drawRemoves paints the remove buttons of hovered cards.
 func (v *View) drawRemoves(gtx layout.Context, st *Style) {
@@ -922,6 +1070,7 @@ func (v *View) drawRemoves(gtx layout.Context, st *Style) {
 		s := rm.r.Dx() * 12 / 20
 		c := rm.r.Min.Add(rm.r.Max).Div(2)
 		paintIconAt(gtx.Ops, "close-circle-filled", image.Rect(c.X-s/2, c.Y-s/2, c.X-s/2+s, c.Y-s/2+s), p.TooltipText)
+		v.removeTip(gtx, st, i)
 	}
 }
 

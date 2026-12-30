@@ -18,10 +18,23 @@ import (
 
 var mentionRe = regexp.MustCompile(`<@([UW][A-Z0-9]+)`)
 
-// pump applies realtime events to the store and forwards them to subscribers.
+// pump applies realtime events to the store and forwards them to
+// subscribers, until the session's traffic stops (StopTraffic, a sign-out)
+// or the realtime events end. It used to wait on the events alone, and an
+// App that never connected (no realtime) kept it, and itself, for good.
 func (a *App) pump() {
-	for ev := range a.RTM.Events {
-		a.handle(ev)
+	done := a.bg.Done()
+	go a.pumpWatch(done) // pump_watch.go
+	for {
+		select {
+		case ev, ok := <-a.RTM.Events:
+			if !ok {
+				return
+			}
+			tracked(&a.pumpOn, "the event pump", &pumpTask{ev: ev, at: slack.ReadClock()}, func() { a.handle(ev) })
+		case <-done:
+			return
+		}
 	}
 }
 
@@ -30,22 +43,27 @@ func (a *App) handle(ev slack.Event) {
 	ctx, cancel := context.WithTimeout(a.bg, 15*time.Second)
 	defer cancel()
 	ch := chanID(ev.Channel)
+	a.advanceFromEvent(ev) // the mutation timestamps the event moves (history_changed.go)
 	switch ev.Type {
 	case "message":
 		a.onMessage(ctx, ch, ev)
+	case "channel_history_changed", "group_history_changed", "im_history_changed", "mpim_history_changed":
+		a.onHistoryChanged(ch, ev) // history_changed.go
 	case "search_frecency": // handleSearchFrecencyPrefsUpdate
 		var e struct {
 			Value string `json:"value"`
 		}
 		if json.Unmarshal(ev.Raw, &e) == nil && e.Value == "updated" {
-			_ = a.LoadFrecencyPrefs(ctx)
+			a.pumpLater(func(ctx context.Context) { _ = a.LoadFrecencyPrefs(ctx) }) // pump_later.go
 		}
+	case "slack_connect_pref_changed": // handleSlackConnectPrefsUpdate (upload_gates.go)
+		a.onSlackConnectPrefChanged(ev.Raw)
 	case "search_recents": // handleSearchRecentsPrefsUpdate (search_recents.go)
 		var e struct {
 			Value string `json:"value"`
 		}
 		if json.Unmarshal(ev.Raw, &e) == nil && e.Value == "updated" && a.RecentsReadEnabled() {
-			_ = a.LoadRecentsPrefs(ctx)
+			a.pumpLater(func(ctx context.Context) { _ = a.LoadRecentsPrefs(ctx) }) // pump_later.go
 		}
 	case "reaction_added", "reaction_removed":
 		var e struct {
@@ -117,7 +135,7 @@ func (a *App) handle(ev slack.Event) {
 		if cv.Unread || cv.Mentions > 0 { // marked unread elsewhere: the DM badges read its member (members.go)
 			a.readBadgePerson(ch)
 		}
-		a.emit(Event{Type: "marked", Channel: ch, TS: e.TS, Count: &cv})
+		a.emit(Event{Type: "marked", Channel: ch, TS: e.TS, Count: &cv, BadgesGen: a.ActivityBadgesGen()})
 	case "presence_change":
 		var e struct {
 			User     string   `json:"user"`
@@ -139,66 +157,79 @@ func (a *App) handle(ev slack.Event) {
 		a.S.Unlock()
 		a.presenceArrived()
 		a.emit(Event{Type: "presence", Users: us, Presence: e.Presence})
+	case "manual_presence_change":
+		a.onManualPresence(ev.Raw) // tickle.go
 	case "user_change", "user_profile_changed":
 		var e struct {
 			User slack.User `json:"user"`
 		}
 		_ = json.Unmarshal(ev.Raw, &e)
 		if e.User.ID != "" {
-			// Seen: when a view last read the member (store.MemberAccessed:
-			// a row its sender, a mention its member, as they draw), so the
-			// views know whether one draws them now. One the store didn't
-			// hold, or no view read, draws nowhere (a row that wants it
-			// draws the unknown stub, and its fetch's "names" follows), as
-			// most of a large workspace's profile changes are. The event is
-			// read without a lookup, which would count as a view's.
-			seen := a.S.MemberAccessed(e.User.ID)
-			// what message Docs read of the member, against both the last
-			// event's and the stored copy's (a status or huddle change
-			// converts no message again; a name stored anew since without
-			// an event, an older answer stored after it included, does)
-			before, had := a.S.RawUser(e.User.ID)
-			var beforeFP uint64
-			if had && before != nil {
-				beforeFP = userDocFP(before)
-			}
-			a.S.PutUsers([]slack.User{e.User})
-			if su, ok := a.S.RawUser(e.User.ID); ok {
-				u := a.userOf(su)
-				same := a.noteUserDoc(su) && had && beforeFP == userDocFP(su)
-				a.emit(Event{Type: "user", UserID: u.ID, User: &u, Seen: seen, SameNames: same})
-			}
+			a.putUserLive(e.User)
+			a.membersFetched([]string{e.User.ID}) // the member as it is now (member_fresh.go)
 		}
 	case "team_icon_change":
 		a.onTeamIconChange(ev.Raw)
+	case "feature_access_policies_updated":
+		a.onFeatureAccessUpdated(ev.Raw) // chposting.go
+	case "apps_installed", "apps_changed", "apps_uninstalled", "bot_changed":
+		a.onAppCardEvent(ev.Type, ev.Raw) // app_card.go: the app's card goes stale
 	case "team_pref_change":
 		a.onTeamPrefChange(ev.Raw) // teamprefs.go
+	case "workflow", "hermes_trigger_updated":
+		a.onAgentTaskEvent(ev.Type, ev.Raw) // agent_tasks.go: the Tasks tab
 	case "team_rename":
 		var e struct {
 			Name   string `json:"name"`
 			TeamID string `json:"team_id"`
 		}
 		_ = json.Unmarshal(ev.Raw, &e)
-		a.S.Lock()
-		if e.Name != "" && (e.TeamID == "" || e.TeamID == a.S.TeamID) {
-			a.S.TeamName = e.Name
-		}
+		a.S.RLock()
 		cur := a.S.TeamID
-		a.S.Unlock()
-		a.setTeamName(firstNonEmpty(e.TeamID, cur), e.Name)
+		a.S.RUnlock()
+		target := firstNonEmpty(e.TeamID, a.iconTeam(), cur)
+		if target != "" {
+			a.setTeamName(target, e.Name)
+		} else if e.Name != "" {
+			a.S.Lock()
+			a.S.TeamName = e.Name
+			a.S.Unlock()
+		}
 		a.emit(Event{Type: "team"})
+	case "emoji_collection_added": // emoji_packs.go
+		a.onEmojiCollectionAdded(ev.Raw)
+	case "emoji_collection_removed":
+		a.onEmojiCollectionRemoved(ev.Raw)
 	case "emoji_changed":
 		var e struct {
 			Subtype string   `json:"subtype"`
 			Name    string   `json:"name"`
 			Names   []string `json:"names"`
 			Value   string   `json:"value"`
+			OldName string   `json:"old_name"`
+			NewName string   `json:"new_name"`
 		}
 		_ = json.Unmarshal(ev.Raw, &e)
 		switch e.Subtype {
 		case "add":
-			a.S.CustomEmoji.Put(e.Name, e.Value)
+			if e.Name != "" {
+				a.S.CustomEmoji.Put(e.Name, e.Value)
+				a.S.EmojiAdded(e.Name)
+			}
+		case "rename":
+			if e.OldName == "" || e.NewName == "" {
+				break
+			}
+			v := firstNonEmpty(e.Value, a.S.CustomEmoji.Snapshot()[e.OldName])
+			a.S.EmojiRemoved(e.OldName)
+			a.S.CustomEmoji.Remove(e.OldName)
+			a.S.EmojiAdded(e.NewName)
+			if v != "" {
+				a.S.CustomEmoji.Put(e.NewName, v)
+			}
+			e.Name, e.Names = e.NewName, []string{e.OldName}
 		case "remove":
+			a.S.EmojiRemoved(e.Names...)
 			a.S.CustomEmoji.Remove(e.Names...)
 		}
 		// the names, a removal's too: the messages that drew them convert
@@ -209,10 +240,18 @@ func (a *App) handle(ev slack.Event) {
 			User string `json:"user"`
 		}
 		_ = json.Unmarshal(ev.Raw, &e)
+		// anyone's join: the channel's member counts are stale
+		// (batchProcessChannelMembers, membership_counts.go)
+		a.membershipChanged(ch)
 		if e.User != a.S.SelfID() {
 			return
 		}
-		a.refreshConv(ctx, ch)
+		// off the pump (pump_later.go); a leave the pump applies meanwhile
+		// stands (refreshConvSince)
+		since := a.S.Seq()
+		a.pumpLater(func(ctx context.Context) { a.refreshConvSince(ctx, ch, since) })
+	case "member_left_channel":
+		a.membershipChanged(ch) // anyone's leave, as a join
 	case "channel_joined", "group_joined", "im_created", "mpim_joined", "channel_created", "channel_rename",
 		"group_rename", "channel_unarchive", "im_open", "mpim_open":
 		var e struct {
@@ -233,7 +272,12 @@ func (a *App) handle(ev slack.Event) {
 			// a code channel no longer counts (codechannel_close.go)
 			a.forgetCodeChannelClosed(id)
 		}
-		a.refreshConv(ctx, id)
+		// the conversation as the event has it, now (noteJoinedConv); its
+		// conversations.info after, off the pump, unless the pump changes
+		// it meanwhile (a leave, an archive: refreshConvSince)
+		a.noteJoinedConv(ev.Type, e.Channel, id)
+		since := a.S.Seq()
+		a.pumpLater(func(ctx context.Context) { a.refreshConvSince(ctx, id, since) }) // pump_later.go
 	case "record_channel_close": // channelClosed for a record (code) channel (codechannel_close.go)
 		a.onRecordChannelClose(ch)
 	case "record_channel_open": // recordChannelOpened
@@ -249,11 +293,15 @@ func (a *App) handle(ev slack.Event) {
 		if e.ConvertedTo != "" { // group DM turned into a private channel
 			a.S.DropConv(ch)
 			a.emit(Event{Type: "conv_removed", Channel: ch})
-			a.refreshConv(ctx, e.ConvertedTo)
+			to, since := e.ConvertedTo, a.S.Seq()
+			a.pumpLater(func(ctx context.Context) { a.refreshConvSince(ctx, to, since) }) // pump_later.go
 			return
 		}
 		a.emit(Event{Type: "sidebar_changed"})
 	case "channel_left", "group_left", "channel_archive", "group_archive", "channel_deleted":
+		if ev.Type == "channel_deleted" { // channelDeleted: the list prefs are stale (upload_gates.go)
+			a.listPrefsStale(ch)
+		}
 		a.dropMembership(ch, ev.Type == "channel_archive" || ev.Type == "group_archive")
 		a.forgetCodeChannelClosed(ch) // no membership, no is_open to keep (codechannel_close.go)
 		a.emit(Event{Type: "conv_removed", Channel: ch})
@@ -299,10 +347,22 @@ func (a *App) handle(ev slack.Event) {
 	case "thread_marked", "update_thread_state", "dnd_updated", "dnd_updated_user", "pref_change", "badge_counts_updated",
 		"channel_sections_upserted", "channel_sections_channels_upserted", "channel_sections_channels_removed", "channel_sections_deleted":
 		if ev.Type == "dnd_updated" {
-			a.onDNDUpdated(ctx, ev.Raw) // before the UI hears of it
+			a.onDNDUpdated(nil, ev.Raw) // the event's status, before the UI hears of it
+			if raw := ev.Raw; a.dndUpdateLoads(raw) {
+				// then dnd.info (pump_later.go), whose answer gives way to a
+				// newer dnd_updated (loadDNDAfter)
+				gen := a.dndEvents()
+				a.pumpLater(func(ctx context.Context) { _ = a.loadDNDAfter(ctx, gen) })
+			}
+		}
+		if ev.Type == "dnd_updated_user" {
+			a.onDNDUpdatedUser(ev.Raw) // stale: the next presence read asks dnd.teamInfo again
 		}
 		if ev.Type == "thread_marked" {
 			a.onThreadMarked(ev.Raw) // the root's last_read, before the UI hears of it
+		}
+		if ev.Type == "update_thread_state" && a.onUpdateThreadState(ev.Raw) {
+			a.emit(Event{Type: "threads_state"}) // the threads' unread state moved: at once (thread_unreads.go)
 		}
 		if ev.Type == "badge_counts_updated" {
 			// handleBadgeCountsUpdatedRTMEvent's activity_v2, in order with
@@ -314,18 +374,43 @@ func (a *App) handle(ev slack.Event) {
 		a.emit(Event{Type: ev.Type, Raw: ev.Raw})
 		switch ev.Type {
 		case "channel_sections_upserted", "channel_sections_channels_upserted", "channel_sections_channels_removed", "channel_sections_deleted":
-			since := a.S.Seq()
-			if secs, err := a.C.SectionsAll(ctx); err == nil && a.S.SetSectionsSince(secs, since) {
-				a.emit(Event{Type: "sidebar_changed"})
-			}
+			// read off the pump (pump_later.go), one reread at a time, each
+			// as of when it starts: a section write this session makes
+			// while it is out stays (SetSectionsSince). Taken when the event
+			// came, the journal position was older than the install of the
+			// reread queued before it, and a second sections event's newer
+			// list was always thrown away
+			a.pumpLater(func(ctx context.Context) {
+				since := a.S.Seq()
+				if secs, err := a.C.SectionsAll(ctx); err == nil && a.S.SetSectionsSince(secs, since) {
+					a.emit(Event{Type: "sidebar_changed"})
+				}
+			})
 		case "thread_marked", "update_thread_state", "badge_counts_updated":
 			a.refreshCountsSoon()
 		case "pref_change":
 			var pc struct {
-				Name string `json:"name"`
+				Name  string          `json:"name"`
+				Value json.RawMessage `json:"value"`
 			}
 			_ = json.Unmarshal(ev.Raw, &pc)
-			if raw, err := a.C.Prefs(ctx); err == nil {
+			if pc.Name != "" && len(pc.Value) > 0 && pc.Name != prefFrecency && pc.Name != prefEmojiUse && pc.Name != prefChannelSections {
+				// Slack's prefChange sets the event's value at once: the
+				// messages right behind it notify and draw with it, not
+				// with the prefs from before users.prefs answers. The
+				// frecency and the sections' collapse state wait for the
+				// read, which keeps a frecency only a named fetch carries
+				// (keepFrecency) and a collapse write still out
+				// (sectionCollapsePending)
+				a.mergePrefs(map[string]json.RawMessage{pc.Name: pc.Value})
+				p := a.Prefs()
+				a.emit(Event{Type: "prefs", Prefs: &p})
+			}
+			a.pumpLater(func(ctx context.Context) { // pump_later.go
+				raw, err := a.C.Prefs(ctx)
+				if err != nil {
+					return
+				}
 				a.installPrefs(raw)
 				if pc.Name == prefFrecency || pc.Name == prefEmojiUse {
 					// Slack upserts the event's value; the full map keeps
@@ -336,7 +421,7 @@ func (a *App) handle(ev slack.Event) {
 				}
 				p := a.Prefs()
 				a.emit(Event{Type: "prefs", Prefs: &p})
-			}
+			})
 		}
 	case "subteam_created", "subteam_updated", "subteam_members_changed", "subteam_self_added", "subteam_self_removed":
 		var e struct {
@@ -357,12 +442,21 @@ func (a *App) handle(ev slack.Event) {
 			// changes the group.
 			a.noteUsergroupEvent(ev.Raw, ev.Type == "subteam_created")
 		}
-	case "saved_added", "saved_updated", "saved_deleted":
-		a.onSavedEvent(ctx, ev.Type, ev.Raw)
+	case "saved_added", "saved_updated", "saved_deleted", "saved_due":
+		// the store's saved state now, on the pump; its message's lookup
+		// and the event after it, in order with the saved events before
+		// (pump_later.go)
+		typ, raw := ev.Type, ev.Raw
+		it := a.noteSavedEvent(typ, raw)
+		a.pumpLater(func(ctx context.Context) { a.announceSaved(ctx, typ, raw, it) })
 	case "draft_create", "draft_update", "draft_delete", "draft_send":
 		a.onDraftEvent(ev.Type, ev.Raw)
 	case "activity":
 		raw := ev.Raw
+		// the reply bar's channel lists take the item now, in the socket's
+		// order, ahead of the lookups its Activity row waits for
+		// (channel_thread_activity.go)
+		a.noteChannelThreadActivity(raw)
 		// stamped here, in socket order, not when its turn comes: a
 		// deletion or an edit dropping the viewer's mention that lands
 		// while the entry waits for the lookups ahead of it is newer than
@@ -411,8 +505,41 @@ func (a *App) handle(ev slack.Event) {
 	case "desktop_notification":
 		// the server's notification for a followed thread's reply (the
 		// client's message path skips replies that don't mention the
-		// viewer): the UI decides and shows it (ui/notify_threads.go)
-		a.emit(Event{Type: ev.Type, Channel: ch, Raw: ev.Raw})
+		// viewer): the UI decides and shows it (ui/notify_threads.go).
+		// Behind the events of its conversation still held for its
+		// lookup, as Slack's routeMessages dispatches the socket's events
+		// in order once the message before it has its channel: let
+		// through, a held group DM's first message toasted after its
+		// thread's reply that came later, and the UI looked the
+		// conversation up a second time (pump_later.go)
+		raw := ev.Raw
+		if a.holdBehindConv(ch) {
+			a.convLater(ch, func(context.Context) {
+				defer a.releaseConv(ch)
+				a.emit(Event{Type: "desktop_notification", Channel: ch, Raw: raw})
+			})
+			return
+		}
+		a.emit(Event{Type: ev.Type, Channel: ch, Raw: raw})
+	case "dnd_override":
+		// a sender's "notify anyway" for a message Do Not Disturb held
+		// back (boot-render handleDndOverride): the UI shows the stored
+		// message's notification with DND ignored (ui/notify_dm.go),
+		// after the message itself when that waits for its conversation
+		var e struct {
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal(ev.Raw, &e) == nil && ch != "" && e.Timestamp != "" {
+			over := Event{Type: ev.Type, Channel: ch, TS: e.Timestamp}
+			if a.holdBehindConv(ch) {
+				a.convLater(ch, func(context.Context) {
+					defer a.releaseConv(ch)
+					a.emit(over)
+				})
+				return
+			}
+			a.emit(over)
+		}
 	case "star_added", "star_removed":
 		a.onStarEvent(ev.Raw, ev.Type == "star_added")
 	case "file_change", "file_shared", "file_public":
@@ -437,9 +564,14 @@ func (a *App) handle(ev slack.Event) {
 	}
 }
 
-func (a *App) emitUpdate(ch string, m *slack.Message) {
+func (a *App) emitUpdate(ch string, m *slack.Message) { a.emitUpdateWith(ch, m, false) }
+
+// emitUpdateWith is emitUpdate; removes: the update removes the Activity
+// entries about the message (Event.Removes: an edit took the viewer's
+// mention out).
+func (a *App) emitUpdateWith(ch string, m *slack.Message, removes bool) {
 	v := a.message(ch, m)
-	a.emit(Event{Type: "update", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, Msg: &v})
+	a.emit(Event{Type: "update", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, Msg: &v, Ahead: a.S.IsAhead(ch, m.TS), Removes: removes})
 }
 
 // openStreams remembers the messages last seen with streaming_state
@@ -478,10 +610,13 @@ func (o *openStreams) seen(ch, ts string, open bool) bool {
 
 // emitStreamDone is emitUpdate for the message_changed that ends a chat
 // stream, with what a message event carries for its notification.
-func (a *App) emitStreamDone(ch string, m *slack.Message) {
+func (a *App) emitStreamDone(ch string, m *slack.Message) { a.emitStreamDoneWith(ch, m, false) }
+
+// emitStreamDoneWith is emitStreamDone; removes as emitUpdateWith's.
+func (a *App) emitStreamDoneWith(ch string, m *slack.Message, removes bool) {
 	v := a.message(ch, m)
 	self := a.S.SelfID()
-	ev := Event{Type: "update", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, UserID: m.User, Msg: &v, StreamDone: true,
+	ev := Event{Type: "update", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, UserID: m.User, Msg: &v, StreamDone: true, Removes: removes,
 		Reply:    m.ThreadTS != "" && m.ThreadTS != m.TS,
 		Mention:  mentionsSelf(m, self) || (m.User != self && keywordMention(m, a.S.HighlightWords())),
 		ConvKind: a.kindOf(ch)}
@@ -514,6 +649,68 @@ func (a *App) refreshConv(ctx context.Context, id string) {
 	a.emit(Event{Type: "conv", Channel: id, Conv: &v})
 }
 
+// refreshConvSince is refreshConv for a lookup queued off the event pump
+// (pump_later.go) at journal position since: the answer stays out when the
+// pump changed the conversation after since (a channel_left's or an
+// archive's DropConv, a join's PutConvLocal: store PutInfoSince). Read
+// before a leave the pump applied meanwhile, it put the left channel back
+// in the member set: its sidebar row, the composer, not_in_channel on send.
+func (a *App) refreshConvSince(ctx context.Context, id string, since uint64) {
+	if id == "" {
+		return
+	}
+	c, err := a.C.ConversationInfo(ctx, id)
+	if err != nil {
+		return
+	}
+	if c.ID == "" {
+		c.ID = id
+	}
+	if !a.S.PutInfoSince(*c, since) {
+		return
+	}
+	v := a.conv(c)
+	a.emit(Event{Type: "conv", Channel: id, Conv: &v})
+}
+
+// noteJoinedConv puts the conversation a join or an open names into the
+// member set now, ahead of its conversations.info (refreshConvSince): the
+// event's own channel object for channel_joined, group_joined, im_created
+// and mpim_joined (Slack's channelJoined upserts it), or for im_open and
+// mpim_open the closed DM the store keeps outside the sidebar. On ui the
+// lookup ran on the pump before the next event; queued, the messages right
+// behind it came first, and a new group DM's first message counted as a
+// channel's (no badge: NoteMessage) and waited for its own lookup. A
+// conversation the member set holds already stays as it is until the lookup
+// answers.
+func (a *App) noteJoinedConv(typ string, c slack.Conversation, id string) {
+	switch typ {
+	case "channel_joined", "group_joined":
+		c.IsMember = true
+	case "im_created":
+		c.IsIM = true
+	case "mpim_joined":
+		c.IsMPIM = true
+	case "im_open", "mpim_open":
+		x, ok := a.S.ExtConv(id)
+		if !ok || !x.IsIM && !x.IsMPIM {
+			return
+		}
+		c = *x
+	default:
+		return
+	}
+	if c.ID == "" || c.ID != id {
+		return
+	}
+	if _, member := a.S.Conv(c.ID); member {
+		return
+	}
+	a.S.PutConvLocal(c)
+	v := a.conv(&c)
+	a.emit(Event{Type: "conv", Channel: c.ID, Conv: &v})
+}
+
 // putInfo stores a conversations.info answer. Its is_member is the
 // membership (Slack's store keeps the object as fetched, and Opi6
 // isPreview reads is_member off it): a channel the viewer isn't in stays
@@ -544,102 +741,44 @@ func (a *App) knownNonMember(ch string) bool {
 }
 
 func (a *App) onMessage(ctx context.Context, ch string, ev slack.Event) {
-	var e struct {
-		Subtype   string         `json:"subtype"`
-		Message   *slack.Message `json:"message"`
-		Previous  *slack.Message `json:"previous_message"`
-		DeletedTS string         `json:"deleted_ts"`
-	}
+	var e msgSubEvent
 	if json.Unmarshal(ev.Raw, &e) != nil {
 		return
 	}
 	switch e.Subtype {
-	case "message_changed":
-		if e.Message == nil {
-			return
-		}
-		m := *e.Message // its rows ask for its people as they draw (lazy_users.go)
-		// Slack's messageChanged is replaceMessages (replace: true, client-boot
-		// z+/K processAndMergeMessages): the event's message replaces the
-		// stored one wholesale, thread metadata included. When a thread's
-		// last reply is deleted the parent's message_changed has no
-		// reply_count, and the reply bar goes; a deleted parent with
-		// replies arrives here as subtype "tombstone".
-		// the earlier copy was an open chat stream: the stored one, or one
-		// seen in a thread that isn't cached (Slack's store keeps every
-		// message the socket brings)
-		streamed := a.streams.seen(ch, m.TS, m.StreamingState == "in_progress")
-		if old, ok := a.S.FindHeld(ch, m.TS); ok { // a copy fetched by id too (store/fetched.go)
-			keepFiles(&m, &old)
-			streamed = streamed || old.StreamingState == "in_progress"
-			// Slack's store keeps a thread's replies apart from the
-			// messages (the thread's reply list), so a replaced reply
-			// stays in its thread whatever the copy says: one without
-			// thread_ts must not become a channel message here, nor miss
-			// the open thread pane.
-			if m.ThreadTS == "" && old.ThreadTS != "" && old.ThreadTS != old.TS {
-				m.ThreadTS, m.ParentUser = old.ThreadTS, firstNonEmpty(m.ParentUser, old.ParentUser)
-			}
-			// a root's thread subscription isn't the message's: Slack's
-			// replaceMessages swaps the message, and only a copy with a
-			// "subscribed" field of its own changes the subscription
-			// (store/thread_subs.go), so the cached copies keep theirs
-			if !m.SubscribedSet {
-				sub := a.S.ThreadSubOf(ch, &old)
-				m.Subscribed, m.LastRead = sub.Subscribed, sub.LastRead
-			}
-		}
-		a.S.SlurpSub(ch, &m)
-		// every stored copy takes it, a copy fetched by id included (an
-		// Activity entry's message from a conversation nobody opened:
-		// store/fetched.go), and a read out now keeps it (store/live.go),
-		// noted with the write so no read lands between; a window or a
-		// cached thread that holds none gets it inside its range
-		// (putChanged)
-		if _, found := a.S.NoteMutate(ch, m.TS, &m, func(x *slack.Message) { *x = m }); !found || !a.S.Holds(ch, m.TS, "") {
-			a.putChanged(ch, m) // a reply goes to its (cached) thread, never the channel
-		}
-		if m.ThreadTS == "" || m.ThreadTS == m.TS {
-			// a root's copy replaces the stored root: its broadcasts'
-			// root copies take its reply metadata (broadcast_footer.go)
-			a.syncBroadcastRoots(ch, m.TS, func(x *slack.Message) {
-				x.ThreadTS, x.ReplyCount, x.ReplyUsers, x.ReplyUsersN, x.LatestReply = m.ThreadTS, m.ReplyCount, m.ReplyUsers, m.ReplyUsersN, m.LatestReply
-			})
-		}
-		if needsFileInfo(&m) {
-			go a.fillFiles(ch, m.TS)
-		}
-		a.woMessageUpdated(ch, &m) // a work object's refreshed unfurl (workobjects.go)
-		if a.removesActivity(e.Previous, &m) {
-			a.removesNext(ch, m.TS) // its update says so (activity_removes.go)
-		}
-		if streamed && m.StreamingState != "in_progress" {
-			a.emitStreamDone(ch, &m)
-			return
-		}
-		a.emitUpdate(ch, &m)
-		return
+	case "channel_history_changed", "group_history_changed", "im_history_changed", "mpim_history_changed":
+		return // messageReceived ignores them: the events of those names carry the change (history_changed.go)
 	case "message_deleted":
-		// Slack's setMessageDeleted just removes the message; the parent's
-		// reply_count / latest_reply come with the parent's message_changed.
-		thread := ""
-		if e.Previous != nil && e.Previous.ThreadTS != e.DeletedTS {
-			thread = e.Previous.ThreadTS
-		} else if old, ok := a.S.FindHeld(ch, e.DeletedTS); ok && old.ThreadTS != old.TS {
-			thread = old.ThreadTS
+		a.advanceMutation(ch, e.EventTS, true) // maybeAdvanceChannelHistoryInvalidTimestamp (history_changed.go)
+	case "message_changed", "message_replied":
+		a.advanceMutation(ch, e.EventTS, false) // maybeAdvanceChannelUpdatedTimestamp
+	}
+	switch e.Subtype {
+	case "message_changed", "message_deleted", "message_locked", "message_replied":
+		// A change to a message of a conversation whose messages wait for
+		// its lookup (holdForConv) waits behind them, as Slack's
+		// preprocessRtmMessage holds each of the conversation's message
+		// events until it is fetched: applied at once, a deletion came
+		// before the reply it deleted, whose late announcement put it back
+		// in the open thread, and an edit before the copy announced as it
+		// was (pump_later.go)
+		if a.holdBehindConv(ch) {
+			raw := ev.Raw
+			a.convLater(ch, func(ctx context.Context) {
+				defer a.releaseConv(ch)
+				a.onMessageChange(ctx, ch, &e, raw)
+			})
+			return
 		}
-		// noted with the copies going: a fetch landing after leaves it out
-		// (store/live.go)
-		a.S.NoteRemove(ch, e.DeletedTS)
-		a.emit(Event{Type: "delete", Channel: ch, TS: e.DeletedTS, ThreadTS: thread})
-		return
-	case "message_locked":
-		a.onMessageLocked(ch, ev.Raw)
-		return
-	case "message_replied":
-		a.onMessageReplied(ctx, ch, ev.Raw) // thread_meta.go
+		a.onMessageChange(ctx, ch, &e, ev.Raw)
 		return
 	}
+	// the notifications' maxTs takes every message the socket brings, as
+	// Slack's store adds them all (store/notifications_maxts.go): the
+	// desktop_notification for it that comes next isn't one for a
+	// message the client never took (19). Its ts alone, read before the
+	// whole message: one the typed decode below refuses was still heard
+	noteMsgTS(a.S, ev.Raw)
 	var m slack.Message
 	if json.Unmarshal(ev.Raw, &m) != nil || m.TS == "" {
 		return
@@ -684,27 +823,73 @@ func (a *App) onMessage(ctx context.Context, ch string, ev slack.Event) {
 		return
 	}
 	if a.wasConfirmed(&m) { // late echo after the API reply confirmed it
-		a.putLocal(ch, m)
+		a.putSent(ch, m)
 		a.emitUpdate(ch, &m)
 		return
 	}
 	if isReply {
 		a.S.AddReplyNoted(ch, m) // a replies answer older than this reply keeps it (store/live.go)
 	}
+	ahead := false
 	if !isReply || m.Subtype == "thread_broadcast" {
-		a.S.Upsert(ch, m)
+		// past the end of a window whose end went stale at a slow
+		// connect it waits until the window is read forward to it
+		// (store/reached_end.go): appended now, it drew right after the
+		// window with what the socket missed left out
+		if ahead = a.S.UpsertHeard(ch, m); ahead {
+			a.mu.Lock()
+			open := a.watchCh == ch
+			a.mu.Unlock()
+			if open {
+				a.startCatchUp(ch) // reached_end.go
+			}
+		}
 	}
 	self := a.S.SelfID()
-	mention := mentionsSelf(&m, self) || (m.User != self && keywordMention(&m, a.S.HighlightWords()))
+	rm := ruleMessage(&m)
+	mention := a.messageBadges(ch, rm) // shouldMessageBadgeChannel (badge_rules.go)
+	counted := false
 	if !isReply || m.Subtype == "thread_broadcast" {
-		a.S.NoteMessage(ch, &m, mention)
+		if counted = m.User == self && self != "" || a.countsInSidebar(rm); counted {
+			a.S.NoteMessage(ch, &m, mention) // the viewer's own reads the conversation
+		} else {
+			a.S.NoteHeard(ch, &m) // not unread (a join, a huddle's post, a topic: badge_rules.go)
+		}
 		a.noteCodeChannelMessage(ch, m.TS, a.RTM.Connected()) // heard live (codechannel_close.go)
 	} else if m.User != self {
 		a.refreshCountsSoon() // thread unread state lives server-side
 	}
-	if _, known := a.S.Conv(ch); !known && !a.knownNonMember(ch) {
-		a.refreshConv(ctx, ch)
+	// a conversation core doesn't know yet is looked up first
+	// (conversations.info), as Slack's preprocessRtmMessage fetches an
+	// unknown channel before the message: off the pump, so no other
+	// conversation's events wait for it, and the later messages and changes
+	// of the same conversation wait behind it in order (pump_later.go). The
+	// store holds the message already (above): only its announcement waits
+	if a.holdForConv(ch) {
+		mm, since := m, a.S.Seq()
+		countedDM := !counted || mention || a.S.CountsAsDM(ch) // as NoteMessage counted it (or NoteHeard didn't), above
+		a.convLater(ch, func(ctx context.Context) {
+			defer a.releaseConv(ch)
+			if _, known := a.S.Conv(ch); !known && !a.knownNonMember(ch) {
+				a.refreshConvSince(ctx, ch, since)
+			}
+			if !countedDM && (!isReply || mm.Subtype == "thread_broadcast") {
+				// counted before the store knew ch: a group DM's message
+				// counts as one (NoteLateDM), as it would have on ui, where
+				// the lookup ran first
+				a.S.NoteLateDM(ch, &mm)
+			}
+			a.announceMessage(ch, &mm, isReply, mention, ahead)
+		})
+		return
 	}
+	a.announceMessage(ch, &m, isReply, mention, ahead)
+}
+
+// announceMessage is onMessage's last part: the message event, once its
+// conversation is known.
+func (a *App) announceMessage(ch string, mp *slack.Message, isReply, mention, ahead bool) {
+	m := *mp
 	if !isReply || m.Subtype == "thread_broadcast" {
 		if a.reopenActive() { // a new message brings a closed DM back
 			a.emit(Event{Type: "sidebar_changed"})
@@ -714,7 +899,7 @@ func (a *App) onMessage(ctx context.Context, ch string, ev slack.Event) {
 	v := a.message(ch, &m)
 	cv := a.Count(ch)
 	ev2 := Event{Type: "message", Channel: ch, TS: m.TS, ThreadTS: m.ThreadTS, UserID: m.User, Msg: &v, Count: &cv,
-		Reply: isReply, Mention: mention, ConvKind: a.kindOf(ch)}
+		Reply: isReply, Mention: mention, ConvKind: a.kindOf(ch), Ahead: ahead}
 	// the sender as the store has them, nothing asked: messageReceived asks
 	// for no one, the rows ask as they draw (row.resolve's User), the
 	// notification for itself (the UI's noteMembers). Read through
@@ -727,6 +912,110 @@ func (a *App) onMessage(ctx context.Context, ch string, ev slack.Event) {
 		ev2.User = &u
 	}
 	a.emit(ev2)
+}
+
+// msgSubEvent is a message event's fields for its change subtypes.
+type msgSubEvent struct {
+	Subtype   string         `json:"subtype"`
+	EventTS   string         `json:"event_ts"`
+	Message   *slack.Message `json:"message"`
+	Previous  *slack.Message `json:"previous_message"`
+	DeletedTS string         `json:"deleted_ts"`
+}
+
+// onMessageChange is onMessage for the subtypes that change a message the
+// store may hold: an edit, a deletion, a thread's lock or its replies.
+func (a *App) onMessageChange(ctx context.Context, ch string, e *msgSubEvent, raw json.RawMessage) {
+	switch e.Subtype {
+	case "message_changed":
+		if e.Message == nil {
+			return
+		}
+		m := *e.Message // its rows ask for its people as they draw (lazy_users.go)
+		// Slack's messageChanged is replaceMessages (replace: true, client-boot
+		// z+/K processAndMergeMessages): the event's message replaces the
+		// stored one wholesale, thread metadata included. When a thread's
+		// last reply is deleted the parent's message_changed has no
+		// reply_count, and the reply bar goes; a deleted parent with
+		// replies arrives here as subtype "tombstone".
+		// the earlier copy was an open chat stream: the stored one, or one
+		// seen in a thread that isn't cached (Slack's store keeps every
+		// message the socket brings)
+		streamed := a.streams.seen(ch, m.TS, m.StreamingState == "in_progress")
+		if old, ok := a.S.FindHeld(ch, m.TS); ok { // a copy fetched by id too (store/fetched.go)
+			keepFiles(&m, &old)
+			streamed = streamed || old.StreamingState == "in_progress"
+			// Slack's store keeps a thread's replies apart from the
+			// messages (the thread's reply list), so a replaced reply
+			// stays in its thread whatever the copy says: one without
+			// thread_ts must not become a channel message here, nor miss
+			// the open thread pane.
+			if m.ThreadTS == "" && old.ThreadTS != "" && old.ThreadTS != old.TS {
+				m.ThreadTS, m.ParentUser = old.ThreadTS, firstNonEmpty(m.ParentUser, old.ParentUser)
+			}
+			// a root's thread subscription isn't the message's: Slack's
+			// replaceMessages swaps the message, and only a copy with a
+			// "subscribed" field of its own changes the subscription
+			// (store/thread_subs.go), so the cached copies keep theirs
+			if !m.SubscribedSet {
+				sub := a.S.ThreadSubOf(ch, &old)
+				m.Subscribed, m.LastRead = sub.Subscribed, sub.LastRead
+			}
+		}
+		a.S.SlurpSub(ch, &m)
+		a.forgetMsgThread(ch, m.TS) // its thread_ts as this copy has it, not as a lookup found it
+		// every stored copy takes it, a copy fetched by id included (an
+		// Activity entry's message from a conversation nobody opened:
+		// store/fetched.go), and a read out now keeps it (store/live.go),
+		// noted with the write so no read lands between; a window or a
+		// cached thread that holds none gets it inside its range
+		// (putChanged)
+		if _, found := a.S.NoteMutate(ch, m.TS, &m, func(x *slack.Message) { *x = m }); !found || !a.S.Holds(ch, m.TS, "") {
+			a.putChanged(ch, m) // a reply goes to its (cached) thread, never the channel
+		}
+		if m.ThreadTS == "" || m.ThreadTS == m.TS {
+			// a root's copy replaces the stored root: its broadcasts'
+			// root copies take its reply metadata (broadcast_footer.go)
+			a.syncBroadcastRoots(ch, m.TS, func(x *slack.Message) {
+				x.ThreadTS, x.ReplyCount, x.ReplyUsers, x.ReplyUsersN, x.LatestReply = m.ThreadTS, m.ReplyCount, m.ReplyUsers, m.ReplyUsersN, m.LatestReply
+			})
+		}
+		if needsFileInfo(&m) {
+			go a.fillFiles(ch, m.TS)
+		}
+		a.woMessageUpdated(ch, &m) // a work object's refreshed unfurl (workobjects.go)
+		// the update says it removes the Activity entries about the message
+		// (activity_removes.go) on itself: through one slot App-wide, a
+		// held conversation's edit and another's, applied at once on two
+		// goroutines, could take each other's
+		removes := a.removesActivity(e.Previous, &m)
+		if streamed && m.StreamingState != "in_progress" {
+			a.emitStreamDoneWith(ch, &m, removes)
+			return
+		}
+		a.emitUpdateWith(ch, &m, removes)
+		return
+	case "message_deleted":
+		// Slack's setMessageDeleted just removes the message; the parent's
+		// reply_count / latest_reply come with the parent's message_changed.
+		thread := ""
+		if e.Previous != nil && e.Previous.ThreadTS != e.DeletedTS {
+			thread = e.Previous.ThreadTS
+		} else if old, ok := a.S.FindHeld(ch, e.DeletedTS); ok && old.ThreadTS != old.TS {
+			thread = old.ThreadTS
+		}
+		// noted with the copies going: a fetch landing after leaves it out
+		// (store/live.go)
+		a.S.NoteRemove(ch, e.DeletedTS)
+		a.emit(Event{Type: "delete", Channel: ch, TS: e.DeletedTS, ThreadTS: thread})
+		return
+	case "message_locked":
+		a.onMessageLocked(ch, raw)
+		return
+	case "message_replied":
+		a.onMessageReplied(ctx, ch, raw) // thread_meta.go
+		return
+	}
 }
 
 // mentionsSelf reports whether m mentions the viewer directly or via
@@ -944,4 +1233,45 @@ func keepFiles(m, old *slack.Message) {
 		}
 	}
 	m.Files = fs
+}
+
+// putUserLive stores a member's new copy (user_change, a refetch that
+// found it changed) and tells the views: a "user" event. Seen is when a
+// view last read the member (store.MemberAccessed: a row its sender, a
+// mention its member, as they draw), so the views know whether one draws
+// them now; one the store didn't hold, or no view read, draws nowhere (a
+// row that wants it draws the unknown stub, and its fetch's "names"
+// follows), as most of a large workspace's profile changes are. The
+// member is read without a lookup, which would count as a view's.
+func (a *App) putUserLive(nu slack.User) {
+	a.putUserLiveWith(nu, func(u slack.User) bool { a.S.PutUsers([]slack.User{u}); return true })
+}
+
+// putUserLiveNotOlder is putUserLive unless the store holds a later copy
+// (store.PutUserNotOlder): a refetch's answer never overwrites a
+// user_change stored while it was out.
+func (a *App) putUserLiveNotOlder(nu slack.User) bool {
+	return a.putUserLiveWith(nu, a.S.PutUserNotOlder)
+}
+
+func (a *App) putUserLiveWith(nu slack.User, put func(slack.User) bool) bool {
+	seen := a.S.MemberAccessed(nu.ID)
+	// what message Docs read of the member, against both the last
+	// event's and the stored copy's (a status or huddle change converts
+	// no message again; a name stored anew since without an event, an
+	// older answer stored after it included, does)
+	before, had := a.S.RawUser(nu.ID)
+	var beforeFP uint64
+	if had && before != nil {
+		beforeFP = userDocFP(before)
+	}
+	if !put(nu) {
+		return false
+	}
+	if su, ok := a.S.RawUser(nu.ID); ok {
+		u := a.userOf(su)
+		same := a.noteUserDoc(su) && had && beforeFP == userDocFP(su)
+		a.emit(Event{Type: "user", UserID: u.ID, User: &u, Seen: seen, SameNames: same})
+	}
+	return true
 }

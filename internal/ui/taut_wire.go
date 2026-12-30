@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"log"
-	"mime"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -22,10 +21,13 @@ import (
 	"github.com/some-du6e/clack/internal/taut"
 	"github.com/some-du6e/clack/internal/ui/blockkit"
 	"github.com/some-du6e/clack/internal/ui/composer"
+	"github.com/some-du6e/clack/internal/ui/huddleui"
 	"github.com/some-du6e/clack/internal/ui/messages"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
+	"github.com/some-du6e/clack/internal/webaudio"
+	"github.com/some-du6e/clack/internal/workspaces"
 )
 
 // Taut returns the plugin system (nil until boot, or when it couldn't
@@ -60,6 +62,12 @@ var (
 // up) still talks to this runtime, and its plugins must still patch.
 var tautOwner atomic.Pointer[taut.Bridge]
 
+// tautClosing counts Taut runtimes detached from the UI and not yet closed.
+// Close runs off the UI goroutine and can take seconds, and a runtime keeps
+// its saved accounts in memory and writes them back, so sign-out doesn't edit
+// Taut's files offline while this is above zero (actions.go forgetTautCopy).
+var tautClosing atomic.Int32
+
 // startTaut connects Taut plugins (internal/taut) to the native UI
 // through slackc. taut.New reads the plugin config only; no JS engine
 // starts unless a plugin is enabled.
@@ -67,7 +75,7 @@ func (b *backend) startTaut(a *App) {
 	if b.core == nil || b.taut != nil || a.inert {
 		return
 	}
-	t, s := b.buildTaut(a, a.th.Dark, b.teamID, a.router.Current().Channel())
+	t, s := b.buildTaut(a, a.th.Dark, b.teamID, a.router.Current().Channel(), false)
 	b.installTaut(a, t, s)
 }
 
@@ -80,14 +88,16 @@ func (b *backend) startTautAsync(a *App) {
 		return // inert: the preview renderer never runs plugins (intro_preview_child.go)
 	}
 	b.tautStarting = true
+	a.setBGPluginPending()
 	team := b.teamID
 	if team == "" { // a cold start: boot hasn't answered yet
 		team = b.core.C.Creds.Team
 	}
 	dark, ch := a.th.Dark, a.router.Current().Channel()
+	deferJS := b.tautDeferJS // the plugins start later (startDeferredTaut)
 	go func() {
 		t0 := time.Now()
-		t, s := b.buildTaut(a, dark, team, ch)
+		t, s := b.buildTaut(a, dark, team, ch, deferJS)
 		go func() { // the plugins enabled at start started (reveal.go's slots)
 			if t != nil {
 				<-t.StartDone()
@@ -96,6 +106,11 @@ func (b *backend) startTautAsync(a *App) {
 				<-s.StartDone()
 			}
 			b.pluginsOnce.Do(func() { close(b.pluginsReady) })
+			a.Post(func() {
+				if a.data == b && b.ctx != nil && b.ctx.Err() == nil && !b.tautStarting {
+					a.setBGPluginReady(b.taut, b.slick)
+				}
+			})
 		}()
 		a.Post(func() {
 			b.tautStarting = false
@@ -105,10 +120,28 @@ func (b *backend) startTautAsync(a *App) {
 			}
 			a.startupMark("plugins", detail)
 			if a.data != b || b.taut != nil || b.cancel == nil || b.ctx.Err() != nil {
+				if t != nil {
+					// its Attached post, if one comes after this, binds
+					// nothing; one that came first (posted while it was
+					// built) is undone
+					t.Detach()
+					if tautOwner.Load().Of(t) {
+						tautOwner.Store(nil)
+						slackc.SetBridge(nil)
+						slackc.Reset()
+					}
+				}
+				if t != nil {
+					tautClosing.Add(1) // counted before the async close starts (closeTaut)
+				}
 				go closeTaut(s, t) // stopped (sign-out, quit) meanwhile
 				return
 			}
 			b.installTaut(a, t, s)
+			if deferJS && !b.tautDeferJS {
+				startRuntimes(t, s) // the launch's first real frame came while they were being made
+			}
+			a.runQueuedBGSwitch(b)
 		})
 	}()
 }
@@ -125,7 +158,7 @@ func (a *App) inertPluginDir(name string) string {
 }
 
 // buildTaut makes the plugin runtimes (any goroutine). nil on error.
-func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut, *slick.Slick) {
+func (b *backend) buildTaut(a *App, dark bool, team, channel string, deferJS bool) (*taut.Taut, *slick.Slick) {
 	t0 := time.Now()
 	// The runtime's patched names, kept so the reset Attached posts can't
 	// lose them: a plugin may register its patches (SetPatched) before the
@@ -135,7 +168,9 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 	// the bridge the UI goroutine bound for this runtime (Attached): its
 	// patched names reach slackc only while it's tautOwner
 	var bound atomic.Pointer[taut.Bridge]
+	var remounting atomic.Bool // a remount is on its way (ReconcilerRecovered)
 	t, err := taut.New(taut.Options{
+		DeferStart:     deferJS,
 		Dir:            a.inertPluginDir("taut"), // "": Taut's own (clackHome)
 		CredsPath:      a.inertPluginDir("creds.json"),
 		App:            b.core,
@@ -143,6 +178,15 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 		ClipboardWrite: func(s string) error { a.Post(func() { a.copyText(s) }); return nil },
 		ClipboardRead:  func() (string, error) { return "", errors.New("clipboard reads aren't supported") },
 		PickFiles:      a.pickFiles,
+		Media:          pageMedia{},     // page_media.go: Slack's sound playback, and plugins'
+		Audio:          webaudio.Host{}, // decodeAudioData and MediaRecorder (CustomNameRecording)
+		// a notification sound the page couldn't play (CustomSounds with a
+		// file Go audio and the OS can't decode): Slack's own, natively
+		SoundFailed: func(url string) {
+			if pref, ok := huddleui.SoundPref(url); ok {
+				huddleui.PlaySlackSound(pref)
+			}
+		},
 		UI: taut.UIHooks{
 			// Called for the first runtime and again for a fresh one after
 			// a crash: drop every mounted root (their JS instances are
@@ -152,6 +196,9 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 				patchedNow = nil // a fresh runtime starts unpatched
 				patchMu.Unlock()
 				a.Post(func() {
+					if br.Detached() {
+						return // signed out or switched meanwhile (detachTaut): bind nothing of the dying Taut
+					}
 					slackc.Reset()
 					slackc.SetBridge(br)
 					bound.Store(br)
@@ -172,6 +219,26 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 					log.Printf("slackc: deliver %d: %v", root, err)
 				}
 			},
+			// A JS timeout cut React off: its roots are gone. Views keep
+			// their last trees until they are mounted again.
+			ReconcilerRecovered: func(wait time.Duration) {
+				if remounting.Swap(true) {
+					return
+				}
+				time.AfterFunc(wait, func() {
+					a.Post(func() { // holds slackc's frame lock (drain)
+						remounting.Store(false)
+						br := bound.Load()
+						if br == nil || tautOwner.Load() != br {
+							return // signed out or switched meanwhile
+						}
+						n := slackc.RemountAll()
+						a.tautGen++ // Preferences' plugin subtrees too
+						log.Printf("ui: remounted %d plugin roots after a JS interrupt", n)
+						a.Invalidate()
+					})
+				})
+			},
 			SetPatched: func(names []string) {
 				patchMu.Lock()
 				patchedNow = names
@@ -185,6 +252,9 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 			SetStyle: func(key, src string) {
 				if f := styleTap; f != nil {
 					f(key, src)
+				}
+				if key != "user" && !strings.HasPrefix(key, "slick:") {
+					b.pluginStyled.Store(true) // a plugin's own CSS, not the user's or Slick's theme (prefs.PluginStyled)
 				}
 				slackc.SetStyle(key, src)
 			},
@@ -218,6 +288,9 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 				if f := documentTap; f != nil {
 					f(body)
 				}
+				if len(css) > 0 {
+					b.pluginStyled.Store(true) // a page's style tags (prefs.PluginStyled)
+				}
 				if err := slackc.SetDocument(body, css); err != nil {
 					log.Printf("slackc: document: %v", err)
 				}
@@ -238,15 +311,34 @@ func (b *backend) buildTaut(a *App, dark bool, team, channel string) (*taut.Taut
 	if envFlag("TIMING") {
 		log.Printf("timing: taut.New %v (js runtime started: %v)", time.Since(t0).Round(10*time.Microsecond), t.Started())
 	}
-	return t, b.buildSlick(a, t, dark, team, channel)
+	return t, b.buildSlick(a, t, dark, team, channel, deferJS)
+}
+
+func chanClosed(ch <-chan struct{}) bool {
+	if ch == nil {
+		return true
+	}
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 // installTaut hooks the runtimes into the UI (UI goroutine).
 func (b *backend) installTaut(a *App, t *taut.Taut, s *slick.Slick) {
 	if t == nil {
+		if a.data == b {
+			a.setBGPluginReady(nil, nil)
+		}
 		return
 	}
 	b.taut = t
+	b.slick = s
+	if a.data == b && !b.tautDeferJS && chanClosed(t.StartDone()) && (s == nil || chanClosed(s.StartDone())) {
+		a.setBGPluginReady(t, s)
+	}
 	popups.SetTaut(t)   // channel/member menus, search, reactions, delete
 	messages.SetTaut(t) // message list thunks, patched message views
 	composer.SetTaut(t) // composer buttons, send checks/transforms, drafts
@@ -266,6 +358,7 @@ func (b *backend) installTaut(a *App, t *taut.Taut, s *slick.Slick) {
 		}()
 	}
 	go b.watchTaut(a, t)
+	a.resumePendingImport() // the introduction's picks of Slick's and Taut's plugins (plugin_import.go)
 }
 
 // watchTaut repaints when the plugin model changes (Preferences > Taut).
@@ -286,7 +379,12 @@ func (b *backend) stopTaut() {
 // detachTaut unhooks the plugin runtime from the UI (UI goroutine).
 func (b *backend) detachTaut() {
 	b.slick = nil
+	if b.app != nil && b.app.data == b {
+		b.app.setBGPluginDetached()
+	}
 	if b.taut != nil {
+		tautClosing.Add(1) // until closeTaut returns: its runtime may still write its secrets
+		b.taut.Detach()    // an Attached post after this binds nothing (its Close comes later)
 		popups.SetTaut(nil)
 		messages.SetTaut(nil)
 		composer.SetTaut(nil)
@@ -301,11 +399,15 @@ func (b *backend) detachTaut() {
 // closeTaut stops Slick and Taut's runtime (any goroutine; it can take
 // seconds: each plugin's stop hook runs).
 func closeTaut(s *slick.Slick, t *taut.Taut) {
+	if t != nil {
+		defer tautClosing.Add(-1) // paired with the count taken when t was detached
+	}
 	if s != nil { // Slick runs on Taut's runtime: close it first
 		_ = s.Close()
 	}
 	if t != nil {
 		_ = t.Close()
+		composer.ForgetTaut(t) // composer's mark that it extended t
 	}
 }
 
@@ -320,15 +422,93 @@ func (a *App) switchAccount(c slack.Creds) {
 		a.showLogin()
 		return
 	}
-	a.closeInspectSession() // its records are the account's views
-	if a.data != nil {
-		_ = a.data.stop()
-		a.data = nil
+	// Another workspace starts on its own route; the same one keeps where
+	// it was (a reconnect, not a switch).
+	keepRoute := a.openWorkspaceIs(c)
+	if !keepRoute {
+		handled, err := a.handOff(workspaces.Key(c))
+		if err != nil {
+			a.refuseSwitch(err)
+			return
+		}
+		if handled {
+			return // the caller took the open core and showed the target
+		}
 	}
-	a.views = map[Route]View{}
-	a.viewOrder = nil
-	a.convos, a.convoOrder = nil, nil
+	a.endSession(keepRoute)
 	a.opts.SwitchAccount(c)
+}
+
+// handOff runs the switch hook (SetSwitchHandoff) before the open session is
+// torn down. handled means the caller took the open core and the window
+// showed the target through the hook's Attach: nothing else may run. An error
+// refuses the switch with the open session untouched. Caller is on the UI
+// goroutine, and the target isn't the open workspace.
+func (a *App) handOff(target string) (handled bool, err error) {
+	f := a.bgs.handoff
+	if f == nil {
+		return false, nil
+	}
+	live := a.Core()
+	if a.data != nil && a.data.starting() {
+		return false, errSwitchBooting
+	}
+	out, err := f(target, live)
+	if err != nil {
+		return false, err
+	}
+	if !out.Taken {
+		return false, nil
+	}
+	if a.data != nil {
+		a.releaseForeground(WorkspaceKey(a.data.core)) // the core lives on in the caller's hands
+	}
+	if out.Attach != nil {
+		out.Attach()
+	}
+	return true, nil
+}
+
+const (
+	switchRefusedOpenMsg   = "Couldn't switch workspaces. Your current workspace is still open."
+	switchRefusedSignInMsg = "Couldn't switch workspaces. Sign in to continue."
+	switchBootingMsg       = "Your current workspace is still starting. Try switching again once it has loaded."
+)
+
+// switchRefusedMessage maps a switch refusal error to a safe user-facing
+// string so raw Go error text never reaches a toast or the sign-in card.
+func switchRefusedMessage(err error, hasSession bool) string {
+	if errors.Is(err, errSwitchBooting) {
+		return switchBootingMsg
+	}
+	if hasSession {
+		return switchRefusedOpenMsg
+	}
+	return switchRefusedSignInMsg
+}
+
+// refuseSwitch says a switch didn't happen and the open session, if any, is
+// still open. The raw error detail is logged; the UI shows only a safe
+// user-facing message (TestNoErrorTextInToasts).
+func (a *App) refuseSwitch(err error) {
+	a.bgs.pendingNav = nil
+	log.Printf("ui: workspace switch refused: %v", err)
+	msg := switchRefusedMessage(err, a.data != nil)
+	if a.data == nil {
+		a.SwitchWorkspaceFailed(msg)
+		return
+	}
+	if l := a.login; l != nil && l.switching {
+		a.login = nil
+	}
+	a.Toast(msg)
+	a.Invalidate()
+}
+
+// openWorkspaceIs reports whether c is the workspace the open session is on
+// (workspaces.Key: team and user, and the Grid org).
+func (a *App) openWorkspaceIs(c slack.Creds) bool {
+	return a.data != nil && a.data.core != nil && workspaces.Key(a.data.core.C.Creds) == workspaces.Key(c)
 }
 
 // sessionEnded shows the sign-in screen after core reported auth_failed
@@ -359,21 +539,60 @@ func (a *App) SignedOut() bool {
 
 // showLogin returns to the sign-in screen without deleting credentials.
 func (a *App) showLogin() {
-	a.closeInspectSession() // inspect_wire.go
+	a.failWaitingDetach() // a detach queued for the session that's ending
+	a.endSession(false)   // whichever account signs in next is a new one
+	a.login = newLoginScreen()
+	a.Invalidate()
+}
+
+// endSession tears the open session down: its inspect records, videos and
+// clips, its backend and views. Unless keepRoute, the route (back and
+// forward) and the secondary pane go too: they name the old account's
+// channels and threads, which the next session's start would request from
+// its own workspace. The split view closes first, as it reads the route.
+func (a *App) endSession(keepRoute bool) {
+	a.closeInspectSession() // inspect_wire.go: its records are the account's views
+	a.closeVideos()         // and its videos (video.go)
+	composer.CloseClips()   // a recording in progress goes, never into the next account
+	a.CloseSplit()          // its conversations are the account's views
 	if a.data != nil {
 		_ = a.data.stop()
 		a.data = nil
 	}
+	a.resetSessionViews(keepRoute)
+}
+
+// resetSessionViews drops the views and conversations of the session that just
+// ended (stopped, or detached: background_session.go). The route, recents and
+// secondary pane go too unless keepRoute.
+func (a *App) resetSessionViews(keepRoute bool) {
+	a.failWaitingDetach() // a detach queued for the session that just ended
 	a.views = map[Route]View{}
 	a.viewOrder = nil
 	a.convos, a.convoOrder = nil, nil
-	a.login = newLoginScreen()
-	a.Invalidate()
+	a.chAgents = nil
+	if v, ok := canvasJumps.Load(a); ok {
+		// Invalidate callbacks already holding a generation, including timers.
+		st := v.(*canvasJumpState)
+		*st = canvasJumpState{gen: st.gen + 1, waiting: map[string]fileWait{}, focus: map[string]string{}}
+	}
+	if !keepRoute {
+		a.chTab, a.chTabPicked = nil, nil
+		a.router.stack, a.router.pos = nil, 0 // Current() is "": the next session opens its default
+		// the recents name the old account's places, and the Clear history
+		// mark filters the old account's server visits. Not ClearRecents: its
+		// mark would hide the new account's own visits from before now.
+		a.router.recents, a.router.cleared = nil, time.Time{}
+		a.secondary = secondaryState{width: a.secondary.width}
+	}
 }
 
 // pickFiles backs plugins' <input type=file> with the Gio explorer (the
 // composer's attachment chooser). jsrt calls it off the UI goroutine.
 func (a *App) pickFiles(accept string, multiple bool) ([]jsrt.PickedFile, error) {
+	if h := pickFilesHook; h != nil {
+		return h(accept, multiple)
+	}
 	e := a.explorer
 	if e == nil {
 		return nil, errors.New("no file chooser on this platform")
@@ -408,7 +627,9 @@ func (a *App) pickFiles(accept string, multiple bool) ([]jsrt.PickedFile, error)
 		if err != nil {
 			continue
 		}
-		out = append(out, jsrt.PickedFile{Name: name, Type: mime.TypeByExtension(filepath.Ext(name)), Data: data, LastModified: mod})
+		// the File's type as Chromium gives a picked file (its lists and this
+		// machine's OS), not Go's mime table ("text/javascript; charset=utf-8")
+		out = append(out, jsrt.PickedFile{Name: name, Type: slack.FileType(name), Data: data, LastModified: mod})
 	}
 	return out, nil
 }
@@ -458,10 +679,15 @@ func argStr(args map[string]any, k string) string {
 // slick.New reads settings.json, themes and cached plugin metadata only;
 // with no plugin on, no JS starts (themes and custom CSS are converted in
 // Go).
-func (b *backend) buildSlick(a *App, t *taut.Taut, dark bool, team, channel string) *slick.Slick {
+func (b *backend) buildSlick(a *App, t *taut.Taut, dark bool, team, channel string, deferJS bool) *slick.Slick {
 	t0 := time.Now()
+	var setIcon func([]byte)
+	if a.opts.SetAppIcon != nil {
+		setIcon = a.setAppIcon
+	}
 	s, err := slick.New(slick.Options{Dir: a.inertPluginDir("slick"), Taut: t, OpenURL: openURL, OpenFile: a.openFilePath,
-		SlackCSS: slackc.NativeTransitionsCSS, SlackCSSHref: slackc.SlackCSSHref, SpellChecker: a.setSessionSpellChecker})
+		SlackCSS: slackc.NativeTransitionsCSS, SlackCSSHref: slackc.SlackCSSHref, SpellChecker: a.setSessionSpellChecker,
+		DeferStart: deferJS, Dark: dark, SetAppIcon: setIcon, UserDefault: a.opts.UserDefault})
 	if err != nil {
 		log.Printf("slick: %v", err)
 		return nil
@@ -472,6 +698,14 @@ func (b *backend) buildSlick(a *App, t *taut.Taut, dark bool, team, channel stri
 		log.Printf("timing: slick.New %v (js runtime started: %v)", time.Since(t0).Round(10*time.Microsecond), t.Started())
 	}
 	return s
+}
+
+// setAppIcon is Slick's app icon (Options.SetAppIcon), then a frame: X11
+// sets a window's icon at its next event, on the goroutine that reads them
+// (desktop.SetAppIcon), and an idle window has none coming.
+func (a *App) setAppIcon(png []byte) {
+	a.opts.SetAppIcon(png)
+	a.Invalidate()
 }
 
 // slickSetDark tells Slick the mode off the UI goroutine (a mode change
@@ -577,6 +811,40 @@ func deepLinkRoute(uri string) (route, user string, ok bool) {
 		return "home", "", true
 	}
 	return "", "", false
+}
+
+// deepLinkMessage is handleParsedDeepLink's "channel" command with a
+// message or a thread (slack://channel?team=T&id=C&message=ts
+// [&thread_ts=ts]; boot-render VxbD, build 2c0d02ca130f): jumpToMessage
+// ({channelId, ts: message, threadTs: thread_ts}), which finds the
+// thread when only the message is named; a thread alone is toThread
+// with highlightRoot; message "latest" with a thread is its latest reply
+// (cdTA Mz, jumpLatest). Both in formatMessageTimestamp's forms. ok is
+// false for any other link, and for an id or a timestamp that doesn't
+// look like Slack's (the channel alone goes to deepLinkRoute).
+func deepLinkMessage(uri string) (ch, ts, thread string, latest, ok bool) {
+	u, err := url.Parse(uri)
+	if err != nil || u.Scheme != "slack" || u.Host != "channel" {
+		return "", "", "", false, false
+	}
+	q := u.Query()
+	ch = q.Get("id")
+	if !slackIDRE.MatchString(ch) || !strings.ContainsAny(ch[:1], "CDG") {
+		return "", "", "", false, false
+	}
+	m := q.Get("message")
+	if m != "" && m != "latest" {
+		if ts = slackTimestamp(m); ts == "" {
+			return "", "", "", false, false
+		}
+	}
+	if t := q.Get("thread_ts"); t != "" {
+		if thread = slackTimestamp(t); thread == "" {
+			return "", "", "", false, false
+		}
+	}
+	latest = m == "latest" && thread != ""
+	return ch, ts, thread, latest, ts != "" || thread != ""
 }
 
 var (

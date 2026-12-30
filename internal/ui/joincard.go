@@ -7,6 +7,7 @@ import (
 
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/text"
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
@@ -187,7 +188,7 @@ func (a *App) layoutJoinCard(gtx layout.Context, c *convo, ci *convInfo, org ima
 	titleH := hd.Size.Y
 	if ci.Purpose != "" {
 		t := op.Offset(image.Pt(0, titleH)).Push(gtx.Ops)
-		dd := th.Layout(tg, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Color: cardTok(th, "content-sec"), MaxLines: 2}, ci.Purpose)
+		dd := a.joinPurpose(tg, ci.Purpose, cardTok(th, "content-sec"), text.Start)
 		t.Pop()
 		titleH += dd.Size.Y
 	}

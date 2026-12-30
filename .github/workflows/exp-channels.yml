@@ -10,38 +10,6 @@ name: exp-channels
 # 1440x900 against internal/fakeslack. Synthetic only: nothing here talks
 # to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run exp-channels.yml --ref <branch>)
-    paths:
-      - "internal/core/chperms.go"
-      - "internal/core/mpdm_name.go"
-      - "internal/core/enterprise_prefs.go"
-      - "internal/core/browse.go"
-      - "internal/core/experiments.go"
-      - "internal/core/channel_agents.go"
-      - "internal/core/preview.go"
-      - "internal/core/preview_test.go"
-      - "internal/fakeslack/preview_agents.go"
-      - "internal/ui/joinpane.go"
-      - "internal/ui/joincard.go"
-      - "internal/ui/agent_count.go"
-      - "internal/ui/channel_agents_test.go"
-      - "internal/core/exp_channels_test.go"
-      - "internal/fakeslack/groupdms.go"
-      - "internal/ui/channel.go"
-      - "internal/ui/channel_mpdm.go"
-      - "internal/ui/channel_topic.go"
-      - "internal/ui/exp_channels_test.go"
-      - "internal/ui/popups/menu.go"
-      - "internal/ui/popups/notify_menu.go"
-      - "internal/ui/popups/rename_mpdm_dialog.go"
-      - "internal/ui/popups/mpim_prefix.go"
-      - "internal/ui/popups/search_popover.go"
-      - "internal/ui/popups/exp_channels_test.go"
-      - "internal/ui/views/details.go"
-      - "internal/ui/views/details_mpdm.go"
-      - "internal/ui/views/details_exp_test.go"
-      - ".github/workflows/exp-channels.yml"
   workflow_dispatch:
 
 env:
@@ -59,6 +27,7 @@ concurrency:
 jobs:
   exp-channels:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.9 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

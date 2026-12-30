@@ -8,8 +8,13 @@ import (
 	"sync"
 
 	"gioui.org/op/paint"
+
+	"github.com/some-du6e/clack/internal/localimg"
+	"github.com/some-du6e/clack/internal/ui/richview"
 )
 
+// richview draws it for an external call participant without an avatar
+func init() { richview.DefaultAvatar = localimg.Put(defaultBotAvatarPNG) }
 var (
 	defaultBotOnce sync.Once
 	defaultBotImg  paint.ImageOp

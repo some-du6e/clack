@@ -6,21 +6,6 @@ name: bk-surfaces
 # Home, ephemerals, shortcuts, pasted permalinks becoming composer slugs.
 # Screenshots in light and dark are the bk-surfaces-shots artifact.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run bk-surfaces.yml --ref <branch>)
-    paths:
-      - "internal/ui/blockkit/**"
-      - "internal/ui/richview/**"
-      - "internal/richtext/**"
-      - "internal/ui/composer/**"
-      - "internal/core/interactive*.go"
-      - "internal/core/slugs.go"
-      - "internal/store/convkind.go"
-      - "internal/fakeslack/**"
-      - "internal/ui/bk_surfaces_test.go"
-      - "internal/ui/bk_inputs_test.go"
-      - "third_party/gioui.org/widget/editor.go"
-      - ".github/workflows/bk-surfaces.yml"
   workflow_dispatch:
 
 env:
@@ -38,6 +23,7 @@ concurrency:
 jobs:
   bk-surfaces:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.9 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -55,11 +41,12 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$BK_SURFACES_SHOTS_DIR"
-          go test -count=1 -v -run 'TestMessageMention|TestMessageUnfurlCard|TestAttachments' ./internal/richtext
+          go test -count=1 -v -run 'TestMessageMention|TestMessageUnfurlCard|TestAttachments|TestMrkdwnFences|TestFromMrkdwn|TestMrkdwnFuzzish' ./internal/richtext
           go test -count=1 -v -run 'TestMessageSlug|TestPastedSlackLinks|TestSlugAtom|TestParsePermalink' ./internal/ui/composer
           go test -count=1 -v -run 'TestGallerySurfaces' ./internal/fakeslack
           go test -count=1 -v -run 'TestSubmitView|TestViewEvents|TestShortcutsAndHome' ./internal/core
           go test -count=1 -v ./internal/ui/blockkit
+          go test -count=1 -v -run 'TestLegacyAttachmentPR' ./internal/ui/richview
           xvfb-run -a go test -count=1 -v -run 'TestBlockKitSurfaces$|TestBlockKitModalFieldsEdit$' ./internal/ui/
           ls -la "$BK_SURFACES_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

@@ -6,6 +6,12 @@
   NSMicrophoneUsageDescription/NSCameraUsageDescription) alone decides.
   Under the hardened runtime (codesign -o runtime, needed to notarize) the
   microphone and camera are refused without them, so they're signed in now.
+
+  com.apple.developer.usernotifications.communication (communication
+  notifications, which carry custom emoji inline) can be added once Clack is
+  signed with a Developer provisioning profile that grants it. Not before:
+  macOS kills an ad-hoc signed app that claims a com.apple.developer
+  entitlement at launch.
 -->
 <plist version="1.0">
 <dict>

@@ -25,8 +25,10 @@ import (
 	"gioui.org/unit"
 	"gioui.org/widget"
 
+	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/taut"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uipref"
@@ -49,6 +51,7 @@ type pal struct {
 	Faint       color.NRGBA // tertiary text, placeholders
 	Border      color.NRGBA // hairlines (rgba(29,28,29,.13))
 	BorderStr   color.NRGBA // input borders (rgba(29,28,29,.3))
+	InputLine   color.NRGBA // c-filter_input, c-select_button, c-input_text borders (otl-pry)
 	Hover       color.NRGBA // row hover
 	SelBg       color.NRGBA // selected row (Slack blue)
 	SelText     color.NRGBA
@@ -102,6 +105,7 @@ var lightPal = pal{
 	Faint:       rgb(0x7c7a7f),
 	Border:      argb(0x215e5d60),
 	BorderStr:   argb(0x735e5d60),
+	InputLine:   rgb(0x7c7a7f),
 	Hover:       argb(0x0f454447),
 	SelBg:       rgb(0xfffae0),
 	SelText:     rgb(0x1d1c1d),
@@ -157,6 +161,7 @@ var darkPal = pal{
 	Faint:       rgb(0x9a9b9e),
 	Border:      argb(0x4d797c81), // otl-ter
 	BorderStr:   argb(0x80797c81), // otl-sec
+	InputLine:   rgb(0x797c81),    // otl-pry
 	Hover:       argb(0x14f8f8f8), // base-pry-hover
 	SelBg:       rgb(0x2f1e00),    // base-hgl-3
 	SelText:     rgb(0xf8f8f8),
@@ -324,6 +329,23 @@ type base struct {
 	th   *theme.Theme
 	p    *pal
 	rich richCache
+	// press is the last context press on a message body (content_menu.go)
+	press bodyPress
+	// mediaPane names the view's video players (media.go): set, its
+	// messages' lone videos play in place, as in Slack's Threads, Unreads
+	// and Later views
+	mediaPane string
+	// viewCtx is the view context Slack's list passes its messages
+	// (expandable.ViewThreads, …): their collapsible previews' keys end
+	// with it ("" where Clack hasn't matched the view's)
+	viewCtx string
+	// badges are the external senders' organization icons (msgAvatar), by
+	// channel/ts
+	badges map[string]*popups.TeamBadge
+	media  map[string]*viewMedia
+	// bkView is this view's drawing of its messages' elements
+	// (blockkit.InView, elements.go)
+	bkView uint64
 	// tt is the Host's Taut plugin system (nil without plugins); tgen/tmemo
 	// cache its patched member/channel/message views for one frame.
 	tt    *taut.Taut
@@ -331,12 +353,53 @@ type base struct {
 	tmemo map[string]*memoEntry
 	// addBtns are the messages' add-reaction buttons (reactions_slack.go)
 	addBtns map[string]*widget.Clickable
+	// addTips are their "Add reaction…" tooltips (ReactionAddButton's)
+	addTips map[string]*popups.TipState
+	// pillTips are the reaction pills' ReactionTips (reactions_slack.go)
+	pillTips map[string]*pillTip
+	// pillBtns are the reaction pills' buttons (handleReactionClick), by
+	// the bar's key and the group's name
+	pillBtns map[string]*widget.Clickable
+	// ctlPress and pillPress mark the frame of the last primary press on
+	// a body's link, mention, button or image, and on a reaction pill
+	// (content_menu.go pressedOn)
+	ctlPress, pillPress time.Time
+	// hand > 0 while a row draws bodies under its hand (handBody)
+	hand int
+	// rxnLocal are the viewer's reaction changes to messages the store
+	// doesn't hold, by ch/ts (reactions_local.go)
+	rxnMu    sync.Mutex
+	rxnLocal map[string][]rxnOp
+	// ownCopy, when set, reports whether the view draws its own copy of
+	// ch/ts though the store holds one (the Pins tab's pins.list copy:
+	// core swaps in only a timeline's), so its local changes stay
+	ownCopy func(ch, ts string) bool
 	// pv caches Activity's preview documents (activity_rows.go)
 	pv map[string]pvEntry
+	// late are the messages drawn with emoji newer than their document
+	// (late_emoji.go)
+	late map[string]lateDoc
 	// vers caches msgVer per message copy (msgVerOf); vsrc is the
 	// revision each message's patched view was last read for (viewMsg)
 	vers map[string]verMemo
 	vsrc map[string]viewRev
+	// vneed is the EmitSeq core had emitted when viewMsg first saw a
+	// message's current revision (JS's copy counts as that revision's once
+	// the mirror handled it); vready the revision of the message's last
+	// ready read (JS answered for it: its view stands through the marks
+	// that follow, a reaction, a reply count, a sweep); vdiff whether that
+	// view draws other than core's copy (viewDraws), worked out once per
+	// conversion (vconv): a plugin that rewrites the message keeps its view
+	// while JS answers for an edit
+	vneed  map[string]uint64
+	vready map[string]viewRev
+	vconv  map[string]uint64
+	vdiff  map[string]bool
+	// vheld is when viewMsg first saw a message's current revision: a hold
+	// of the revision before's view lasts taut.EditHold from it, the frame
+	// at its end asked for once (vwake)
+	vheld map[string]time.Time
+	vwake map[string]bool
 	// rec, while a row is described (recording), notes the members it
 	// drew without a name (missing_member.go); reads (recordingReads)
 	// every member it looked up
@@ -345,6 +408,10 @@ type base struct {
 }
 
 func newBase(h Host) base { return base{h: h, rich: richCache{}} }
+
+// newBaseIn is newBase for a view whose messages Slack's list passes
+// viewCtx.
+func newBaseIn(h Host, viewCtx string) base { return base{h: h, rich: richCache{}, viewCtx: viewCtx} }
 
 // frame refreshes per-frame state; call at the top of Layout.
 func (b *base) frame() {
@@ -375,13 +442,13 @@ func (b *base) label(gtx C, size unit.Sp, w font.Weight, col color.NRGBA, s stri
 // para draws wrapping text, at most maxLines lines (0 = unlimited).
 func (b *base) para(gtx C, size, lh unit.Sp, w font.Weight, col color.NRGBA, maxLines int, s string) D {
 	gtx.Constraints.Min.Y = 0
-	return b.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Color: col, MaxLines: maxLines, LineHeight: lh}, s)
+	return popups.TextBox(gtx, b.th, theme.TextStyle{Size: size, Weight: w, Color: col, MaxLines: maxLines, LineHeight: lh}, s)
 }
 
-// centered draws one line centered in the available width.
+// centered draws text centered in the available width.
 func (b *base) centered(gtx C, size unit.Sp, w font.Weight, col color.NRGBA, s string) D {
 	gtx.Constraints.Min.Y = 0
-	return b.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Color: col, Align: text.Middle}, s)
+	return popups.TextBox(gtx, b.th, theme.TextStyle{Size: size, LineHeight: theme.SlackLineHeight(size), Weight: w, Color: col, Align: text.Middle}, s)
 }
 
 // ---- geometry helpers ----
@@ -558,6 +625,9 @@ type tabs struct {
 	// Labels keep the English sources (Slack's keys); a view's own data
 	// (a custom view's name) passes through unchanged.
 	Tr func(i int, s string) string
+	// Hidden, when set, leaves tab i out of the strip (Directories' tabs
+	// a guest doesn't get); its index keeps its meaning.
+	Hidden func(i int) bool
 }
 
 // label is tab i's text as drawn.
@@ -853,11 +923,46 @@ func (b *base) avatar(gtx C, url string, size unit.Dp) D {
 	rad := avatarRadius(gtx, size)
 	sz := image.Pt(s, s)
 	if url != "" && b.h.Images() != nil {
+		if a := b.h.Core(); a != nil {
+			// a member's larger picture past 72 device pixels (core.AvatarAt),
+			// their 72px one while it loads
+			if big := a.AvatarAt(url, s); big != url {
+				if img, ok := b.h.Images().Get(big, s); ok {
+					return theme.Image(gtx, img, sz, rad)
+				}
+			}
+		}
 		if img, ok := b.h.Images().Get(url, s); ok {
 			return theme.Image(gtx, img, sz, rad)
 		}
 	}
 	return b.th.Placeholder(gtx, sz, rad)
+}
+
+// msgAvatar is a message's avatar: avatar, with an external sender's
+// organization on its corner from 32px up (popups.TeamBadge).
+func (b *base) msgAvatar(gtx C, m *core.Message, url string, size unit.Dp) D {
+	d := b.avatar(gtx, url, size)
+	c := b.h.Core()
+	h, ok := b.h.(popups.Host)
+	if !ok || c == nil || m == nil || size < popups.TeamBadgeMin {
+		return d
+	}
+	team := c.SenderTeam(m.User, m.BotID, m.BotProfile)
+	if team == "" {
+		return d
+	}
+	k := m.Channel + "/" + m.TS
+	t := b.badges[k]
+	if t == nil {
+		if b.badges == nil || len(b.badges) > 500 {
+			b.badges = map[string]*popups.TeamBadge{}
+		}
+		t = new(popups.TeamBadge)
+		b.badges[k] = t
+	}
+	t.OnAvatar(gtx, h, b.th, team, gtx.Dp(size), b.p.Bg)
+	return d
 }
 
 func avatarRadius(gtx C, size unit.Dp) int {
@@ -899,6 +1004,9 @@ func (b *base) emojiImg(gtx C, url string, size unit.Dp) D {
 	s := gtx.Dp(size)
 	if url != "" && b.h.Images() != nil {
 		if img, ok := b.h.Images().Get(url, s); ok {
+			if emojiDrawn != nil {
+				emojiDrawn(url, s)
+			}
 			return theme.Image(gtx, img, image.Pt(s, s), 0)
 		}
 	}
@@ -990,7 +1098,7 @@ func (b *base) emptyState(gtx C, icon, title, body string, btn *widget.Clickable
 				return layout.Inset{Bottom: 4}.Layout(gtx, func(gtx C) D { return b.centered(gtx, 16, wBold, b.p.Text, title) })
 			}),
 			layout.Rigid(func(gtx C) D {
-				return b.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: b.p.Text, Align: text.Middle}, body)
+				return popups.TextBox(gtx, b.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: b.p.Text, Align: text.Middle}, body)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if btn == nil {
@@ -1176,7 +1284,7 @@ func friendlyErr(err error) string {
 	}
 	s := err.Error()
 	if len(s) > 160 {
-		s = s[:160] + "…"
+		s = strings.ToValidUTF8(s[:160], "") + "…" // never half a character
 	}
 	return s
 }
@@ -1198,6 +1306,14 @@ type async[T any] struct {
 // load starts f (cancelling any in-flight run). keep retains the previous
 // value while loading (pagination, refresh).
 func (a *async[T]) load(h Host, keep bool, f func(ctx context.Context) (T, error)) {
+	a.loadMerge(h, keep, f, nil)
+}
+
+// loadMerge is load with f's answer joined to the value held when it
+// lands (merge runs under the lock, given that value and the answer)
+// instead of replacing it: what mutate changed while f ran reaches the
+// merge. A failed f keeps load's rules.
+func (a *async[T]) loadMerge(h Host, keep bool, f func(ctx context.Context) (T, error), merge func(cur, got T) T) {
 	a.mu.Lock()
 	if a.cancel != nil {
 		a.cancel()
@@ -1218,7 +1334,9 @@ func (a *async[T]) load(h Host, keep bool, f func(ctx context.Context) (T, error
 		a.mu.Lock()
 		if gen == a.gen {
 			a.loading = false
-			if err == nil || !keep {
+			if err == nil && merge != nil {
+				a.val = merge(a.val, v)
+			} else if err == nil || !keep {
 				a.val = v
 			}
 			a.err = err
@@ -1263,6 +1381,7 @@ type debounce struct {
 	at   time.Time
 	q    string
 	sent string
+	wk   *wake // dueVia's repaint
 }
 
 func (d *debounce) set(q string, now time.Time) { d.q, d.at = q, now }
@@ -1280,6 +1399,74 @@ func (d *debounce) due(gtx C, wait time.Duration) (string, bool) {
 	}
 	d.sent = d.q
 	return d.q, true
+}
+
+// dueVia is due with its repaint asked of the host (wake) rather than
+// an op.InvalidateCmd executed mid-layout.
+func (d *debounce) dueVia(h Host, gtx C, wait time.Duration) (string, bool) {
+	if d.q == d.sent {
+		return "", false
+	}
+	if left := wait - gtx.Now.Sub(d.at); left > 0 {
+		if d.wk == nil {
+			d.wk = &wake{}
+		}
+		d.wk.schedule(h, gtx.Now, d.at.Add(wait))
+		return "", false
+	}
+	d.sent = d.q
+	return d.q, true
+}
+
+// wake asks the host for a frame at a time: time.AfterFunc and
+// Host.Invalidate, once per time. Until Gio patch 61 an op.InvalidateCmd
+// executed in the middle of layout took the router's immediate path and
+// replayed the input no later handler had read yet, which lost clicks on
+// whatever laid out after the caller (overlay scrims, the secondary pane;
+// the composer's 11-17 bug); it only records its wakeup now, and this
+// stays the views' way to ask.
+type wake struct {
+	mu      sync.Mutex
+	at      time.Time
+	pending bool
+}
+
+// schedule asks for a frame at at (now on the frame's clock): at once
+// when it's due, else one timer per time.
+func (w *wake) schedule(h Host, now, at time.Time) {
+	if !at.After(now) {
+		h.Invalidate()
+		return
+	}
+	w.mu.Lock()
+	if w.pending && w.at.Equal(at) {
+		w.mu.Unlock()
+		return
+	}
+	w.at, w.pending = at, true
+	w.mu.Unlock()
+	time.AfterFunc(at.Sub(now), func() {
+		w.mu.Lock()
+		if w.at.Equal(at) {
+			w.pending = false
+		}
+		w.mu.Unlock()
+		h.Invalidate()
+	})
+}
+
+// due reports the time a frame was asked for and whether its timer is
+// still out (tests).
+func (w *wake) due() (time.Time, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.at, w.pending
+}
+
+// tipWake is a TipState's Wake through w: the hover delay's repaint
+// asked of the host.
+func tipWake(h Host, w *wake) func(now, at time.Time) {
+	return func(now, at time.Time) { w.schedule(h, now, at) }
 }
 
 // ---- time ----

@@ -2,6 +2,7 @@ package slackc
 
 import (
 	"image"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -112,6 +114,22 @@ func (s *scope) events() {
 	}
 	moved := false
 	var last pointer.Event
+	// flushMove sends the frame's mousemove so far, coalesced to the newest
+	// position and to listening subtrees, before a discrete event: as a
+	// browser dispatches its pending coalesced moves ahead of the next
+	// mousedown or mouseup, a handler sees the pointer where it was pressed
+	// (a drag's start, a menu item's hover) before the press itself.
+	flushMove := func() {
+		if !moved {
+			return
+		}
+		moved = false
+		if t := s.hitTest(last.Position); t != nil && chainListens(t, lMove) {
+			v.dispatchPointer(s, t, "mousemove", &last, 0)
+			v.dispatchPointer(s, t, "pointermove", &last, 0)
+		}
+	}
+	keepmove.Moves(gtx, &s.ptag, s)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &s.ptag, Kinds: pointer.Move | pointer.Enter | pointer.Leave | pointer.Press | pointer.Release | pointer.Drag | pointer.Scroll | pointer.Cancel, ScrollX: sx, ScrollY: sy})
 		if !ok {
@@ -124,38 +142,170 @@ func (s *scope) events() {
 		if pe.Kind != pointer.Leave && v.dup(&pe) {
 			continue
 		}
-		s.learnOrigin(pe.Position)
+		if pe.Kind != pointer.Cancel && pe.Kind != pointer.Leave { // it has no position; a kept one's is an old one (KeepMove)
+			s.learnOrigin(pe.Position)
+		}
 		switch pe.Kind {
 		case pointer.Move, pointer.Drag, pointer.Enter:
-			s.ptr, s.ptrIn = pe.Position, true
+			s.ptr, s.ptrIn, s.out = pe.Position, true, false
 			s.move(&pe)
 			moved = true
 			last = pe
 		case pointer.Leave:
+			flushMove()
+			s.out = false
 			if s.host == nil {
 				s.ptrIn = false
 				v.setHover(nil, s, &pe)
 			}
 		case pointer.Press:
+			flushMove()
 			s.ptr = pe.Position
 			s.press(&pe)
 		case pointer.Release:
+			flushMove()
 			s.release(&pe)
 		case pointer.Scroll:
+			flushMove()
 			s.ptr, s.ptrIn = pe.Position, true
 			s.scroll(&pe)
 		case pointer.Cancel:
+			flushMove()
 			v.pressK = 0
-			v.setActive(nil)
+			v.setActive(s, nil)
 		}
 	}
-	if moved {
-		// mousemove, throttled to one per frame and to listening subtrees
-		if t := s.hitTest(last.Position); t != nil && chainListens(t, lMove) {
-			v.dispatchPointer(s, t, "mousemove", &last, 0)
-			v.dispatchPointer(s, t, "pointermove", &last, 0)
+	flushMove()
+}
+
+// KeepMove: a move that changes no hover, or one nothing shows and JS
+// doesn't hear, changes nothing (keepmove): the pointer crossing a message
+// goes over a dozen boxes no rule looks at, and each was a frame. JS hears of
+// the hover with the next frame.
+func (s *scope) KeepMove(e pointer.Event) bool {
+	switch e.Kind {
+	case pointer.Move, pointer.Enter, pointer.Leave:
+	default:
+		return false
+	}
+	if !frameMu.TryLock() { // another window may be drawing this view
+		return false
+	}
+	defer frameMu.Unlock()
+	v := s.v
+	if s.rehover || s.dropdown.open || v.dragK != 0 || v.rangeK != 0 {
+		return false
+	}
+	if e.Kind == pointer.Leave {
+		// a sub scope's boxes are left when the scope around it, which hears
+		// the move, says what is hovered now
+		for _, b := range v.hover {
+			if s.host != nil && b == s.host {
+				break
+			}
+			if v.hoverShows(b) {
+				return false
+			}
+		}
+		if len(v.hover) > 0 && (chainListens(v.hover[0], lHover) || v.hoverHeard()) {
+			return false
+		}
+		s.out = true
+		return true
+	}
+	s.out = false
+	var on *box
+	if len(v.hover) > 0 {
+		on = v.hover[0]
+	}
+	in := s.holding(on)
+	if in != nil && !in.out {
+		// a scope inside this one has the pointer: it is asked as well, and
+		// reads the move first (dup)
+		return true
+	}
+	t := s.hitTest(e.Position)
+	for t != nil && !t.isElem() {
+		t = t.parent
+	}
+	if chainListens(t, lMove) {
+		return false
+	}
+	if t != on {
+		for x := t; x != nil; x = x.parent {
+			if x.isElem() && !inChain(v.hover, x) && v.hoverShows(x) {
+				return false
+			}
+		}
+		for _, b := range v.hover {
+			if in != nil && s.holding(b) != nil {
+				continue // its scope answered for it as the pointer left
+			}
+			if !under(b, t) && v.hoverShows(b) {
+				return false
+			}
+		}
+		if chainListens(t, lHover) || chainListens(on, lHover) || v.hoverHeard() {
+			return false
 		}
 	}
+	s.ptr = e.Position
+	return true
+}
+
+// holding is the scope right inside s that b is in, nil when b is in s
+// itself or elsewhere.
+func (s *scope) holding(b *box) *scope {
+	if b == nil || b.scope == s {
+		return nil
+	}
+	for x := b.scope; x != nil && x.host != nil; x = x.host.scope {
+		if x.host.scope == s {
+			return x
+		}
+	}
+	return nil
+}
+
+// under reports whether t is b or in it.
+func under(b, t *box) bool {
+	for x := t; x != nil; x = x.parent {
+		if x == b {
+			return true
+		}
+	}
+	return false
+}
+
+// hoverShows reports whether b looks different under the pointer: a rule
+// about its :hover, a scrollbar, a title's tooltip.
+func (v *View) hoverShows(b *box) bool {
+	if b.hoverDraws() || styleHook != nil || v.engine().StateMatters(b, css.StateHover) {
+		return true
+	}
+	if b.n == nil {
+		return false
+	}
+	t, ok := b.n.AttrString("title")
+	return ok && t != ""
+}
+
+// crossingEvents say the pointer crossed a box; ":hover" is JS having asked
+// what matches it (jsrt's dom.js).
+var crossingEvents = [...]string{"mouseenter", "mouseleave", "mouseover", "mouseout", "pointerenter", "pointerleave", "pointerover", "pointerout", ":hover"}
+
+// hoverHeard reports whether JS hears of every hover, whatever box it is on:
+// a window or document listener, a selector with :hover.
+func (v *View) hoverHeard() bool {
+	if !v.dispatching() {
+		return false
+	}
+	for _, typ := range crossingEvents {
+		if WantsGlobal(typ) {
+			return true
+		}
+	}
+	return false
 }
 
 func chainListens(t *box, bit uint32) bool {
@@ -233,11 +383,12 @@ func (v *View) setHover(t *box, s *scope, pe *pointer.Event) {
 	if len(chain) > 0 {
 		newT = chain[0]
 	}
+	redraw := false
 	for _, o := range v.hover {
 		if !inChain(chain, o) {
 			v.dispatchPointer(o.scope, o, "mouseleave", pe, 0)
 			v.dispatchPointer(o.scope, o, "pointerleave", pe, 0)
-			v.setState(o, css.StateHover, false)
+			redraw = v.setState(o, css.StateHover, false) || o.hoverDraws() || redraw
 		}
 	}
 	if oldT != newT {
@@ -252,7 +403,7 @@ func (v *View) setHover(t *box, s *scope, pe *pointer.Event) {
 		if !inChain(v.hover, chain[i]) {
 			v.dispatchPointer(s, chain[i], "mouseenter", pe, 0)
 			v.dispatchPointer(s, chain[i], "pointerenter", pe, 0)
-			v.setState(chain[i], css.StateHover, true)
+			redraw = v.setState(chain[i], css.StateHover, true) || chain[i].hoverDraws() || redraw
 		}
 	}
 	v.hover = append(v.hover[:0], chain...)
@@ -260,9 +411,16 @@ func (v *View) setHover(t *box, s *scope, pe *pointer.Event) {
 	if newT != nil {
 		v.hoverK = newT.k()
 	}
-	v.tipUpdate(s)
-	v.invalidate(s)
+	v.tipUpdate(s) // drawn, or hidden, later in this frame (drawTip)
+	if redraw {
+		v.invalidate(s)
+	}
 }
+
+// hoverDraws reports whether b looks or acts differently under the pointer
+// with no rule saying so: a scroll container shows its scrollbar, and it
+// and a wheel listener take the wheel from what is around them (events).
+func (b *box) hoverDraws() bool { return b.listens&lWheel != 0 || b.isScroller() }
 
 func inChain(c []*box, b *box) bool {
 	for _, x := range c {
@@ -273,8 +431,11 @@ func inChain(c []*box, b *box) bool {
 	return false
 }
 
-// setState flips a dynamic pseudo-class bit on b.
-func (v *View) setState(b *box, bit css.State, on bool) {
+// setState flips a dynamic pseudo-class bit on b, and reports whether the
+// tree has to be styled, laid out and drawn again for it: a rule looks at
+// that state on an element like b. The frame in progress is already
+// painted, so the caller asks for the next one.
+func (v *View) setState(b *box, bit css.State, on bool) bool {
 	ns := v.state(b)
 	old := ns.st
 	if on {
@@ -286,10 +447,13 @@ func (v *View) setState(b *box, bit css.State, on bool) {
 		ns.hover = on
 	}
 	b.state = ns.st
-	if ns.st != old && (!Styles.Empty() || styleHook != nil || Styles.HostStyled(b)) {
-		v.needStyle = true
-		v.dirtyGen++
+	if ns.st == old || styleHook == nil && !v.engine().StateMatters(b, bit) {
+		return false
 	}
+	v.stateGen++ // withTopKids: a FlexItems parent's :has() sees its children's state
+	v.needStyle = true
+	v.dirtyGen++
+	return true
 }
 
 func (v *View) invalidate(s *scope) {
@@ -300,18 +464,22 @@ func (v *View) invalidate(s *scope) {
 	invalidate()
 }
 
-func (v *View) setActive(t *box) {
+func (v *View) setActive(s *scope, t *box) {
+	redraw := false
 	for _, k := range v.activeK {
 		if b := v.byK[k]; b != nil {
-			v.setState(b, css.StateActive, false)
+			redraw = v.setState(b, css.StateActive, false) || redraw
 		}
 	}
 	v.activeK = v.activeK[:0]
 	for x := t; x != nil; x = x.parent {
 		if x.isElem() && x.k() != 0 {
 			v.activeK = append(v.activeK, x.k())
-			v.setState(x, css.StateActive, true)
+			redraw = v.setState(x, css.StateActive, true) || redraw
 		}
+	}
+	if redraw {
+		v.invalidate(s)
 	}
 }
 
@@ -368,7 +536,7 @@ func (s *scope) press(pe *pointer.Event) {
 			v.rangeSet(s, t, pos.X, false)
 		}
 	}
-	v.setActive(t)
+	v.setActive(s, t)
 	btn := buttonIndex(pe.Buttons)
 	v.dispatchPointer(s, t, "pointerdown", pe, btn)
 	v.dispatchPointer(s, t, "mousedown", pe, btn)
@@ -401,7 +569,7 @@ func (s *scope) release(pe *pointer.Event) {
 	}
 	pb := v.byK[v.pressK]
 	v.pressK = 0
-	v.setActive(nil)
+	v.setActive(s, nil)
 	if t == nil || pb == nil {
 		return
 	}
@@ -410,7 +578,7 @@ func (s *scope) release(pe *pointer.Event) {
 		return
 	}
 	if btn == 0 {
-		v.click(s, target, pe)
+		v.click(s, target, pe, false)
 	} else if btn == 1 {
 		v.dispatchPointer(s, target, "auxclick", pe, btn)
 	}
@@ -431,19 +599,33 @@ func commonAncestor(a, b *box) *box {
 }
 
 // click dispatches click (and dblclick) and runs the default actions:
-// links, labels, checkboxes, selects and form submission.
-func (v *View) click(s *scope, t *box, pe *pointer.Event) {
+// links, labels, checkboxes, selects and form submission. kbd is a
+// keyboard's click (Enter or Space on a button, a link, a checkbox):
+// Blink's activation behaviour dispatches a simulated click, detail 0,
+// never a dblclick, and it doesn't count in the mouse's run.
+func (v *View) click(s *scope, t *box, pe *pointer.Event, kbd bool) {
 	if t.disabled() {
 		return
 	}
-	now := int64(pe.Time / time.Millisecond)
-	k := t.k()
-	if v.lastClk.k == k && now-v.lastClk.t < 500 {
-		v.lastClk.n++
-	} else {
-		v.lastClk.n = 1
+	// the click's detail: the window's count of the press (Gio patch 48,
+	// gio_patch48.go), as Blink's is the platform event's click_count
+	// whatever element it lands on; on stock Gio this element's within the
+	// double-click time
+	v.clickDetail = 0
+	if !kbd {
+		now := int64(pe.Time / time.Millisecond)
+		k := t.k()
+		if v.lastClk.k == k && time.Duration(now-v.lastClk.t)*time.Millisecond <= doubleClickTime() {
+			v.lastClk.n++
+		} else {
+			v.lastClk.n = 1
+		}
+		v.lastClk.k, v.lastClk.t = k, now
+		if n := clicksOf(*pe); n > 0 {
+			v.lastClk.n = n
+		}
+		v.clickDetail = v.lastClk.n
 	}
-	v.lastClk.k, v.lastClk.t = k, now
 	// checkbox/radio state flips before click handlers see it
 	ctrl := t
 	if t.repl != rCheck && t.repl != rRadio {
@@ -456,7 +638,7 @@ func (v *View) click(s *scope, t *box, pe *pointer.Event) {
 		}
 	}
 	v.dispatchPointer(s, t, "click", pe, 0)
-	if v.lastClk.n == 2 {
+	if !kbd && v.lastClk.n == 2 {
 		v.dispatchPointer(s, t, "dblclick", pe, 0)
 	}
 	if ctrl != nil && ctrl != t && !ctrl.disabled() {
@@ -476,7 +658,11 @@ func (v *View) click(s *scope, t *box, pe *pointer.Event) {
 		switch x.n.T {
 		case "a":
 			if href, ok := x.n.AttrString("href"); ok && href != "" && x.n.On["click"] == 0 {
-				followLink(href)
+				if v.page == nil {
+					followLink(href)
+				} else if v.page.open != nil {
+					v.page.open(href)
+				}
 				return
 			}
 		case "select":
@@ -549,6 +735,12 @@ func followLink(href string) {
 	e := env()
 	switch {
 	case strings.HasPrefix(href, "http://") || strings.HasPrefix(href, "https://") || strings.HasPrefix(href, "mailto:"):
+		if e.FollowLink != nil {
+			if !e.FollowLink(href) && e.OpenURL != nil {
+				e.OpenURL(href) // openPermalink's new tab: not a link Clack opens itself
+			}
+			return
+		}
 		if r := slackRoute(href); r != "" && e.Navigate != nil {
 			e.Navigate(r)
 			return
@@ -557,6 +749,9 @@ func followLink(href string) {
 			e.OpenURL(href)
 		}
 	default:
+		if e.FollowLink != nil && e.FollowLink(href) { // slack: links: handleDeepLink
+			return
+		}
 		if r := slackRoute(href); r != "" && e.Navigate != nil {
 			e.Navigate(r)
 		}
@@ -593,9 +788,13 @@ func slackRoute(href string) string {
 	if strings.HasPrefix(href, "http") && !strings.Contains(href[:i], "slack.com") {
 		return ""
 	}
-	parts := strings.Split(strings.SplitN(href[i+len("/archives/"):], "?", 2)[0], "/")
+	path, query, _ := strings.Cut(href[i+len("/archives/"):], "?")
+	parts := strings.Split(path, "/")
 	if len(parts) == 0 || parts[0] == "" {
 		return ""
+	}
+	if q, err := url.ParseQuery(query); err == nil && isMessageTS(q.Get("thread_ts")) {
+		return "c/" + parts[0] + "/t/" + q.Get("thread_ts") // a reply's link: its thread, never the reply as a root
 	}
 	if len(parts) > 1 && len(parts[1]) > 7 && parts[1][0] == 'p' {
 		ts := parts[1][1:]
@@ -605,6 +804,21 @@ func slackRoute(href string) string {
 		return "c/" + parts[0] + "/m/" + ts
 	}
 	return "c/" + parts[0]
+}
+
+// isMessageTS is a message timestamp as Slack writes one
+// ("1700000000.000100"), so a link's thread_ts can't add route segments.
+func isMessageTS(s string) bool {
+	a, b, ok := strings.Cut(s, ".")
+	if !ok || len(a) != 10 || len(b) != 6 {
+		return false
+	}
+	for _, r := range a + b {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *scope) scroll(pe *pointer.Event) {
@@ -758,10 +972,10 @@ func (v *View) keyEvents(s *scope, b *box) {
 		if ke.State == key.Press && (ke.Name == key.NameReturn || ke.Name == key.NameEnter || ke.Name == key.NameSpace) && b.n != nil {
 			switch b.n.T {
 			case "button", "a", "summary":
-				v.click(s, b, &pointer.Event{})
+				v.click(s, b, &pointer.Event{}, true)
 			}
 			if b.repl == rCheck || b.repl == rRadio {
-				v.click(s, b, &pointer.Event{})
+				v.click(s, b, &pointer.Event{}, true)
 			}
 		}
 	}
@@ -826,7 +1040,7 @@ func (v *View) endEventThen(t *box, b []byte, done func(stopped bool)) {
 		n++
 		ox, oy := float32(0), float32(0)
 		if x.scope != nil {
-			ox, oy = x.scope.windowOrigin()
+			ox, oy = x.scope.originBy(windowPosNow)
 		}
 		r := x.rect
 		b = append(b, '"')
@@ -874,7 +1088,7 @@ func appendMods(b []byte, m key.Modifiers) []byte {
 }
 
 func (v *View) dispatchPointer(s *scope, t *box, typ string, pe *pointer.Event, button int) {
-	if t == nil || !dispatching() {
+	if t == nil || !v.dispatching() {
 		return
 	}
 	t = t.elem()
@@ -884,7 +1098,7 @@ func (v *View) dispatchPointer(s *scope, t *box, typ string, pe *pointer.Event, 
 	b := v.beginEvent(typ)
 	cx, cy := pe.Position.X, pe.Position.Y
 	if s != nil {
-		ox, oy := s.windowOrigin()
+		ox, oy := s.originBy(windowPosNow)
 		cx, cy = cx+ox, cy+oy
 	}
 	if f := env().PointerWin; f != nil && pe.Kind != pointer.Kind(0) {
@@ -904,7 +1118,7 @@ func (v *View) dispatchPointer(s *scope, t *box, typ string, pe *pointer.Event, 
 	}
 	if typ == "click" || typ == "dblclick" {
 		b = append(b, `,"detail":`...)
-		b = strconv.AppendInt(b, int64(max(v.lastClk.n, 1)), 10)
+		b = strconv.AppendInt(b, int64(v.clickDetail), 10)
 	}
 	v.endEvent(t, b)
 }
@@ -934,7 +1148,7 @@ func (v *View) dispatchThen(t *box, typ string, extra func([]byte) []byte, done 
 	if t != nil {
 		t = t.elem()
 	}
-	if t == nil || t.k() == 0 || !dispatching() {
+	if t == nil || t.k() == 0 || !v.dispatching() {
 		if done != nil {
 			done(false)
 		}
@@ -1025,7 +1239,7 @@ func (v *View) dispatchKeyAs(t *box, typ string, ke key.Event, p *EscapePress) {
 	if p != nil {
 		done = p.Answer
 	}
-	if !dispatching() {
+	if !v.dispatching() {
 		if done != nil {
 			done(false)
 		}
@@ -1046,7 +1260,7 @@ func (v *View) dispatchKeyAs(t *box, typ string, ke key.Event, p *EscapePress) {
 // dispatchChar sends keydown/keyup for a typed character (editors only
 // report text changes).
 func (v *View) dispatchChar(t *box, ch string) {
-	if !dispatching() {
+	if !v.dispatching() {
 		return
 	}
 	for _, typ := range [2]string{"keydown", "keyup"} {
@@ -1146,10 +1360,13 @@ func (v *View) drawTip(gtx layout.Context) {
 	}
 	p := painter{v: v, ops: gtx.Ops, clip: noClip}
 	rad := float32(gtx.Dp(6))
+	ri := image.Rect(int(x), int(y), int(x+w+0.5), int(y+h+0.5))
 	if g := th.C.TooltipGlow; g.A != 0 {
-		// the dark mode outline (theme/tooltip.go) under the box
-		ri := image.Rect(int(x), int(y), int(x+w+0.5), int(y+h+0.5))
+		// the dark mode outline (theme/tooltip.go) under the box: it tells
+		// the inspect tool too (theme.TooltipDrawn)
 		theme.TooltipShape(gtx, ri, int(rad), theme.TooltipArrow{}, th.C.Tooltip, g)
+	} else {
+		inspectTooltip(gtx, ri) // a light theme's box (fillRR): a tooltip layer of the record all the same
 	}
 	p.fillRR(rectF{x, y, x + w, y + h}, [4]float32{rad, rad, rad, rad}, th.C.Tooltip)
 	t := op.Offset(image.Pt(int(x+padX), int(y+padY))).Push(gtx.Ops)

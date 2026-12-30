@@ -43,11 +43,36 @@ type Handler interface {
 	Button(b richtext.Button)
 }
 
+// EmailLinkHandler is a Handler that opens a link from an email's body
+// as Slack's EmailIframe does: an http(s) link through the "Open Link"
+// confirmation (openLinkRedirectModal), any other straight away.
+type EmailLinkHandler interface {
+	OpenEmailLink(url string)
+}
+
+// PlainClicker is optional on a Handler: a primary click on the view's
+// text or empty space rather than on a link, mention, button or other
+// target, released within 4px of the press (a longer drag selects text)
+// and without Shift. A search result card opens its message for it, as
+// SearchResult's onClick does for any click on the card that isn't on a
+// mention, button or link, a drag ((dx²+dy²) > 16) or a Shift+click
+// (boot-shared vVRo, CDN build 35b42de8b870).
+type PlainClicker interface {
+	PlainClick()
+}
+
 // AttachmentRemover is a Handler that can remove a message's link
 // preview (the unfurl's remove button): Slack's "Remove preview?" dialog,
 // then chat.deleteAttachment.
 type AttachmentRemover interface {
 	RemoveAttachment(id string)
+}
+
+// FileRemover is optional on a Handler: a file card's x (FileRemoveButton,
+// Options.FileRemoves); deletion says it deletes the file rather than
+// takes it out of the message.
+type FileRemover interface {
+	RemoveFile(f *richtext.File, deletion bool)
 }
 
 // BotOpener is a Handler that opens a bot's profile card: "Added by
@@ -62,6 +87,20 @@ type BotOpener interface {
 // clicked (Slack's suspicious-link check compares it with the URL).
 type LinkTextHandler interface {
 	OpenLink(url, text string)
+}
+
+// MrkdwnLinkHandler is a Handler that tells a mrkdwn or rich_text link's
+// click (Slack's BaseMrkdwnLink, which opens a thread's parent in its
+// thread: openThreadForRootMessage) from other links'.
+type MrkdwnLinkHandler interface {
+	OpenMrkdwnLink(url, text string)
+}
+
+// MessageMentionHandler is a Handler that opens a message_mention pill the
+// way Slack's MessageMention does: jumpToMessage with the element's
+// channel_id, message_ts and thread_ts (url is the pill's link).
+type MessageMentionHandler interface {
+	OpenMessageMention(ch, ts, thread, url string)
 }
 
 // Elements draws Block Kit interactive elements as live widgets
@@ -95,14 +134,17 @@ type Palette struct {
 	// (c-member_slug--link / c-mrkdwn__user_group--link with --mention):
 	// the link's content-hgl-1, content-hgl-3 in dark
 	SelfLinkText                 color.NRGBA
-	CodeText, CodeBg, CodeBorder color.NRGBA
+	CodeText, CodeBg, CodeBorder color.NRGBA // inline code
 	PreBg, PreBorder             color.NRGBA
-	QuoteBar                     color.NRGBA
-	Border, BorderHover          color.NRGBA // cards
-	Panel                        color.NRGBA // card background
-	Placeholder                  color.NRGBA // image loading background
-	Selection                    color.NRGBA
-	Highlight                    color.NRGBA // Style Highlight
+	// MutedChipBg is the rgba(foreground_low, .13) behind a private
+	// channel's and a hidden member's chip
+	MutedChipBg         color.NRGBA
+	QuoteBar            color.NRGBA
+	Border, BorderHover color.NRGBA // cards
+	Panel               color.NRGBA // card background
+	Placeholder         color.NRGBA // image loading background
+	Selection           color.NRGBA
+	Highlight           color.NRGBA // Style Highlight
 	// Style FindHighlight (.p-threads_flexpane
 	// .c-mrkdwn__highlight--find-in-thread), and in the message of the
 	// focused result (.c-message_kit__blocks--focused-result)
@@ -126,6 +168,20 @@ type Palette struct {
 	// Dark is the dark theme: MemberSlug's c-member_slug--{clientTheme}
 	// (light otherwise).
 	Dark bool
+	// raw holds the see-through fills (a mention's, code's, a pre
+	// block's...) as their rgba, before flat composited them over the
+	// panel; zero where one is opaque. The box or deco painting one carries
+	// it (box.see), and a View over a fill of its own (SetUnder: a hovered
+	// or flashing message row) composites that over it instead, as Slack's
+	// fills blend over the row's background. Found by its flattened color,
+	// an opaque fill of the same color blended too: dark mode's
+	// Placeholder is a dark pre block's fill over the panel.
+	raw seeRaw
+}
+
+// seeRaw is a palette's see-through fills before flat.
+type seeRaw struct {
+	MentionBg, MentionHoverBg, SelfMentionBg, CodeBg, PreBg, Highlight, FindHighlight, FindFocused, FileIconBg color.NRGBA
 }
 
 func rgb(r, g, b uint8) color.NRGBA { return color.NRGBA{R: r, G: g, B: b, A: 255} }
@@ -146,28 +202,45 @@ func Over(c, bg color.NRGBA) color.NRGBA {
 }
 
 // flat pre-composites the palette's translucent fills over the card/pane
-// color (see Over).
+// color (see Over), keeping the see-through ones' rgba (raw). It runs once,
+// on a palette of rgba values (lightPalette, darkPalette).
 func (p Palette) flat() Palette {
-	for _, c := range []*color.NRGBA{&p.MentionBg, &p.MentionHoverBg, &p.SelfMentionBg, &p.CodeBg, &p.PreBg,
-		&p.Highlight, &p.FindHighlight, &p.FindFocused, &p.FileIconBg, &p.Border, &p.BorderHover, &p.QuoteBar, &p.Divider, &p.ButtonBorder,
-		&p.CodeBorder, &p.PreBorder} {
+	r := &p.raw
+	for _, c := range []struct{ fill, raw *color.NRGBA }{{&p.MentionBg, &r.MentionBg}, {&p.MentionHoverBg, &r.MentionHoverBg},
+		{&p.SelfMentionBg, &r.SelfMentionBg}, {&p.CodeBg, &r.CodeBg}, {&p.PreBg, &r.PreBg}, {&p.Highlight, &r.Highlight},
+		{&p.FindHighlight, &r.FindHighlight}, {&p.FindFocused, &r.FindFocused}, {&p.FileIconBg, &r.FileIconBg}} {
+		*c.raw = color.NRGBA{}
+		if c.fill.A > 0 && c.fill.A < 255 {
+			*c.raw = *c.fill
+		}
+		*c.fill = Over(*c.fill, p.Panel)
+	}
+	for _, c := range []*color.NRGBA{&p.Border, &p.BorderHover, &p.QuoteBar, &p.Divider, &p.ButtonBorder,
+		&p.PreBorder, &p.MutedChipBg} {
 		*c = Over(*c, p.Panel)
 	}
+	p.CodeBorder = Over(p.CodeBorder, p.CodeBg) // over the chip's own fill
 	return p
 }
 
 // LightPalette is Slack's light theme.
-func LightPalette() Palette {
+func LightPalette() Palette { return lightPalette().flat() }
+
+// lightPalette is LightPalette's rgba values, before flat.
+func lightPalette() Palette {
 	return Palette{
 		Text: rgb(29, 28, 29), Text2: rgb(97, 96, 97), Text3: rgb(69, 68, 71), Link: rgb(18, 100, 163),
 		Edited: rgb(134, 134, 134), CardText: rgb(69, 68, 71), CardFooter: rgb(94, 93, 96),
 		MentionText: rgb(18, 100, 163), MentionBg: rgba(54, 197, 240, 0.13), MentionHoverBg: rgba(29, 155, 209, 0.2),
 		SlugHoverText:   rgb(0x0b, 0x4c, 0x8c), // .p-rich_text_slug:hover
 		SelfMentionText: rgb(29, 28, 29), SelfMentionBg: rgba(255, 198, 0, 0.18), SelfLinkText: rgb(18, 100, 163),
-		CodeText: rgb(192, 19, 67), CodeBg: rgba(29, 28, 29, 0.04), CodeBorder: rgba(29, 28, 29, 0.13),
+		// code{background-color:base-sec;border:1px solid otl-ter}: an
+		// opaque fill, which a hovered or pinned row doesn't show through
+		CodeText: rgb(192, 19, 67), CodeBg: rgb(248, 248, 248), CodeBorder: rgba(94, 93, 96, 0x21/255.0),
 		PreBg: rgba(29, 28, 29, 0.04), PreBorder: rgba(29, 28, 29, 0.13),
-		QuoteBar: rgb(221, 221, 221),
-		Border:   rgba(94, 93, 96, 0.13), BorderHover: rgba(94, 93, 96, 0.45),
+		MutedChipBg: rgba(29, 28, 29, 0.13),
+		QuoteBar:    rgb(221, 221, 221),
+		Border:      rgba(94, 93, 96, 0.13), BorderHover: rgba(94, 93, 96, 0.45),
 		Panel: rgb(255, 255, 255), Placeholder: rgb(234, 234, 234),
 		Selection: rgba(29, 155, 209, 0.3), Highlight: rgba(255, 198, 0, 0.18),
 		FindHighlight: rgba(18, 100, 163, 0x59/255.0), FindFocused: rgba(18, 100, 163, 0x8c/255.0),
@@ -182,14 +255,17 @@ func LightPalette() Palette {
 		HuddleJoinBorder: rgb(116, 219, 175),
 		Missing:          rgb(234, 234, 234), MissingLine: rgb(221, 221, 221),
 		HexBorder: rgb(97, 96, 97), // rgba(var(--sk_foreground_max_solid,97, 96, 97), 1)
-	}.flat()
+	}
 }
 
 // DarkPalette is Slack's dark theme.
-func DarkPalette() Palette {
-	p := LightPalette()
+func DarkPalette() Palette { return darkPalette().flat() }
+
+// darkPalette is DarkPalette's rgba values, before flat.
+func darkPalette() Palette {
+	p := lightPalette()
 	p.Text, p.Text2, p.Text3, p.Link = rgb(185, 186, 189), rgb(171, 171, 173), rgb(209, 210, 211), rgb(29, 155, 209)
-	p.Edited, p.CardText, p.CardFooter = rgb(134, 134, 134), rgb(209, 210, 211), rgb(171, 171, 173)
+	p.Edited, p.CardText, p.CardFooter = rgb(134, 134, 134), rgb(209, 210, 211), rgb(154, 155, 158)
 	p.FileIconBg, p.FileIconText = rgba(232, 232, 232, 0.06), rgb(171, 171, 173)
 	// the 2026 dark tokens (slack-kit-gantry-v2-styles .sk-client-theme--dark):
 	// content-hgl-1 #2ba5ce on surf-hgl-1 #03669640; a mention of you
@@ -198,8 +274,9 @@ func DarkPalette() Palette {
 	p.SlugHoverText = color.NRGBA{}  // the dark theme's hover color isn't in the async CSS chunks: keep the pill's own
 	p.HexBorder = rgb(171, 171, 173) // --sk_foreground_max_solid
 	p.SelfMentionText, p.SelfMentionBg, p.SelfLinkText = rgb(222, 167, 0), rgba(160, 115, 0, 0x2e/255.0), rgb(222, 167, 0)
-	p.CodeText, p.CodeBg, p.CodeBorder = rgb(232, 145, 45), rgba(232, 232, 232, 0.04), rgba(232, 232, 232, 0.13)
+	p.CodeText, p.CodeBg, p.CodeBorder = rgb(232, 145, 45), rgb(26, 29, 33), rgba(121, 124, 129, 0x4d/255.0)
 	p.PreBg, p.PreBorder = rgba(232, 232, 232, 0.04), rgba(232, 232, 232, 0.13)
+	p.MutedChipBg = rgba(232, 232, 232, 0.13)
 	p.QuoteBar = rgba(232, 232, 232, 0.2)
 	p.Border, p.BorderHover = rgba(232, 232, 232, 0.13), rgba(232, 232, 232, 0.3)
 	p.Panel, p.Placeholder = rgb(26, 29, 33), rgb(34, 37, 41)
@@ -216,7 +293,7 @@ func DarkPalette() Palette {
 	p.HuddleJoinBorder = rgb(0, 85, 61)
 	p.Missing, p.MissingLine = rgb(33, 36, 40), rgb(53, 55, 59) // base-ter #212428, foreground_low_solid
 	p.Dark = true
-	return p.flat()
+	return p
 }
 
 // Style is shared by every View of one window. It owns the word shaping
@@ -235,6 +312,14 @@ type Style struct {
 	// section's line height: control.c54 img is
 	// var(--section-content-line-height) square at vertical-align top.
 	EmojiSize float32
+	// NativeEmojiGap is the space after a standard emoji, in Dp, drawn only
+	// at 1x (0: none). A canvas draws a standard emoji as its native glyph
+	// in a span (Quip's EmojiImpl without a customEmojiUrl), and on a 1x
+	// Mac in Chrome that span has a 4px margin-right ([@media
+	// (resolution<=1x)] body.mac.chrome span.emoji.emoji-in-canvas). A
+	// custom emoji's <img> has none, nor has the span elsewhere or at 2x
+	// (Quip's webkit body class isn't Chromium's).
+	NativeEmojiGap float32
 	// EmojiURL maps a standard emoji image stem to its URL (the theme's
 	// emoji style); nil uses Slack's apple set.
 	EmojiURL func(stem string) string
@@ -267,6 +352,9 @@ type Style struct {
 
 	// flatHeadings is Slack's p-header_block--flat_scale (SetFlatHeadings).
 	flatHeadings bool
+	// emailV1 is new_email_rendering off (SetNewEmailRendering): email
+	// files draw as the legacy FileEmail.
+	emailV1 bool
 	// woFlags are the work object cards' experiments (SetWorkObjects);
 	// WorkObjects, if set, is their live state (refreshes, comments).
 	woFlags     WorkObjectFlags
@@ -282,6 +370,9 @@ type Style struct {
 	// wordBytes is roughly what the current generation's words hold
 	wordBytes int
 	space     map[faceKey]spaceMetrics
+	// bound is each face's width bound for a printable ASCII rune
+	// (advBound, giant.go)
+	bound map[faceKey]float32
 }
 
 // NewStyle builds a Style with Slack's defaults.
@@ -301,6 +392,16 @@ func NewStyle(sh *text.Shaper, imgs Images, p Palette) *Style {
 func (s *Style) SetPalette(p Palette) {
 	s.Palette = p
 	s.gen = styleGens.Add(1)
+}
+
+// SetNewEmailRendering is new_email_rendering (Slack's
+// experimentNewEmailRenderingGroupOn): off, email files draw as the
+// legacy FileEmail pillow (email.go). On unless set.
+func (s *Style) SetNewEmailRendering(on bool) {
+	if s.emailV1 != !on {
+		s.emailV1 = !on
+		s.gen = styleGens.Add(1)
+	}
 }
 
 // SetFlatHeadings switches header blocks to Slack's flat heading scale
@@ -335,8 +436,28 @@ func (s *Style) Invalidate() {
 // Options are per-message rendering flags.
 type Options struct {
 	Edited bool // append "(edited)" after the last text block
-	Muted  bool // system message: body in the secondary color
-	Dim    bool // pending/failed: draw at reduced opacity
+	// Stopped appends StoppedLabel's "(stopped)" where "(edited)" would go
+	// (insertMessageLabelIntoBlocks: only when the message shows no
+	// "(edited)"); StoppedBy, when set, makes it "(stopped by {name})".
+	Stopped   bool
+	StoppedBy string
+	// FillBlocks: the doc is a view's (a modal's, App Home's), whose block
+	// wrappers aren't flex (WSwB wrapViewBlock, wrapAppHomeBlock): an
+	// alert fills the width, as it does in a callout or a container
+	FillBlocks bool
+	// NoOuterMargins: the host draws the doc's outer margins, the first
+	// block's top and the last's bottom (a modal's block, whose margins
+	// collapse with Slack's block wrappers: blockkit's Surface)
+	NoOuterMargins bool
+	// CardHeight is a carousel card's height: a card block's frame
+	// stretches to it (align-items: stretch; carousel.go)
+	CardHeight int
+	// CheckLists: rich_text check lists draw their checkboxes, as the
+	// rich_text renderable allows in a message or a thread (allowCheckList:
+	// s3Wf sS's blocks container contexts); elsewhere they're bullet lists
+	CheckLists bool
+	Muted      bool // system message: body in the secondary color
+	Dim        bool // pending/failed: draw at reduced opacity
 	// CompactFiles is MessageFiles' shouldUseCompactStack: the files
 	// without FilesMetaTextWrapper's title line (filemeta.go).
 	CompactFiles bool
@@ -361,6 +482,11 @@ type Options struct {
 	// NoHoverCards: the doc sits inside a hover card (the channel card's
 	// topic), so its mentions report no card of their own.
 	NoHoverCards bool
+	// NoLinking: the doc is drawn under CSS pointer-events:none (an
+	// Activity inbox row's preview): its mentions, links and dates draw as
+	// they do but take no pointer, so no hover card, no click and no hand;
+	// the row under them does.
+	NoLinking bool
 	// Canvas: the doc is a canvas's. Its channel mentions open the
 	// canvas's own channel card (Slack's embedded ChannelHovercard,
 	// hovercard Request.Canvas), not the message ChannelHoverCard.
@@ -374,9 +500,20 @@ type Options struct {
 	// Channel and TS identify the message, for the Slack-shaped props of
 	// its attachment components (activeChannelId, messageTs).
 	Channel, TS string
+	// ViewContext is the view showing the message, as Slack's lists pass
+	// it (expandable.ViewChannel, ViewThread, …): the expandable keys of
+	// its file list, link previews and attachment text end with it, so a
+	// preview collapsed in the channel stays open in the thread.
+	ViewContext string
+	// Sender is the message's author (senderMemberId): an unverified
+	// outsider's previews in a DM start hidden (expander.go).
+	Sender string
 	// Elements, if set, draws the doc's interactive elements (see
 	// Elements). Use a comparable (pointer) implementation.
 	Elements Elements
+	// Media, if set, draws the doc's playable video tiles (see Media).
+	// Use a comparable (pointer) implementation.
+	Media Media
 	// Truncate cuts long Block Kit section text (and each field) at 300
 	// characters or 5 line breaks with " Show more", as Slack's renderer
 	// does in its thread, activity, threads, unreads, saved and pinned
@@ -386,6 +523,12 @@ type Options struct {
 	// Own: the viewer sent the message (and it isn't a pinned_item), so
 	// its link previews get Slack's remove button (canDelete, 4BNQ).
 	Own bool
+	// FileRemoves are the message's files with FileRemoveButton's x (the
+	// gallery's removableFileIds), as FileRemovesOf writes them (a string,
+	// so Options stays comparable): each id taken out of the message
+	// (chat.removeFile) or, for a file shared into it, deleted
+	// (DeleteFileDialog). FileRemover hears the click.
+	FileRemoves string
 	// HoverCard lays the doc's attachment out as Slack's link preview
 	// hover card (MessageAttachmentDefaultV3HoverCard, unfurl_hover.go).
 	HoverCard bool
@@ -393,11 +536,22 @@ type Options struct {
 	// Details tab (WorkObjectDetails: the full layout's fields and the
 	// "Updated …" line) instead of the card (workobject.go).
 	WorkObjectDetails bool
+	// EmailDetails lays the doc's email file out as Slack's
+	// EmailFileDetailsContent (the secondary view's FileDetails; email.go).
+	EmailDetails bool
+	// EmailBody lays the doc's blocks out as that FileDetails' email body
+	// (richtext.EmailBlocks).
+	EmailBody bool
 	// WorkObjectSearch lays the doc's work object out as a search result
 	// (WorkObjectSearchResult: source WORK_OBJECT_SEARCH, no width cap,
 	// no meta line), at WorkObjectSize ("compact" for the dense view,
 	// "" for the layout's own).
 	WorkObjectSearch bool
+	// WorkObjectCanvas draws a work object as a canvas link card's
+	// (ExternalWorkObjectEntity with source CANVAS): no width cap and no
+	// border of its own (customMaxWidth undefined, withBorder false; the
+	// card's frame is the canvas's).
+	WorkObjectCanvas bool
 	WorkObjectSize   string
 	// EditedTS is the message's edited.ts: the "(edited)" label's tooltip
 	// (EditedLabel: "{date} at {time}", tooltip.go editedTip).
@@ -406,10 +560,18 @@ type Options struct {
 	// gives EditedLabel as editedByUserId (a workflow message's
 	// edited.user): the tooltip reads "{dateTime} by {name}".
 	EditedBy string
+	// carouselDepth is how many carousels' cards this view is in
+	// (carousel.go's crMaxDepth)
+	carouselDepth int
 	// FindFocused: the message is find in thread's current result
 	// (c-message_kit__blocks--focused-result), so its FindHighlight runs
 	// draw in FindFocused.
 	FindFocused bool
+	// NoAttachmentLimit: the doc's attachments all draw, as a search
+	// result's do (SearchResult, boot-shared IT2K: renderAttachments draws
+	// each with renderFullAttachment, never through MessageKitAttachments
+	// and its 20, overlimit.go).
+	NoAttachmentLimit bool
 }
 
 // lightEmbolden is the extra outline (px) for glyph color c at scale pxPerDp.

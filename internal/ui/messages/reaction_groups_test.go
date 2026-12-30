@@ -35,7 +35,22 @@ func tonedReactions() []core.Reaction {
 	}
 }
 
-func TestReactionGroupsLikeSlack(t *testing.T) {
+// Grouped reaction pills.
+func TestReactionGroup(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"grouping", testReactionGroupsLikeSlack},
+		{"pill", testReactionGroupPill},
+		{"tooltip", testReactionGroupTipLikeSlack},
+		{"click", testReactionGroupClickLikeSlack},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testReactionGroupsLikeSlack(t *testing.T) {
 	rs := tonedReactions()
 	gs := groupReactions(nil, rs)
 	// getReactionGroups: groups in the order their baseName first shows,
@@ -89,7 +104,7 @@ func TestReactionGroupsLikeSlack(t *testing.T) {
 
 // The pill is the group: its emoji, the summed count, reacted with any
 // tone, and Reaction's props are the group's.
-func TestReactionGroupPill(t *testing.T) {
+func testReactionGroupPill(t *testing.T) {
 	e := entry{rev: 1, m: core.Message{TS: "1700000000.000100", Channel: "C1", User: "U1", Reactions: tonedReactions()}}
 	r := newRow(&e)
 	r.rc = &rowCtx{h: nilHost{}, selfID: "USELF"}
@@ -137,7 +152,7 @@ func TestReactionGroupPill(t *testing.T) {
 // ReactionTip over a group: one getTip line per tone; a multi-skin-tone
 // emoji reads as one line; past 50 in a group of several tones each line
 // names ten.
-func TestReactionGroupTipLikeSlack(t *testing.T) {
+func testReactionGroupTipLikeSlack(t *testing.T) {
 	e := entry{rev: 1, m: core.Message{TS: "1700000000.000100", Channel: "C1", User: "U1", Reactions: tonedReactions()}}
 	r := newRow(&e)
 	r.rc = &rowCtx{h: nilHost{}, selfID: "USELF"}
@@ -186,7 +201,7 @@ func TestReactionGroupTipLikeSlack(t *testing.T) {
 // A pill's click goes through changeReactionFromUserAction with the
 // group's name: the viewer's tone comes off; on a group they haven't
 // reacted to, the emoji goes on in their preferred_skin_tone.
-func TestReactionGroupClickLikeSlack(t *testing.T) {
+func testReactionGroupClickLikeSlack(t *testing.T) {
 	app, fs, ts := shotsApp(t)
 	var mu sync.Mutex
 	var calls []string

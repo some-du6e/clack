@@ -1,6 +1,7 @@
 package taut
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,7 +11,10 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/some-du6e/clack/internal/slack"
 )
 
 // Plugin data on disk, under Dir:
@@ -19,6 +23,8 @@ import (
 //	                          plugin's own data (Taut keeps the same)
 //	secrets.json (0600)       opt.secret values and saved accounts
 //	secrets/<namespace>.json  api.secrets (0600)
+//	keys/cryptokey.key (0600) the key that encrypts the CryptoKeys plugins
+//	                          keep in IndexedDB; no JS API reads keys/
 //
 // Clack itself never stores message contents. What a plugin chooses to
 // keep in its own storage is the plugin's data, exactly as in Taut.
@@ -31,6 +37,13 @@ const flushDelay = 500 * time.Millisecond
 type dataStore struct {
 	dir string
 
+	// flushMu: one flush at a time, its writes included. A flush used to
+	// take the dirty set under mu and write it after: Close's final flush,
+	// finding nothing left, returned while the debounce timer's was still
+	// writing (a test's TempDir cleanup then failed "directory not empty",
+	// train-138's TestPatchedReactionPillLikeNative/dark/cls), and an
+	// older flush's rename could land over a newer one's.
+	flushMu sync.Mutex
 	mu      sync.Mutex
 	ns      map[string]map[string]string // namespace → key → value
 	loaded  map[string]bool
@@ -97,6 +110,9 @@ func (d *dataStore) load(ns string) map[string]string {
 	m := map[string]string{}
 	if b, err := os.ReadFile(d.fileFor(ns)); err == nil {
 		_ = json.Unmarshal(b, &m)
+	}
+	if m == nil {
+		m = map[string]string{}
 	}
 	d.ns[ns] = m
 	d.loaded[ns] = true
@@ -190,6 +206,9 @@ func (d *dataStore) loadSecrets() {
 	if b, err := os.ReadFile(d.secretsPath()); err == nil {
 		_ = json.Unmarshal(b, &d.secrets)
 	}
+	if d.secrets == nil {
+		d.secrets = map[string]string{}
+	}
 }
 
 func (d *dataStore) readSecret(name string) (string, bool) {
@@ -227,6 +246,36 @@ func (d *dataStore) secretNames(prefix string) []string {
 	return out
 }
 
+// ---- the CryptoKey master key ----
+
+// masterKey reads the 32-byte key under which jsrt seals CryptoKey material,
+// making it on first use. It lives outside storage/ and the secret stores,
+// which plugins can read, and is as protected as creds.json: owner-only.
+func (d *dataStore) masterKey() ([]byte, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	path := filepath.Join(d.dir, "keys", "cryptokey.key")
+	key, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if len(key) != 32 {
+		key = make([]byte, 32)
+		rand.Read(key)
+		if err := writeFileAtomic(path, key, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	// Windows ignores the mode: give it an owner-only ACL
+	if err := slack.RestrictDir(filepath.Dir(path)); err != nil {
+		return nil, err
+	}
+	if err := slack.RestrictFile(path); err != nil {
+		return nil, err
+	}
+	return key, nil
+}
+
 // ---- writing back ----
 
 func (d *dataStore) schedule() {
@@ -237,36 +286,55 @@ func (d *dataStore) schedule() {
 }
 
 func (d *dataStore) flush() error {
+	d.flushMu.Lock()
+	defer d.flushMu.Unlock()
 	d.mu.Lock()
 	if d.timer != nil {
 		d.timer.Stop()
 		d.timer = nil
 	}
 	type job struct {
-		path string
-		data []byte
-		mode os.FileMode
+		path    string
+		data    []byte
+		ns      string
+		secrets bool
 	}
 	var jobs []job
 	for ns := range d.dirty {
 		b, _ := json.Marshal(d.ns[ns])
-		jobs = append(jobs, job{d.fileFor(ns), b, 0o600})
+		jobs = append(jobs, job{path: d.fileFor(ns), data: b, ns: ns})
 	}
 	d.dirty = map[string]bool{}
 	if d.secDirt {
 		b, _ := json.MarshalIndent(d.secrets, "", "  ")
-		jobs = append(jobs, job{d.secretsPath(), b, 0o600})
+		jobs = append(jobs, job{path: d.secretsPath(), data: b, secrets: true})
 		d.secDirt = false
 	}
 	d.mu.Unlock()
+	if h := dataFlushHook.Load(); h != nil {
+		(*h)()
+	}
 	var errs []error
 	for _, j := range jobs {
-		if err := writeFileAtomic(j.path, j.data, j.mode); err != nil {
+		if err := writeFileAtomic(j.path, j.data, 0o600); err != nil {
+			// Retry on the next mutation or final flush. Keep newer values
+			// written during I/O, never the failed job's older snapshot.
+			d.mu.Lock()
+			if j.secrets {
+				d.secDirt = true
+			} else {
+				d.dirty[j.ns] = true
+			}
+			d.mu.Unlock()
 			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
 }
+
+// dataFlushHook, set by tests, runs in each flush between taking the dirty
+// data and writing it.
+var dataFlushHook atomic.Pointer[func()]
 
 // writeFileAtomic writes path through a fresh O_EXCL temp file renamed over
 // it: a symlink planted at path (or at a guessable temp name) is replaced,
@@ -310,6 +378,9 @@ func (d *dataStore) localStorage(ns string) *kv {
 		d.loaded["\x00session"] = true
 		d.mu.Unlock()
 		return &kv{d: d, ns: "\x00session"}
+	}
+	if ns == "indexedDB" { // jsrt's IndexedDB, in a file of its own
+		return &kv{d: d, ns: ns}
 	}
 	return &kv{d: d, ns: "localStorage"}
 }

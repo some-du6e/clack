@@ -71,6 +71,17 @@ func slackRetrying(ctx context.Context) bool {
 	return v
 }
 
+type noAnswerRetryKey struct{}
+
+// NoAnswerRetries marks ctx's calls, tried as SlackRetries says, to take
+// an {"ok":false} answer as final, internal_error included: Slack's
+// FlannelRequest (client-boot Ln2M) rejects every not-ok answer but a
+// rate limit at once, where SlackApiRequest's own shouldRetry (QCxN) tries
+// an internal_error again.
+func NoAnswerRetries(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noAnswerRetryKey{}, true)
+}
+
 // transportError is a request that got no answer: the connection failed,
 // timed out or was cut before the whole response was read (XHR's error,
 // timeout and abort). Its text is the underlying error's.
@@ -94,7 +105,13 @@ func refusal(err error) bool {
 // slackRetryWait is the wait before trying again after err, attempts tries
 // in, and whether Slack's queue tries again at all.
 func slackRetryWait(err error, attempts int) (time.Duration, bool) {
-	if attempts >= SlackMaxAttempts {
+	return slackRetryWaitUpTo(err, attempts, SlackMaxAttempts)
+}
+
+// slackRetryWaitUpTo is slackRetryWait for a request tried at most
+// maxAttempts times.
+func slackRetryWaitUpTo(err error, attempts, maxAttempts int) (time.Duration, bool) {
+	if attempts >= maxAttempts {
 		return 0, false
 	}
 	base, server := 1, 0
@@ -147,14 +164,20 @@ func (c *Client) retrySlack(ctx context.Context, method string, err error, again
 		if ctx.Err() != nil || c.SignedOut() {
 			return err
 		}
-		wait, ok := slackRetryWait(err, attempts)
+		if final, _ := ctx.Value(noAnswerRetryKey{}).(bool); final {
+			if se := (*Error)(nil); errors.As(err, &se) {
+				return err // NoAnswerRetries: a not-ok answer is final
+			}
+		}
+		most := slackMaxAttempts(ctx)
+		wait, ok := slackRetryWaitUpTo(err, attempts, most)
 		if !ok {
 			return err
 		}
 		if dl, has := ctx.Deadline(); has && time.Until(dl) <= wait {
 			return err
 		}
-		log.Printf("slack: %s: %s on try %d of %d, trying again in %s", method, FailureDetail(err), attempts, SlackMaxAttempts, wait)
+		log.Printf("slack: %s: %s on try %d of %d, trying again in %s", method, FailureDetail(err), attempts, most, wait)
 		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():

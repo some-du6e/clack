@@ -91,8 +91,9 @@ func dirFor(goos string, getenv func(string) string, home string) (string, error
 // Logger is the on-disk log. Its methods are safe from any goroutine; a
 // nil Logger does nothing.
 type Logger struct {
-	dir string // "" when there is no log directory
-	w   *Async
+	dir  string // "" when there is no log directory
+	w    *Async
+	exit exitState // the run record and the one exit line (exitreason.go)
 }
 
 // Start sends the standard logger's output to stderr (through
@@ -102,6 +103,14 @@ type Logger struct {
 func Start(stderr io.Writer) *Logger {
 	dir, err := Dir()
 	l := start(dir, err, stderr)
+	// Every line carries its date and time, whatever an init did to the
+	// flags: Gio's app package clears them on Windows when the process has
+	// no stderr (third_party/gioui.org/app/log_windows.go, for DebugView,
+	// which stamps lines itself), as a windowsgui Clack started from the
+	// Start menu or the taskbar has, so those runs logged no time at all
+	// (only a start with a stderr, like the update helper's relaunch, kept
+	// them).
+	log.SetFlags(log.LstdFlags)
 	log.SetOutput(l.Output(stderr))
 	return l
 }

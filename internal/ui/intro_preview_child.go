@@ -96,7 +96,7 @@ var previewReads = []string{
 	"admin.roles.entity.listAssignments", "api.features", "apps.profile.get", "auth.test", "bookmarks.list", "bots.info",
 	"canvases.sections.lookup", "channels.prefs.get", "chat.getPermalink", "client.boot", "client.counts", "client.userBoot",
 	"conversations.history", "conversations.info", "conversations.list", "conversations.members", "conversations.replies",
-	"conversations.view", "dnd.info", "dnd.teamInfo", "drafts.list", "edge/huddles/list", "edge/permissions/info",
+	"conversations.view", "dnd.info", "dnd.teamInfo", "drafts.list", "edge/emojis/info", "edge/huddles/list", "edge/permissions/info",
 	"edge/users/counts", "edge/users/info", "edge/users/list", "emoji.adminList", "emoji.list", "enterprise.prefs.get",
 	"experiments.getByUser", "files.info", "files.list", "lists.items.list", "megaphone.notifications.list", "pins.list",
 	"reminders.list", "saved.list", "search.modules", "sidebar.dms", "stars.list", "subscriptions.thread.get",

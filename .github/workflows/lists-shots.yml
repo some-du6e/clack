@@ -9,20 +9,6 @@ name: lists-shots
 # the pane's Subtasks) and uploads the screenshots. Synthetic only: nothing here
 # talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run lists-shots.yml --ref <branch>)
-    paths:
-      - "internal/lists/**"
-      - "internal/ui/listview/**"
-      - "internal/fakeslack/lists*"
-      - "internal/core/lists*.go"
-      - "internal/ui/views/later_records.go"
-      - "internal/richtext/listslug*.go"
-      - "internal/ui/lists_records_test.go"
-      - "internal/ui/shortcut/**"
-      - "internal/ui/file_section_button.go"
-      - "internal/ui/views/files_section_button.go"
-      - ".github/workflows/lists-shots.yml"
   workflow_dispatch:
 
 env:

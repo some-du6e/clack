@@ -30,9 +30,11 @@ type prefsModal struct {
 	section  string
 	avail    pagePositioned // popups.AvailabilityPage when linked
 	org      originTracker
-	taut     *tautPage              // Taut's plugin pages and its custom CSS / config.json / About screens
+	taut     *tautPage              // Plugins' Advanced, About and Bring over screens, and Taut's settings rows
 	slick    *slickPage             // Themes (Slick's page)
-	plugins  *pluginsPage           // Preferences > Plugins: installed (both systems) and Browse (the library)
+	parts    *slickPage             // the Clack tab's cards (cardParts)
+	vessel   bloodVessel            // whether there is a Blood to open (blood_engine_card.go)
+	plugins  *pluginsPage           // Preferences > Plugins
 	tabSubs  map[string]*slackc.Sub // plugin Preferences tabs (RenderPreferencesTab)
 	tabGen   int                    // App.tautGen the tab subs belong to
 
@@ -112,7 +114,13 @@ var (
 	clsPrefsPanel = slackc.Class("c-tabs__tab_panel p-prefs_dialog__panel", "role", "tabpanel")
 )
 
-func (a *App) openPrefs() { a.openPrefsSection("notifications") }
+// openPrefs is ⌘, and the Preferences menu items: an open dialog stays on
+// its tab.
+func (a *App) openPrefs() {
+	if !a.singleUp(singlePrefs) {
+		a.openPrefsSection("notifications")
+	}
+}
 
 // OpenPreferences opens Preferences at a section ("notifications"); views
 // call it (Activity's "See all notification settings").
@@ -138,6 +146,10 @@ func (a *App) showPrefs(section string) {
 	if section == "" {
 		section = "notifications"
 	}
+	if a.singleUp(singlePrefs) {
+		a.prefsDlg.selectTab(section)
+		return
+	}
 	if mkModal == nil {
 		a.openPrefsMenu()
 		return
@@ -157,8 +169,23 @@ func (a *App) showPrefs(section string) {
 	if mkPrefsModal != nil {
 		mk = mkPrefsModal
 	}
-	a.ShowOverlay(mk(a, pt("Preferences"), p.layout, p.close))
+	ov := mk(a, pt("Preferences"), p.layout, p.close)
+	if pk, ok := ov.(interface{ SetPeek(func() bool) }); ok {
+		pk.SetPeek(p.peek)
+	}
+	a.prefsDlg = p
+	a.setSingle(singlePrefs, ov)
+	a.ShowOverlay(ov)
 }
+
+// peek is Slack's peekSidebar: on Appearance and Navigation the client
+// shows undimmed behind the dialog, so a theme or tab change can be seen
+// as it is made (prefs-dialog's tabs: themes and tab_rail have
+// peekSidebar:!0, which classes the overlay p-prefs_dialog--peek_sidebar;
+// popups.ModalOpts.Peek has the CSS). Slick's tabs, Themes included, keep
+// the scrim: Slick tells the dialog it is on "advanced" (settings.tsx
+// onTabChange → hostTab.id), which has no peekSidebar.
+func (p *prefsModal) peek() bool { return p.section == "appearance" || p.section == "navigation" }
 
 // close unmounts the JS roots the dialog mounted (Taut editors, data
 // panels, plugin tabs).
@@ -416,7 +443,12 @@ func (p *prefsModal) pluginTab(gtx layout.Context, id string) (layout.Dimensions
 	if !s.Ready() {
 		return p.a.th.Label(gtx, 13, theme.Regular, p.a.th.C.FgSubtle, pt("Loading…")), true
 	}
-	return s.Layout(gtx), true
+	if p.scrollFor != id {
+		p.scroll, p.scrollFor = prefsScroll{}, id
+	}
+	return p.scroll.panel(gtx, func(gtx layout.Context) layout.Dimensions {
+		return s.Layout(gtx)
+	}), true
 }
 
 // section1 draws one of Clack's sections; org is its window origin.
@@ -453,28 +485,32 @@ func (p *prefsModal) slickPage() *slickPage {
 
 func (p *prefsModal) pluginsPage() *pluginsPage {
 	if p.plugins == nil {
-		p.plugins = newPluginsPage(p.a, p.tautPage(), p.selectTab)
+		p.plugins = newPluginsPage(p.a, p.tautPage())
 	}
 	return p.plugins
 }
 
 // selectTab switches the dialog to a tab, as a click on it would. Old
-// plugin tab ids land on their new home: "library" and "slick_install" on
-// the plugin library; "taut:ID" and "slick_plugins:ID" open a plugin's own
-// page under Plugins (the Library's Settings button); Plugin settings and
-// Slick's settings tab open Plugins > Advanced.
+// plugin tab ids land on their new home: "library", "slick_install",
+// "taut" and "slick_plugins" on the list; "taut:ID" and "slick_plugins:ID"
+// on a plugin's own page; Plugin settings and Slick's settings tab on
+// Plugins > Advanced.
 func (p *prefsModal) selectTab(target string) {
 	id, plugin, _ := strings.Cut(target, ":")
-	switch {
-	case id == "taut" && plugin != "":
-		p.pluginsPage().openPlugin(pluginlib.Taut, plugin)
-	case id == "slick_plugins" && plugin != "":
-		p.pluginsPage().openPlugin(pluginlib.Slick, plugin)
-	case id == libraryTabID || id == "slick_install":
-		p.pluginsPage().setMode("browse")
-	case id == "taut" || id == "slick_plugins":
-		p.pluginsPage().setMode("installed")
-	case id == pluginSettingsTabID || id == "slick":
+	switch id {
+	case "taut", "slick_plugins":
+		system := pluginlib.Taut
+		if id != "taut" {
+			system = pluginlib.Slick
+		}
+		if plugin != "" {
+			p.pluginsPage().openPlugin(system, plugin)
+		} else {
+			p.pluginsPage().showList()
+		}
+	case libraryTabID, "slick_install":
+		p.pluginsPage().showList()
+	case pluginSettingsTabID, "slick":
 		p.pluginsPage().openScreen("advanced")
 	}
 	p.section = prefsSection(id)

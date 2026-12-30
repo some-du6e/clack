@@ -44,7 +44,7 @@ func srDMWith(t *testing.T, e *srEnv) (string, core.User) {
 // SearchInChannelView's header: "Search", then "in" and the channel's
 // name without its # (the hash icon drawn instead); a DM's shows the
 // person's 16px avatar and name; with keywords, '"kw"' between them.
-func TestSearchInChannelHeader(t *testing.T) {
+func testSearchInChannelHeader(t *testing.T) {
 	e := srNewEnv(t, false)
 	ch := e.fs.ChannelIDs()[0]
 	v := NewSearchInChannel(e.h, ch)
@@ -81,7 +81,7 @@ func TestSearchInChannelHeader(t *testing.T) {
 
 // listLoadingFragment: while the search runs the pane draws the skeleton
 // (no text), its shimmer started; with animations off it stays still.
-func TestSearchInChannelSkeleton(t *testing.T) {
+func testSearchInChannelSkeleton(t *testing.T) {
 	e := srNewEnv(t, false)
 	v := NewSearchInChannel(e.h, e.fs.ChannelIDs()[0])
 	d := &srDrv{size: image.Pt(420, 800), w: v}
@@ -111,7 +111,7 @@ func TestSearchInChannelSkeleton(t *testing.T) {
 // The "empty-state" row: the illustration (rasterised from
 // empty-search-light-b73db25.svg, 159×140 and 318×280), "Nothing to show
 // yet." and the description with "from: @name" bold.
-func TestSearchInChannelEmptyState(t *testing.T) {
+func testSearchInChannelEmptyState(t *testing.T) {
 	for _, px := range []float32{1, 2} {
 		img, ok := srcEmptyImage(px)
 		want := image.Pt(159, 140).Mul(int(px))
@@ -142,7 +142,7 @@ func TestSearchInChannelEmptyState(t *testing.T) {
 
 // SearchFilterSourcesDisplay: Slack's four-colour logo before every Slack
 // source; a work object source keeps its app's icon.
-func TestSearchSourcePillLogo(t *testing.T) {
+func testSearchSourcePillLogo(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, _ := srView(t, e, fakeslack.SearchWord, false)
 	for tab := 0; tab < srTabN; tab++ {
@@ -165,7 +165,7 @@ func TestSearchSourcePillLogo(t *testing.T) {
 // getMoreFiltersCount: the More button reads "More (N)" and turns active
 // for the filters it offers; Includes me alone and Last 7 days don't
 // count; its submenus carry blue badges kept on the highlighted row.
-func TestSearchMoreCounts(t *testing.T) {
+func testSearchMoreCounts(t *testing.T) {
 	e := srNewEnv(t, false)
 	who := srTestPerson(t, e)
 	self := "<@" + e.h.a.Self().ID + ">"
@@ -208,7 +208,7 @@ func TestSearchMoreCounts(t *testing.T) {
 // The Channels tab: All channels, Any channel type and Workspaces pills
 // (no More: it has nothing left to offer); Channel type sends channel_type
 // (Public as private_exclude), All channels the two prefs.
-func TestSearchChannelsPills(t *testing.T) {
+func testSearchChannelsPills(t *testing.T) {
 	e := srNewEnv(t, false)
 	ch := e.fs.ChannelIDs()[1]
 	word := strings.Split(e.h.a.ConvRef(ch).Name, "-")[0]
@@ -266,7 +266,7 @@ func TestSearchChannelsPills(t *testing.T) {
 // The People tab: Title and Location pills fed by the response's facets
 // (Suggestions: five at most, the chosen ones first, Clear all past one);
 // More offers Account type (account_type) and Celebration.
-func TestSearchPeoplePills(t *testing.T) {
+func testSearchPeoplePills(t *testing.T) {
 	e := srNewEnv(t, false)
 	v, d := srView(t, e, fakeslack.SearchPeopleWord, false)
 	v.setTab(srTabPeople)

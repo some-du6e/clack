@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
@@ -24,7 +25,9 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
@@ -98,7 +101,14 @@ type Files struct {
 	sortBtn    widget.Clickable
 	sortScrim  widget.Clickable
 	sortClicks [2]widget.Clickable
-	filtersBtn widget.Clickable
+	// the Filters button (filter_file_types_main) and its modal's filters:
+	// the browser's from / in / after / before (adv) and the count the
+	// modal handed back (setUnifiedFilesFilterCount: the button's label)
+	filtersBtn   widget.Clickable
+	filtersTip   popups.TipState
+	adv          popups.FilesFilters
+	advCount     int
+	filtersModal *popups.FilesFiltersModal // the last one opened (tests)
 
 	retry  widget.Clickable
 	data   async[core.FilePage]
@@ -235,7 +245,8 @@ func (f *Files) start() {
 		f.startDeleted()
 		return
 	}
-	q := core.FilesOpts{Kind: f.kind(), Query: f.query, Mine: f.seg == 1, SharedWithMe: f.seg == 2, Page: page, Sort: f.sortBy}
+	q := core.FilesOpts{Kind: f.kind(), Query: f.query, Mine: f.seg == 1, SharedWithMe: f.seg == 2, Page: page, Sort: f.sortBy,
+		From: f.adv.From, In: f.adv.In, After: f.adv.After, Before: f.adv.Before}
 	if f.kind() == "" && !f.defaultTypes() {
 		q.Types = f.typeValues()
 	}
@@ -294,18 +305,11 @@ func (f *Files) update(gtx C) {
 		f.tpls.load(f.h, false, func(ctx context.Context) ([]core.ListTemplate, error) { return a.ListTemplates(ctx) })
 	}
 	if a := f.h.Core(); a != nil {
-		// the sidebar's mount: maybeFetchCollections under
-		// custom_file_sections, else maybeFetchStarredUnifiedFiles
+		// the sidebar's mount: maybeFetchCollections (the starred files
+		// come with the collections since Slack dropped
+		// custom_file_sections: maybeFetchStarredUnifiedFiles is a no-op)
 		if a.FileSectionsOn() {
-			if !f.collAsked {
-				f.collAsked = true
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-					defer cancel()
-					a.FetchFileCollections(ctx)
-					f.h.Invalidate()
-				}()
-			}
+			f.askCollections()
 		} else if !f.starAsked {
 			f.starAsked = true
 			f.loadStarred()
@@ -376,7 +380,7 @@ func (f *Files) update(gtx C) {
 		}
 	}
 	if f.filtersBtn.Clicked(gtx) {
-		f.h.Toast("Search filters aren't supported here yet; use search modifiers like from:@name")
+		f.openFilters()
 	}
 	if f.retry.Clicked(gtx) {
 		f.reload = true
@@ -385,6 +389,7 @@ func (f *Files) update(gtx C) {
 		for i := range f.typeOn {
 			f.typeOn[i] = true
 		}
+		f.adv, f.advCount = popups.FilesFilters{}, 0
 		f.reload = true
 	}
 	if t, changed, submit := f.search.update(gtx); changed || submit {
@@ -394,12 +399,16 @@ func (f *Files) update(gtx C) {
 		}
 	}
 	if q, ok := f.deb.due(gtx, 300*time.Millisecond); ok && q != f.query {
-		// a search sorts by relevance (the browser's d1 RELEVANT); with
-		// the query gone the default sort comes back
+		// a search sorts by relevance (the browser's d1 RELEVANT). With the
+		// query gone (onResetSearch, t8, without hasBrowseFilesSorts:
+		// `eL !== RELEVANT || et || setSort(LAST_ENGAGED)`) Most relevant
+		// goes back to Recently viewed unless advanced filters are set;
+		// any other sort stays
 		f.query, f.reload = q, true
-		if strings.TrimSpace(q) != "" {
+		switch {
+		case strings.TrimSpace(q) != "":
 			f.sortBy = "score"
-		} else {
+		case f.sortBy == "score" && !f.adv.Set():
 			f.sortBy = ""
 		}
 	}
@@ -453,10 +462,11 @@ func (f *Files) update(gtx C) {
 type fileSortOption struct{ label, value string }
 
 // sortOptions are the sort select's options (useUnifiedFilesExplorer):
-// with a search, Most relevant and Last updated (the default); else
-// Recently viewed (not under Created by you) and Last updated.
+// with a search or advanced filters (tH), Most relevant and Last updated
+// (the default); else Recently viewed (not under Created by you) and Last
+// updated.
 func (f *Files) sortOptions() []fileSortOption {
-	if strings.TrimSpace(f.query) != "" {
+	if strings.TrimSpace(f.query) != "" || f.adv.Set() {
 		return []fileSortOption{{"Most relevant", "score"}, {"Last updated", "timestamp"}}
 	}
 	if f.seg == 1 {
@@ -967,24 +977,113 @@ func (f *Files) filterBar(gtx C) D {
 			return d
 		}),
 		hgap(8),
-		layout.Rigid(func(gtx C) D {
-			return f.filtersBtn.Layout(gtx, func(gtx C) D {
-				pointerCursor(gtx)
-				sz := image.Pt(gtx.Dp(42), gtx.Dp(28))
-				r := image.Rectangle{Max: sz}
-				rrect(gtx, r, gtx.Dp(4), f.p.Bg)
-				if f.filtersBtn.Hovered() {
-					rrect(gtx, r, gtx.Dp(4), f.p.Hover)
-				}
-				border(gtx, r, gtx.Dp(4), max(1, gtx.Dp(1)), f.p.SegLine)
-				g := gtx
-				g.Constraints = layout.Exact(sz)
-				layout.Center.Layout(g, func(gtx C) D { return f.icon(gtx, "filter-sliders", 18, f.p.Text) })
-				return D{Size: sz}
-			})
-		}),
+		layout.Rigid(func(gtx C) D { return f.filtersButton(gtx) }),
 	)
 	return row(gtx, layout.Middle, ch...)
+}
+
+// filtersLabel is the Filters control's value (filter_file_types_main):
+// "" with no count, else "{n} Filter(s) " (the trailing space collapses
+// at the end of the inline-flex button).
+func (f *Files) filtersLabel() string {
+	if f.advCount == 0 {
+		return ""
+	}
+	return strings.TrimSpace(nsBrowsers.T("{filterCount} {filterCount, plural, =1 {Filter} other {Filters}} ", "filterCount", f.advCount))
+}
+
+// filtersButton is ExplorerControls' "modal" control: a
+// p-explorer_controls__button (28px, padding 0 11px, radius 4, 13px bold)
+// with the 18px filters icon, then the value 4px after it
+// (margin_right_25); active (content-hgl-1, white) while the value isn't
+// the default "", and the "Filters" tooltip on top while it has no count
+// (hasTooltip).
+func (f *Files) filtersButton(gtx C) D {
+	label := f.filtersLabel()
+	active := label != ""
+	d := f.filtersBtn.Layout(gtx, func(gtx C) D {
+		pointerCursor(gtx)
+		fg := f.p.Text
+		if active {
+			fg = rgb(0xffffff)
+		}
+		h, pad, is := gtx.Dp(28), gtx.Dp(11), gtx.Dp(18)
+		lw, gap := 0, 0
+		if active {
+			m := op.Record(gtx.Ops)
+			lw = f.label(gtx, 13, wBold, fg, label).Size.X
+			m.Stop()
+			gap = gtx.Dp(4)
+		}
+		w := pad + is + gap + lw + pad
+		w += 2 * max(1, gtx.Dp(1)) // the 1px border each side
+		sz := image.Pt(max(w, gtx.Dp(32)), h)
+		r := image.Rectangle{Max: sz}
+		rad := gtx.Dp(4)
+		if active {
+			bg := f.lt(rgb(0x1264a3), rgb(0x0a77a7))
+			if f.filtersBtn.Hovered() {
+				bg = flatten(f.lt(argb(0x21122a59), argb(0x14d8eef6)), bg)
+			}
+			rrect(gtx, r, rad, bg)
+		} else {
+			rrect(gtx, r, rad, f.p.Bg)
+			if f.filtersBtn.Hovered() {
+				rrect(gtx, r, rad, f.p.Hover)
+			}
+			border(gtx, r, rad, max(1, gtx.Dp(1)), f.p.SegLine)
+		}
+		x := (sz.X - (is + gap + lw)) / 2
+		func() {
+			defer opOffset(gtx, image.Pt(x, (h-is)/2)).Pop()
+			f.icon(gtx, "filter-sliders", 18, fg)
+		}()
+		if active {
+			func() {
+				defer opOffset(gtx, image.Pt(x+is+gap, 0)).Pop()
+				g := gtx
+				g.Constraints = layout.Exact(image.Pt(lw, h))
+				layout.W.Layout(g, func(gtx C) D { return f.label(gtx, 13, wBold, fg, label) })
+			}()
+		}
+		return D{Size: sz}
+	})
+	if !active {
+		popups.Tooltip(gtx, f.th, &f.filtersTip, f.filtersBtn.Hovered(), d.Size, popups.Above, nsBrowsers.T("Filters"), "")
+	}
+	return d
+}
+
+// openFilters is showAdvancedFilterModal: the Filters modal with the
+// browser's filters (no From under Created by you).
+func (f *Files) openFilters() {
+	ph, ok := f.h.(popups.Host)
+	if !ok {
+		return
+	}
+	f.filtersModal = popups.OpenFilesFilters(ph, f.adv, popups.FilesFiltersOpts{HideFrom: f.seg == 1,
+		OnSave: func(nf popups.FilesFilters, count int) { f.applyFilters(nf, count) }})
+}
+
+// applyFilters is the modal's onSave through useUnifiedFilesFilters (et,
+// then ea): the count goes to the button, and without a search the sort
+// follows the filters. The first filters set sort by Last updated
+// (NEWEST); taking the last ones off brings back the filter's default
+// (Recently viewed, Shared with you's relevance; Created by you keeps its
+// sort).
+func (f *Files) applyFilters(nf popups.FilesFilters, count int) {
+	f.advCount = count
+	if strings.TrimSpace(f.query) == "" {
+		was, now := f.adv.Set(), nf.Set()
+		switch {
+		case !was && now:
+			f.sortBy = "timestamp"
+		case was && !now && f.seg != 1:
+			f.sortBy = "" // last_engaged, or score under Shared with you (filesParams)
+		}
+	}
+	f.adv, f.reload = nf, true
+	f.h.Invalidate()
 }
 
 // segButton: h 28, padding 0 11px, radius 4, 13px bold. Active: #1264a3
@@ -1059,20 +1158,21 @@ func (f *Files) sortMenu(gtx C) D {
 // browse-unified-files-view useUnifiedFilesExplorer; jnm4
 // useUnifiedFilesFilters for the file types).
 //
-// All files: with every file type on (isAllFileTypesSelected) "No files
-// yet" / "Your recently viewed or updated files will be shown here.", or
-// with a search "No results" and the same line; with fewer types "No files
-// found" / "It may be that you don’t have any files yet, or that there
-// aren’t any that fit your current filters.", or with a search "No
-// results" / "You may want to try adjusting your filters.", both with an
-// outline "Clear Filters" that turns every type back on
-// (clearAdvancedFiltersAndShowAllFileTypes). Canvases and Lists without a
-// search: "No canvases yet" (the canvases explorer's own empty state) and
-// the lists NUX header "No lists yet", each with an outline + New Canvas /
-// New List; with one: "No results" / "You may want to try adjusting your
-// filters.".
+// All files: with every file type on (isAllFileTypesSelected) and no
+// advanced filters (hasAdvancedFiltersSet) "No files yet" / "Your
+// recently viewed or updated files will be shown here.", or with a search
+// "No results" and the same line; with fewer types "No files found" / "It
+// may be that you don’t have any files yet, or that there aren’t any that
+// fit your current filters."; with a search or advanced filters "No
+// results" / "You may want to try adjusting your filters."; the last two
+// with an outline "Clear Filters" that turns every type back on and the
+// advanced filters off (clearAdvancedFiltersAndShowAllFileTypes).
+// Canvases and Lists without a search or advanced filters: "No canvases
+// yet" (the canvases explorer's own empty state) and the lists NUX header
+// "No lists yet", each with an outline + New Canvas / New List; with
+// either: "No results" / "You may want to try adjusting your filters.".
 func (f *Files) empty(gtx C) D {
-	e := filesEmptyCopy(f.kind(), f.query != "", f.typeCount() == len(fileTypeMenu))
+	e := filesEmptyCopy(f.kind(), f.query != "", f.adv.Set(), f.typeCount() == len(fileTypeMenu))
 	var btn *widget.Clickable
 	switch e.button {
 	case "Clear Filters":
@@ -1080,7 +1180,7 @@ func (f *Files) empty(gtx C) D {
 	case "New Canvas", "New List":
 		btn = &f.emptyNew
 	}
-	ns := filesEmptyNS(f.kind(), f.query != "")
+	ns := filesEmptyNS(f.kind(), f.query != "" || f.adv.Set())
 	return f.filesEmpty(gtx, ns.T(e.title), ns.T(e.desc), btn, e.icon, ns.T(e.button))
 }
 
@@ -1105,30 +1205,31 @@ func filesEmptyNS(kind string, search bool) i18n.NS {
 // filesEmptyCopy picks Slack's empty state for a section ("" All files,
 // "canvases", "lists"), whether a search is on and whether every file type
 // is (see empty).
-func filesEmptyCopy(kind string, search, allTypes bool) filesEmptyState {
+func filesEmptyCopy(kind string, search, adv, allTypes bool) filesEmptyState {
 	const (
 		noResults = "No results"
 		recents   = "Your recently viewed or updated files will be shown here."
 		adjust    = "You may want to try adjusting your filters."
 	)
 	switch kind {
-	case "canvases":
-		if search {
+	case "canvases": // the zero state needs no search and no advanced filters (th)
+		if search || adv {
 			return filesEmptyState{noResults, adjust, "", ""}
 		}
 		return filesEmptyState{"No canvases yet", "Your recently viewed or updated canvases will show up here.", "plus", "New Canvas"}
 	case "lists":
-		if search {
+		if search || adv {
 			return filesEmptyState{noResults, adjust, "", ""}
 		}
 		return filesEmptyState{"No lists yet", "Your recently viewed or updated lists will be shown here.", "plus", "New List"}
 	}
+	// !ei || et || R: (ei && !et && R) / (et || R) / else; ei && !et && !R
 	switch {
-	case allTypes && search:
+	case allTypes && !adv && search:
 		return filesEmptyState{noResults, recents, "", ""}
-	case allTypes:
+	case allTypes && !adv:
 		return filesEmptyState{"No files yet", recents, "", ""}
-	case search:
+	case adv || search:
 		return filesEmptyState{noResults, adjust, "", "Clear Filters"}
 	}
 	return filesEmptyState{"No files found", "It may be that you don’t have any files yet, or that there aren’t any that fit your current filters.", "", "Clear Filters"}
@@ -1153,11 +1254,11 @@ func (f *Files) filesEmpty(gtx C, title, desc string, btn *widget.Clickable, ico
 			return layout.Flex{Axis: layout.Vertical, Alignment: layout.Middle}.Layout(gtx,
 				layout.Rigid(func(gtx C) D {
 					return layout.Inset{Bottom: 8}.Layout(gtx, func(gtx C) D {
-						return f.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: f.p.Text, Align: text.Middle}, title)
+						return popups.TextBox(gtx, f.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: f.p.Text, Align: text.Middle}, title)
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
-					return f.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: f.p.Text, Align: text.Middle}, desc)
+					return popups.TextBox(gtx, f.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: f.p.Text, Align: text.Middle}, desc)
 				}),
 				layout.Rigid(func(gtx C) D {
 					if btn == nil {
@@ -1357,90 +1458,95 @@ func fileKindLabel(it *fileItem) string {
 	return strings.ToUpper(it.Filetype)
 }
 
-// fileTile draws the thumbnail (images) or Slack's colored type tile.
+// fileTile is a file row's 36px FileEntityThumbnailIcon (the
+// MediumFileEntity of Slack's c-pillow_file rows: FileThumbnail, CDN
+// build bv1-13): an image's thumb (ImageThumbnail, cover), else fileLook's
+// tile. An image's and a playable video's tile (p-file_thumbnail__container
+// --image, --video) has a 4% rgba(sk_foreground_min) wash under it and
+// c-file_entity_thumbnail_icon--img-border's ring over it, so a video's
+// square shows before its frame loads in either theme; an audio tile has
+// no ring (--img-border__audio).
 func (f *Files) fileTile(gtx C, it *fileItem, size unit.Dp) D {
 	s := gtx.Dp(size)
+	sz := image.Pt(s, s)
+	rad := gtx.Dp(8)
 	if it.Thumb != "" && it.isImage() && f.h.Images() != nil {
+		rrect(gtx, image.Rectangle{Max: sz}, rad, f.th.C.CodeBg)
 		if img, ok := f.h.Images().Get(it.Thumb, s*2); ok {
-			return themeImage(gtx, img, image.Pt(s, s), gtx.Dp(8))
+			themeImage(gtx, img, sz, rad)
+		} else {
+			f.th.Placeholder(gtx, sz, rad)
 		}
-		return f.th.Placeholder(gtx, image.Pt(s, s), gtx.Dp(8))
+		imgBorder(gtx, sz, rad, f.th.C.Border)
+		return D{Size: sz}
 	}
-	bg, fg, icon := fileTileStyle(it, f.th.Dark)
-	rrect(gtx, image.Rect(0, 0, s, s), gtx.Dp(8), bg)
+	lk := fileLook(it, f.th.Dark)
+	if lk.art != "" {
+		return icons.Art(gtx, lk.art, s)
+	}
+	if lk.video {
+		rrect(gtx, image.Rectangle{Max: sz}, rad, f.th.C.CodeBg)
+		if it.Thumb != "" && f.h.Images() != nil {
+			// MediaFileThumbnail's thumb: the video's thumb_video, cover
+			if img, ok := f.h.Images().Get(it.Thumb, s*2); ok {
+				themeImage(gtx, img, sz, rad)
+			}
+		}
+	}
+	rrect(gtx, image.Rectangle{Max: sz}, rad, lk.bg)
 	g := gtx
-	g.Constraints = layout.Exact(image.Pt(s, s))
-	layout.Center.Layout(g, func(gtx C) D { return f.icon(gtx, icon, 20, fg) })
-	return D{Size: image.Pt(s, s)}
+	g.Constraints = layout.Exact(sz)
+	layout.Center.Layout(g, func(gtx C) D { return f.icon(gtx, lk.glyph, 20, lk.fg) })
+	if lk.video {
+		imgBorder(gtx, sz, rad, f.th.C.Border)
+	}
+	return D{Size: sz}
 }
 
-// fileTileStyle is the per-type tile Slack uses (Lists: #e19b06 with a
-// #fcf2d9 glyph, Canvases teal, PDFs red, ...).
-func fileTileStyle(it *fileItem, dark bool) (bg, fg color.NRGBA, icon string) {
+// imgBorder is c-file_entity_thumbnail_icon--img-border's :after, a 1px
+// rgba(sk_foreground_low, .13) ring inside the tile's radius 8 (the
+// palette's Border, the same token).
+func imgBorder(gtx C, sz image.Point, rad int, c color.NRGBA) {
+	theme.Border(gtx, image.Rectangle{Max: sz}, rad, max(1, gtx.Dp(1)), c)
+}
+
+// tileLook is what a file's tile draws: an svgicon (art), or a 20px glyph
+// on a filled tile (radius 8), over a video's frame (video); audio is a
+// playable audio file's MediaFileThumbnail.
+type tileLook struct {
+	art          string
+	bg, fg       color.NRGBA
+	glyph        string
+	video, audio bool
+}
+
+// fileLook is FileThumbnail's pick for a file with no thumb to show (CDN
+// build bv1-13, boot-shared PQXV): playable media is MediaFileThumbnail,
+// the video's thumb_video, cover, under its 20% black overlay and the
+// white play-filled, a playable audio file's (fileIsPlayableAudio: an
+// m4a, mp3 or wav, not every audio/* file) overlay_audio, lagoon-50,
+// under the white sound-filled (the waveform under that overlay doesn't
+// show); anything else is IconThumbnail: a canvas's QuipIcon, a list's
+// BaseListIcon, a folder's tile, else the file's svgicon
+// (richview.FileIconLook): Slack's generic blue page for an .exe, its
+// PDF, Word, Excel or code tile for those.
+func fileLook(it *fileItem, dark bool) tileLook {
 	white := rgb(0xffffff)
 	switch {
-	case it.isList():
-		if dark {
-			return rgb(0xaa6c00), rgb(0x361e00), "list-view" // plt-honeycomb-40 / -0
-		}
-		return rgb(0xe19b06), rgb(0xfcf2d9), "list-view"
+	case it.IsVideo:
+		return tileLook{bg: color.NRGBA{A: 0x33}, fg: white, glyph: "play-filled", video: true}
+	case it.IsAudio:
+		return tileLook{bg: theme.PltColor("lagoon", "50", dark), fg: white, glyph: "sound-filled", audio: true}
 	case it.isCanvas():
-		return rgb(0x1d9bd1), white, "canvas"
-	case it.Filetype == "pdf":
-		return rgb(0xe01e5a), white, "files"
-	case isSheet(it):
-		return rgb(0x2eb67d), white, "list-view"
-	case isSlides(it):
-		return rgb(0xe8912d), white, "image"
-	case strings.HasPrefix(it.Mime, "image/"):
-		// getFileTypeSvgIconName goes by filetype: a png is "image" even
-		// when fileIsImage isn't (no thumbs)
-		return rgb(0x1264a3), white, "image"
-	case strings.HasPrefix(it.Mime, "video/"):
-		return rgb(0x1264a3), white, "video"
-	case strings.HasPrefix(it.Mime, "audio/"):
-		return rgb(0x7c3085), white, "volume"
-	case it.Mode == "snippet" || isCode(it.Filetype) || it.Filetype == "text":
-		if dark {
-			return rgb(0x3b3d42), white, "code"
-		}
-		return rgb(0x1d1c1d), white, "code"
-	case isDocType(it):
-		return rgb(0x1264a3), white, "files"
+		return iconTile(richview.QuipIconLook(dark))
+	case it.isList():
+		return iconTile(richview.ListIconLook(dark))
 	}
-	return rgb(0x616061), white, "files"
+	return iconTile(richview.FileIconLook(&richtext.File{Type: it.Filetype, Mode: it.Mode, Mime: it.Mime, IsImage: it.isImage(), IsVideo: it.IsVideo}, dark))
 }
 
-func isCode(ft string) bool {
-	switch ft {
-	case "go", "javascript", "python", "c", "cpp", "java", "rust", "shell", "json", "yaml", "html", "css", "markdown", "typescript", "ruby", "php", "sql", "swift", "kotlin":
-		return true
-	}
-	return false
-}
-
-func isDocType(it *fileItem) bool {
-	switch it.Filetype {
-	case "doc", "docx", "gdoc", "odt", "rtf", "pages", "md", "markdown":
-		return true
-	}
-	return strings.Contains(it.Mime, "wordprocessing") || strings.Contains(it.Mime, "msword")
-}
-
-func isSheet(it *fileItem) bool {
-	switch it.Filetype {
-	case "xls", "xlsx", "csv", "gsheet", "ods", "numbers":
-		return true
-	}
-	return strings.Contains(it.Mime, "spreadsheet")
-}
-
-func isSlides(it *fileItem) bool {
-	switch it.Filetype {
-	case "ppt", "pptx", "gpres", "key", "odp":
-		return true
-	}
-	return strings.Contains(it.Mime, "presentation")
+func iconTile(l richview.IconLook) tileLook {
+	return tileLook{art: l.Art, bg: l.Bg, fg: l.Fg, glyph: l.Glyph}
 }
 
 // clipRR pushes a rounded-rect clip with per-corner radii.
@@ -1661,7 +1767,7 @@ func (f *Files) createFromTemplate(t fileTemplate) {
 		return err
 	}, func(err error) {
 		if err != nil {
-			f.h.Toast("Couldn't create the list: " + friendlyErr(err))
+			popups.FailedToast(f.h, "views: lists create", err)
 			return
 		}
 		if lo, ok := f.h.(interface{ OpenListFull(id string) }); ok {
@@ -1725,7 +1831,9 @@ func (f *Files) fileMenuItems(it fileItem) []popups.MenuItem {
 			return a.SaveFile(ctx, id)
 		}, func(err error) {
 			if err != nil {
-				f.h.Toast("Couldn’t update your saved items: " + friendlyErr(err))
+				// maybeEnqueueLaterTodoGenericErrorToast (BulkActionErrorToast)
+				log.Printf("views: saved items write: %v", err)
+				f.h.Toast(nsLater.T("Something went wrong. Please try again."))
 			}
 		})
 	}})
@@ -2015,15 +2123,20 @@ func openFile(h Host, it fileItem) {
 	if u == "" {
 		return
 	}
-	if o, ok := h.(interface{ OpenURL(string) }); ok {
-		o.OpenURL(u)
-	}
+	// the Files explorer's click: under
+	// unified_files_3p_primary_custom_sections (the account's) Slack's
+	// handleFileContainerClick opens the file's own view (its primary
+	// view, in the app), which Clack hasn't ported: the file's page, in
+	// the browser, or a link the client opens itself (hostHandler's
+	// follow), never the deep-link handler, which opens only slack: links.
+	// A message's file goes the message way (hostHandler.OpenFile).
+	hostHandler{h}.follow(u, false)
 }
 
 // fileFromRich is a message attachment as a Files item, for openFile.
 func fileFromRich(f *richtext.File) fileItem {
 	it := fileItem{core.File{ID: f.ID, Name: f.Name, Title: f.Title, Filetype: f.Type, PrettyType: f.PrettyType,
-		Mime: f.Mime, User: f.User, URL: f.URL, Permalink: f.Permalink, Size: f.Size, Created: f.Created,
+		Mime: f.Mime, User: f.User, URL: f.URL, Permalink: f.Permalink, Size: f.Size, Created: f.Created, Mode: f.Mode,
 		IsCanvas: core.IsCanvasFile(f.Type, "", f.PrettyType), IsList: core.IsListFile(f.Type, "", f.PrettyType), IsImage: f.IsImage}}
 	if f.Thumb != nil {
 		it.ThumbW, it.ThumbH = f.Thumb.W, f.Thumb.H

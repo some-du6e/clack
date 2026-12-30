@@ -204,7 +204,7 @@ func (v *Huddles) primaryButton(gtx C, c *widget.Clickable, icon, label string) 
 		tw := v.th.Measure(gtx, 15, wBold, label)
 		iw := 0
 		if icon != "" {
-			iw = gtx.Dp(20)
+			iw = gtx.Dp(20 + 6)
 		}
 		sz := image.Pt(max(gtx.Dp(80), tw+iw+2*gtx.Dp(12)), gtx.Dp(36))
 		bg := v.tok("dt_color-base-inv-hgl-2")

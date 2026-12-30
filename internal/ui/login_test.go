@@ -205,10 +205,21 @@ func TestLoginCardFits(t *testing.T) {
 	}
 }
 
+func TestSignInCases(t *testing.T) {
+	t.Run("DefaultIsShort", testSignInDefaultIsShort)
+	t.Run("OpenAndWait", testSignInOpenAndWait)
+	t.Run("AdvancesWhenLinkArrives", testSignInAdvancesWhenLinkArrives)
+	t.Run("ClipboardDuringIntro", testSignInClipboardDuringIntro)
+	t.Run("ErrorShortCopy", testSignInErrorShortCopy)
+	t.Run("WindowsWords", testSignInWindowsWords)
+	t.Run("Disclosures", testSignInDisclosures)
+	t.Run("ReducedMotion", testSignInReducedMotion)
+}
+
 // The default card says little: about 25 words, the one primary action,
 // the field as the second way in, the secret in a few words and the two
 // small affordances. The tips and the token form wait behind them.
-func TestSignInDefaultIsShort(t *testing.T) {
+func testSignInDefaultIsShort(t *testing.T) {
 	s := newSignInEnv(t, nil, image.Pt(1440, 900))
 	if n := loginWords(s.strs); n > 26 {
 		t.Errorf("the default card shows %d words (at most about 25): %q", n, s.strs)
@@ -233,7 +244,7 @@ func TestSignInDefaultIsShort(t *testing.T) {
 // (also Enter in the empty field), and the card waits: "Waiting for
 // Slack…" with the badge's calm pulse (about 30 frames a second, never
 // "at once"). Esc stops waiting.
-func TestSignInOpenAndWait(t *testing.T) {
+func testSignInOpenAndWait(t *testing.T) {
 	s := newSignInEnv(t, nil, image.Pt(1440, 900))
 	l := s.a.login
 	if !s.r.Source().Focused(&l.link) {
@@ -277,7 +288,7 @@ func TestSignInOpenAndWait(t *testing.T) {
 
 // Waiting, the card advances by itself when the link arrives from the
 // browser: "Signing in…" with the badge turning, then the app.
-func TestSignInAdvancesWhenLinkArrives(t *testing.T) {
+func testSignInAdvancesWhenLinkArrives(t *testing.T) {
 	release := make(chan error)
 	var mu sync.Mutex
 	var got []slack.SignInInput
@@ -366,7 +377,7 @@ func TestSignInClipboardOnFocus(t *testing.T) {
 
 // During the introduction a link on the clipboard skips to the card and
 // signs in, as a link from the OS does.
-func TestSignInClipboardDuringIntro(t *testing.T) {
+func testSignInClipboardDuringIntro(t *testing.T) {
 	calls := make(chan slack.SignInInput, 1)
 	a := introApp(t, "", func(in slack.SignInInput) error {
 		calls <- in
@@ -436,7 +447,7 @@ func TestSignInPasteSignsIn(t *testing.T) {
 
 // Errors get a few words and the card shakes its head once (reduced
 // motion: no shake); a used link takes the card back from waiting.
-func TestSignInErrorShortCopy(t *testing.T) {
+func testSignInErrorShortCopy(t *testing.T) {
 	cases := []struct {
 		err  error
 		want string
@@ -524,7 +535,7 @@ func TestSignInSSORedirect(t *testing.T) {
 // (Slack's page never shows it) and none about -register-url-handler
 // (every start registers Clack). Open Slack sign-in runs
 // EnsureLinkHandler before the page opens.
-func TestSignInWindowsWords(t *testing.T) {
+func testSignInWindowsWords(t *testing.T) {
 	s := newSignInEnv(t, nil, image.Pt(1440, 900))
 	loginOS = "windows" // newSignInEnv's cleanup puts it back
 	l := s.a.login
@@ -560,7 +571,7 @@ func TestSignInWindowsWords(t *testing.T) {
 // downward, and the tips come in) with this OS's link-handler tip; Esc
 // closes it. Advanced opens the token form in the card's place, takes the
 // focus to Token, keeps its checks, and Esc comes back to the link.
-func TestSignInDisclosures(t *testing.T) {
+func testSignInDisclosures(t *testing.T) {
 	s := newSignInEnv(t, nil, image.Pt(1440, 900))
 	l := s.a.login
 	h0 := l.card.Dy()
@@ -623,7 +634,7 @@ func TestSignInDisclosures(t *testing.T) {
 
 // Reduced motion: the card's pieces only fade while it waits, opens Having
 // trouble? and Advanced and comes back (no offset, scale or blur).
-func TestSignInReducedMotion(t *testing.T) {
+func testSignInReducedMotion(t *testing.T) {
 	for _, reduced := range []bool{true, false} {
 		s := newSignInEnv(t, nil, image.Pt(1440, 900))
 		if reduced {

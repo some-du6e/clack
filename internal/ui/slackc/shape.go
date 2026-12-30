@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"gioui.org/font"
 	"gioui.org/op"
@@ -39,18 +40,28 @@ type shaped struct {
 	asc, desc float32
 	str       string
 	pathDone  bool
+	bmDone    bool
 	path      clip.PathSpec
+	embW      float32
+	embPath   clip.PathSpec
+	embOK     bool
 	bitmaps   op.CallOp
+	bytes     int
 }
 
 type spaceMetrics struct{ adv, asc, desc float32 }
 
 var shapeCache = struct {
 	words map[wordKey]*shaped
+	prev  map[wordKey]*shaped
+	bytes int
 	space map[faceKey]spaceMetrics
 }{words: map[wordKey]*shaped{}, space: map[faceKey]spaceMetrics{}}
 
-const maxShapedWords = 40000
+const (
+	maxShapedWords     = 4000
+	maxShapedWordBytes = 4 << 20
+)
 
 var (
 	fallbackShaperOnce sync.Once
@@ -81,6 +92,7 @@ func fontFor(st *css.Style) font.Font {
 	if fam := st.FontFamily; fam != "" && isMonoFamily(fam) {
 		f.Typeface = theme.MonoTypeface + ", monospace" // not the system Monaco (theme.MonoTypeface)
 	}
+	f.Typeface = webTypeface(st.FontFamily, f.Typeface) // @font-face (fontface.go)
 	return f
 }
 
@@ -125,11 +137,17 @@ func word(k faceKey, s string) *shaped {
 	if w, ok := shapeCache.words[wk]; ok {
 		return w
 	}
-	if len(shapeCache.words) > maxShapedWords {
-		shapeCache.words = map[wordKey]*shaped{}
+	if len(shapeCache.words) >= maxShapedWords || shapeCache.bytes >= maxShapedWordBytes {
+		shapeCache.prev = shapeCache.words
+		shapeCache.words = make(map[wordKey]*shaped, min(len(shapeCache.prev), maxShapedWords)/2)
+		shapeCache.bytes = 0
 	}
-	w := shapeNow(k, s)
+	w, ok := shapeCache.prev[wk]
+	if !ok {
+		w = shapeNow(k, s)
+	}
 	shapeCache.words[wk] = w
+	shapeCache.bytes += w.bytes
 	return w
 }
 
@@ -162,6 +180,7 @@ func shapeNow(k faceKey, s string) *shaped {
 		w.glyphs = append(w.glyphs, g)
 	}
 	w.adv = f26(adv)
+	w.bytes = cap(w.glyphs)*int(unsafe.Sizeof(text.Glyph{})) + len(s) + int(unsafe.Sizeof(shaped{}))
 	if first {
 		m := spaceOf(k)
 		w.asc, w.desc = m.asc, m.desc
@@ -198,18 +217,45 @@ func spaceOf(k faceKey) spaceMetrics {
 	return m
 }
 
+// bitmapsOf returns the cached color-emoji bitmap ops of w.
+func (w *shaped) bitmapsOf(sh *text.Shaper) op.CallOp {
+	if !w.bmDone {
+		w.bmDone = true
+		if len(w.glyphs) > 0 && needsBitmaps(w.str) {
+			w.bitmaps = sh.Bitmaps(w.glyphs)
+		}
+	}
+	return w.bitmaps
+}
+
 // pathOf returns the cached outline and bitmap ops of w.
 func (w *shaped) pathOf(sh *text.Shaper) (clip.PathSpec, op.CallOp) {
+	bm := w.bitmapsOf(sh)
 	if !w.pathDone {
 		w.pathDone = true
 		if len(w.glyphs) > 0 {
 			w.path = sh.Shape(w.glyphs)
-			if needsBitmaps(w.str) {
-				w.bitmaps = sh.Bitmaps(w.glyphs)
-			}
+			n := theme.PathBytes(w.path, len(w.glyphs))
+			w.bytes += n
+			shapeCache.bytes += n
 		}
 	}
-	return w.path, w.bitmaps
+	return w.path, bm
+}
+
+// emboldenedOf returns w's outline grown by emb px (one fill instead of
+// clip.Stroke tessellation), or false for runs in fallback fonts.
+func (w *shaped) emboldenedOf(sh *text.Shaper, emb float32) (clip.PathSpec, bool) {
+	if w.embW != emb {
+		w.embW = emb
+		w.embPath, w.embOK = theme.EmboldenedShape(sh, w.glyphs, emb)
+		if w.embOK {
+			n := theme.PathBytes(w.embPath, len(w.glyphs))
+			w.bytes += n
+			shapeCache.bytes += n
+		}
+	}
+	return w.embPath, w.embOK
 }
 
 func needsBitmaps(s string) bool {

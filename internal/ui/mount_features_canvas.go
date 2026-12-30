@@ -7,6 +7,7 @@ package ui
 import (
 	"context"
 	"image"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -21,7 +22,11 @@ func init() {
 	prev := mkPage
 	mkPage = func(a *App, r Route) View {
 		if id := canvasRouteID(r); id != "" {
-			return a.newCanvasView(id, canvasview.Full)
+			v := a.newCanvasView(id, canvasview.Full)
+			if sec := a.takeCanvasFocus(id); sec != "" { // OpenCanvasAt's section (canvas_open.go)
+				v.FocusSection(sec)
+			}
+			return v
 		}
 		if prev != nil {
 			return prev(a, r)
@@ -113,6 +118,7 @@ var canvasShare func(a *App, id string)
 // OpenCanvas shows a canvas in the side panel, as Slack does for canvases
 // opened from a message, a link or a DM.
 func (a *App) OpenCanvas(id string) {
+	a.canvasNavigated() // a navigation still waiting for its file is dropped (canvas_open.go)
 	if a.secondary.kind != secNone && !a.secondary.hidden {
 		if v, ok := a.secondary.view.(*canvasview.View); ok && v.ID() == id {
 			return
@@ -193,7 +199,7 @@ func (a *App) newChannelCanvas(ch string) {
 		id, err := c.CreateCanvas(ctx, ch, "", "")
 		a.Post(func() {
 			if err != nil {
-				a.Toast("Couldn't create the canvas: " + err.Error())
+				popups.FailedToast(a, "ui: canvases.create", err)
 				return
 			}
 			if a.data != nil {
@@ -248,7 +254,7 @@ func (a *App) CreateCanvas() {
 		id, err := c.CreateCanvas(ctx, "", "", "")
 		a.Post(func() {
 			if err != nil {
-				a.Toast("Couldn't create the canvas: " + err.Error())
+				popups.FailedToast(a, "ui: canvases.create", err)
 				return
 			}
 			a.OpenCanvasFull(id)
@@ -305,7 +311,8 @@ func (a *App) shareCanvasAccess(id, ch, name string) {
 			err := c.ShareCanvas(ctx, id, []string{ch}, level, "")
 			a.Post(func() {
 				if err != nil {
-					a.Toast("Couldn't share the canvas: " + err.Error())
+					log.Printf("ui: canvas share: %v", err)
+					a.Toast("Unable to share canvas. Refresh and try again later.") // the share dialog's failure text
 					return
 				}
 				a.Toast("Canvas shared to " + name) // no Slack key (its toast names the people)

@@ -11,7 +11,7 @@ To see the whole diff against the release:
     diff -ru "$(go env GOMODCACHE)/gioui.org@v0.10.3" third_party/gioui.org
 
 It should show only `gpu/gpu.go`, `widget/index.go`, `widget/editor.go`,
-`widget/text.go`, `widget/label.go`, `widget/clack_spans.go`,
+`widget/text.go`, `widget/label.go`, `widget/clack_spans.go`, `widget/clack_scale.go`,
 `text/shaper.go`, `text/gotext.go`, `text/lru.go`, `op/op.go`, `internal/ops/ops.go`, `app/os_x11.go`,
 `app/clack_gpu.go`, `app/clack_panel.go`, `app/os.go`, `app/os_macos.go`,
 `app/os_macos.m`, `app/os_windows.go`, `app/internal/windows/windows.go`,
@@ -22,7 +22,7 @@ It should show only `gpu/gpu.go`, `widget/index.go`, `widget/editor.go`,
 `app/clack_bounds*.go`, `app/internal/windows/clack_bounds.go`,
 `app/cocoatest/`, `app/clack_cursors/`, `app/os_unix.go`, `app/os_darwin.go`, `app/os_android.go`,
 `app/os_js.go`, `gesture/clack_autoscroll.go`, `io/input/clack_values.go`,
-`internal/ops/clack_size.go`, `op/clack_size.go`, `op/clip/clack_size.go`, `op/clack_whole.go`,
+`internal/ops/clack_size.go`, `internal/ops/reader.go`, `op/clack_size.go`, `op/clip/clack_size.go`, `op/clack_whole.go`,
 `io/input/clack_hover.go`, `io/input/clack_hover_test.go`,
 `font/opentype/opentype.go`, `io/input/pointer.go`, `io/input/key.go`,
 `io/input/clack_release_test.go`, `gpu/clack_release_test.go`,
@@ -56,7 +56,25 @@ It should show only `gpu/gpu.go`, `widget/index.go`, `widget/editor.go`,
 `io/input/clack_focus_test.go`, `io/input/clack_inputidle.go`,
 `io/input/clack_inputidle_test.go`,
 `io/input/clack_reset.go`, `io/input/clack_reset_test.go`,
-`gesture/clack_reset_test.go` and
+`gesture/clack_reset_test.go`, `gesture/clack_hover_cancel_test.go`, `op/paint/clack_external.go`,
+`gpu/clack_external.go`, `gpu/clack_external_test.go`,
+`gpu/internal/driver/clack_external.go`,
+`gpu/internal/d3d11/clack_external_windows.go`,
+`gpu/internal/metal/clack_external_darwin.go`,
+`gpu/headless/clack_external_test.go`, `gpu/headless/clack_size.go`,
+`gpu/headless/clack_size_test.go`, `gpu/headless/clack_rollback_test.go`,
+`io/input/clack_bounds.go`, `io/input/clack_bounds_test.go`,
+`app/clack_startup.go`, `io/input/clack_follow.go`,
+`io/input/clack_follow_test.go`,
+`internal/clickrule/clickrule.go`, `gesture/clack_dblclick*.go`,
+`gesture/clack_clickrun_test.go`, `gesture/clack_windowcount_test.go`,
+`gesture/gesture_test.go`, `internal/clickrule/run.go`,
+`io/input/clack_clicks.go`, `io/input/pointer_test.go`,
+`widget/clack_words.go`, `widget/clack_editor_clicks*_test.go`,
+`app/clack_dblclick*.go`, `app/internal/windows/clack_dblclick.go`,
+`app/clack_titlebar_darwin_test.go`,
+`io/input/clack_unfocused.go`, `io/input/clack_unfocused_test.go`,
+`widget/clack_mask_copy_test.go`, `app/winclip/` and
 these two files (`CLACK_PATCHES.md`, `UPSTREAM.patch`).
 
 ## 1. gpu: drop opacity layers covered by a full-window opaque paint
@@ -139,6 +157,26 @@ in place.
 Test: `internal/ui/canvasview` `TestLayoutPanicRecovered` (a panic with
 pushed transforms, clips and an open macro inside a recording parent; the
 parent then pops and stops cleanly).
+
+Rollback's op keys (2026-11-19, inspect-blur-fast round 2; also
+`internal/ops/reader.go`). An op's key is its Ops, its offset there and
+the Ops' version, which only Reset bumps, and the GPU caches a path's
+vertices, bounds and hash by it. Clack's inspect tool draws each frozen
+frame as the frame's ops rolled back to their checkpoint with the tool's
+drawing appended: what it appends sits at the offsets the frame before's
+did, so a path there (a rounded rect, a stroke) would have been drawn as
+the one before it, cached by the same key (latent: the tool drew only
+plain rects, which aren't cached). Rollback now counts an epoch and keeps
+the lowest offset it went back to since the last Reset; the reader gives
+an op at or past that offset a key of the current epoch. Ops before it
+(the frozen frame itself) keep their keys and cache entries. canvasview's
+rollbacks never reached the GPU, so nothing changes for them.
+
+Test: `gpu/headless` `TestClackRollbackKeys` (a rounded rect and a stroke
+drawn at three places, each after a rollback to the same checkpoint, pixel
+for pixel what a new window draws; after each rollback only the overlay's
+two paths are built again, the content's path before the checkpoint stays
+cached: `ClackFrameStats().PathsBuilt` is 3 in the first frame, 2 after).
 
 ## 4. app: IgnoreGPUBlocklist
 
@@ -1393,6 +1431,7 @@ or straight to the view). Tests: `app/clack_keys_darwin_test.go`
 once each; the log says which came through `doCommandBySelector:`, run
 43663715941 the list above) and `internal/ui` `TestMacInspectKeys`. Not
 in `UPSTREAM.patch`.
+
 ## 30. app: no frame for a display link tick after the animation stopped (macOS)
 
 `app/os_macos.go` (`newOSWindow`'s display link callback). A fix.
@@ -1528,6 +1567,10 @@ Now:
   "gio: Metal drawables again after N frames skipped in …". A
   `nextDrawable` or a present (its `waitUntilScheduled`) of 250 ms or more
   logs how long it held the main thread, at most a line a minute for each.
+- The layer keeps CAMetalLayer's default 3 drawables. From 2026-11-30 it
+  had 2, to save a drawable's memory (about 56 MB on a 5K display): a
+  scroll's frames then waited for the display in `nextDrawable`, on the
+  main thread.
 - A window draws nothing while it's occluded. The delegate reports every
   occlusion change (`gio_onOcclusionChanged`); a window whose last change
   lacked `NSWindowOcclusionStateVisible`, and whose `occlusionState` still
@@ -1624,6 +1667,15 @@ a focus change don't count; a key, an edit and a scroll do) on ci's
 linux-gio job, `internal/ui` `TestInputIdleSeesFocusedWidgetKeys`,
 `TestInputIdleSeesScroll` and `TestInputIdleSeesGrabbedDrag`, and
 `cmd/clack` `TestWaitQuietOnInput`. Not in `UPSTREAM.patch`.
+
+`SetPressHook` (2026-11-23, notify-relatives): the same spot tells a hook
+of each pointer press and key press (not a move, a release, a scroll, an
+edit or a cancel), on the queuing goroutine, before routing. Clack tickles
+the realtime socket with it, as Slack's client does on every mousedown and
+keydown in its windows (client-boot `handleWindowMouseDownEvent`,
+`handleWindowKeyDownEvent`), and a focused widget's keys and a grabbed
+drag never reach a handler at the root. Test: `TestPressHook`; `internal/ui`
+`TestPresenceActivityLikeSlack`.
 
 ## 34. io/input: where the key focus is
 
@@ -2377,6 +2429,171 @@ again: one period alone, an on period over a minute, a negative one, both
 and nothing once the manager is gone); `internal/ui` `TestXSettingsBlink`
 and `TestCaretBlinkWatcherX11`. Not in `UPSTREAM.patch`.
 
+## 48. gesture, io/pointer, app: a run of clicks counts by the platform's rule, as Chromium's does
+
+`internal/clickrule/clickrule.go` (new: `Rule`, `Tap`, `PxPerDp`),
+`internal/clickrule/run.go` (new: `Run`, the counting), `io/input/clack_clicks.go`
+(new: `Router.countClick`) with a `clicks` field and its call in `Queue` in
+`io/input/router.go`, `gesture/gesture.go` (`Click`, `Click.Update`),
+`gesture/clack_dblclick.go` (`ClickRun`, `DoubleClickTime`),
+`io/pointer/pointer.go` (`Event.Clicks`), `app/os_macos.go` (`gio_onMouse`),
+`app/window.go` (the window's px per dp for the tap rule),
+`app/clack_dblclick_windows.go`, `app/internal/windows/clack_dblclick.go`,
+`app/clack_dblclick_macos.go`, `widget/editor.go` (multi-clicks, drags) with
+`widget/clack_words.go` (new).
+
+Upstream makes a press the next click of a run (`NumClicks` 2, 3, …) when
+it comes less than a fixed 200 ms after the last press, wherever it lands.
+Chromium, Slack's desktop app, counts by the platform, and most double
+clicks are slower than 200 ms: on Windows, whose default is 500 ms, two
+clicks 300 ms apart were two single clicks in Clack. The composer's +
+opened and closed its menu instead of running the file chooser (Karim,
+2026-11-17), and a double click on a word placed the caret.
+
+`Click` now counts each press by `clickrule.Current()`, which package app
+sets for its backend in an init:
+
+- Windows: Blink's `WebMouseEventBuilder::Build`
+  (`ui/events/blink/web_input_event_builders_win.cc`), where Chrome's
+  pages get their click counts. A press no later than `GetDoubleClickTime()`
+  after the last, and within half of `SM_CXDOUBLECLK` and `SM_CYDOUBLECLK`
+  of the run's first press, counts on, with no cap. A move or a leave out
+  of that box ends the run, so on Windows `Click` also asks for `Move` and
+  `Drag`. Chromium reads both settings on every event, and so does `Read`
+  on every press: a change in the Mouse settings applies to the next click.
+- macOS: Chromium takes AppKit's count (`[event clickCount]`,
+  `components/input/web_input_event_builders_mac.mm`), so `gio_onMouse`
+  passes it on in the new `pointer.Event.Clicks` and `Click` uses it as
+  is: AppKit's own time and distance, run across widgets as Chromium's is.
+  A press without it (a test's) counts on within
+  `NSEvent.doubleClickInterval`, read on every press, and 2 px.
+- X11, Wayland and the rest: `ui::MouseEvent::GetRepeatCount` and
+  `IsRepeatedClickEvent` (`ui/events/event.cc`), which every native mouse
+  event of Chromium's Linux backends goes through (`InitializeNative`):
+  500 ms (`kDoubleClickTimeMs`; Chromium doesn't read GTK's
+  gtk-double-click-time or XSETTINGS' Net/DoubleClickTime, and neither
+  does this), 2 px either way of the last press (`kDoubleClickWidth`,
+  `kDoubleClickHeight` 4), the same flags, so a press with other
+  modifiers starts over, and a fourth quick click is a single again
+  (`SetClickCount` stops at 3 and its triple-click flag makes the next
+  press's flags differ).
+
+A touch, or a pen (Gio reports both as `pointer.Touch`), counts by its own
+rule on every platform, `clickrule.Tap`, which the mouse's settings don't
+touch: Chromium's gesture detector (`ui/events/gesture_detection`
+`GestureDetector::IsRepeatedTap` and its single tap repeat count, with
+`GestureConfigurationAura`'s values from `gesture_configuration.h`). A press
+no later than 400 ms (`double_tap_timeout_in_ms`) after the last tap's
+release and nearer than 20 dp (`max_distance_between_taps_for_double_tap`,
+plus the detector's .05 epsilon) to that tap's press counts on, if that tap
+stayed within 15 dp (`max_touch_move_in_pixels_for_click`) of where it went
+down; the count goes 1, 2, 3 and round again (`max_tap_count`), and
+modifiers don't count. The first version counted taps by the mouse's rule:
+on Windows a second tap had to land within 2 px of the first, and the
+router's Leave after every touch release went through the box check, so a
+finger lifting a few px from where it went down ended the run; a double tap
+on a word in the composer placed the caret (composer-plus-dblclick review,
+2026-11-22). Distances are dp in the window's scale: `app.Window` keeps its
+px per dp in its router's values (patch 15, `clickrule.PxPerDp`); a router
+without one (a test's) counts 1.
+
+The count is the window's, whatever widget each press lands on. Blink
+takes a press's count from the platform's event
+(`EventHandler::HandleMousePressEvent`: `SetClickCount(mouse_event.click_count)`)
+and resets it for no element, and the platform counts by time and place
+alone (Windows' and X11's counters are process-wide statics, AppKit's per
+window). So the router keeps the window's run (`clickrule.Run`, fed every
+pointer event `Queue` gets, not the state replays) and stamps every press
+with its count in `pointer.Event.Clicks`, and every release with its
+press's, as AppKit does on macOS, where the backend's count stays. The
+first version counted per `Click`: on Linux and Windows the composer's +
+pressed, its menu's scrim pressed on the same spot, then the + again inside
+the double-click time made the + see a double click and open the file
+chooser, where Slack sees a triple click (detail 3, no dblclick) and only
+opens the menu again (composer-plus-dblclick review, 2026-11-22).
+`Click` no longer asks for `Move` and `Drag` on Windows: the router's run
+sees every move. A press of other buttons than the last starts a new run
+(`Run` keeps the buttons): Linux's `ui::MouseEvent::IsRepeatedClickEvent`
+compares the presses' flags, the buttons down with the modifiers, and
+Windows' `WebMouseEventBuilder` counts on only while `result.button ==
+s_last_click_button`. The run used to count any button's press, so a
+right (middle, back) click on a spot then a left click there was the left
+button's double click: the composer's + opened its file chooser, a column
+edge reset, a plugin element got a dblclick and message text selected a
+word (dblclick-relatives review, 2026-11-22).
+
+`ClickRun` gives the count to widgets that read their own pointer events
+(the window's, or for a press that comes without one its own by the
+platform's rule): `Click` gives it its presses, releases, cancels and
+leaves, and a widget that drags (Clack's column resizer, the video
+picture-in-picture's handles) also gives it its drags (`Dragged`). A drag
+past the platform's slop from the press (a tap's: 15 dp) ends the run, so
+the press after it is a single click however soon and near it comes; in
+Chromium a double click can't follow a drag either (Windows ends the run
+when the pointer leaves its box, Linux and AppKit count only a press near
+the last). The handles' first version counted any press within the
+double-click time of the last as a double click, and with a slow setting a
+handle taken again after a drag snapped back to its default width.
+
+An `Editor`'s clicks select as Blink's `SelectionController` does in an
+`<input>` or a `<textarea>` (`widget/clack_words.go`): 2 the word, its
+punctuation a word of its own, a run of spaces, or another character with
+its marks: the segment of ICU's word break iterator with Chromium's rules
+(`clackWordSegment`, UAX #29's WB3 to WB16 from `third_party/icu`'s
+`source/data/brkitr/rules/word.txt`): letters, digits, marks and
+connectors make words, joined over one apostrophe, curly quote, middle dot
+or other MidLetter or MidNumLet mark between letters and one period,
+comma, semicolon, apostrophe or other MidNum mark between digits. A period
+between letters doesn't join them (Chromium's `patches/wordbrk.patch`
+moves the full stops from MidNumLet to MidNum "so that FQDN labels can be
+split at '.'"), nor does a colon (ICU takes it out of MidLetter; Blink's
+`WordBreakSwedish`: "k:a" is two words in English): `fmt.Println`,
+`TODO:fix` and `www.google.com` are words apart. The first version joined
+both, by UAX #29's defaults (dblclick-relatives review). Kana and
+ideographs make runs of their own; ICU's dictionaries split those further
+and Gio has none. On Windows a word takes the whitespace after it
+(`settings.json5` `selectTrailingWhitespaceEnabled`). `ClackWordRange` is
+exported for Clack's rich text, which selects by the same rules. After the
+last word of a line that wraps (the caret at the line's end, or past it,
+where Gio puts the caret at the next line's start), a double click takes
+that word, as Blink's `ChooseWordSide` picks `kPreviousWordIfOnBoundary`
+at the end of a line that isn't its paragraph's (`selection_adjuster.cc`:
+"If the caret is after the last word in a soft-wrapped line ... select
+that last word"); it took the next line's first word.
+3 and more the paragraph with its break (`kParagraph`, "Include the
+paragraph break"), not the visual line. A drag after either extends by that
+granule, keeping the first (`ExtendSelectionAsDirectional`). Upstream
+selected the non-space run around the caret, then the visual line, and
+stopped the drag.
+
+Presses at the same time still count on: Chromium skips those as one
+native event processed twice, but in Gio they're a test's, and upstream
+counted them. `gesture.DoubleClickTime()` is the platform's interval now,
+for code that counts clicks itself (Clack's link clicks in richview, its
+plugin DOM's dblclick in slackc and the composer's seeded click; richview
+and slackc have stock-Gio shims,
+`gio_patch48*.go`). Tests: `gesture` `TestMouseClicks`,
+`TestClackClickRuleDefault`, `TestClackClickRuleWindows` (the rule read
+again after the setting changes), `TestClackClickOSCount`,
+`TestClackClickTaps` (taps under the Windows and Linux mouse rules: 6 and
+19 px apart, lifting 6 px, 400 and 410 ms after the release, the fourth a
+single, a mouse click after a tap), `TestClackClickTapScale` (the router's
+px per dp), `TestClackClickRunDrag` (jitter inside the slop, a drag past
+it, AppKit's count after a drag, a tap's drag); in Clack,
+`TestResizerDragEndsDoubleClick` and `TestPipDragEndsDoubleClick`;
+`TestClackClickWindowCount` (+, scrim, + on one spot: 1, 2, 3);
+`TestClackClickRunButtons` (right, middle or back, then left: a single;
+left, right, left: two singles); `widget` `TestClackEditorDoubleClickWord`,
+`TestClackEditorDoubleClickDragByWord`, `TestClackEditorTripleClickParagraph`,
+`TestClackEditorTrailingSpaceOnWindows`, `TestClackWordRangeLikeChromium`,
+`TestClackEditorDoubleClickWrappedLineEnd`;
+`io/input`'s `TestPartialEvent` expects its presses' count; on real
+windows, `TestClackDoubleClickWindows` (SendInput clicks 400 ms apart at
+`SetDoubleClickTime` 500 and 300; `CLACK_WINDOWS_DBLCLICK_TESTS`, ci's
+windows-applog job) and `TestClackClickCountMac` (AppKit's counts through
+`gio_onMouse`; `CLACK_MACOS_WINDOW_TESTS`, ci's macos job, with a click
+area added to the title bar tests' window).
+
 ## 49. io/input: every handler caught up with where the pointer is
 
 `io/input/clack_reset.go` (new: `Source.ResetPointers`, its command,
@@ -2453,3 +2670,1111 @@ Enter and a its Leave. `gesture/clack_reset_test.go`
 `TestResetPointersClearsBodyHover`, slackc's `TestResetPointersLeavesTree`
 and `internal/ui`'s `TestInspectFreezeResetsHover`. On ci's linux-gio,
 windows-applog and macos jobs. Not in `UPSTREAM.patch`.
+
+## 50. layout: what the list's own scrolling moved it, and ending it
+
+`layout/list.go` (`List.ScrollDelta`, `List.StopScroll`). Accessors:
+nothing upstream behaves differently.
+
+Slack's message list keeps the row on its anchor line (AnchorLayout's
+`ANCHOR_OFFSET`: 64px in a conversation, the top in a thread) where it is
+while rows above it change height: `setHeight` moves the scroll by what
+such a row grew. Clack's message list does the same each frame
+(`internal/ui/messages` `lineRow`), and in a frame where the reader also
+scrolled it has to tell the two apart: the row should be where the
+reader's scroll put it, and only the rest is a height change to make up
+for. `ScrollDelta` is the distance `List.update` took from the gesture (a
+wheel notch's curve, a precise delta, a drag, a fling, middle-click
+autoscroll) in the last `Layout`; comparing positions can't, since the
+rows' sizes and the end clamps move `Position` too.
+
+`StopScroll` ends a running wheel curve or fling. A jump writes the
+scroll (Slack's `scrollToOffset` sets `scrollTop`), and a browser cancels
+the reader's running scroll animation on such a write; without it, a
+jump made while a notch's curve or a fling was still running landed and
+then slid on with the rest of it.
+
+Tests: `layout/clack_list_test.go` `TestListScrollDelta` (0 on the first
+layout, 7 for a 7px precise wheel, 0 when `Position` and the children's
+sizes changed) and `TestListStopScroll` (a notch's curve moves the list
+over two frames, and not after `StopScroll`), on ci's linux-gio job, and
+`internal/ui` `TestJumpHoldsThroughRowsGrowingAbove`. Not in
+`UPSTREAM.patch`.
+
+## 51. op/paint, gpu, gpu/internal: external images (a texture something else made, drawn in the frame)
+
+`op/paint/clack_external.go` (new: `ExternalImage`, `ExternalDevice`,
+`ExternalTexture`, `NewExternalImageOp`), `gpu/clack_external.go` (new:
+`resolveExternal`, `clearTexture`), `gpu/gpu.go` (`texHandle` asks an
+external image first; `renderer.clear1x1`), `gpu/clack_stats.go`
+(`FrameStats.Externals`, `ExternalWraps`),
+`gpu/internal/driver/clack_external.go` (new: `ClackExternal`,
+`ClackExternalTest`), `gpu/internal/d3d11/clack_external_windows.go` (new)
+and `d3d11_windows.go` (`Texture.external`, `Backend.extSamplers`,
+`Release`), `gpu/internal/metal/clack_external_darwin.go` (new) and
+`metal_darwin.go` (`Texture.external`, `Release`). Additions: no op that
+isn't an external image draws differently.
+
+Slack plays a message's video in place with Chromium's `<video>`, under
+its own controls. Clack plays it with the OS's decoder (Media Foundation,
+AVFoundation), whose frames are GPU textures; Gio could draw only the
+`*image.RGBA` of an `ImageOp`, and its Direct3D and Metal backends took a
+texture they didn't make only as a render target (releasing one
+panicked). Uploading every frame through the CPU, as huddle video does,
+makes each a new mipmapped texture, an upload and a mip generation.
+
+- `NewExternalImageOp(e, size, still)` is an `ImageOp` whose source is a
+  header with no pixels, `size` big: only its bounds are read, so clips,
+  opacity layers and transforms work on it as on any image. Its handle is
+  an `externalHandle`; `texHandle` asks it (`ClackExternal`, plain types,
+  as patch 35's `liveImage`) for the texture on the device drawing the
+  frame, once for each paint the frame shows (in `uploadImages`, after
+  `collect` dropped the paints outside the viewport and their clips), on
+  the goroutine drawing the frame. The device and API come from the
+  backend's `ClackDevice`; after the ask the backend forgets its state
+  cache (`ClackForgetState`: patch 37 trusts the context's state, and the
+  ask may have used the immediate context).
+- The ask hands out the texture with a reference of its own (AddRef'd,
+  `CFRetain`ed), taken under the image's lock: a producer closing on
+  another thread can't free the texture between the ask and Gio's use of
+  it (round 1's review). A texture is wrapped (`ClackWrap`: no upload, no
+  mipmaps, linear or nearest), which takes that reference over, and
+  cached under its native handle and `Key`: the same key draws the frame
+  before's wrapper and drops the ask's reference (`ClackDrop`), a new key
+  wraps again, and the old wrapper goes at the end of the first frame
+  that doesn't draw it (`textureCache.frame`), after the GPU finished the
+  frame that drew it last (Metal's `BeginFrame` waits for the previous
+  command buffer). Direct3D 11 samples the view with one of the
+  backend's two clamped samplers (MinLOD and MaxLOD 0: the view's first
+  level, whatever its count), releasing only the view; Metal samples the
+  texture with patch 37's shared sampler.
+- No texture (`ok` false, or a device that can't draw external textures:
+  OpenGL, Vulkan, which never ask) draws the still, stretched over the
+  op's size the same way. A still that is itself external, or live and
+  showing an external image (a viewer's player over the inline player's
+  last frame), is resolved in turn, at most four deep (`resolveImage`); a
+  zero or uniform still, one nested deeper, and any source whose pixels
+  are shorter than its bounds (an external op's header) draw nothing: a
+  1×1 transparent texture the renderer keeps (every image paint needs a
+  texture to bind), never an upload of the header.
+- The ask may copy, sync and query on the device's immediate context
+  (Media Foundation's ring is a `CopyResource` and keyed-mutex calls), and
+  must leave its pipeline state as it found it: `ClackForgetState` resets
+  patch 37's cache, not the rasterizer state Gio sets once.
+- The texture must be of an sRGB format (`R8G8B8A8_UNORM_SRGB`,
+  `BGRA8Unorm_sRGB`): Gio samples images decoded to linear light, as the
+  textures it makes are.
+
+`FrameStats.Externals` counts the asks and `ExternalWraps` the wrappers a
+frame made. `ClackExternalTest` lets tests make a texture on the device,
+see its handle (`ClackNative`), hand out a reference (`ClackRetain`), read
+its reference count (`ClackRefs`) and the wrappers held (`ClackWrapped`).
+Under patch 46's partial frames each wrapper has a texture id of its own
+for the ops' signatures (`cache.nextID` when it's made, the entry's on a
+hit, `clearID` for the 1×1): a new key (the decoder's next frame) damages
+only its op's rectangle, a frame drawn again with the same key nothing.
+
+Clack's callers are behind `internal/media`'s `gio_patch51.go` /
+`gio_patch51_stock.go` pair; a stock Gio build draws the still (the
+poster). Tests: `gpu/clack_external_test.go` (`TestDrawOpsExternalImage`:
+the renderer's own `uploadImages`/`texHandle` against a device that counts
+wraps, releases, drops, forgets and every native reference: one ask per
+paint shown and none outside the viewport, one wrap per key, each ask's
+reference kept by a wrapper or dropped, the old wrapper released, the
+still without a texture, nothing for a zero or uniform still, no ask on a
+device without the interface; `TestDrawOpsExternalNestedStill`: external
+and live stills resolved in turn, too deep drawing nothing), on ci's
+linux-gio job; `gpu/headless/clack_external_test.go`
+(`TestClackExternalImage`: a texture the device made, drawn through its
+native handle under a rounded clip, an opacity layer and a rotating,
+magnifying transform, gives every pixel of an `ImageOp` of the same image;
+`TestClackExternalKeys`: the same key wraps nothing, a new key once, new
+pixels under a new key show, no texture draws the still, a zero or uniform
+still nothing; both check the texture's native reference count is back
+where it was once the wrappers go; `TestClackExternalPartial`: with partial
+frames, the same ops and key again damage nothing, a new key only the op's
+rectangle, and that frame is the whole frame's pixels), on ci's
+windows-applog (Direct3D 11, WARP) and macos (Metal) jobs; on llvmpipe
+(linux-gio) they check that the op draws its still and never asks (the
+partial test skips there). Not in `UPSTREAM.patch`.
+
+## 52. gpu/headless: a window's framebuffer takes a new size
+
+`gpu/headless/clack_size.go` (new: `Window.SetSize`).
+
+A headless window had one size for its life: its framebuffer texture
+was made with it. Clack's inspect tool renders one shot per pick, each
+its own size, and made a window (a context, a device and a GPU) for
+every shot: 4 to 35 ms on WARP and llvmpipe, 1.2 s for the first in a
+process on llvmpipe (its shaders compiled), with its glyph paths and
+images uploaded afresh every time. `SetSize(width, height)` makes a
+framebuffer texture of that size on the window's device and lets the old
+one go; the context, the device and the GPU, with its caches, stay. A
+session of the tool makes its window as it starts, off the UI goroutine,
+and its one shot gives it the shot's size (`internal/ui/inspect`
+shooter.go): what the shot saves is the context made in the pick's wait.
+The kept caches would matter only to a session taking several shots, and
+a session takes one.
+
+Tests: `gpu/headless/clack_size_test.go` (`TestClackSetSize`: frames of
+three sizes through one window are pixel for pixel what new windows of
+those sizes draw, on the same GPU; the two paths drawn in every frame are
+built once, not again after a SetSize: `ClackFrameStats().PathsBuilt` is 1
+after each, the frame's own path; an empty size is refused), on ci's
+linux-gio (llvmpipe), windows-applog (WARP) and macos (Metal) jobs. Not
+in `UPSTREAM.patch`.
+
+Merging (2026-11-19). Patches 50 (thread-open-root), 51 (video-playback)
+and 52 were made side by side from the same ui, so the second branch to
+merge conflicts in this file (the file list at the top, and the sections
+at the end) and, with 51, on ci.yml's three `-run '^(…)$'
+gioui.org/gpu/headless` lists (linux-gio, windows-applog, macos), where 51
+adds `TestClackExternal*` and 52 `TestClackSetSize|TestClackRollbackKeys`.
+Keep both sides: both file lists' names, the sections in number order,
+and on each `-run` line the union of both alternations. Taking one side
+of a `-run` line leaves every job green with one patch's tests no longer
+run anywhere; `.github/scripts/headless-tests.py` (ci's linux-build)
+fails the push instead: every `TestClack` function in `gpu/headless`
+must be in all three lists, and the lists must match.
+
+As the branches stood on 2026-11-19: video-playback also carries §53
+(io/input, a tag's area: `io/input/clack_bounds*.go` in its file list),
+so its side of the closing hunk holds §51 and §53; split it to put §52
+between them (51, 52, 53). With thread-open-root, CLACK_PATCHES.md
+conflicts only in the closing sections, and flake-check.yml conflicts
+where both branches add jobs after the same one: the hunks interleave
+this branch's `inspect-blur-fast` job with thread-open-root's
+`thread-open-root` and `jump-reactions`, and keeping both sides hunk by
+hunk gives a workflow file GitHub rejects. Keep each job whole (each
+with its own `steps:` and `exit $rc`): the simplest way is one side's
+file with the other side's jobs appended whole, as this branch did with
+ui's `theme-contrast-4` and `fileurl-dotdot` in round 2.
+
+## 53. io/input: a tag's area, and what of it its clip areas show
+
+`io/input/clack_bounds.go` (new: `Router.AreaBounds`, `Source.AreaBounds`),
+`io/input/clack_bounds_test.go` (new). Additions only.
+
+A widget can't learn where Gio drew it: its ops don't know their
+transform, and a list positions its children with offsets they don't
+see. Clack's video tiles need their share of the scrolling list they're
+in, wherever that list is (the channel, a thread pane, the Threads and
+Unreads views, Later): Slack's useScrollDockTrigger docks a playing video
+scrolled under 10% visible (Clack pauses it until the mini player comes).
+The router already holds every frame's clip areas as a tree, with their
+transforms, for hit testing.
+
+- `AreaBounds(tag)` is the window rectangle of the clip area `tag` was
+  registered on with `event.Op` in the last frame, and that rectangle
+  clipped to each clip area above it (`ClipFor`): what of it showed. false
+  for a tag that had no area. A rounded or path clip counts as its
+  bounding rectangle, as in hit testing.
+- `Source.AreaBounds` is the router's, so a widget asks it through
+  `gtx.Source` during its layout (one frame late, which a scroll's pause
+  doesn't mind).
+
+Tested by `TestClackAreaBounds` (a tile half out of a scrolled viewport),
+in every job that runs `io/input`'s tests. Not in `UPSTREAM.patch`.
+
+## 54. widget: a single-line editor centres its line, and the caret is Blink's
+
+`widget/text.go` (`textView.lineShift`, `caretRect`; `Layout`,
+`ScrollBounds`, `Dimensions` and `PaintCaret` use them),
+`widget/clack_scale.go` (`SetDeviceScale`, `DeviceScale`).
+
+Karim, 2026-11-20 (Windows, alpha.112): channel details' "Add agents and
+apps to #clack" modal drew its search's caret from near the input's top
+padding down to the placeholder's x-height. The picker gives its editor
+a 28 dp row (`layout.W` keeps the minimum height), and Gio drew the line
+at the top of the view, so text and caret sat 5 px (1x) above the
+placeholder centred in the box. Every input that hands its editor a box
+taller than its line did the same.
+
+- A single-line view taller than its line now draws the line lower, by
+  `lineShift`: the baseline goes `(height - ascent - descent)/2 + ascent`
+  from the top, ascent and descent each rounded, the half-leading
+  floored. That is where Blink puts it: a single-line input centres its
+  inner editor (html.css,
+  `input::-webkit-textfield-decoration-container`, `align-items:
+  center`), its line puts the font's content area in the middle with
+  the leading floored (`CalculateLeadingSpace`,
+  core/layout/inline/inline_box_state.cc), and the placeholder takes the
+  editor's first baseline (`BlockLayoutAlgorithm::
+  HandleTextControlPlaceholder`, core/layout/block_layout_algorithm.cc).
+  The shift is the view's vertical scroll offset (negative), so text,
+  selection, `Regions`, the caret, the IME and pointer hits all move with
+  it; `ScrollBounds` pins it, and `Dimensions().Baseline` reports the
+  moved baseline. A view no taller than its text is as before.
+- The caret is Blink's bar caret (`ComputeLocalCaretRectAtTextOffset`,
+  core/layout/inline/caret_rect.cc; `LocalCaretRectForEmptyElement`,
+  core/layout/layout_box_model_object.cc): the font's height on the
+  baseline, ascent and descent each rounded (`FontMetrics`,
+  platform/fonts/font_metrics.cc: 18 px for Lato at 15 px, where Gio's
+  rounded-up 19), `LocalFrameView::BarCaretWidth` wide (max(1, device
+  scale) device px, pixel-snapped: 1 px at 1x, where Gio drew 2, and 2 at
+  1.5x and 2x), its left edge the caret's x less half its width, rounded
+  and kept inside the line box in the text's own coordinates
+  (`ClampAndRound`: from 0 to the wider of the view and the text), then
+  scrolled, so at the start of a line it starts there and a caret
+  scrolled out of the view is clipped, never pulled onto its edge (Gio's was centred on x and cut in half by the view's
+  left edge: 1 px at 2x). `caretWidth`, the narrowest a view is, is that
+  whole width (Gio's was half of it), so an empty field laid out at its
+  natural width holds the whole caret.
+
+The device scale is the screen's alone: `BarCaretWidth` is
+`WindowToViewportScalar(1)` (local_frame_view.cc), and page zoom (Slack's
+View > Zoom) never widens the caret. Clack zooms by scaling the window's
+Metric, so its window records the unzoomed `PxPerDp` each frame with
+`widget.SetDeviceScale` (a value on the window's router, patch 15), and
+`DeviceScale` reads it back, falling back to `PxPerDp`. At 2x zoomed to
+125% or 150% the caret is 2 px, not 3.
+
+Clack's composer draws its own caret (internal/ui/composer) and takes
+the same rules there: rounded metrics, the device scale's width, its
+left edge from the pen's unrounded x.
+
+Tests: `internal/ui/views` `TestCaretAlignViewsInputs` (the agents
+invite and posting permissions pickers, the line centred in their 28 dp
+row, and the views' search box) and `internal/ui/popups`
+`TestCaretAlignPopupsField` (popups' `field`, 36/15 with an icon and
+44/18), at 1x, 1.5x and 2x in both themes, measure the caret's top,
+bottom, width and x against the placeholder's and the typed text's ink
+(`internal/ui/theme/carettest`, whose `TestCaretAlignEditorBox`,
+`TestCaretAlignZoomedWidth` and `TestCaretScrolledOutOfView` cover the
+centred line's exact place, the zoomed width and a caret swiped out of
+view), on llvmpipe, WARP and Metal:
+flake-check's `caret-align` job (dispatch with `only=caret-align`).
+Not in `UPSTREAM.patch`.
+
+## 55. internal/egl: EGL_DEFAULT_DISPLAY stays initialized for the process
+
+Every headless window (`gpu/headless` on Linux and the BSDs) opens its
+context on `EGL_DEFAULT_DISPLAY`, one display for the whole process, and
+`Context.Release` ended with `eglTerminate` on it. So releasing one window
+took the display away from every other one (their next frame failed with
+`eglMakeCurrent` 0x3008: the inspect tool's per-shot window took a test's
+long-lived window down, 2026-11-14), and each new window brought the
+display up again, a new connection to the X server and a new driver load
+each time (train-129's linux-gio job 136849179543 had Mesa fail one of
+them, `eglInitialize` 0x3001, in `TestClackRollbackKeys`). A context on
+`EGL_DEFAULT_DISPLAY` (asked for, or fallen back to) now leaves it
+initialized on Release; a second `eglInitialize` of an initialized display
+is a no-op in EGL. Contexts on a window's own native display (the app's
+X11 and Wayland windows) still terminate it.
+
+Tests: `gpu/headless` `TestClackWindowOutlivesAnother` (two windows, the
+second released, the first still draws: red before the patch). Not in
+`UPSTREAM.patch`.
+
+## 56. app: the driver's startup points, for the app's launch timeline
+
+`app/clack_startup.go` (new: `SetStartupMark`), `app/window.go`
+(`init`, `validateAndProcess`), `app/os_macos.go`
+(`gio_onStartupPoint`, `gio_onFinishLaunching`, `newWindow`),
+`app/os_macos.m` (`gio_main`, `GioAppDelegate`'s
+`applicationWillFinishLaunching:` and `applicationDidFinishLaunching:`),
+`app/clack_bounds_macos.go`
+(`displays`, `readScreens`, `snapshotLaunchScreens`), `app/os_windows.go`
+(`Configure`), `app/os_x11.go` (`newX11Window`); `SetQuitHandler` and
+the stub menu's Window items (`gio_main`, `gioQuit:`).
+
+Karim, 2026-11-21: "Make launching the app take less than a Mac app
+bounce." macOS bounces an app's Dock icon from the launch until it
+finishes launching, so a launch's timeline needs the points only the
+driver sees: when NSApplication finished launching, when the window
+went on screen, when the GPU's first context and pipelines were made and
+the first frame presented. `SetStartupMark(f)` makes `f(name, at)` hear
+each of them once per process, the first time any window reaches it:
+`gio-init` (Window.init done), on macOS `appkit-app` (NSApplication
+made, its delegate set), `appkit-run` (`[NSApp run]` about to start),
+`will-finish-launching` (the delegate's
+`applicationWillFinishLaunching:`), `launched`
+(`NSApplicationDidFinishLaunchingNotification`), `activated` (the end of
+the delegate's `applicationDidFinishLaunching:`), `window-create`,
+`window-view` and `window-ns` (newWindow's main-thread block starting,
+its view with the Metal layer and display link, its NSWindow), then
+`window-shown` (`makeKeyAndOrderFront:`, `ShowWindow` or `XMapWindow`
+returned), `gpu-context` (the first `NewContext`), `gpu` (the first
+`gpu.New`) and `presented` (the first `Present` that didn't fail). Each
+point is an atomic flag; the hook runs on the thread that reached it (the
+AppKit main thread for the macOS points) and must not block. cmd/clack
+sets it to a goroutine calling `applog.MarkAt`; nothing else does.
+
+The launch's first `displays()` (macOS) no longer waits for the main
+thread's queue, which AppKit serves only once NSApplication finished
+launching: `applicationWillFinishLaunching:` reads the screens
+(`snapshotLaunchScreens`, on the main thread, once) and `displays()`
+takes them when they come before its own main-thread read does (once,
+and only during the launch: `applicationDidFinishLaunching:` drops them
+after the windows asked for in it opened, `retireLaunchScreens`; kept
+until a first call, they were that call's screens however late it came,
+a runner's Dock before it settled in TestDisplaysMac). Clack reads the displays for the main window's
+place (winbounds.go), so the window is created the moment the launch
+finishes instead of one main-queue round trip later (15-70 ms on CI).
+
+A window asked for before the launch finished (newWindow, which waited
+for `launched` and then queued its main-thread block) now opens inside
+the delegate's `applicationDidFinishLaunching:`, after it made the app
+regular and active (`openAtLaunch`, `gio_onLaunchActivated`): the
+canonical place for an app's first window. The queued block waited for
+AppKit's post-launch work, 30-50 ms on CI. A window asked for later opens
+as before.
+
+The stub menu `gio_main` makes (until an app installs its own; Clack's
+installs after its first frame) has, besides Hide, a Window menu with
+Minimize (Cmd+M, `performMiniaturize:`) and Close (Cmd+W,
+`performClose:`, the red button's path), and its Quit (Cmd+Q) is
+`gioQuit:`: the app's `SetQuitHandler` function on its own goroutine when
+one is set (Clack's Quit: the window closes, the session and logs flush),
+`terminate:` otherwise.
+
+Read by `.github/perf/launch.py` (flake-check's `launch-speed-*` jobs and
+ci's macos launch budget). Not in `UPSTREAM.patch`.
+
+## 57. io/input: a frame when an area a widget follows moves
+
+`io/input/clack_follow.go` (new: `Router.FollowArea`, `Source.FollowArea`,
+`FollowAreaBy` on both, `Router.followFrame`), `io/input/router.go` (the `follow` field; `Frame`
+calls `followFrame` once the frame's areas are collected). An addition:
+nothing changes for a program that doesn't call `FollowArea`.
+
+A canvas's channel card follows its mention, as Quip's positioners do:
+they measure the bubble's anchor again after every DOM change and
+scroll. In Clack the mention learns its window position from patch 53's
+`AreaBounds`, the only place Gio keeps where a list put its rows, and that
+answers with the last frame's area. A collaborator's edit that inserts a
+block above the mention moves it in one frame, and nothing asks for the
+next: the pointer rests on the card, so no pointer event comes, and the
+card would stay where the mention was until the pointer moved.
+
+- `FollowArea(tag)` is `AreaBounds(tag)`, and notes where it said the
+  area was (or that it had none).
+- `Frame`, given the ops that layout produced, compares each noted tag's
+  new area with the noted one. When it moved, came or went, the router
+  asks for a frame at once (`WakeupTime`'s zero time, as an
+  `InvalidateCmd` with no `At`). The notes last one frame: the next layout
+  reads again, so an area that stays put asks for nothing, and the
+  widget's next read sees where it went. The wake goes through patch 10's
+  `ExecuteHook` as an `op.InvalidateCmd{}`, so the idle probe names
+  `followFrame` as that frame's asker.
+- `FollowAreaBy(tag, by)` is `FollowArea` for a reader that draws nothing
+  by the area: a change asks for a frame at `by`, not at once. slackc reads
+  where every plugin tree is this way, to tell JS its rects: read with
+  `FollowArea`, a scrolled list, which moves every patched row in every
+  frame and brings new ones in, laid the window out once more for each. Two
+  readers of one area get the earlier time.
+
+Like `AreaBounds`, `FollowArea` answers in the router's coordinates:
+those of the ops the window hands the router, which wrap the client's
+frame in `op.Offset(w.lastFrame.off)`. Under Gio's own decorations
+(Wayland with no xdg-decoration, such as GNOME's Mutter) that is the
+title bar's height, and FrameEvent coordinates leave it out. Clack
+subtracts the frame root's own area origin (`App.FrameOrigin`: the root
+pointer tag's `AreaBounds`) wherever it mixes the two.
+
+A widget could ask for a frame after each of its reads instead, with no
+patch. That costs a frame after every frame while it follows, and still
+misses a move made in the frame that answers it (the change and the
+widget's frame coalesce into one, which then reads the old place).
+
+Tests: `TestClackFollowArea` (an area that stays put, moves, goes and
+comes back; a move nothing read, another tag's area), in every job that
+runs `io/input`'s tests. In Clack: richview's canvas-card follow
+(`internal/ui/richview/gio_patch57.go`) and `internal/ui`'s
+`TestHoverCardAnchorCanvas*`. Not in `UPSTREAM.patch`.
+
+## 58. app: macOS's terminate: asks the program first (TerminateEvent)
+
+`app/os_macos.m` (`GioAppDelegate`'s `applicationShouldTerminate:`,
+`gio_replyToTerminate`), `app/clack_exit_macos.go` (new:
+`gio_onShouldTerminate`, `replyToTerminate`), `app/clack_exit.go` (new:
+`TerminateEvent`).
+
+The Dock's Quit, logging out, restarting and shutting down, and a quit
+Apple Event (`osascript -e 'quit app "Clack"'`, Activity Monitor's Quit)
+all reach `-[NSApplication terminate:]`. Gio's delegate had no
+`applicationShouldTerminate:`, so AppKit answered for it (terminate now)
+and called `exit()`: no Go code ran, and Clack ended with no exit line,
+no session flush and no window teardown; the next start blamed a kill or
+a crash (review of karim-1118, 2026-11-19). Electron, Slack's shell,
+overrides `terminate:` so the app's own quit runs
+(shell/browser/mac/electron_application.mm).
+
+Now the delegate asks the program: a program ranging over `app.Events`
+gets a `TerminateEvent` (delivered on the main thread, inside the
+callback, as `URLEvent`s are) and AppKit waits for it
+(`NSTerminateLater`), running the main run loop in its modal panel mode,
+which still serves the main dispatch queue (`runOnMain`, so
+`Window.Perform` and frames go on). The program quits as its own Quit
+does and the process ends when it exits; `replyToTerminate` answers
+AppKit for a program that carries on. One that took the event and
+neither ends nor answers within 15 s (a program ranging over `Events`
+that ignores it) is terminated then. A program that doesn't range over
+`Events` (`app.Main`) is terminated now, as before. Clack's main loop
+logs the reason and records it first, then quits (cmd/clack/main.go).
+
+Tests: `app/clack_exit_darwin_test.go` (`TestTerminateEventMac`,
+CLACK_MACOS_WINDOW_TESTS on ci's macos job): AppKit's `terminate:`
+(`cocoatest.Terminate`) brings a `TerminateEvent`, the main thread runs
+work while AppKit waits, and after `replyToTerminate(false)` a second
+`terminate:` asks again. Clack's end to end: ci's macos step "macOS quit
+Apple Event (Gio patch 58)" quits a signed-out Clack.app with
+`osascript` and finds its exit line in clack.log and in its run record.
+Not in `UPSTREAM.patch`.
+
+## 59. app: X11's IO error handler lets the program say why it ends (X11ConnectionLost)
+
+`app/clack_exit_x11.c` (new: `gio_x11IOError`,
+`gio_x11SetIOErrorHandler`), `app/clack_exit_x11.go` (new:
+`gio_onX11IOError`), `app/os_x11.go` (the handler installed after
+`XOpenDisplay`), `app/clack_exit.go` (new: `X11ConnectionLost`).
+
+With no handler of its own, a Gio program whose X server connection
+breaks (the X session ends before any SIGTERM comes, the server crashes
+or is killed, xkill) goes through Xlib's `_XDefaultIOError`, which
+prints "X connection … broken" and calls `exit(1)`: Clack ended with no
+exit line (review of karim-1118). Now Xlib's IO error handler calls
+`X11ConnectionLost` when it's set, then exits with status 1 as the
+default handler does: an IO error handler must not return. Clack logs
+and records its exit line there, flushing at most a second.
+
+Tests: `app/clack_exit_x11_test.go` (`TestX11ConnectionLost`,
+CLACK_X11_ASKED_TESTS on ci's linux-gio job): a helper process draws a
+window on a private Xvfb, the test kills that Xvfb, and the helper calls
+`X11ConnectionLost` and exits with status 1. Not in `UPSTREAM.patch`.
+
+## 60. gesture: a Hover ends on a Cancel of any pointer
+
+`gesture/gesture.go` (`Hover.Update`): a `pointer.Cancel` clears the
+hover whatever its `PointerID`; a Leave still has to name the pointer
+that entered. `Click` already ends its hover on any Cancel.
+
+A tag the router doesn't see in a frame's ops loses its handler, and the
+events queued for it go with it (`Router.Frame`). A Hover the pointer
+left in such a frame never reads that Leave: a message's gutter time is
+drawn only while its row is hovered, so moving off the time straight into
+the next row skips it, and a row scrolled away goes the same way. When
+the tag is laid out again the router makes a new handler, whose first
+event is `ResetEvent`'s `pointer.Event{Kind: pointer.Cancel}`, with
+pointer id 0. On Windows Gio numbers the mouse 1 (`EnableMouseInPointer`,
+GET_POINTERID_WPARAM), so Hover kept the dropped hover: the gutter time's
+tooltip came up at once over the next message and stayed (the
+patched-tooltips review, 2026-11-22). Patch 49 sends the mouse's own id
+for the inspect tool's reset; this is the router's reset of a single
+handler, which patch 49 doesn't reach. macOS and X11 number the mouse 0,
+so they never showed it.
+
+Every `gesture.Hover` in Clack takes the fix: the sidebar's headings,
+draft pencil and outbox, the thread title, the Activity, Later, Threads,
+Unreads and pins rows, the search list, invites, the channel card's face,
+the composer's attach menu and GIF picker, the huddle suffix, workflow,
+code-channel and agent nuggets.
+
+Tests: `gesture/clack_hover_cancel_test.go`
+(`TestClackHoverEndsOnResetCancel`: the pointer leaves in a frame that
+doesn't lay the Hover out, for mouse ids 0 and 1), in ci's linux-gio
+job. In Clack: `internal/ui/messages`' `TestGutterTimeTipEndsOnWindowsMouse`
+(the gutter time's own trigger). Not in `UPSTREAM.patch`.
+
+## 61. io/input: an InvalidateCmd asks for its frame and replays nothing
+
+`io/input/router.go` (`Router.execute`): an `op.InvalidateCmd` records its
+wakeup (`executeCommand`: the earliest asked for) and returns, deferring
+or not. It no longer takes the immediate path, which keeps the first
+state change, truncates the rest and queues their events again
+(`requeue`, patch 28) to replay them from the new state.
+
+An `InvalidateCmd` changes no input state and sends no events, so the
+replay redid every queued event's hit testing, enter/leave and delivery
+for nothing, each time a widget asked for a frame in the middle of
+layout. That is most of them: tooltips in their hover delay, spinners,
+the peek card's animate-in, carousels, debounces, a focused editor's
+caret (`widget.Editor`, every frame while focused), Gio's own
+`material` loader and button ink. Each stateful router patch had to
+learn to tell a replay from new input (28's key log, 48's click count,
+33's last-input time still counts a replay as input). The composer's
+lost click of 2026-11-17 came through this path (a + turn ticking while
+a scrim's click was still queued); the hub review of 2026-11-22 found
+its carousel doing the same.
+
+Commands that change the input state (`key.FocusCmd`, `SelectionCmd`,
+`SoftKeyboardCmd`, `SnippetCmd`, `pointer.GrabCmd`, `clipboard.ReadCmd`,
+patch 49's reset) keep the immediate path and its replay: the queued
+events must be delivered from the state they make. `clipboard.WriteCmd`
+changes none either and still replays; it runs only on a copy.
+
+`Router.replayed` counts the events an immediate execution queued again,
+for the tests.
+
+Tests: `io/input/clack_invalidate_test.go`
+(`TestClackInvalidateReplaysNothing`: a handler laid out first ticks while
+a later one's press and release are queued; nothing is replayed, the
+later handler reads both once, the wakeup is the earliest asked for;
+`TestClackInvalidateWhileDeferring`: recorded at once while a focus
+change waits for the next frame; `TestClackFocusCmdStillImmediate`: the
+focus change still replays the queue and is read in its frame), in ci's
+linux-gio job. In Clack: `internal/ui/popups`' `TestTickersKeepLaterPresses`
+(a press on a button laid out after a tooltip in its delay, a loading
+spinner, a peek card animating in and a focused editor: one click each,
+and each ticker's wakeup on its cadence). Not in `UPSTREAM.patch`.
+
+## 62. internal/stroke: a near-zero segment strokes without NaN
+
+`internal/stroke/stroke.go`: `strokePathNorm` takes a segment's normal
+from the whole segment (`p2 - p0`) when the derivative at the end it's
+asked for is zero, and `ArcTransform` returns the identity for a circle
+of radius 0 instead of scaling by `1/0`. `StrokeQuads.addLine` asks for
+the t = 1 normal with the segment's own start, not the offset start it
+has already moved p0 to (that fallback reads p0; a non-degenerate t = 1
+normal never does): from the offset start, a near-zero closing line's
+"whole segment" points about a half-width across the stroke, and both
+sides ended a half-width along the tangent, a 2·hw jump that left
+sub-pixel holes (ring-seam-2, from ring-seam's review).
+
+A ring drawn as `MoveTo`, `ArcTo(c, c, 2π)` and `Close` doesn't land
+exactly: `ArcTo` cuts a whole turn into 16 segments and steps its
+rotation matrix 32 times in float32 (twice a segment), the pen
+ends a float's error from the start, and `Close` adds a segment of about
+1e-5 px. Its midpoint control point rounds onto one of its ends, so the
+normal there was zero; the round join after it then started its arc on
+the pivot itself, a circle of radius 0, and every point of the stroke's
+outline after it was NaN (Karim's stray line under the intro's check
+badge, Windows α.146, 2026-11-22: a thin line in the ring's colour down
+from its 3 o'clock point). llvmpipe drops a NaN quad; other GPUs don't
+have to.
+
+Tests: `internal/stroke/clack_ring_seam_test.go`
+(`TestClackRingSeamClosedRing`: rings of 2 to 250 px, 1 to 7 px wide, on
+sub-pixel centres, closed as ArcTo leaves them and one float step short
+on the side whose closing midpoint rounds onto the start, the same on
+every architecture; their outline's loops each close, no NaN, nothing off
+the ring's band; `TestClackRingSeamSweeps`: open arcs swept from 0.9 of a
+turn to a whole one, the spinners'; `TestClackRingSeamTinyFirstSegment`:
+polylines whose first segment is one float step, no NaN and no hole by
+their start, which addLine's t = 1 normal left), in ci's linux-gio job and
+on arm64 in macos-idle (its compiler fuses multiply-adds).
+
+`gpu/clack_ring.go`, for tests on every backend: `ClackStrokeNaNs` counts
+the stroked paths the renderers built whose outline has a NaN point
+(`buildVerts`). What a GPU does with NaN differs (llvmpipe drew the
+column, WARP and Metal a faint mark or nothing), so Clack's ring tests
+(`internal/ui/ring_seam_test.go`) fail on the count, not on pixels alone:
+`TestRingSeamCloseByFloatError` strokes a ring closed one float step
+short through the real renderer, on linux-gio, windows-applog (Direct3D
+11) and macos-idle (Metal). Not in `UPSTREAM.patch`.
+
+## 63. dropped: path coverage in 32-bit float on GL
+
+Dropped 2026-11-23 (ring-seam-2), before any release shipped it. It put
+`R32F` first in `gpu/internal/opengl/opengl.go`'s `floatTripleFor`
+(desktop GL 3, GLES 3 with `EXT_color_buffer_float` and
+`EXT_float_blend`), with a `gl.R32F` constant; both are gone, and GL is
+back on Gio's `R16F`.
+
+What it fixed: the stencil pass adds each outline segment's signed
+coverage into a float texture from the segment down to the path's
+bottom, and a closed outline's segments cancel below it. In half float
+(11 bits) the many partial sums where an outline runs vertical (a ring's
+or a circle's left and right sides) leave up to 1% behind, a column under
+the shape to its bottom: invisible on a light background, up to 23/255
+on black (sRGB). In 32-bit float the sums cancel on llvmpipe.
+
+Why it went: speed. The coverage and intersection atlases take 4 bytes a
+texel instead of 2 (about 36 MB instead of 18 for a 4K window), and the
+stencil pass's clear and One/One blend move twice the bytes. perf.yml's
+gated job on llvmpipe, 2026-11-23:
+
+- ui → ring-seam-2 with it (run 45125099421, which also carries
+  RingPath): idle frame median 48.4 → 57.5 ms (+18.6%), scroll frame
+  median 52.0 → 56.1 ms (+7.8%), idle RSS 313 → 333 MB. The gate failed
+  on all three.
+- ring-seam-2 → the same tree without it (45132400754, R32F alone): idle
+  frame median 68.8 → 61.9 ms (-10.0%), scroll 69.1 → 66.6 ms (-3.7%),
+  idle RSS 321 → 311 MB.
+
+llvmpipe rasterizes on the CPU, its worst case, but a 10-19% idle frame
+for a sub-1% column isn't worth it. Direct3D 11 (WARP) and Metal keep a
+column like it even with 32-bit coverage (WARP was given blendable
+R32_FLOAT), so its cause there is elsewhere.
+
+Known issue, every backend: a column of under 1% (up to 23/255 on black)
+under rings and filled circles, from half-float coverage. Karim's line
+(patch 62) was a different, full-strength fault, and is fixed.
+
+What stays (patch 62's tests): `gpu.ClackCoverageBits` (each backend's
+`NewTexture` for `TextureFormatFloat`, through `driver.ClackCoverageBits`)
+says which coverage the last renderer made, 16 or 32 (GL's RGBA float
+fallback). The ring tests set their off-band bar from it: 32/255 on half
+float, 16/255 on 32-bit. `internal/ui`'s `TestRingSeamRingAt` (ringAt at
+seven radii, four widths, four scales, sub-pixel centres),
+`TestRingSeamDoneBadge` (the intro's check badge through its pop),
+`TestRingSeamSpinnerSweep` (`popups.InfiniteSpinner` through its turn)
+and `TestRingSeamCloseByFloatError`: nothing drawn more than 3 px off the
+ring's band, the ring drawn at its seam and across from it, and no NaN in
+a stroke outline, on llvmpipe (linux-gio), Direct3D 11 WARP
+(windows-applog) and Metal (macos-idle). Not in `UPSTREAM.patch`.
+
+## 64. io/input: typed text with nothing focused goes to a handler the window names
+
+`io/input/router.go` (`Router.processEvent`: a `key.EditEvent` or a
+`key.CompositionEvent` with no focused handler goes to
+`Router.unfocusedText`) and `io/input/clack_unfocused.go`
+(`Source.SetUnfocusedText`, `Router.unfocusedTextFor`). The focus itself
+stays empty: `Focused(nil)` still holds, so what reads it (the views'
+global scroll keys, a modal giving the focus back) sees nothing new.
+
+A browser types a key's character into whatever has the focus once the
+keydown is through. Slack's message input listens for keydown on the
+document and, for a printable key whose target is no input (its
+`shouldInputStealKeyEvent`), focuses itself during the keydown, so the
+character lands in it. Gio routes an `EditEvent` to the focused handler
+as it queues it and drops it with none; a `FocusCmd` executed from the
+key's handler doesn't bring it back, as the immediate path's replay
+queues again only events that had a receiver. Clack's App names a tag of
+its own and hands what it reads to the channel's composer. An IME's or a
+dead key's marked text comes with its `CompositionEvent`, so the handler
+can leave it be and take the committed text.
+
+Only text queued with nothing focused goes there, not text a command's
+replay (`requeue`) finds unfocused: a handler that took a key and then
+dropped the focus before reading the key's text has had it (a message
+list's E opening an inline edit, which typed a stray "e" into it on
+Windows and X11, where the key comes before its text). Gio drops that
+text, as it did before the patch; Slack's handler prevents the key's
+default, so its character lands nowhere.
+
+Tests: `io/input/clack_unfocused_test.go` (`TestClackUnfocusedText`:
+dropped with no handler named, read by the named one with the focus
+still empty, a focused editor's as before, dropped again after `nil`;
+`TestClackUnfocusedTextNotOnReplay`: a key's text after its handler drops
+the focus; `TestClackUnfocusedComposition`), in ci's linux-gio job. In
+Clack: `internal/ui`'s typing redirect tests. Not in `UPSTREAM.patch`.
+
+## 65. app/winclip: one clipboard session at a time (Windows)
+
+`app/winclip/winclip.go`, `app/winclip/winclip_windows.go` (new),
+`app/os_windows.go` (`readClipboard`, `writeClipboard`, `clipWait`,
+`clipMaxText`, `clipWork`, `_WM_CLACK_PASTE`, `pastes`).
+
+Karim, 2026-11-21 (Windows, alpha.113): a quote started in the composer,
+then Ctrl+V, and Clack was gone, twice, with nothing in clack.log or
+crash.log. CI's windows-applog runner reproduced it (TestWinQuotePaste),
+and Windows' dump of the test binary showed why: `KERNELBASE!GlobalSize`
+called from Clack's `richclip.readCustom` on the handle `GetClipboardData`
+had just returned, and the heap ending the process
+(`ntdll!RtlReportFatalFailure`, STATUS_HEAP_CORRUPTION 0xc0000374, a
+fail-fast no exception handler sees, Go's included). A paste reads the
+clipboard on two goroutines at once (the rich text, and the files and
+picture), and each opened it with no window. Windows lets a second
+thread open the clipboard that way while another holds it open, and the
+handle `GetClipboardData` gives is the reader's own copy, owned by the
+clipboard and good only while it is open: one reader's `CloseClipboard`
+freed the copy the other was reading.
+
+- `winclip.Session(ctx, owner, f)` is the process's one way to open the
+  clipboard: a one-slot semaphore (taken before the open, given back
+  after the close), a locked OS thread, `OpenClipboard(owner)` tried
+  every 5 ms for up to 80 ms while another app holds it (Chromium's
+  `ScopedClipboard::Acquire`: 5 tries with a `Sleep(5)` between, each
+  lasting a timer tick, about 60-80 ms in all; `ErrBusy` after that or
+  when ctx ends), `f`, `CloseClipboard`. `f` copies out what it reads.
+- A format's data is read only by `winclip.CopyData(id, limit)`, in a
+  session: no data (`ErrNoData`) for a null handle, an empty block or one
+  that won't lock; `ErrNotMemory` for a format whose handle isn't global
+  memory (`CF_BITMAP`, `CF_PALETTE`, the metafiles, owner-drawn ones:
+  `GlobalSize` and `GlobalLock` are wrong on them); `ErrTooBig` past the
+  caller's limit; else the block's `GlobalSize` bytes, copied while it is
+  locked (`RtlMoveMemory`, no uintptr turned into a Go pointer) and never
+  past it. `winclip.Read(ctx, want)` is one session's snapshot: the
+  formats in the order the owner put them (at most 512, with their names
+  for registered ones) and a copy of each `want` gives a limit, parsed by
+  the caller after the close. `winclip.ReadPlan(ctx, plan)` decides the
+  limits from the whole format list, so a paste skips an office app's
+  rendered picture, and a DIB when there is a PNG, before copying any. Clack's composer reads a whole paste in one
+  `Read` (its text, rich text, files and picture: one copy's, however the
+  clipboard changes meanwhile). `winclip.UTF16Text` decodes
+  `CF_UNICODETEXT` as Chromium's `ReadText` does: `GlobalSize / 2` code
+  units up to the first NUL, an odd last byte dropped.
+  Clack's readers and writers (`internal/ui/richclip`,
+  `internal/ui/composer`'s HTML read and file probe, `internal/ui/clipimg`)
+  all go through it, and richclip's `TestClipboardOpensAreSessions` fails
+  on a Go file that opens the clipboard any other way.
+- A window's own text paste and copy are sessions too, owned by its HWND,
+  and run off the window thread: `clipWork`, one goroutine taking them in
+  the order they were asked for, so a copy then a paste in one frame
+  pastes the copy. The window thread never waits for a session: a thread
+  holding one may be sending this window a message (an `EmptyClipboard`
+  sends `WM_DESTROYCLIPBOARD` to the owner Gio's copy made), which the
+  window thread takes only back in its message loop. A session waits up
+  to `clipWait` (2 s). The paste's text is `CopyData` (at most
+  `clipMaxText`, 256 MB) and `UTF16Text`; it goes on the window's
+  `pastes` and a posted `_WM_CLACK_PASTE` (`WM_USER+0x61`) delivers its
+  `DataEvent` on the window thread (a window gone since drops it). A copy
+  or paste whose session couldn't start is reported: `winclip.OnBusy(write)`,
+  on its own goroutine, where Clack shows a toast (`internal/ui`'s
+  `watchClipBusy`) instead of dropping it without a word.
+
+Composer's `TestWinClipboardReadersOneAtATime` (four readers at once for
+4 s on the real clipboard, in a child process) and ui's
+`TestWinQuotePaste` (App.Run's window, SendInput) run on windows-applog
+and in flake-check's `quote-paste-win` job; `app`'s `TestWinGioClipboard`
+(a window's copy and paste in one frame, a paste behind a held session,
+a busy one reported) on windows-applog. Not in `UPSTREAM.patch`.
+
+## 66. io/input: a command's replay redoes everything queued
+
+`io/input/router.go`: each queued state change keeps what made it
+(`stateChange.replay`): its trigger, then every event merged into it that
+no handler asked for, and the events the window's `ScrollFocus` and
+`ClickFocus` delivered (`noteTagged`). A command that takes the
+immediate path, and `Frame` replaying a deferred command's frame, redo
+all of it in order (`replayItems`), where they requeued only each
+change's trigger. The events are queued again; the window's deliveries
+are put back as they were, never by calling `ScrollFocus` or
+`ClickFocus` again: a replay runs mid-layout, or in `Frame` before the
+key queue's frame, where the focus may have no handler yet and the focus
+order is last frame's (a nil handler, an index out of range). A
+`SystemEvent` is replayed as one (`replayItemFor`). `clipboard.WriteCmd`,
+which changes no input state, gets patch 61's treatment: it executes at
+once and replays nothing. The commands that change the input state
+(`FocusCmd`, `SelectionCmd`, `SnippetCmd`, `SoftKeyboardCmd`,
+`pointer.GrabCmd`, `clipboard.ReadCmd`, `transfer.OfferCmd`,
+`ResetPointers`) keep the immediate path. `Router.replayed` counts the
+immediate path's requeued events, `deferredReplayed` Frame's (tests).
+
+The fault: an event no handler asks for (the release of a press-only
+handler's press, a move, an unclaimed key) makes no change of its own;
+its state (the pointer's `pressed`, `last` and `entered`, `noteMouse`'s
+mouse) merges into the change before it. Replaying the triggers alone
+dropped that state: a press stored for a press-only scrim, its release
+unstored, then a focused editor laid out before the scrim executing a
+`SelectionCmd` or `SnippetCmd` (its text changed), and the pointer stayed
+down on the scrim. Once the scrim was gone the next press went nowhere,
+the 11-17 lost click by another command than patch 61's tick. A scroll
+the window's `RevealFocus` delivered behind a queued event was dropped
+the same way. (`MoveFocus` needs nothing: the window moves the focus only
+when nothing is queued.)
+
+Tests: `io/input/clack_replaystate_test.go`
+(`TestClackCommandReplaysUnstoredEvents`: every immediate command, then
+the pointer released, the mouse where the trailing move left it, the next
+click whole; `TestClackDeferredReplayKeepsUnstoredEvents`;
+`TestClackWriteCmdReplaysNothing`; `TestClackRedoFocusWithoutHandler`
+and `TestClackRedoFocusDeferredStaleOrder`: a `ScrollFocus` behind a
+queued press, then a focus with no handler, or a deferred replay with
+fewer focusables laid out, no panic; `TestClackReplaysScrollFocusOnce`;
+`TestClackReplaysSystemTabAsOne`), in ci's linux-gio job; Clack's
+`internal/ui/popups` `TestScrimKeepsLaterPresses` (editor: patch 66;
+ticker: patch 61). Not in `UPSTREAM.patch`.
+
+## 67. widget: a masked Editor copies and cuts nothing
+
+`widget/editor.go`: an Editor with a `Mask` is a password field (Clack
+masks the sign-in link, plugin settings' secrets and the plugins'
+`type="password"` inputs), and Chromium copies and cuts nothing from an
+unrevealed one: Blink's `Editor::CanCopy` and `CanCut` are false there.
+Shortcut+C and Shortcut+X now do nothing in a masked Editor (no
+`clipboard.WriteCmd`, no delete); Paste, Select All and the rest are
+unchanged. Slack's Edit menu keeps Cut and Copy enabled (bare AppKit role
+items; Chromium keeps cut: and copy: enabled for the render view), and on
+macOS they send these same keys, so they copy nothing from a password
+field either.
+
+Nothing else reaches a masked Editor's text: Clack's plain Editors have
+no context menu (only the composer's own editor has one, and it is never
+masked), and an Editor is never a drag source (it takes text dropped on
+it, `transfer.TargetFilter`, and offers none), so its text can't be
+dragged out.
+
+Tests: `widget/clack_mask_copy_test.go`
+(`TestClackMaskedEditorCopiesNothing`: masked and plain, Shortcut+C and
+Shortcut+X), in ci's linux-gio.
+
+## 68. app: a button AppKit has up ends at the next press or mouseMoved: (macOS)
+
+`app/os_macos.go` (`gio_onMouse`), `app/os_macos.m` (`handleMouse`) and
+`app/clack_buttons.go`: Gio kept the mouse buttons it saw go down
+(`pointerBtns`): a press ORed its button in and a release cleared it. A
+modal loop AppKit runs inside the window takes mouse-ups the view never
+sees. A native context menu (Clack's `nativemenu`, which runs
+`popUpMenuPositioningItem:` from a main-queue block) takes the release of
+the right-click that opened it when the button is still down as the menu
+opens. ButtonSecondary then stayed down for good. Every later left press
+came as Primary|Secondary, which Clack's `ctxclick.Press` reads as a
+context click, so a left click in the composer opened its text menu again
+(Karim, 2026-11-24, α.165 on Apple silicon). And with the router's pointer
+still pressed, every move was a drag of a press that had ended.
+
+Chromium reads an event's buttons from `[NSEvent pressedMouseButtons]`
+(`ModifiersFromEvent`, components/input/web_input_event_builders_mac.mm).
+`handleMouse` now passes that mask with each event, and whether the event
+is a `mouseMoved:`, which AppKit sends only with no button down. At a
+press, a button Gio has down is stale when it's neither in the mask nor
+the one being pressed (a quick tap has its own up by the time its press is
+handled). At a `mouseMoved:`, every button Gio has down is stale. A stale
+button leaves `pointerBtns`, and a `pointer.Cancel` before the event ends
+its gesture. A Release instead could complete a Ctrl+click's press as a
+plain click once Ctrl is up. Drags keep the buttons Gio saw: a quick
+drag's last moves can be handled after its button is up, and its release
+follows.
+
+`handleMouse` also takes a left or right event's button from its type,
+as Chromium's `WebMouseEventBuilder::Build` does (only an other button's
+event reads `buttonNumber`). AppKit's own events agree, but one made with
+`mouseEventWithType:` (a test's) has `buttonNumber` 0 whatever its type,
+so a posted right press was a left one.
+
+Windows reads the buttons from each message's POINTER_INFO flags, so a
+release TrackPopupMenuEx takes can't leave one down there, and a capture
+change or WM_CANCELMODE cancels the gesture. X11 and Wayland show no
+native menus (`nativemenu.Supported` is false there; Clack draws its own).
+
+Tests: `app/clack_buttons_test.go` (`TestClackStaleButtons`) and
+`app/clack_buttons_darwin_test.go` (`TestClackLostReleaseMac`: on a real
+window, a posted right press with no release, then a left click and then
+a `mouseMoved:`; cocoatest's `PostButton` and `PostMoved`), in ci's macos
+job and flake-check's lost-release.
+
+## 69. gpu: a linear gradient follows the transform it's painted under
+
+`gpu/gpu.go`. Upstream moves a `paint.LinearGradientOp`'s stops by the
+transform's whole-pixel offset only (its own `TestLinearGradient` is
+skipped: "linear gradients don't support transformations"). Under a scale
+the shape grew and the gradient didn't. Clack's bug report draws the
+window's frame again at 2x, so a fade's end came before its box began: the
+search card's fade was a solid block over the text it should dim, and the
+report showed an empty gap the window didn't have.
+
+`materialFor` now maps each pixel back through the inverse of the paint's
+transform (`gradientTransform`) and then to the stops. A paint under a
+whole-pixel offset, nearly all of them, keeps upstream's arithmetic.
+
+Tests: `internal/ui/theme/pixeltest` (`TestGradientFollowsTransform`) and
+`internal/ui/popups` (`TestSearchClippedBodyFades`, a card at 1x, at 2x,
+and laid out at 1x and drawn at 2x).
+
+## 70. io/input: a mouse move that changes nothing draws no frame
+
+`io/input/clack_keepmove.go` (new: `MoveKeeper`, `Source.KeepMoves`),
+`io/input/router.go` (`stateChange.kept`, `handler.keep`), `gesture/clack_autoscroll.go`
+(the autoscroller keeps its moves while no autoscroll is about). An
+addition: nothing changes for a program that doesn't call `KeepMoves`.
+
+Gio asks for a frame for every event a handler takes, and Clack has
+handlers that take every move: the window's own (where the pointer is), a
+list's (which message is it on), a message body's (which word). So a mouse
+crossing a paragraph laid the whole window out, built and drew it once a
+display refresh, with nothing new to show. Chromium hit-tests a move and
+draws only if some style or script it reaches changes something.
+
+- A handler says beforehand which moves change nothing for it:
+  `KeepMoves(tag, k)` each frame, `k.KeepMove(e)` before the event is
+  queued. It runs where `Queue` does, between frames, while the program
+  waits for its next event.
+- A mouse `Move` with no button down that every handler it goes to keeps is
+  queued with no wake-up. The next frame, whatever asks for it, delivers it;
+  until then a newer kept move takes its place. Its `Enter`s and `Leave`s are
+  asked about the same way, and wait too, unless a later move takes them
+  back: a handler never reads an `Enter` to an area the pointer has left.
+- The cursor it leaves is `Router.Cursor`'s at once, which the window sets
+  after every event: it takes no frame. (Until 2026-12-29 a changed cursor
+  asked for one; with plugins on, over half the frames of a mouse crossing
+  messages changed no pixel.)
+- Any other event is queued behind it and asks for a frame as ever. A move
+  that does takes the kept one's place too, so an area the pointer has left
+  hears no older position in that frame. A
+  replayed frame (patch 35) keeps the waiting move waiting.
+
+A handler that takes moves and doesn't answer for them gets a frame for
+each, as in Gio, so a new widget is never stale, only as slow as before.
+
+Clack's answers are in `internal/ui/keepmove`'s callers. Tests:
+`TestClackKeepMoves`; `internal/ui`'s `TestKeptMovesChangeNoPixel` (all over
+a window, a kept move draws the same pixels) and slackc's
+`TestMoveOverHoveredBoxAsksForNoFrame`. Not in `UPSTREAM.patch`.
+
+## 71. app: input's first frame after a pause comes at once (macOS)
+
+`app/os_macos.go` (`window.SetAnimating`, `processEvent`, `draw`),
+`app/os_darwin.go` (`displayLink.Period`), `app/os_macos.m`
+(`gio_displayLinkPeriod`).
+
+Every frame waited for the display link: a key or a move asked for one, the
+link's next tick asked the main thread for `setNeedsDisplay`, and while
+AppKit was handling events it drew in its next display pass, half a refresh
+later. On a 60 Hz runner (52417210605) a frame began 15 to 17 ms after it was
+asked for, though it took 4 ms to draw.
+
+Now a window that isn't animating calls `setNeedsDisplay` as a pointer, key
+or text event asks for a frame, if its last one began at least four fifths of
+a refresh ago. The link still starts, and paces every frame after that one.
+
+An `Invalidate` still waits for the link. Drawn at once as well, work posted
+to the program was handled, asked for the frame that shows it, and that
+request reached the window when the frame the work's own wake-up asked for had
+begun: two frames for one change (ci's `TestMacIdleCPU`, 52419669976). The
+wait is what makes them one.
+
+Test: `TestInputFrameAtOnceMac` (ci's macos job). Not in `UPSTREAM.patch`.
+
+## 72. io/input: a part of a frame drawn again from its last ops
+
+`io/input/clack_part.go` (new: `Part`, `Source.BeginPart`, `EndPart`,
+`OnlyHover`, `PartAgain`), `io/input/router.go` (`Router.part`, noted in
+`Event` and `execute`), `clack_keepmove.go` and `clack_follow.go` (what a
+part asks through patches 70 and 57). An addition: nothing changes for a
+program that begins no part.
+
+Patch 35 shows a whole frame again. A mouse crossing one list changes that
+list alone, and every other pane was laid out again with it. A pane laid out
+into ops of its own can be shown again from them, if the router carries on
+for its handlers as though they had been laid out:
+
+- `BeginPart`/`EndPart` record what a pane asks for: its handlers' event
+  filters, its key filters, the moves it keeps, the areas it follows, the
+  earliest frame it waits for, and whether it was handed an event or changed
+  the input state.
+- `PartAgain` asks for all of that again. It refuses, and the pane has to be
+  laid out, when an event waits for one of its handlers, when it was handed
+  one in the layout recorded (what it drew may be behind what it knows), when
+  the time it waited for has come, and when an area it follows (patch 57) is
+  no longer where it was told.
+- `OnlyHover` says all that waits is the mouse moving with no button down,
+  and `WakeDue` that the last layout asked for a frame by now.
+- `op.Ops.StatesFrom` (`op/clack_states.go`, `internal/ops/clack_states.go`)
+  gives the pane's ops their own numbers for the states a `Defer` saves. Gio
+  counts them per `Ops`, and all the ops of a frame share one table.
+
+The program answers for everything else the pane draws from.
+
+Tests: `TestClackPartAgain`. Not in `UPSTREAM.patch`.
+
+## 73. gpu: Metal makes new buffers and textures of released ones
+
+`gpu/internal/metal/clack_pool.go` (new: `freeList`),
+`gpu/internal/metal/metal_darwin.go` (`NewBuffer`, `NewTexture`, their
+`Release`, `EndFrame`, `ClackTrim`), `gpu/internal/driver/clack_calls.go`
+(`Calls.Made`, `Calls.Reused`, `ClackPool`, `ClackPoolResources`),
+`gpu/clack_stats.go` (`FrameStats.ResourcesMade`, `ResourcesReused`),
+`gpu/clack_partial.go` (`ClackReleaseFrames` trims).
+
+Gio's caches release a path's vertex buffer and an image's texture in the
+first frame that doesn't draw them, and a new path or image allocates its
+own. In a scroll both happen in every frame, and each is a Metal allocation
+or its release: 5.3% of a core on a Mac runner scrolling a channel, most of
+what the graphics calls cost there.
+
+Now a released one waits for a new one of its kind: a vertex buffer over 4 KB
+(smaller ones go with the commands) by its size rounded up to a power of two,
+an image texture by its format, size and mipmaps. The free ones hold at most
+4 MB of buffers and 16 MB of textures, each for 120 frames, and none while
+the window draws nothing (hidden, minimized, occluded).
+
+One taken may still be read by commands encoded earlier. What fills it is
+encoded after them on the same queue, and Metal tracks hazards on resources
+made by the device, so it waits for those reads.
+
+Render targets (atlases, layers, the frame texture) aren't pooled.
+
+Tests: `TestClackFreeList`, `TestClackPoolReuse` (the same pixels with and
+without it on all three GPUs; on Metal, that new ones are made of released
+ones). Not in `UPSTREAM.patch`.
+
+## 74. app: a wake-up with no frame
+
+`app/clack_wake.go` (new: `Window.Wake`, `askOwedFrame`, `frameCovers`),
+`app/window.go` (`Window.Invalidate`, `callbacks.Invalidate`, `nextEvent`,
+the `frameOwed` field). An addition: nothing changes for a program that never
+calls `Wake`.
+
+A program that handles events on its window's goroutine had `Invalidate`
+alone to get there, and every one draws a frame. A chat client's socket
+brings many events a second that change nothing on screen, and each laid the
+whole window out and drew it.
+
+`Wake` hands the client an event and asks for no frame; the client calls
+`Invalidate` when the work did change something. The driver merges the two
+when they come close together, so its wake-up can't say which it was for:
+each `Invalidate` marks a frame owed, and the wake-up, or the next look for
+events, asks for it.
+
+Tests: `app/clack_wake_test.go` `TestWakeAsksForNoFrame`. Not in
+`UPSTREAM.patch`.
+
+## 75. gpu: Metal starts a frame while the GPU still draws the last
+
+`gpu/internal/metal/metal_darwin.go` (`BeginFrame`, `endCmdBuffer`,
+`settleFrames`, `stagingBuffer`, `recycleStaging`, `Release`),
+`gpu/internal/driver/clack_calls.go` (`ClackFramesInFlight`, `Calls.Waits`),
+`gpu/clack_stats.go` (`ClackFramesInFlight`, `FrameStats.GPUWaits`).
+
+Gio's Metal backend has one staging buffer, which every upload goes through,
+and started each frame by waiting for the GPU to be through with the last one
+so it could write the buffer from its start again. On macOS that wait is on
+the main thread, which takes no input meanwhile. On a Mac runner switching
+channels it was up to 67 ms of a 69 ms graphics step.
+
+Each frame has a staging buffer of its own now, used again once the GPU is
+through with that frame's commands. Up to two earlier frames may still be
+drawing; a third waits for the oldest. Everything else a frame writes it
+writes with commands on the same queue, which Metal keeps in order.
+
+While a texture someone else made is in use (patch 51, a video's picture) a
+frame waits for the last one as before: its owner may write the next picture
+into it as soon as a frame draws another.
+
+Tests: `TestClackFramesInFlight` (the same pixels as when every frame waits,
+on all three GPUs). Not in `UPSTREAM.patch`.
+
+## 76. gesture: a hover read before the frame's events gets another frame
+
+`io/input/clack_frames.go` (new: `ClackFrames`), `io/input/router.go`
+(`Frame`), `gesture/gesture.go` (`Click.Hovered`, `setHovered`, `Update`).
+
+`Click.Hovered` answers from the events `Update` has read. A widget that asks
+it before laying the button out draws the hover of the frame before. The next
+mouse move used to put that right, as each brought a frame; since patch 70 one
+that changes nothing brings none, and what was drawn stayed: a sidebar row's
+text in its hover colour with the pointer on the next row.
+
+`Hovered` notes the frame it is asked in. When an Enter, a Leave or a Cancel
+then changes the answer in the same frame, `Update` asks for one more. A
+program that reads the hover after the events draws no frame more than before.
+
+Tests: `gesture/clack_hover_read_test.go` `TestClackHoverReadEarly`; Clack's
+`TestListKeptWhileMouseIsInSidebar` for the rows. Not in `UPSTREAM.patch`.
+
+## 77. gpu, app, io/input: a frame of the last frame's ops reads none of them
+
+`gpu/clack_again.go` (new: `ClackAgain`, `drawAgain`), `gpu/gpu.go` (`Frame`,
+`frameIn`), `gpu/clack_partial.go` (`sigOps` notes the live images),
+`gpu/clack_stats.go` (`FrameStats.Again`), `io/input/router.go` (`Frame`),
+`io/input/clack_replay.go` (`Replaying`, `idleReplay`),
+`internal/ops/clack_states.go` (`Version`), `app/window.go` (`processFrame`,
+`frame`).
+
+A quiet frame (`Source.Replay`, patch 35) submits the last frame's ops, and
+patch 46 draws it only where a live image moved on: 22×22 px for an animated
+emoji. Finding that out still read every op of the window twice, in the GPU
+and in the router, looked up and packed every path, hashed every op and
+compared the hashes, some twenty times a second for as long as one emoji was
+on screen.
+
+The window knows when they are the same ops: the client's `op.Ops`, not reset
+(`ops.Version`) nor added to (`PCFor`) since the GPU drew them, in a replayed
+frame. It tells the GPU (`ClackSameOps`), which asks the last frame's live
+images for their textures and draws the ones that moved on from the ops,
+paths, places and layers it still has. The router returns at once when no
+event or command waits for the frame.
+
+The ops are read as before when the GPU has no last frame to go by (another
+size or target, partial frames off, the frame texture let go of), when a path
+in the damage was never uploaded, when the damage is most of the window, when
+an external image (patch 51) is on screen, and after 64 new textures or 8 MB
+of them: the caches let go only of what a frame that read its ops didn't use.
+
+A drawn live image's signature is poisoned, so the next frame that reads its
+ops finds it changed even if it is back where it was.
+
+Tests: `TestClackSameOps` and `TestClackSameOpsTextures` (`gpu/headless`, on
+all three GPUs), `TestReplayReadsNoOps` (`io/input`). Not in `UPSTREAM.patch`.

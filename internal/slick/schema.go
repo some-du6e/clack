@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 )
 
@@ -43,6 +44,9 @@ func categoryLabel(key string) (string, bool) {
 type SelectOption struct {
 	Value string `json:"value"`
 	Label string `json:"label"`
+	// Aliases are retired values that saved settings still hold: they
+	// read as Value (Slick #575)
+	Aliases []string `json:"aliases,omitempty"`
 }
 
 // ScheduleRule is one OfficeHours-style rule.
@@ -51,6 +55,13 @@ type ScheduleRule struct {
 	Start  string `json:"start"`
 	End    string `json:"end"`
 	Status string `json:"status"`
+}
+
+// WhenRule hides a setting while another setting of the same plugin does not
+// equal Is (or is itself hidden by its own WhenRule).
+type WhenRule struct {
+	Setting string `json:"setting"`
+	Is      any    `json:"is"`
 }
 
 // Setting is one entry of a plugin's schema. Type is boolean | number |
@@ -67,6 +78,12 @@ type Setting struct {
 	Options         []SelectOption  `json:"options,omitempty"`
 	Statuses        []SelectOption  `json:"statuses,omitempty"`
 	RestartRequired bool            `json:"restartRequired,omitempty"`
+	// Hidden: left out of the settings rows, for a setting the plugin
+	// edits from its own panel (Slick's shared/settings.ts, v161)
+	Hidden bool `json:"hidden,omitempty"`
+	// When: only shown while another setting of the same plugin has this
+	// value and is itself shown (Slick's shared/settings.ts)
+	When *WhenRule `json:"when,omitempty"`
 }
 
 const (
@@ -126,8 +143,8 @@ func (s Setting) coerce(value any) any {
 	case "select":
 		str, _ := value.(string)
 		for _, o := range s.Options {
-			if o.Value == str {
-				return str
+			if o.Value == str || slices.Contains(o.Aliases, str) {
+				return o.Value
 			}
 		}
 		return s.defaultValue()
@@ -336,6 +353,52 @@ func (s Schema) resolve(defaultEnabled bool, stored map[string]any) map[string]a
 	}
 	out["enabled"] = enabled
 	return out
+}
+
+// whenMet is Slick's whenMet: true when every chained WhenRule (up to depth 8)
+// matches the resolved values.
+func (s Schema) whenMet(set Setting, values map[string]any) bool {
+	for rule, depth := set.When, 0; rule != nil && depth < 8; depth++ {
+		if !whenEqual(values[rule.Setting], rule.Is) {
+			return false
+		}
+		rule = s.Settings[rule.Setting].When
+	}
+	return true
+}
+
+// settingShown is Slick's settingShown: false when Hidden or a WhenRule fails.
+func (s Schema) settingShown(set Setting, values map[string]any) bool {
+	return !set.Hidden && s.whenMet(set, values)
+}
+
+func whenEqual(a, b any) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	switch x := a.(type) {
+	case bool:
+		y, ok := b.(bool)
+		return ok && x == y
+	case string:
+		y, ok := b.(string)
+		return ok && x == y
+	case float64:
+		switch y := b.(type) {
+		case float64:
+			return x == y
+		case int:
+			return x == float64(y)
+		}
+	case int:
+		switch y := b.(type) {
+		case int:
+			return x == y
+		case float64:
+			return float64(x) == y
+		}
+	}
+	return false
 }
 
 // changedKeys is Slick's changedKeys over two resolved configs.

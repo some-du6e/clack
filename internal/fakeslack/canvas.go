@@ -23,6 +23,9 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/some-du6e/clack/internal/canvas"
+	"github.com/some-du6e/clack/internal/media/mediatest"
+	"github.com/some-du6e/clack/internal/quip"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 )
 
@@ -57,6 +60,22 @@ type FakeCanvas struct {
 	// title_blocks (default: none).
 	HTML        string
 	TitleBlocks []any
+	// Thumbnail is the canvas's Block Kit thumbnail, the data of Quip's
+	// BLOCK_KIT_THUMBNAIL parcel ({"blocks": [...]}; "": the one Quip makes
+	// of Title and Doc, quipThumbnail). ThumbnailLoads counts the parcel's
+	// loads.
+	Thumbnail      string
+	ThumbnailLoads int
+	// TitleSpans, when set, is what the title section holds: text with
+	// mentions, emoji, links and line breaks, its controls made as a
+	// block's are (Title stays the title's text, as files.info gives it).
+	// TitleEmojiInfo is the emoji info the title section holds, as Slack's
+	// last save left it. A save that changes the title drops both.
+	TitleSpans     []richtext.Span
+	TitleEmojiInfo []quip.EmojiInfo
+	// TitleRich, when set, is the Quip document's title_rich_text_api, as
+	// the last save left it. A save that changes the title drops it.
+	TitleRich *quip.RichTextAPI
 }
 
 type canvasStore struct {
@@ -67,10 +86,18 @@ type canvasStore struct {
 	edits   []url.Values // canvases.edit calls, as sent
 	asks    []url.Values // files.requestPermission calls, as sent
 	sockets map[*websocket.Conn]bool
-	shared  bool // the shared canvas's message is in the history
+	muted   map[*websocket.Conn]bool // MuteSockets: pongs only
+	shared  bool                     // the shared canvas's message is in the history
+	// Quip's side (quip.go): each canvas's document, the canvas calls
+	// taken, load-data's preserialized form
+	quips            map[string]*quipModel
+	quipLog          []QuipRequest
+	quipPreserialize bool
+	// unfurls are the link cards' unfurl containers, by url (linkcards.go)
+	unfurls map[string]linkUnfurl
 }
 
-var canvasStores sync.Map // *Server -> *canvasStore
+var canvasStores = newPerServer() // *Server -> *canvasStore
 
 func (s *Server) canvasStore() *canvasStore {
 	if v, ok := canvasStores.Load(s); ok {
@@ -132,6 +159,29 @@ func (s *Server) Canvas(id string) (FakeCanvas, bool) {
 	return *c, true
 }
 
+// SetCanvasRichTitle gives canvas id a title section with mentions, emoji,
+// links or line breaks (FakeCanvas.TitleSpans) and the emoji info Slack's
+// last save left on it; title is its text, as files.info gives it.
+func (s *Server) SetCanvasRichTitle(id, title string, spans []richtext.Span, info []quip.EmojiInfo) {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if c := cs.byID[id]; c != nil {
+		c.Title, c.TitleSpans, c.TitleEmojiInfo = title, spans, info
+	}
+}
+
+// SetCanvasTitleRich gives the canvas's Quip document the
+// title_rich_text_api a last save left on it.
+func (s *Server) SetCanvasTitleRich(id string, rich *quip.RichTextAPI) {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if c := cs.byID[id]; c != nil {
+		c.TitleRich = rich
+	}
+}
+
 // CanvasEdits returns the canvases.edit calls received (tests).
 func (s *Server) CanvasEdits() []url.Values {
 	cs := s.canvasStore()
@@ -161,6 +211,49 @@ func (s *Server) EditCanvasAsOther(id, markdown string) {
 	s.pushDocumentUpdate(id)
 }
 
+// ReplaceCanvasBlockAsOther is another user's save of the top-level block
+// whose section is sectionID: it becomes markdown's one block, with the
+// same id. It reports whether there was such a block.
+func (s *Server) ReplaceCanvasBlockAsOther(id, sectionID, markdown string) bool {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	ok := false
+	if c, has := cs.byID[id]; has {
+		nb := canvas.ParseMarkdown(markdown, s.names())
+		for i := range c.Doc.Blocks {
+			if c.Doc.Blocks[i].ID == sectionID && len(nb) == 1 {
+				nb[0].ID = sectionID
+				c.Doc.Blocks[i], c.HTML = nb[0], ""
+				c.Updated = time.Now().Unix()
+				ok = true
+				break
+			}
+		}
+	}
+	cs.mu.Unlock()
+	if ok {
+		s.pushDocumentUpdate(id)
+	}
+	return ok
+}
+
+// InsertCanvasAsOther is EditCanvasAsOther for blocks another user
+// inserts before the canvas's top-level block at (its end past the last):
+// the blocks after them keep their sections and move down.
+func (s *Server) InsertCanvasAsOther(id string, at int, markdown string) {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	if c, ok := cs.byID[id]; ok {
+		at = max(0, min(at, len(c.Doc.Blocks)))
+		bs := append([]canvas.Block(nil), c.Doc.Blocks[:at]...)
+		bs = append(bs, canvas.ParseMarkdown(markdown, s.names())...)
+		c.Doc.Blocks, c.HTML = append(bs, c.Doc.Blocks[at:]...), ""
+		c.Updated = time.Now().Unix()
+	}
+	cs.mu.Unlock()
+	s.pushDocumentUpdate(id)
+}
+
 // ViewCanvasAsOther pushes file_opened (open) or file_closed for user, as
 // Slack does when someone else opens or leaves a canvas.
 func (s *Server) ViewCanvasAsOther(id, user string, open bool) {
@@ -173,22 +266,32 @@ func (s *Server) ViewCanvasAsOther(id, user string, open bool) {
 }
 
 // Sockets is how many realtime sockets are connected: Push reaches only
-// those, so a test pushing right after boot waits for one.
+// those, so a test pushing right after boot waits for one. A socket
+// StallSockets silenced isn't counted.
 func (s *Server) Sockets() int {
 	cs := s.canvasStore()
 	cs.mu.Lock()
 	defer cs.mu.Unlock()
-	return len(cs.sockets)
+	n := 0
+	for _, live := range cs.sockets {
+		if live {
+			n++
+		}
+	}
+	return n
 }
 
-// Push sends a realtime event to every connected socket.
+// Push sends a realtime event to every connected socket (not a stalled
+// one: StallSockets).
 func (s *Server) Push(ev any) {
 	b, _ := json.Marshal(ev)
 	cs := s.canvasStore()
 	cs.mu.Lock()
 	var conns []*websocket.Conn
-	for c := range cs.sockets {
-		conns = append(conns, c)
+	for c, live := range cs.sockets {
+		if live && !cs.muted[c] {
+			conns = append(conns, c)
+		}
 	}
 	cs.mu.Unlock()
 	for _, c := range conns {
@@ -213,7 +316,84 @@ func (s *Server) dropSocket(c *websocket.Conn) {
 	cs := s.canvasStore()
 	cs.mu.Lock()
 	delete(cs.sockets, c)
+	delete(cs.muted, c)
 	cs.mu.Unlock()
+}
+
+// MuteSockets quiets every realtime socket connected now the way Karim's
+// went quiet on 2026-11-22 (α.136, 01:57Z to 02:42Z): it still answers the
+// client's pings, but nothing else reaches it (no event pushed, no
+// reconnect_url), and it isn't closed. The client's liveness check sees a
+// live socket; its watchdog (slack rtm.go: nothing of Slack's own for
+// twice a reconnect_url's life) is what ends it. The sockets it connects
+// next aren't muted.
+func (s *Server) MuteSockets() {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	if cs.muted == nil {
+		cs.muted = map[*websocket.Conn]bool{}
+	}
+	for c := range cs.sockets {
+		cs.muted[c] = true
+	}
+	cs.mu.Unlock()
+}
+
+// reconnectURLSenders is each server's SendReconnectURLs ticker.
+var reconnectURLSenders = newPerServer() // *Server -> chan struct{} (closed to stop)
+
+// SendReconnectURLs makes the gateway send every live socket that isn't
+// muted a reconnect_url every d, as Slack's gateway does through a
+// connection's life, the frames a healthy idle socket gets (the client's
+// watchdog leaves such a socket be). 0 stops it, as does Close; off by
+// default, so the fake's reconnects stay slow ones.
+func (s *Server) SendReconnectURLs(d time.Duration) {
+	if v, ok := reconnectURLSenders.LoadAndDelete(s); ok {
+		close(v.(chan struct{}))
+	}
+	if d <= 0 {
+		return
+	}
+	stop := make(chan struct{})
+	reconnectURLSenders.Store(s, stop)
+	url := "ws" + strings.TrimPrefix(s.URL, "http") + "ws?fast=1"
+	go func() {
+		t := time.NewTicker(d)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+			s.Push(map[string]any{"type": "reconnect_url", "url": url})
+		}
+	}()
+}
+
+// StallSockets silences every realtime socket connected now, as a
+// socket does that died without a close (a laptop's sleep, a Wi-Fi
+// network or a NAT mapping gone, a half-open TCP connection): the fake
+// stops answering its pings, and nothing pushed reaches it, but it isn't
+// closed, so the client hears nothing at all. The client's liveness
+// check (Slack's 90 s without a pong) is what ends it; the sockets it
+// connects next are live.
+func (s *Server) StallSockets() {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	for c := range cs.sockets {
+		cs.sockets[c] = false
+	}
+	cs.mu.Unlock()
+}
+
+// liveSocket reports whether c is a connected socket StallSockets hasn't
+// silenced.
+func (s *Server) liveSocket(c *websocket.Conn) bool {
+	cs := s.canvasStore()
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	return cs.sockets[c]
 }
 
 // DropSockets cuts every realtime socket, as a network drop does (no
@@ -262,7 +442,7 @@ func (s *Server) canvasFile(c *FakeCanvas) map[string]any {
 		"url_private_download": s.URL + "files-pri/" + TeamID + "-" + c.ID + "/download/canvas",
 		"permalink":            s.permalinkHost() + "/docs/" + TeamID + "/" + c.ID,
 		"is_public":            true, "comments_count": 0, "show_badge": false, "size": len(c.Title),
-		"title_blocks": []any{}, "quip_thread_id": "FAKE" + c.ID[len(c.ID)-4:],
+		"title_blocks": []any{}, "quip_thread_id": quipThreadID(c),
 		"channels": []string{}, "groups": []string{}, "ims": []string{}}
 	if c.ViewerAccess != "" {
 		f["access"] = c.ViewerAccess
@@ -737,6 +917,9 @@ func (s *Server) seedCanvasShare() {
 // PDF's bytes.
 func (s *Server) filesPri(w http.ResponseWriter, r *http.Request) {
 	s.count("files-pri")
+	if s.emailPage(w, r) {
+		return
+	}
 	rest := strings.TrimPrefix(r.URL.Path, "/files-pri/")
 	key, tail, _ := strings.Cut(rest, "/")
 	_, id, _ := strings.Cut(key, "-")
@@ -744,6 +927,20 @@ func (s *Server) filesPri(w http.ResponseWriter, r *http.Request) {
 		if s.serveListDownload(w, r, id, kind) { // lists.go
 			return
 		}
+	}
+	if s.serveBigFile(w, r, id) { // generated big files (bigfile.go)
+		return
+	}
+	if id == FilesVideoID { // the gallery's video: mediatest's fixture, with ranges (http.ServeContent)
+		mediatest.Handler(mediatest.GreyGreyRed, false).ServeHTTP(w, r)
+		return
+	}
+	if serveAudio(w, r, id, tail) { // the gallery's audio files (files.go)
+		return
+	}
+	if id == NameRecordingID { // Robin's name recording (profile.go)
+		mediatest.AudioHandler(mediatest.TonesOpusFrag, "audio/mp4").ServeHTTP(w, r)
+		return
 	}
 	if id == CanvasFile {
 		w.Header().Set("Content-Type", "application/pdf")

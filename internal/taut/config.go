@@ -3,123 +3,31 @@ package taut
 import (
 	"bytes"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
-	"sync"
+
+	"github.com/some-du6e/clack/internal/pluginconf"
 )
 
-// configFile is config.json, with Taut's semantics: {"plugins": {id: block}}
-// where a block holds only the options someone set. Defaults are filled in
-// when the plugin's config is resolved (in JS, with its checks), secrets
-// never go here (secrets.json), and unknown root keys are kept as they are.
-type configFile struct {
-	path string
-	mu   sync.Mutex
-	root map[string]json.RawMessage
-	// plugins is root["plugins"] decoded, kept in sync on every edit.
-	plugins map[string]map[string]json.RawMessage
-	err     error
-}
-
-func loadConfig(path string) (*configFile, error) {
-	c := &configFile{path: path, root: map[string]json.RawMessage{}, plugins: map[string]map[string]json.RawMessage{}}
-	b, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return c, nil
-	}
-	if err != nil {
-		c.err = err
-		return c, err
-	}
-	if len(bytes.TrimSpace(b)) == 0 {
-		return c, nil
-	}
-	if err := json.Unmarshal(b, &c.root); err != nil {
-		c.err = fmt.Errorf("config.json isn't JSON: %w", err)
-		c.root = map[string]json.RawMessage{}
-		return c, c.err
-	}
-	if raw, ok := c.root["plugins"]; ok {
-		if err := json.Unmarshal(raw, &c.plugins); err != nil {
-			c.err = errors.New(`"plugins" must be an object`)
-			c.plugins = map[string]map[string]json.RawMessage{}
-			return c, c.err
-		}
-	}
-	if c.plugins == nil {
-		c.plugins = map[string]map[string]json.RawMessage{}
-	}
-	return c, nil
-}
+// tautConfig is Taut's half of plugins.json (internal/pluginconf), with
+// Taut's semantics: a plugin's block holds only the options someone set.
+// Defaults are filled in when the plugin's config is resolved (in JS, with
+// its checks) and secrets never go here (secrets.json).
+type tautConfig struct{ *pluginconf.Store }
 
 // block returns a copy of the saved block for id (nil when there is none).
-func (c *configFile) block(id string) map[string]json.RawMessage {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	b, ok := c.plugins[id]
-	if !ok {
-		return nil
-	}
-	out := make(map[string]json.RawMessage, len(b))
-	for k, v := range b {
-		out[k] = v
-	}
-	return out
+func (c tautConfig) block(id string) map[string]json.RawMessage {
+	return c.Block(pluginconf.Taut, id)
 }
 
 // edit applies fn to id's block (created if missing) and writes the file
 // when something changed. An emptied block is removed.
-func (c *configFile) edit(id string, fn func(b map[string]json.RawMessage)) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.err != nil {
-		return fmt.Errorf("config.json can't be written until it's fixed: %w", c.err)
-	}
-	before, _ := json.Marshal(c.plugins[id])
-	b := c.plugins[id]
-	if b == nil {
-		b = map[string]json.RawMessage{}
-	}
-	fn(b)
-	if len(b) == 0 {
-		delete(c.plugins, id)
-	} else {
-		c.plugins[id] = b
-	}
-	after, _ := json.Marshal(c.plugins[id])
-	if bytes.Equal(before, after) {
-		return nil
-	}
-	return c.save()
+func (c tautConfig) edit(id string, fn func(b map[string]json.RawMessage)) error {
+	return c.Edit(pluginconf.Taut, id, fn)
 }
 
-func (c *configFile) remove(id string) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.plugins[id]; !ok {
-		return nil
-	}
-	delete(c.plugins, id)
-	return c.save()
-}
-
-// save writes the file the way Taut does: indented JSON plus a newline.
-func (c *configFile) save() error {
-	raw, err := json.Marshal(c.plugins)
-	if err != nil {
-		return err
-	}
-	c.root["plugins"] = raw
-	out, err := json.MarshalIndent(c.root, "", "  ")
-	if err != nil {
-		return err
-	}
-	out = append(out, '\n')
-	return writeFileAtomic(c.path, out, 0o600)
-}
+func (c tautConfig) remove(id string) error { return c.Remove(pluginconf.Taut, id) }
 
 // jsonEqual compares two JSON values semantically.
 func jsonEqual(a, b json.RawMessage) bool {

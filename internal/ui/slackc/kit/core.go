@@ -30,6 +30,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
@@ -44,20 +45,46 @@ type entry struct {
 }
 
 var (
-	entries []entry
-	regOnce sync.Once
+	entries  []entry
+	elements []elementEntry
+	regOnce  sync.Once
 )
+
+type elementEntry struct {
+	el    slackc.HostElement
+	names []string
+}
 
 // add queues a component for Register; component files call it from init.
 func add(fn slackc.HostComponent, names ...string) {
 	entries = append(entries, entry{fn: fn, names: names})
 }
 
+// addElement queues the DOM element Slack's component renders, for
+// Register (slackc.RegisterHostElement).
+func addElement(el slackc.HostElement, names ...string) {
+	elements = append(elements, elementEntry{el: el, names: names})
+}
+
+// noElement are the kit components that render no DOM element of their
+// own in Slack (slackc.RegisterHostNoElement): Tooltip clones its child.
+var noElement []string
+
+// wrappers are the ones that wrap their child without one and add nothing
+// beside it (slackc.RegisterHostWrapper).
+var wrappers []string
+
 // Register registers every kit component with slackc under the names the
-// JS side uses (Slack's component names plus the api.elements aliases).
+// JS side uses (Slack's component names plus the api.elements aliases),
+// with the element each one is in Slack's DOM where CSS needs it.
 // Safe to call more than once.
 func Register() {
 	regOnce.Do(func() {
+		slackc.RegisterHostNoElement(noElement...)
+		slackc.RegisterHostWrapper(wrappers...)
+		for _, e := range elements {
+			slackc.RegisterHostElement(e.el, e.names...)
+		}
 		for _, e := range entries {
 			slackc.RegisterHost(e.fn, e.names...)
 		}
@@ -98,7 +125,21 @@ func invalidate() {
 	}
 }
 
+// hosting is the plugin Popover whose content is laying out (the frame
+// lock's goroutine), nil outside one.
+var hosting *popoverState
+
+// showOverlay opens o. One opened from inside a plugin Popover (a
+// DatePickerTrigger's calendar, a menu) is the Popover's to draw
+// (drawHosted): the app's overlays go under the Popover's op.Defer layer,
+// so its outside-click catcher took every press on them.
 func showOverlay(o popups.Overlay) {
+	if st := hosting; st != nil {
+		popups.HideTooltips()
+		st.hosted = append(st.hosted, &hostedOverlay{o: o})
+		invalidate()
+		return
+	}
 	if f := envOf().ShowOverlay; f != nil {
 		f(o)
 	}
@@ -254,15 +295,17 @@ func init() {
 	// Gio blends in linear light; pre-adjust translucent tokens so they
 	// read like CSS over the card background (as popups does).
 	for _, p := range []struct {
-		c  *colors
-		bg color.NRGBA
-	}{{&lightColors, rgb(0xffffff)}, {&darkColors, rgb(0x222529)}} {
+		c    *colors
+		bg   color.NRGBA
+		pane color.NRGBA // the message pane: what a modal's scrim covers
+	}{{&lightColors, rgb(0xffffff), rgb(0xffffff)}, {&darkColors, rgb(0x222529), rgb(0x1a1d21)}} {
 		c := p.c
-		for _, f := range []*color.NRGBA{&c.Ring, &c.Divider, &c.Shadow, &c.ModalShadow, &c.Backdrop,
+		for _, f := range []*color.NRGBA{&c.Ring, &c.Divider, &c.Shadow, &c.ModalShadow,
 			&c.BtnBorder, &c.GhostHover, &c.FocusRing, &c.InputBorder, &c.InputBorderHover, &c.CheckBorder,
 			&c.PillActiveBg, &c.TagBg, &c.InfoBg} {
 			*f = theme.LinearAlpha(*f, p.bg)
 		}
+		c.Backdrop = theme.LinearAlpha(c.Backdrop, p.pane) // as popups' (style.go)
 	}
 }
 
@@ -363,6 +406,8 @@ func themedKitColors(th *theme.Theme) *colors {
 		case x.p.A == 0xff:
 		case x.p == &c.Bg:
 			*x.p = theme.Over(*x.p, th.C.Bg)
+		case x.p == &c.Backdrop: // the scrim covers the app: its alpha holds over the pane
+			*x.p = theme.LinearAlpha(*x.p, th.C.Bg)
 		case x.lin:
 			*x.p = theme.LinearAlpha(*x.p, c.Bg)
 		default:
@@ -498,28 +543,52 @@ func stateOf[T any](h *slackc.Host) *T {
 
 // ---- window origin ----
 
-// origin learns a widget's window position from pointer events, like
-// ui's originTracker: Gio has no global transform, but a pass-through
-// handler sees the same event in local coordinates that the root sees in
-// window coordinates, so origin = window − local.
+// origin is a widget's window position: where the router had the mark
+// track left there last frame (slackc.WindowPos). Without one (the first
+// frame) it is learned from pointer events, like ui's originTracker: a
+// pass-through handler sees the same event in local coordinates that the
+// root sees in window coordinates, so origin = window − local.
 type origin struct {
-	tag int
-	pt  image.Point
-	ok  bool
+	tag, mark int
+	pt        image.Point
+	ok        bool
+	exact     bool // pt is the router's, which pointer events don't override
 }
 
 // track reads last frame's events and registers a pass-through handler
-// over r (local coordinates). Call it while laying out the widget.
+// over r (local coordinates). Call it while laying out the widget. It is
+// for a widget that needs its place later, when it is clicked; one that
+// draws something by it now calls follow.
 func (o *origin) track(gtx layout.Context, r image.Rectangle) {
+	o.trackBy(gtx, r, slackc.WindowPosSettled)
+}
+
+// follow is track for a widget with something open by its place (a
+// popover, a tooltip): a frame that moves it asks for the next at once.
+func (o *origin) follow(gtx layout.Context, r image.Rectangle) {
+	o.trackBy(gtx, r, slackc.WindowPos)
+}
+
+// KeepMove: a move teaches the same origin again (keepmove).
+func (o *origin) KeepMove(e pointer.Event) bool {
+	return (e.Kind == pointer.Move || e.Kind == pointer.Enter) && o.ok
+}
+
+func (o *origin) trackBy(gtx layout.Context, r image.Rectangle, pos func(layout.Context, event.Tag) (image.Point, bool)) {
+	keepmove.Moves(gtx, &o.tag, o)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &o.tag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag | pointer.Release})
 		if !ok {
 			break
 		}
-		if pe, ok := e.(pointer.Event); ok {
+		if pe, ok := e.(pointer.Event); ok && pe.Kind != pointer.Cancel {
 			o.learn(pe.Position.X, pe.Position.Y)
 		}
 	}
+	if p, ok := pos(gtx, &o.mark); ok {
+		o.pt, o.ok, o.exact = p, true, true
+	}
+	slackc.MarkOrigin(gtx, &o.mark)
 	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
 	defer clip.Rect(r).Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &o.tag)
@@ -527,7 +596,7 @@ func (o *origin) track(gtx layout.Context, r image.Rectangle) {
 
 // learn pairs a local pointer position with the window pointer.
 func (o *origin) learn(x, y float32) {
-	if w, ok := pointerWin(); ok {
+	if w, ok := pointerWin(); ok && !o.exact {
 		o.pt = w.Sub(image.Pt(int(x+.5), int(y+.5)))
 		o.ok = true
 	}
@@ -567,7 +636,7 @@ func (l *layer) float(gtx layout.Context, org *origin, win image.Point, call op.
 			if !ok {
 				break
 			}
-			if pe, ok := e.(pointer.Event); ok {
+			if pe, ok := e.(pointer.Event); ok && pe.Kind != pointer.Cancel {
 				org.learn(pe.Position.X, pe.Position.Y)
 				if pe.Kind == pointer.Press {
 					outside = true
@@ -580,7 +649,7 @@ func (l *layer) float(gtx layout.Context, org *origin, win image.Point, call op.
 			if !ok {
 				break
 			}
-			if pe, ok := e.(pointer.Event); ok {
+			if pe, ok := e.(pointer.Event); ok && pe.Kind != pointer.Cancel {
 				// block coordinates are content-local: content = win − org.
 				off := win.Sub(org.get())
 				org.learn(pe.Position.X+float32(off.X), pe.Position.Y+float32(off.Y))

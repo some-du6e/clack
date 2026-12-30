@@ -4,7 +4,7 @@ package desktop
 
 /*
 #cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework Foundation -framework UserNotifications
+#cgo LDFLAGS: -framework Foundation -framework UserNotifications -framework Intents -framework ImageIO -framework CoreGraphics -framework AppKit
 #include <stdint.h>
 #include <stdlib.h>
 int clack_un_available(void);
@@ -12,14 +12,16 @@ void clack_un_set_delegate(void);
 void clack_un_request(uintptr_t h);
 void clack_un_status(uintptr_t h);
 void clack_un_show(const char *json, uintptr_t h);
+int clack_un_inline_emoji(void);
+char *clack_un_rich_report(const char *json);
 */
 import "C"
 
 import (
 	"encoding/json"
+	"log"
 	"runtime/cgo"
 	"sync"
-	"sync/atomic"
 	"unsafe"
 )
 
@@ -36,17 +38,39 @@ func UserNotificationsAvailable() bool {
 var (
 	unAvailOnce sync.Once
 	unAvail     bool
-	unHandler   atomic.Pointer[func(UserNotificationEvent)]
 )
 
-// SetUserNotificationHandler makes on the receiver of every response
-// (NotificationCenterDelegate) and sets the center's delegate, which also
-// shows banners while Clack is frontmost. on runs on the center's queue.
-func SetUserNotificationHandler(on func(UserNotificationEvent)) {
-	if !UserNotificationsAvailable() {
-		return
+// UserNotificationInlineEmoji reports whether this macOS can draw custom
+// emoji inside a notification's body (15 and later: NSAdaptiveImageGlyph
+// and UNNotificationAttributedMessageContext). Cheap; any goroutine.
+func UserNotificationInlineEmoji() bool { return C.clack_un_inline_emoji() != 0 }
+
+// inlineEmojiReport is what the .m side makes of a notification's body
+// before it asks the center's content to use it; the tests read it.
+type inlineEmojiReport struct {
+	Replaced     int      `json:"replaced"`     // shortcodes now glyphs
+	Text         string   `json:"text"`         // the attributed body's characters
+	Identifiers  []string `json:"identifiers"`  // each glyph's contentIdentifier
+	Descriptions []string `json:"descriptions"` // each glyph's contentDescription
+}
+
+func inlineEmojiBody(n UserNotification) (inlineEmojiReport, error) {
+	var r inlineEmojiReport
+	b, err := json.Marshal(n)
+	if err != nil {
+		return r, err
 	}
-	unHandler.Store(&on)
+	cs := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cs))
+	out := C.clack_un_rich_report(cs)
+	defer C.free(unsafe.Pointer(out))
+	err = json.Unmarshal([]byte(C.GoString(out)), &r)
+	return r, err
+}
+
+// platformSetUserNotifyDelegate sets the center's delegate, which delivers
+// every response to the router in usernotify.go.
+func platformSetUserNotifyDelegate() {
 	C.clack_un_set_delegate()
 }
 
@@ -75,9 +99,10 @@ func UserNotificationAuthorization(done func(UserNotificationAuth, error)) {
 	C.clack_un_status(C.uintptr_t(cgo.NewHandle(done)))
 }
 
-// ShowUserNotification adds n for Notification Center to show now. done
-// gets the center's answer (nil: added) on its queue.
-func ShowUserNotification(n UserNotification, done func(error)) {
+// platformShowUserNotification is the OS side of ShowUserNotification: it adds
+// n for Notification Center to show now. done gets the center's answer (nil:
+// added) on its queue.
+func platformShowUserNotification(n UserNotification, done func(error)) {
 	if !UserNotificationsAvailable() {
 		if done != nil {
 			done(errNoUserNotifications)
@@ -136,13 +161,26 @@ func clackUNShowDone(h C.uintptr_t, domain *C.char, code C.long, desc *C.char) {
 	}
 }
 
+// clackUNRich logs what became of a notification's inline emoji: never its
+// text.
+//
+//export clackUNRich
+func clackUNRich(wanted, replaced, used C.int, domain *C.char, code C.long) {
+	switch {
+	case used != 0:
+		log.Printf("notify: macOS notification with %d inline emoji", int(replaced))
+	case domain != nil:
+		log.Printf("notify: macOS refused the inline emoji, showing the plain notification: %s %d", C.GoString(domain), int(code))
+	default:
+		log.Printf("notify: no inline emoji from %d custom emoji; the plain notification shows", int(wanted))
+	}
+}
+
 //export clackUNResponse
 func clackUNResponse(id, category, action, text *C.char, textInput C.int) {
 	ev, ok := userNotificationEvent(C.GoString(id), C.GoString(category), C.GoString(action), C.GoString(text), textInput != 0)
 	if !ok {
 		return
 	}
-	if on := unHandler.Load(); on != nil && *on != nil {
-		(*on)(ev)
-	}
+	deliverUserNotificationEvent(ev)
 }

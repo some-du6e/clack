@@ -9,24 +9,6 @@ name: thread-header
 # agent threads' titles (agent_channel_thread_naming, agent_dm_thread_naming).
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run thread-header.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/thread*.go"
-      - "internal/ui/thread_header_test.go"
-      - "internal/ui/exp_wave4_test.go"
-      - "internal/core/exp_wave4.go"
-      - "internal/ui/route*.go"
-      - "internal/ui/host.go"
-      - "internal/core/resolve.go"
-      - "internal/fakeslack/threadheader.go"
-      - "internal/ui/sidebar_connect*.go"
-      - "internal/ui/popups/shared_channel_tip*.go"
-      - "internal/fakeslack/agent_thread.go"
-      - "internal/ui/agent_thread_test.go"
-      - "internal/ui/messages/hub.go"
-      - "internal/store/live.go"
-      - ".github/workflows/thread-header.yml"
   workflow_dispatch:
 
 env:
@@ -44,6 +26,7 @@ concurrency:
 jobs:
   thread-header:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (5.5 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -65,7 +48,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
         run: |
           mkdir -p "$THREAD_HEADER_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -run 'TestThreadHeaderFromActivity|TestThreadHeaderJumpsToRoot' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -run 'TestThreadHeaderFromActivity|TestThreadHeaderJumpsToRoot|TestThreadHeaderLinkAwayFromRoot' ./internal/ui/
           # agent threads' titles (exp-wave-4: thread-agent-title-*.png, thread-agent-dm-title-*.png)
           xvfb-run -a go test -count=1 -v -run 'TestThreadAgentTitle' ./internal/ui/
           # Slack Connect in the sidebar on the same fixture (slack-connect-sidebar-*.png)

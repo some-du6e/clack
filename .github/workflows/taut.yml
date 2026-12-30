@@ -4,12 +4,6 @@ name: taut
 # an artifact, and runs internal/taut's acceptance tests against them.
 # The built plugins are Taut's (GPLv3) and are never committed here.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run taut.yml --ref <branch>)
-    paths:
-      - "internal/taut/**"
-      - "internal/jsrt/**"
-      - ".github/workflows/taut.yml"
   workflow_dispatch:
     inputs:
       ref:
@@ -20,7 +14,7 @@ on:
 # Taut is third-party code (GPLv3) built and run here: by default CI uses the
 # reviewed commit TAUT_PIN; dispatch with ref=main (or any ref) to test upstream.
 env:
-  TAUT_PIN: 6fe5123e3b4cffaa16c6dda71291ad5d82cdad37
+  TAUT_PIN: b1b9bd90466f8f60c98205c25019b1a87be6781c
 
 permissions:
   contents: read
@@ -35,6 +29,7 @@ concurrency:
 jobs:
   plugins:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.9 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -84,7 +79,7 @@ jobs:
           TAUT_PLUGINS_DIR: ${{ github.workspace }}/dist/taut-plugins
         run: |
           set -o pipefail
-          go test -count=1 -timeout 15m -v ./internal/taut/... 2>&1 | tee dist/taut-test.log
+          go test -count=1 -timeout 10m -v ./internal/taut/... 2>&1 | tee dist/taut-test.log
       - name: acceptance summary
         if: ${{ !cancelled() }}
         run: |

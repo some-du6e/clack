@@ -186,7 +186,14 @@ func (c *Autoscroller) Begin(q input.Source, m unit.Metric) {
 	c.events(q)
 }
 
+// KeepMove says a move with no autoscroll about changes nothing (Clack
+// patch 70): the position is only read as one starts, from its press.
+func (c *Autoscroller) KeepMove(e pointer.Event) bool {
+	return e.Kind == pointer.Move && c.mode == autoIdle && c.buttons == e.Buttons
+}
+
 func (c *Autoscroller) events(q input.Source) {
+	q.KeepMoves(&c.tag, c)
 	pf := pointer.Filter{Target: &c.tag, Kinds: pointer.Press | pointer.Release | pointer.Move | pointer.Drag | pointer.Cancel}
 	for {
 		var ev event.Event

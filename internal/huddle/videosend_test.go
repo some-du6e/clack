@@ -6,9 +6,13 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/some-du6e/clack/internal/huddle/avperm"
+	"github.com/some-du6e/clack/internal/huddle/bgblur"
 )
 
 // firstVideoDirection is the direction attribute of the offer's first
@@ -225,5 +229,334 @@ func TestNoLogAfterLeave(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)             // and anything else still winding down
 	if v := late.Load(); v != nil {
 		t.Errorf("logged after Leave returned: %q", v)
+	}
+}
+
+// stillCamera sends one picture over and over, like a webcam pointed at
+// someone sitting still. After each frame comes back from the session (on
+// the camera goroutine, so without racing the self view's buffers) it
+// records how much the background and the face changed.
+type stillCamera struct {
+	f        *bgblur.Frame
+	fps      int
+	stop     chan struct{}
+	once     sync.Once
+	bg, face atomic.Int64
+	n        atomic.Int64
+}
+
+func newStillCamera(w, h int) *stillCamera {
+	img, _ := bgblur.SyntheticPerson(w, h)
+	return &stillCamera{f: bgblur.FrameFromRGBA(img), fps: 15, stop: make(chan struct{})}
+}
+
+func (c *stillCamera) frame() *CameraFrame {
+	return &CameraFrame{W: c.f.W, H: c.f.H, Y: append([]byte(nil), c.f.Y...), UV: append([]byte(nil), c.f.UV...),
+		YStride: c.f.YStride, UVStride: c.f.UVStride, At: time.Now()}
+}
+
+func (c *stillCamera) Start(onFrame func(*CameraFrame)) error {
+	go func() {
+		t := time.NewTicker(time.Second / time.Duration(c.fps))
+		defer t.Stop()
+		for {
+			select {
+			case <-c.stop:
+				return
+			case <-t.C:
+			}
+			fr := c.frame()
+			onFrame(fr)
+			bg, face := c.changed(fr)
+			c.bg.Store(int64(bg))
+			c.face.Store(int64(face))
+			c.n.Add(1)
+		}
+	}()
+	return nil
+}
+
+// changed sums |ΔY| over 8×8 blocks of the shelf (right of the person)
+// and of the face, between fr and the camera's picture.
+func (c *stillCamera) changed(fr *CameraFrame) (bg, face int) {
+	w, h := c.f.W, c.f.H
+	block := func(x, y int) (d int) {
+		for dy := 0; dy < 8; dy++ {
+			for dx := 0; dx < 8; dx++ {
+				i := (y+dy)*c.f.YStride + x + dx
+				v := int(fr.Y[i]) - int(c.f.Y[i])
+				d += max(v, -v)
+			}
+		}
+		return
+	}
+	for _, p := range [][2]int{{w * 86 / 100, h * 30 / 100}, {w * 80 / 100, h * 55 / 100}, {w * 90 / 100, h * 80 / 100}} {
+		bg += block(p[0], p[1])
+	}
+	return bg, block(w/2-4, h*44/100)
+}
+
+// blurred: the last frame's background changed and its face didn't.
+func (c *stillCamera) blurred() bool { return c.bg.Load() > 150 && c.face.Load() < 20 }
+func (c *stillCamera) plain() bool   { return c.n.Load() > 0 && c.bg.Load() == 0 && c.face.Load() == 0 }
+func (c *stillCamera) info() string  { return itoa64(c.bg.Load()) + " / " + itoa64(c.face.Load()) }
+
+func (c *stillCamera) Close() { c.once.Do(func() { close(c.stop) }) }
+
+// TestVideoEffectToggle: with "blur" the camera frames are blurred before
+// the self view and the encoder; switching it off mid-huddle stops it and
+// frees the model, switching it back on resumes. Fake Chime only.
+func TestVideoEffectToggle(t *testing.T) {
+	fk := NewFake(nil, t.Errorf)
+	defer fk.Close()
+	cam := newStillCamera(320, 180)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s, err := Join(ctx, Options{
+		Client: fk.Caller(), SelfID: fakeSelf, Device: NewToneDevice(440), Logf: t.Logf, VideoEffect: VideoEffectBlur,
+		OpenCamera: func(func(string, ...any)) (Camera, error) { return cam, nil },
+	}, "C0TEST")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Leave()
+	if s.VideoEffect() != VideoEffectBlur {
+		t.Fatalf("effect %q from Options", s.VideoEffect())
+	}
+	waitFor(t, 15*time.Second, "media", func() bool { return s.State().Phase == Connected }, func() string { return s.State().Phase.String() })
+	s.SetCamera(true)
+	fx := &s.cam.fx
+	waitFor(t, 20*time.Second, "blurred frames sent", func() bool {
+		return fx.applied.Load() >= 6 && s.cam.sent.Load() >= 4 && cam.blurred()
+	}, func() string { return s.State().Camera.State.String() + " " + s.Stats() + "; " + cam.info() })
+	t.Logf("blur: %d frames processed, last %v", fx.applied.Load(), time.Duration(fx.took.Load()))
+	if img := s.Frame(SelfVideoKey).Img; img == nil {
+		t.Error("no self view")
+	}
+
+	s.SetVideoEffect(VideoEffectNone)
+	waitFor(t, 5*time.Second, "the plain camera", func() bool {
+		fx.runMu.Lock()
+		freed := fx.fx == nil
+		fx.runMu.Unlock()
+		return freed && cam.plain()
+	}, cam.info)
+	n := fx.applied.Load()
+	sent := s.cam.sent.Load()
+	waitFor(t, 5*time.Second, "frames still sent", func() bool { return s.cam.sent.Load() >= sent+3 }, func() string { return s.Stats() })
+	if fx.applied.Load() != n {
+		t.Errorf("frames processed with the effect off")
+	}
+
+	s.SetVideoEffect(VideoEffectBlur)
+	waitFor(t, 5*time.Second, "blur again", func() bool { return fx.applied.Load() > n && cam.blurred() }, cam.info)
+	// a background image isn't implemented: the camera goes out unchanged
+	s.SetVideoEffect(VideoEffectImage)
+	waitFor(t, 5*time.Second, "bg means plain", cam.plain, cam.info)
+}
+
+// TestVideoEffectPreview: the join preview's camera shows the effect too.
+func TestVideoEffectPreview(t *testing.T) {
+	cam := newStillCamera(320, 180)
+	dev := NewToneDevice(440)
+	defer dev.Close()
+	p := StartPreview(Options{Device: dev, VideoEffect: VideoEffectBlur, OpenCamera: func(func(string, ...any)) (Camera, error) { return cam, nil }}, true)
+	defer p.Close()
+	until(t, "a blurred preview", func() bool { return cam.blurred() && p.Frame().Img != nil })
+	p.SetVideoEffect(VideoEffectNone)
+	until(t, "a plain preview", cam.plain)
+}
+
+func until(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if cond() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+// The join preview's microphone level lights while you talk, and its
+// camera shows your mirrored picture until turned off; nothing joins.
+func TestPreviewDevices(t *testing.T) {
+	dev := NewToneDevice(440) // 1 s of tone, 1 s of silence
+	defer dev.Close()
+	p := StartPreview(Options{Device: dev, OpenCamera: func(func(string, ...any)) (Camera, error) {
+		return NewTestCamera(320, 180, 15), nil
+	}}, true)
+	defer p.Close()
+	until(t, "the mic", func() bool { st, _ := p.Mic(); return st == MicOK })
+	until(t, "talking", p.Talking)
+	until(t, "the camera", func() bool { return p.Camera().State == CameraOn && p.Frame().Img != nil })
+	if b := p.Frame().Img.Bounds(); b.Dx() != 320 || b.Dy() != 180 {
+		t.Fatalf("preview %v", b)
+	}
+	p.SetCamera(false)
+	if p.Camera().State != CameraOff || p.Frame().Img != nil {
+		t.Fatalf("camera off: %v, picture %v", p.Camera(), p.Frame().Img != nil)
+	}
+	until(t, "the tone's silent second", func() bool { return !p.Talking() })
+}
+
+// A denied microphone shows as denied (the preview's red mic badge).
+func TestPreviewMicDenied(t *testing.T) {
+	p := StartPreview(Options{MicAccess: func() <-chan avperm.Status {
+		ch := make(chan avperm.Status, 1)
+		ch <- avperm.Denied
+		return ch
+	}}, false)
+	defer p.Close()
+	until(t, "denied", func() bool { st, _ := p.Mic(); return st == MicDenied })
+}
+
+// Speaker picks mid-huddle (SwitchSpeakers): the output you're on plays
+// until the new one is swapped in, and when picks overlap the newest one
+// plays, whichever output finishes opening last.
+
+// heldOutput is an output whose open can be held (a Bluetooth output still
+// opening when you pick again); it counts the loud samples it plays.
+type heldOutput struct {
+	name   string
+	hold   chan struct{} // the speakers' Start waits for it (nil: no wait)
+	opened func(*heldOutput)
+	loud   atomic.Int64
+	closed atomic.Bool
+	stop   chan struct{}
+	once   sync.Once
+}
+
+// loudSound and loudSample tell the test's sound from the fake room's
+// tone, which stays under loudSample.
+const loudSound, loudSample = 24000, 12000
+
+func (d *heldOutput) Start(capture func([]int16), playback func([]int16)) error {
+	if playback != nil {
+		d.opened(d)
+		if d.hold != nil {
+			<-d.hold
+		}
+	}
+	go func() {
+		tk := time.NewTicker(10 * time.Millisecond)
+		defer tk.Stop()
+		mic := make([]int16, 480)
+		buf := make([]int16, 2*480) // 10 ms, stereo
+		for {
+			select {
+			case <-d.stop:
+				return
+			case <-tk.C:
+			}
+			if capture != nil {
+				capture(mic)
+			}
+			if playback != nil {
+				playback(buf)
+				for _, v := range buf {
+					if v > loudSample {
+						d.loud.Add(1)
+					}
+				}
+			}
+		}
+	}()
+	return nil
+}
+
+func (d *heldOutput) Close() { d.once.Do(func() { d.closed.Store(true); close(d.stop) }) }
+
+// grows reports whether n() grows by more than by within d.
+func grows(n func() int64, by int64, d time.Duration) bool {
+	n0 := n()
+	for dl := time.Now().Add(d); time.Now().Before(dl); time.Sleep(10 * time.Millisecond) {
+		if n()-n0 > by {
+			return true
+		}
+	}
+	return false
+}
+
+func TestOverlappingSpeakerPicks(t *testing.T) {
+	SelectAudioDevices("", "")
+	t.Cleanup(func() { SelectAudioDevices("", "") })
+	var mu sync.Mutex
+	outs := map[string]*heldOutput{} // the speakers opened on each output
+	speakers := func(id string) *heldOutput {
+		mu.Lock()
+		defer mu.Unlock()
+		return outs[id]
+	}
+	slow := make(chan struct{})
+	var release sync.Once
+	t.Cleanup(func() { release.Do(func() { close(slow) }) })
+	o := Options{
+		MicAccess: func() <-chan avperm.Status {
+			ch := make(chan avperm.Status, 1)
+			ch <- avperm.Authorized
+			return ch
+		},
+		OpenAudio: func(func(string, ...any)) (Device, error) {
+			_, out := SelectedAudioDevices()
+			d := &heldOutput{name: out, stop: make(chan struct{}), opened: func(d *heldOutput) {
+				mu.Lock()
+				outs[d.name] = d
+				mu.Unlock()
+			}}
+			if out == "out-slow" {
+				d.hold = slow
+			}
+			return d, nil
+		},
+	}
+	_, s := fakeJoin(t, o)
+	waitUntil(t, "the speakers open", func() bool { return speakers("") != nil })
+	first := speakers("")
+	sound := make([]int16, 2*48000) // a second of it, stereo
+	for i := range sound {
+		sound[i] = loudSound
+	}
+	s.PlaySound("test", sound)
+	if !grows(first.loud.Load, 2000, 3*time.Second) {
+		t.Fatal("the speakers don't play the sound")
+	}
+
+	// Speaker › a slow output: while it opens, you keep hearing the huddle
+	// on the output you're on (it used to go quiet the moment the open
+	// began, the playback buffer backing up meanwhile into lasting delay)
+	SelectAudioDevices("", "out-slow")
+	var slowPlayed atomic.Bool
+	s.SwitchSpeakers(func() { slowPlayed.Store(true) })
+	waitUntil(t, "out-slow opening", func() bool { return speakers("out-slow") != nil })
+	s.PlaySound("test", sound)
+	if !grows(first.loud.Load, 2000, 2*time.Second) {
+		t.Errorf("while out-slow opens, the output you're on went quiet (%d loud samples in all)", first.loud.Load())
+	}
+
+	// you pick again before it's open: a fast output, which opens at once
+	SelectAudioDevices("", "out-fast")
+	s.SwitchSpeakers(nil)
+	waitUntil(t, "out-fast swapped in", func() bool { f := speakers("out-fast"); return f != nil && first.closed.Load() })
+	fast := speakers("out-fast")
+
+	// then the slow output finishes opening, after the pick that replaced it
+	release.Do(func() { close(slow) })
+	slowOut := speakers("out-slow")
+	waitUntil(t, "one of out-slow and out-fast closed", func() bool { return slowOut.closed.Load() || fast.closed.Load() })
+	time.Sleep(200 * time.Millisecond)
+	s.PlaySound("test", sound)
+	fastHears := grows(fast.loud.Load, 2000, 2*time.Second)
+	if fast.closed.Load() {
+		t.Errorf("out-fast, your last pick, was closed: the slow open you replaced was swapped in after it")
+	}
+	if !slowOut.closed.Load() {
+		t.Errorf("out-slow, the pick you replaced, is still open")
+	}
+	if !fastHears {
+		t.Errorf("out-fast plays nothing (%d loud samples) and out-slow %d: the huddle is silent on the output you picked",
+			fast.loud.Load(), slowOut.loud.Load())
+	}
+	if slowPlayed.Load() {
+		t.Errorf("the replaced pick ran its follow-up (Test Speaker's sound) as if its output played")
 	}
 }

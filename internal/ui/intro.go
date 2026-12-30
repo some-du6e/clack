@@ -28,7 +28,7 @@ import (
 // (over the signed-in app, ending on "You're all set").
 //
 // It is a short sequence of beats, one idea each: the mark, native and
-// fast, your Slack 1:1, plugins unmodified, Hack Club, then the sign-in
+// fast, your Slack 1:1, plugins, then the sign-in
 // card (first launch) or "You're all set" (replay). Each beat comes in
 // on springs with its pieces staggered, and its illustration is drawn
 // from Clack's own UI (intro_beats.go); "your Slack, 1:1" shows the real
@@ -53,18 +53,16 @@ const (
 	beatNative
 	beatSlack
 	beatPlugins
-	beatHackClub
 	beatFinal // the sign-in card (first launch) or "You're all set" (replay)
 	introBeats
 )
 
 // introDwell is how long each beat stays before the next comes in.
 var introDwell = [introBeats]time.Duration{
-	beatLogo:     3300 * time.Millisecond,
-	beatNative:   4700 * time.Millisecond,
-	beatSlack:    5600 * time.Millisecond,
-	beatPlugins:  5200 * time.Millisecond,
-	beatHackClub: 4300 * time.Millisecond,
+	beatLogo:    3300 * time.Millisecond,
+	beatNative:  4700 * time.Millisecond,
+	beatSlack:   5600 * time.Millisecond,
+	beatPlugins: 5200 * time.Millisecond,
 }
 
 // introEnterDelay is how long a beat waits for the one leaving to clear
@@ -105,6 +103,8 @@ type intro struct {
 	mc      motionClock   // this frame's
 
 	rec *[]introDrawn // tests: every element drawn this frame
+
+	imp introImport // the plugins beat's offer of Slick's and Taut's plugins (intro_import.go)
 }
 
 // pressAnim is a button's press and hover, on springs.
@@ -141,6 +141,7 @@ func (a *App) startFirstRunIntro() {
 	}
 	a.intro = newIntro(introFirstRun, a)
 	a.intro.preview = startIntroPreview(a)
+	a.intro.findImports(a) // Slick's and Taut's plugins on this computer, for the plugins beat
 }
 
 // replayIntro is Preferences > Clack > Replay introduction: the whole
@@ -251,6 +252,14 @@ func (in *intro) update(gtx layout.Context, a *App) {
 	if in.doneBtn.Clicked(gtx) {
 		next = true
 	}
+	// the plugins beat offering Slick's and Taut's plugins waits for an
+	// answer: Continue keeps the picks for after the sign-in, Skip brings
+	// nothing (intro_import.go)
+	importing := in.cur == beatPlugins && !in.signIn && in.importing(a)
+	if importing {
+		in.readImportClicks(gtx)
+		in.askIndex(a) // the card shows: now the plugins' names
+	}
 	switch {
 	case in.closing || in.signIn:
 	case in.cur == beatFinal: // replay's "You're all set"
@@ -258,11 +267,18 @@ func (in *intro) update(gtx layout.Context, a *App) {
 			in.closing, in.closeAt = true, now
 		}
 	case skip:
+		if in.mode == introFirstRun {
+			a.clearPendingImport() // Skip brings nothing, an earlier run's picks included
+		}
 		in.goTo(a, now, beatFinal)
 	case next:
+		if importing {
+			a.savePendingImport(in.imp.items)
+		}
 		in.goTo(a, now, in.cur+1)
 	case back && in.cur > beatLogo:
 		in.goTo(a, now, in.cur-1)
+	case importing:
 	default:
 		if due := in.curAt.Add(introDwell[in.cur]); !now.Before(due) {
 			in.goTo(a, now, in.cur+1)
@@ -534,21 +550,19 @@ var introWordmark = []rune("Clack")
 
 // introCopy is each beat's words: a small label, the line, one sentence.
 var introCopy = [introBeats]struct{ eyebrow, title, sub string }{
-	beatLogo:     {"", "", "A native Slack client, made for Hack Club."},
-	beatNative:   {"NATIVE", "Native, and fast.", "Written in Go and drawn by your GPU. No Electron, no browser tab, no waiting."},
-	beatSlack:    {"YOUR SLACK", "It’s your Slack, 1:1.", "The same sidebar, threads and shortcuts, signed in to your own workspace."},
-	beatPlugins:  {"PLUGINS", "Your plugins, unmodified.", "Taut and Slick plugins and themes load as they are: the same JavaScript, the same components."},
-	beatHackClub: {"HACK CLUB", "Made for Hack Club.", "Built for the Hack Club Slack, so #ship, #scrapbook and your DMs are a click away."},
-	beatFinal:    {"", "You’re all set.", "That’s Clack. Your workspace is right where you left it."},
+	beatLogo:    {"", "", "A native Slack client for your desktop."},
+	beatNative:  {"NATIVE", "Clack for desktop", "Clack draws channels and messages directly on your GPU."},
+	beatSlack:   {"YOUR SLACK", "Channels and threads", "Open a thread beside the channel to keep both conversations in view."},
+	beatPlugins: {"PLUGINS", "Plugins and themes", "Manage Slick and Taut plugins in Preferences."},
+	beatFinal:   {"", "You’re all set.", "Close this tour to return to your workspace."},
 }
 
 // introAccent is each beat's label colour.
 var introAccent = [introBeats]color.NRGBA{
-	beatNative:   hexc(0x9d8cff),
-	beatSlack:    hexc(0xe39be8),
-	beatPlugins:  hexc(0xffc56b),
-	beatHackClub: hexc(0xff6b7f),
-	beatFinal:    hexc(0x9d8cff),
+	beatNative:  hexc(0x9d8cff),
+	beatSlack:   hexc(0xe39be8),
+	beatPlugins: hexc(0xffc56b),
+	beatFinal:   hexc(0x9d8cff),
 }
 
 func splitWords(s string) []string {
@@ -806,6 +820,9 @@ func (in *intro) geom(f *introFrame) introGeom {
 // and its sentence.
 func (in *intro) drawText(f *introFrame, b int, g introGeom, start time.Time, parent fx) {
 	cp := introCopy[b]
+	if b == beatPlugins && in.importing(f.a) {
+		cp.sub = in.importSub()
+	}
 	white := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
 	if cp.eyebrow != "" {
 		e := f.enter(start.Add(msec(140)), f.df(10), springSmooth, false).mul(parent)
@@ -1128,11 +1145,14 @@ func (in *intro) drawBar(f *introFrame) {
 		if (in.signIn || in.cur == beatFinal) && in.prev >= 0 {
 			lb = in.prev
 		}
-		if lb == beatHackClub {
+		if lb == beatPlugins {
 			label = "Sign in"
 			if in.mode == introReplay {
 				label = "Finish"
 			}
+		}
+		if lb == beatPlugins && in.importing(f.a) && in.importPicks() > 0 {
+			label = "Bring them over"
 		}
 		in.pillButton(f, &in.nextBtn, &in.nextAnim, label, image.Pt(f.sz.X-f.d(introBarInset), g.barY), true)
 	})

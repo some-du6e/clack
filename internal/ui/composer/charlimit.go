@@ -28,6 +28,9 @@ const pasteMaxLength = 50000
 // snippet dialog with the paste) and OK.
 const (
 	pasteLimitTitle = "That’s a bit too long to paste"
+	// pasteLimitShort is PasteLimitDialog's (Jv6G) text: a Texty input
+	// without MessageInput's snippet offer.
+	pasteLimitShort = "To keep things running smoothly, there\u2019s a limit on the number of characters you can paste into Slack."
 	pasteLimitText  = "To keep things running smoothly, there’s a limit on the number of characters you can paste into Slack. If you’d like you could "
 	pasteLimitBold  = "create a snippet"
 	pasteLimitAfter = " instead."
@@ -91,13 +94,9 @@ func slackLength(d *Doc) int {
 }
 
 // charsOverLimit is getNumCharsOverLimit: how far the message is past
-// composerMaxLength. Slack skips the count while the editor holds fewer
-// than half the limit (quill.getLength(), which counts embeds as one and
-// the trailing newline).
+// composerMaxLength. Every message is counted, however few runes it
+// holds: an emoji or a pill is one rune and many characters.
 func charsOverLimit(d *Doc) int {
-	if d.Len()+1 < composerMaxLength/2 {
-		return 0
-	}
 	return max(slackLength(d)-composerMaxLength, 0)
 }
 

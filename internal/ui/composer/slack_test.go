@@ -11,7 +11,12 @@ import (
 	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
-func TestHideBits(t *testing.T) {
+func TestPluginProps(t *testing.T) {
+	t.Run("HideBits", subHideBits)
+	t.Run("KidUnpatched", subKidUnpatched)
+}
+
+func subHideBits(t *testing.T) {
 	if h := hideBits(nil); h != 0 {
 		t.Fatalf("nil props hide %b", h)
 	}
@@ -30,11 +35,14 @@ func TestHideBits(t *testing.T) {
 	}
 }
 
-// TestFoldFooter is TextyButtonOverflow's choice (overflow.go): with
-// MessageInput's default minButtonsForOverflow (5) and TextyButtons' 15
-// slots it folds under a 580px toolbar; under 5 the threshold is 220;
-// over 15 nothing folds; with no real button to fold (no clips, Run
-// shortcut off) it doesn't, until the mention button moves in at 160.
+// TestFoldFooter is TextyButtonOverflow's choice (overflow.go) before
+// TextyButtons has measured its buttons (inlineButtonsWidth null: Slack
+// measures it before the first paint, subComposerToolbarFoldRule has the
+// measured rule): with MessageInput's default minButtonsForOverflow (5)
+// and TextyButtons' 15 slots it folds under a 580px toolbar; under 5 the
+// threshold is 220; over 15 nothing folds; with no real button to fold
+// (no clips, Run shortcut off) it doesn't, until the mention button moves
+// in at 160.
 func TestFoldFooter(t *testing.T) {
 	var c chrome
 	c.pxPerDp = 1
@@ -89,31 +97,32 @@ func TestFoldFooter(t *testing.T) {
 
 // TestToolbarWidth is the footer's flex layout measured in Chrome with
 // Slack's rules (overflow.go): the toolbar is the box's content width less
-// 106px with the 60px send group; a 686px box (684 inside its border)
-// gives 580, so the footer folds below 686. A wider submit group (the
-// character count) narrows it; no + prefix leaves it 0.
+// 110px with the 64px send group; a 690px box (688 inside its border)
+// gives 580, so before its buttons are measured the footer folds below
+// 690. A wider submit group (the character count) narrows it; no +
+// prefix leaves it 0.
 func TestToolbarWidth(t *testing.T) {
 	gtx := layout.Context{Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}}
 	var c chrome
 	c.pxPerDp = 1
 	c.cur.Mode = modeChannel
 	c.f.minOverflow = crOverflowDefault
-	for _, tc := range []struct{ box, eq int }{{998, 892}, {700, 594}, {686, 580}, {685, 579}, {582, 476}, {300, 194}} {
+	for _, tc := range []struct{ box, eq int }{{998, 888}, {700, 590}, {690, 580}, {689, 579}, {582, 472}, {300, 190}} {
 		if got := c.toolbarWidth(gtx, tc.box-2); got != tc.eq {
 			t.Errorf("box %d: toolbar %d, want %d (Chrome)", tc.box, got, tc.eq)
 		}
 	}
-	c.f.eq = c.toolbarWidth(gtx, 686-2)
+	c.f.eq = c.toolbarWidth(gtx, 690-2)
 	if c.foldFooter() {
-		t.Error("686px box folded")
+		t.Error("690px box folded")
 	}
-	c.f.eq = c.toolbarWidth(gtx, 685-2)
+	c.f.eq = c.toolbarWidth(gtx, 689-2)
 	if !c.foldFooter() {
-		t.Error("685px box didn't fold")
+		t.Error("689px box didn't fold")
 	}
-	c.sufW = 60 + 4 + 40 // a 40px count beside the send group
-	if got := c.toolbarWidth(gtx, 998-2); got != 892-44 {
-		t.Errorf("with the count: toolbar %d, want %d", got, 892-44)
+	c.sufW = 64 + 4 + 40 // a 40px count beside the send group
+	if got := c.toolbarWidth(gtx, 998-2); got != 888-44 {
+		t.Errorf("with the count: toolbar %d, want %d", got, 888-44)
 	}
 	c.cur.Hide = 1 << crAttach
 	if got := c.toolbarWidth(gtx, 998-2); got != 0 {
@@ -121,7 +130,7 @@ func TestToolbarWidth(t *testing.T) {
 	}
 }
 
-func TestKidUnpatched(t *testing.T) {
+func subKidUnpatched(t *testing.T) {
 	if _, patched := kid(nil, "MessageInput"); patched {
 		t.Fatal("nil props reported patched")
 	}
@@ -131,7 +140,12 @@ func TestKidUnpatched(t *testing.T) {
 	}
 }
 
-func TestParseCSSColor(t *testing.T) {
+func TestCSSColor(t *testing.T) {
+	t.Run("ParseCSSColor", subParseCSSColor)
+	t.Run("CSSVarColor", subCSSVarColor)
+}
+
+func subParseCSSColor(t *testing.T) {
 	for in, want := range map[string]color.NRGBA{
 		"#fff":                  {255, 255, 255, 255},
 		"#11223380":             {0x11, 0x22, 0x33, 0x80},
@@ -153,7 +167,7 @@ func TestParseCSSColor(t *testing.T) {
 	}
 }
 
-func TestCSSVarColor(t *testing.T) {
+func subCSSVarColor(t *testing.T) {
 	// OwlMode's composer theme.
 	vars := map[string]string{
 		"--taut-owl":                         "26, 73, 214",
@@ -189,6 +203,11 @@ func docOf(s string) *Doc {
 }
 
 func TestMarkupInline(t *testing.T) {
+	t.Run("MarkupInline", subMarkupInline)
+	t.Run("MarkupInlineLinkAndEscape", subMarkupInlineLinkAndEscape)
+}
+
+func subMarkupInline(t *testing.T) {
 	defer func(f func(string) []MarkupSpan) { InlineMarkup = f }(InlineMarkup)
 	var got string
 	InlineMarkup = func(line string) []MarkupSpan {
@@ -232,7 +251,7 @@ func TestMarkupInline(t *testing.T) {
 	}
 }
 
-func TestMarkupInlineLinkAndEscape(t *testing.T) {
+func subMarkupInlineLinkAndEscape(t *testing.T) {
 	defer func(f func(string) []MarkupSpan) { InlineMarkup = f }(InlineMarkup)
 	InlineMarkup = func(line string) []MarkupSpan {
 		switch line {
@@ -253,7 +272,7 @@ func TestMarkupInlineLinkAndEscape(t *testing.T) {
 	}
 }
 
-func TestTransformPastedLinks(t *testing.T) {
+func subTransformPastedLinks(t *testing.T) {
 	defer func(f func(string) string) { LinkTransforms = f }(LinkTransforms)
 	LinkTransforms = func(u string) string {
 		if u == "https://a.com/x?utm_source=y" {

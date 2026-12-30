@@ -12,6 +12,12 @@ import (
 	"gioui.org/widget"
 )
 
+func TestCaretblinkLinux(t *testing.T) {
+	t.Run("GtkCaretBlink", testGtkCaretBlink)
+	t.Run("XSettingsBlink", testXSettingsBlink)
+	t.Run("CaretBlinkWatcherX11", testCaretBlinkWatcherX11)
+}
+
 // The caret's blink on Linux: half GTK's gtk-cursor-blink-time, none when
 // gtk-cursor-blink is off, GTK's 1200 ms when nothing sets it (Chromium's
 // OsSettingsProviderGtk::CaretBlinkInterval). The desktop's settings
@@ -19,7 +25,7 @@ import (
 // GTK's order (/usr/share, /etc, XDG_CONFIG_DIRS, XDG_CONFIG_HOME, a later
 // one's value over an earlier one's) as GLib's key file reads them. The
 // system's directories are the test's own, not the machine's.
-func TestGtkCaretBlink(t *testing.T) {
+func testGtkCaretBlink(t *testing.T) {
 	home, sys1, sys2, data, etc := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("XDG_CONFIG_DIRS", sys1+":"+sys2)
@@ -149,7 +155,7 @@ func xsettingsProp(bo binary.ByteOrder, blink, ms int32) []byte {
 
 // XSETTINGS as GDK's X11 backend maps them to GTK's settings, in either
 // byte order; a truncated or foreign property says nothing.
-func TestXSettingsBlink(t *testing.T) {
+func testXSettingsBlink(t *testing.T) {
 	for _, bo := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
 		s := xsettingsBlink(xsettingsProp(bo, 1, 800))
 		if !s.okBlink || !s.blink || !s.okPeriod || s.period != 800*time.Millisecond || s.interval() != 400*time.Millisecond {
@@ -178,7 +184,7 @@ func TestXSettingsBlink(t *testing.T) {
 
 // The watcher on X11 applies the settings manager's XSETTINGS over GTK's
 // files, read once (as Chromium reads the interval).
-func TestCaretBlinkWatcherX11(t *testing.T) {
+func testCaretBlinkWatcherX11(t *testing.T) {
 	t.Setenv("WAYLAND_DISPLAY", "")
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_DIRS", t.TempDir())

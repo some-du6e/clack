@@ -55,8 +55,9 @@ type Report struct {
 	IDs    []string
 	Kinds  []string
 	Colors []string
-	// Capture is "dragged region" for a region dragged out, "" for an
-	// element picked; Redacted, how many rects the user blurred out of
+	// Capture is "dragged region" for a region dragged out, "whole
+	// window" for the window grabbed to draw on (P), "" for an element
+	// picked; Redacted, how many rects the user blurred out of
 	// the image in the review.
 	Capture  string
 	Redacted int
@@ -133,8 +134,10 @@ func (r *Report) Lines() []Line {
 
 // Text is the report as plain text (the .txt file, and the clipboard when
 // an image can't go there).
-func (r *Report) Text() string {
-	lines := r.Lines()
+func (r *Report) Text() string { return linesText(r.Lines()) }
+
+// linesText is a report's rows as Text gives them.
+func linesText(lines []Line) string {
 	w := 0
 	for _, l := range lines {
 		w = max(w, len(l.Key))

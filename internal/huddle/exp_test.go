@@ -14,6 +14,17 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 )
 
+func TestVideoBehavior(t *testing.T) {
+	t.Run("EventLogTranscription", testEventLogTranscription)
+	t.Run("EventLogRetriesPermissionDenied", testEventLogRetriesPermissionDenied)
+	t.Run("EventLogFailure", testEventLogFailure)
+	t.Run("AwarenessTimestamp", testAwarenessTimestamp)
+	t.Run("AwarenessPerDevice", testAwarenessPerDevice)
+	t.Run("RoomsJoinMultiDevice", testRoomsJoinMultiDevice)
+	t.Run("SpeakingWhileMutedLevels", testSpeakingWhileMutedLevels)
+	t.Run("SpeakingWhileMuted", testSpeakingWhileMuted)
+}
+
 // The experiments and audit rows the media layer carries, against the
 // fake Chime only (nothing real is joined): the event log's
 // rooms.startTranscription / rooms.stopTranscription, the awareness
@@ -70,7 +81,7 @@ func calls(fk *Fake, method string) []url.Values {
 // Captions on and off: startEventLog's rooms.startTranscription for the
 // call, the "Captions have been turned on." event first, transcripts only
 // while the log is on; stopEventLog's rooms.stopTranscription drops them.
-func TestEventLogTranscription(t *testing.T) {
+func testEventLogTranscription(t *testing.T) {
 	fk, s := fakeJoin(t, Options{})
 	waitUntil(t, "connected", func() bool { return s.State().Phase == Connected })
 	time.Sleep(2 * time.Second) // the fake has sent a transcript by now
@@ -123,7 +134,7 @@ func (d *deniedOnce) Call(ctx context.Context, method string, p url.Values, out 
 }
 
 // permission_denied: Slack waits 5 s and asks once more.
-func TestEventLogRetriesPermissionDenied(t *testing.T) {
+func testEventLogRetriesPermissionDenied(t *testing.T) {
 	old := transcriptionRetry
 	transcriptionRetry = 50 * time.Millisecond
 	defer func() { transcriptionRetry = old }()
@@ -150,7 +161,7 @@ func TestEventLogRetriesPermissionDenied(t *testing.T) {
 }
 
 // A start that fails turns the log off again and shows no start event.
-func TestEventLogFailure(t *testing.T) {
+func testEventLogFailure(t *testing.T) {
 	clip, _ := os.ReadFile("testdata/testsrc-320x180.h264")
 	fk := NewFake(clip, t.Errorf)
 	defer fk.Close()
@@ -183,7 +194,7 @@ func (f callerFunc) Call(ctx context.Context, method string, p url.Values, out a
 
 // huddles_awareness_timestamp: your sticker's broadcast carries its
 // field_timestamp_ms only with the experiment on; theirs comes through.
-func TestAwarenessTimestamp(t *testing.T) {
+func testAwarenessTimestamp(t *testing.T) {
 	for _, on := range []bool{true, false} {
 		fk, s := fakeJoin(t, Options{Experiments: Experiments{AwarenessTimestamp: on}})
 		waitUntil(t, "connected", func() bool { return s.State().Phase == Connected && fk.Awareness().Queries >= 1 })
@@ -224,7 +235,7 @@ func TestAwarenessTimestamp(t *testing.T) {
 // huddles_multi_device: someone in the huddle on two devices has two
 // tiles; per device each shows its own sticker, per person (control)
 // either device's broadcast is what both show.
-func TestAwarenessPerDevice(t *testing.T) {
+func testAwarenessPerDevice(t *testing.T) {
 	for _, multi := range []bool{true, false} {
 		s := &Session{o: Options{SelfID: "USELF"}, join: &joinInfo{RoomID: "R1"}, people: map[string]*Participant{},
 			byAtt: map[string]string{}, exp: Experiments{MultiDevice: multi}, doneCh: make(chan struct{})}
@@ -268,7 +279,7 @@ func TestAwarenessPerDevice(t *testing.T) {
 }
 
 // rooms.join's multidevice follows startHuddle's isMultiDevice.
-func TestRoomsJoinMultiDevice(t *testing.T) {
+func testRoomsJoinMultiDevice(t *testing.T) {
 	for _, multi := range []bool{false, true} {
 		fk, _ := fakeJoin(t, Options{MultiDevice: multi})
 		j := calls(fk, "rooms.join")
@@ -344,7 +355,7 @@ func TestSwitchAudio(t *testing.T) {
 }
 
 // Slack's level scale and the muted tracker's 4-in-a-row rule.
-func TestSpeakingWhileMutedLevels(t *testing.T) {
+func testSpeakingWhileMutedLevels(t *testing.T) {
 	for _, c := range []struct{ peak, want float64 }{{0, 0}, {0.01, 0}, {0.1, 0.5 / 6}, {1, 1.0 / 6}} {
 		if got := slackLevel(c.peak); math.Abs(got-c.want) > 1e-9 {
 			t.Errorf("slackLevel(%v) = %v, want %v", c.peak, got, c.want)
@@ -369,7 +380,7 @@ func TestSpeakingWhileMutedLevels(t *testing.T) {
 
 // Talking while muted raises the alert after 4 loud level updates (300 ms
 // apart); unmuting drops it.
-func TestSpeakingWhileMuted(t *testing.T) {
+func testSpeakingWhileMuted(t *testing.T) {
 	o := Options{Muted: true, OpenAudio: func(func(string, ...any)) (Device, error) {
 		return &countDevice{stop: make(chan struct{}), tone: true}, nil
 	}, MicAccess: func() <-chan avperm.Status {

@@ -200,11 +200,14 @@ func (r *Runtime) installHost() {
 		return nil, nil
 	})
 	def("clearTimer", func(js *Ctx, _ Value, a []Value) (any, error) {
-		r.timers.remove(int(num(a, 0)))
+		r.removeTimer(int(num(a, 0)))
 		return nil, nil
 	})
 	def("wake", func(js *Ctx, _ Value, a []Value) (any, error) {
-		// a macrotask for setImmediate / MessageChannel / scheduler
+		// a macrotask for setImmediate / MessageChannel / scheduler, on
+		// the queue: React's scheduler runs its work loop through it, and
+		// a user-blocking task's renders would keep the user's lane for
+		// every chunk after
 		r.enqueue(task{kind: "setImmediate", f: func() {
 			fn := r.js.Global().Get("__jr").Get("runImmediates")
 			if fn.IsFunction() {
@@ -229,6 +232,82 @@ func (r *Runtime) installHost() {
 		b := make([]byte, n)
 		_, _ = rand.Read(b)
 		return b, nil
+	})
+	// CryptoKeys cross into JS sealed (cryptokey.go)
+	def("aesGCM", func(js *Ctx, _ Value, a []Value) (any, error) {
+		open, usage := a[0].Bool(), "encrypt"
+		if open {
+			usage = "decrypt"
+		}
+		key, err := r.useKey(a[1].Bytes(), "secret", usage)
+		if err != nil {
+			return nil, err
+		}
+		return aesGCM(open, key, a[2].Bytes(), a[3].Bytes(), a[4].Bytes(), int(a[5].Float()))
+	})
+	def("aesImport", func(js *Ctx, _ Value, a []Value) (any, error) {
+		k := cryptoKey{Type: "secret", Extractable: a[1].Bool(), Raw: a[0].Bytes()}
+		if err := json.Unmarshal([]byte(str(a, 2)), &k.Usages); err != nil {
+			return nil, errOperation
+		}
+		return r.sealKey(k)
+	})
+	// ecGenerate returns the sealed public or private half of a new pair
+	def("ecGenerate", func(js *Ctx, _ Value, a []Value) (any, error) {
+		raw, err := p256Generate()
+		if err != nil {
+			return nil, err
+		}
+		pub := cryptoKey{Type: "public", Extractable: true, Raw: raw[32:]}
+		priv := cryptoKey{Type: "private", Extractable: a[0].Bool(), Usages: []string{"sign"}, Raw: raw}
+		if err := json.Unmarshal([]byte(str(a, 1)), &pub.Usages); err != nil {
+			return nil, errOperation
+		}
+		sealedPub, err := r.sealKey(pub)
+		if err != nil {
+			return nil, err
+		}
+		sealedPriv, err := r.sealKey(priv)
+		if err != nil {
+			return nil, err
+		}
+		out := js.NewObject()
+		_ = out.Set("publicKey", sealedPub)
+		_ = out.Set("privateKey", sealedPriv)
+		return out, nil
+	})
+	def("ecSign", func(js *Ctx, _ Value, a []Value) (any, error) {
+		key, err := r.useKey(a[0].Bytes(), "private", "sign")
+		if err != nil {
+			return nil, err
+		}
+		return p256Sign(key, a[1].Bytes())
+	})
+	def("ecVerify", func(js *Ctx, _ Value, a []Value) (any, error) {
+		key, err := r.useKey(a[0].Bytes(), "public", "verify")
+		if err != nil {
+			return nil, err
+		}
+		return p256Verify(key, a[1].Bytes(), a[2].Bytes())
+	})
+	def("keyInfo", func(js *Ctx, _ Value, a []Value) (any, error) {
+		k, err := r.openKey(a[0].Bytes())
+		if err != nil {
+			return nil, err
+		}
+		b, err := json.Marshal(map[string]any{"type": k.Type, "extractable": k.Extractable, "usages": k.Usages, "bytes": len(k.Raw)})
+		return string(b), err
+	})
+	def("keyExport", func(js *Ctx, _ Value, a []Value) (any, error) {
+		return r.exportKey(a[0].Bytes())
+	})
+	def("objectURL", func(js *Ctx, _ Value, a []Value) (any, error) {
+		if len(a) > 1 {
+			r.putObjectURL(str(a, 0), a[1].Bytes())
+		} else {
+			r.dropObjectURL(str(a, 0))
+		}
+		return nil, nil
 	})
 	def("digest", func(js *Ctx, _ Value, a []Value) (any, error) {
 		var hh hash.Hash
@@ -388,6 +467,8 @@ func (r *Runtime) installHost() {
 			return p, nil
 		})
 	}
+	r.installMedia(def) // media.go: the <audio> and <video> elements' players
+	r.installAudio(def) // audio.go: decodeAudioData's decoder, MediaRecorder's encoders
 	def("tz", func(js *Ctx, _ Value, a []Value) (any, error) {
 		return tzInfo(str(a, 0), num(a, 1))
 	})
@@ -494,6 +575,9 @@ func (r *Runtime) kv(ns string) KV {
 		k = NewMemKV()
 	}
 	r.kvs[ns] = k
+	if ns == "indexedDB" {
+		r.sealStoredKeys(k)
+	}
 	return k
 }
 
@@ -547,8 +631,9 @@ var signOutMethods = map[string]bool{
 func (r *Runtime) startFetch(id int, method, url string, headers [][2]string, body []byte) {
 	ctx, cancel := context.WithCancel(r.ctx)
 	r.fetches[id] = cancel
+	root := r.chainLane() // its answer comes back on the lane of the task that asked
 	fail := func(err error) {
-		r.Post(func(js *Ctx) {
+		r.postChain(root, func(js *Ctx) {
 			delete(r.fetches, id)
 			cancel()
 			name := "TypeError"
@@ -610,7 +695,7 @@ func (r *Runtime) startFetch(id int, method, url string, headers [][2]string, bo
 			}
 		}
 		meta, _ := json.Marshal(res)
-		r.Post(func(js *Ctx) {
+		r.postChain(root, func(js *Ctx) {
 			delete(r.fetches, id)
 			cancel()
 			fn := js.Global().Get("__jr").Get("fetchDone")

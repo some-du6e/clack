@@ -504,6 +504,10 @@ func copyProp(prop string, cx *cctx, src *Style) {
 		st.AlignSelf = src.AlignSelf
 	case "align-content":
 		st.AlignContent = src.AlignContent
+	case "justify-items":
+		st.JustifyItems = src.JustifyItems
+	case "justify-self":
+		st.JustifySelf = src.JustifySelf
 	case "row-gap":
 		st.RowGap = src.RowGap
 	case "column-gap":
@@ -516,6 +520,8 @@ func copyProp(prop string, cx *cctx, src *Style) {
 		st.FlexBasis = src.FlexBasis
 	case "order":
 		st.Order = src.Order
+	case "grid-column":
+		st.GridSpanAll = src.GridSpanAll
 	case "grid-template-columns":
 		st.GridColumns = src.GridColumns
 		cx.gridSet = true
@@ -977,8 +983,13 @@ func (cx *cctx) apply(prop, v string) bool {
 			st.AlignContent = a
 		}
 	case "justify-items", "justify-self":
-		_, ok := parseAlign(cs, prop)
-		return ok || k == "legacy" || k == "left" || k == "right"
+		a, ok := parseAlign(cs, prop)
+		if prop == "justify-items" {
+			st.JustifyItems = a
+		} else {
+			st.JustifySelf = a
+		}
+		return ok || k == "legacy"
 	case "row-gap", "column-gap":
 		var l Length
 		if k == "normal" {
@@ -1060,6 +1071,8 @@ func (cx *cctx) apply(prop, v string) bool {
 			return false
 		}
 		st.FlexGrow = float32(n)
+	case "grid-column":
+		st.GridSpanAll = strings.ReplaceAll(v, " ", "") == "1/-1"
 	case "grid-template-columns":
 		n, ok := gridTracks(cs)
 		if !ok {
@@ -2811,7 +2824,7 @@ fill-opacity fill-rule stop-color stop-opacity flood-color flood-opacity lightin
 marker-end color-interpolation color-interpolation-filters color-rendering shape-rendering text-anchor dominant-baseline
 alignment-baseline baseline-shift vector-effect cx cy r rx ry x y d
 grid-template-rows grid-auto-rows grid-auto-columns grid-auto-flow grid-row grid-row-start grid-row-end
-grid-column grid-column-start grid-column-end grid-area
+grid-column-start grid-column-end grid-area
 border-image border-image-source border-image-slice border-image-width border-image-outset border-image-repeat
 outline-offset-x box-flex box-orient box-pack box-align ruby-position ruby-align math-style math-depth math-shift
 initial-letter text-box text-box-trim text-box-edge dynamic-range-limit reading-flow reading-order

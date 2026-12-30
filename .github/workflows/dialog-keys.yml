@@ -7,26 +7,6 @@ name: dialog-keys
 # the fake Slacks in internal/fakeslack and the composer tests, nothing
 # talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run dialog-keys.yml --ref <branch>)
-    paths:
-      - "internal/ui/popups/modal*.go"
-      - "internal/ui/popups/style.go"
-      - "internal/ui/popups/actions_*.go"
-      - "internal/ui/popups/section_modals.go"
-      - "internal/ui/popups/create_channel.go"
-      - "internal/ui/refocus/**"
-      - "internal/ui/blockkit/modal*.go"
-      - "internal/ui/blockkit/menus.go"
-      - "internal/ui/blockkit/elements.go"
-      - "internal/ui/composer/broadcast*.go"
-      - "internal/ui/composer/editor.go"
-      - "internal/ui/composer/linkdialog.go"
-      - "internal/ui/views/details.go"
-      - "internal/ui/slackc/kit/overlays.go"
-      - "internal/ui/mount_features.go"
-      - "internal/ui/dialog_keys*.go"
-      - ".github/workflows/dialog-keys.yml"
   workflow_dispatch:
 
 env:
@@ -45,6 +25,7 @@ concurrency:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (8.0 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -60,7 +41,7 @@ jobs:
       - name: popups dialogs through the router
         run: go test -count=1 -v -timeout 10m -run "$POPUP_TESTS" ./internal/ui/popups
       - name: Block Kit confirm and modal
-        run: go test -count=1 -v -timeout 10m -run 'TestConfirmObjectKeys|TestBlockKitModalKeys' ./internal/ui/blockkit
+        run: go test -count=1 -v -timeout 10m -run 'TestConfirmObjectKeys|TestBlockKitModalKeys|TestConfirmObjectTitle$|TestLeaveBumpIsWizardSpeedBump$|TestModalConfirmIsSpeedBump$|TestBumpDoubleClickKeepsSubmit$' ./internal/ui/blockkit
       - name: Notify N people over a real composer editor
         run: go test -count=1 -v -timeout 10m -run 'TestBroadcastWarningKeys|TestBroadcastConfirm' ./internal/ui/composer
       - name: Edit topic over channel details
@@ -72,10 +53,15 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$DIALOG_KEYS_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestDialogKeysShots$' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 10m -run 'TestDialogKeysShots$' ./internal/ui/
+          # long titles: wrapped (c-sk-modal) and cut (DeprecatedDialog)
+          CLACK_PIXEL_TESTS=1 xvfb-run -a go test -count=1 -v -timeout 10m -run '^(TestModalTitleShots|TestModalTitleLinePixels)$' ./internal/ui/popups/
+          CLACK_PIXEL_TESTS=1 xvfb-run -a go test -count=1 -v -timeout 10m -run 'TestConfirmObjectTitleShots$' ./internal/ui/blockkit/
           ls -l "$DIALOG_KEYS_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: dialog-keys-shots
           path: dist/shots
+      - name: a Block Kit modal's speed bump and Escape through the shell
+        run: go test -count=1 -v -timeout 4m -run '^TestModalBumpEscapeThroughShell$' ./internal/ui

@@ -21,8 +21,10 @@ reading Slack's code. Slack's side is committed: a snapshot in
 testdata/parity/<dimension>.json, or the test's own table. The default run
 only builds and runs those tests (no node, no network), so it takes about
 as long as `go test` of the packages involved. --refresh is the separate,
-slow step: it reruns the oracle where one is wired up (emoji-rank today)
-and shows what changed on Slack's side.
+slow step: it reruns the oracle where one is wired up and shows what
+changed on Slack's side. A known divergence whose Slack side changed loses
+its mark (its reason was about the old side) and the refresh exits 3, so
+the case fails until someone looks at it again.
 
 The totals count only these comparisons. The report also names every area
 of Slack's client no check covers, the comparisons that run in other
@@ -310,7 +312,9 @@ def collect(events):
 
 
 def own_lines(lines):
-    out = [l.rstrip('\n') for l in lines if not FRAMING.match(l)]
+    """The output's lines without go test's framing. go test -json can split one long line over several output
+    events (a case's slack: or clack: JSON past a few hundred bytes), so the events are joined back first."""
+    out = [l for l in ''.join(lines).split('\n') if not FRAMING.match(l)]
     while out and not out[-1].strip():
         out.pop()
     return out
@@ -433,17 +437,15 @@ def judge(check, results, module, root=ROOT):
     elif t['status'] is None:
         out['status'] = 'not-run'
         out['why'] = 'no result for the test'
-    elif 'not-run' in statuses or 'pending' in statuses:
+    elif 'not-run' in statuses or 'pending' in statuses or 'skip' in statuses:
         out['status'] = 'not-run'
-        n = statuses.count('not-run') + statuses.count('pending')
-        out['why'] = f'{n} of {len(statuses)} cases have no result or no Slack output yet'
+        n = sum(statuses.count(s) for s in ('not-run', 'pending', 'skip'))
+        out['why'] = f'{n} of {len(statuses)} cases skipped or missing results'
     elif 'known' in statuses:
         out['status'] = 'known'
         out['why'] = f'{statuses.count("known")} of {len(statuses)} cases are known differences'
     else:
         out['status'] = 'match'
-        if 'skip' in statuses:
-            out['why'] = f'{statuses.count("skip")} of {len(statuses)} cases skipped, not compared'
     return out
 
 
@@ -484,6 +486,9 @@ def report(reg, results, module, source, commit=None, root=ROOT, dims=None):
             'areas_covered': len(covered),
         },
         'dimensions': out_dims,
+        'regressions': [] if dims else [
+            {**c, 'status': results.tests.get((module + '/' + c['package'], c['test']), {}).get('status') or 'not-run'}
+            for c in reg.get('regressions', [])],
         'uncovered_areas': [a for a in areas if a not in covered],
         'areas': reg['areas'],
         'deliberate': reg['deliberate'],
@@ -494,6 +499,7 @@ def report(reg, results, module, source, commit=None, root=ROOT, dims=None):
 def slack_named_unregistered(reg, root=ROOT):
     """Tests in the tree with Slack or Oracle in their names that aren't registered."""
     registered = {(c['package'], c['test']) for _, c in checks_of(reg)}
+    registered.update((c["package"], c["test"]) for c in reg.get("regressions", []))
     found = []
     for d, dirs, names in os.walk(root):
         dirs[:] = sorted(x for x in dirs if not x.startswith('.') and x not in ('third_party', 'node_modules', 'testdata'))
@@ -572,7 +578,7 @@ def blunt(r, limit=5):
                  + (f' ({", ".join(parts)})' if parts else '')
                  + f'; {t["checks_match"]} of {t["checks"]} checks, {t["cases_match"]} of {t["cases"]} itemised cases.')
     lines.append(f'  Only what these checks compare: {t["areas"] - t["areas_covered"]} of the {t["areas"]} areas of '
-                 'Slack\'s client have no check at all. This is not a parity percentage.')
+                 'Slack\'s client have no direct Slack comparison. This is not a parity percentage.')
     for d in r['dimensions']:
         ok = sum(c['status'] == 'match' for c in d['checks'])
         tag = '' if d['tier'] == 'product' else '  [fake server, not counted]'
@@ -643,7 +649,7 @@ def markdown(r, unregistered=None):
             f'(cases are counted in the {t["itemised_checks"]} checks that run one subtest per input).', '',
             f'These checks touch {t["areas_covered"]} of the {t["areas"]} areas of Slack\'s client that Clack '
             f'implements, each only in the way its row says. **{t["areas"] - t["areas_covered"]} areas have no '
-            'check at all.** So this is not "how much of Clack matches Slack": it counts comparisons with Slack\'s '
+            'direct Slack comparison.** So this is not "how much of Clack matches Slack": it counts comparisons with Slack\'s '
             'own output that ran here. Slack\'s side is frozen. Each check holds what the Slack build in its row '
             'did on its inputs, captured on the date shown, and `--refresh` reruns the oracles that are wired up.', '']
 
@@ -698,6 +704,12 @@ def markdown(r, unregistered=None):
         if a.get('gaps'):
             out += [f'Not compared in this area: {a["gaps"]}', '']
 
+    if r.get('regressions'):
+        out += ['## Regression checks', '', 'These tests check Clack rules without a Slack reference. '
+                'They contribute nothing to the Slack comparison totals.', '']
+        for c in r['regressions']:
+            out.append(f"- {areas[c['area']]['name']} — {c['status']} (`{c['package']} {c['test']}`)")
+        out.append('')
     out += ['## Not covered', '',
             f'{t["areas"] - t["areas_covered"]} of the {t["areas"]} areas have no check that compares Clack with '
             'Slack\'s own output. Their tests and audits may say a lot, but nothing here measures them.', '']
@@ -733,6 +745,8 @@ def markdown(r, unregistered=None):
 def run_go(reg, dims, fresh=False):
     """go test -json over the selected dimensions' tests; returns its events."""
     checks = [c for d, c in checks_of(reg) if not dims or d['id'] in dims]
+    if not dims:
+        checks.extend(reg.get('regressions', []))
     pkgs = sorted({c['package'] for c in checks})
     pattern = '^(' + '|'.join(sorted({c['test'] for c in checks})) + ')$'
     cmd = ['go', 'test', '-json', *(['-count=1'] if fresh else []), '-run', pattern, *('./' + p for p in pkgs)]
@@ -765,7 +779,7 @@ def annotate(r):
                       f'{WORD[c["status"]].lower()}: {c["why"]}')
     t = r['totals']
     print(f'::notice title=parity::{t["dimensions_match"]} of {t["dimensions"]} dimensions the same as Slack; '
-          f'{t["areas"] - t["areas_covered"]} of {t["areas"]} areas have no check (docs/PARITY.md)')
+          f'{t["areas"] - t["areas_covered"]} of {t["areas"]} areas have no direct Slack comparison (docs/PARITY.md)')
 
 
 # --refresh: Slack's side again
@@ -819,7 +833,68 @@ def refresh_emoji_rank(cases, tmp):
     return out
 
 
-REFRESHERS = {'emoji-rank': refresh_emoji_rank}
+QUIP_ORACLE = os.path.join(ROOT, 'tools', 'oracles', 'quip.cjs')
+QUIP_SNAPSHOTS = ('quip-wire-encode', 'quip-wire-decode', 'quip-order', 'quip-rtml-text', 'quip-rtml-parse', 'quip-rtml-write',
+                  'quip-save-section', 'quip-save-title', 'quip-apply-runs', 'quip-save-new-section')
+
+
+def quip_refresher(kind):
+    """Slack's values for one of internal/quip's snapshots: tools/oracles/quip.cjs runs Slack's Quip modules in
+    node (QUIP_CHUNKS names the two CDN chunks, JSDOM the directory holding jsdom; see the script's header)."""
+    def refresh(cases, tmp):
+        node = shutil.which('node')
+        if not node:
+            raise Unavailable('no node on PATH')
+        f = os.path.join(tmp, 'cases.json')
+        with open(f, 'w', encoding='utf-8') as fh:
+            json.dump(cases, fh, ensure_ascii=False)
+        p = subprocess.run([node, QUIP_ORACLE, kind, f], capture_output=True, text=True, timeout=600)
+        if p.returncode:
+            raise Unavailable(f'the harness failed ({p.returncode}): {p.stderr.strip()[-500:]}')
+        # one JSON line; its strings can hold U+2028, so split on newlines only
+        return json.loads(p.stdout.rstrip('\n').split('\n')[-1])
+    return refresh
+
+
+MESSAGE_ACTIONS_ORACLE = os.path.join(ROOT, 'tools', 'oracles', 'message_actions.cjs')
+
+
+def refresh_message_actions(cases, tmp, base=None):
+    """Slack's hover toolbar, ⋮ menu and right-click menu for each case: tools/oracles/message_actions.cjs runs
+    Slack's own toolbar and menu code in node over its CDN chunks (SLACK_CHUNKS names their directory, JSDOM the
+    directory holding jsdom; see the script's header), each case's store built through Slack's reducers."""
+    node = shutil.which('node')
+    if not node:
+        raise Unavailable('no node on PATH')
+    f = os.path.join(tmp, 'snapshot.json')
+    with open(f, 'w', encoding='utf-8') as fh:
+        json.dump({'base': base or {}, 'cases': cases}, fh, ensure_ascii=False)
+    p = subprocess.run([node, MESSAGE_ACTIONS_ORACLE, f], capture_output=True, text=True, timeout=900)
+    if p.returncode:
+        raise Unavailable(f'the harness failed ({p.returncode}): {p.stderr.strip()[-500:]}')
+    return json.loads(p.stdout.rstrip('\n').split('\n')[-1])
+
+
+SLASH_ORACLE = os.path.join(ROOT, 'tools', 'oracles', 'slash_commands.cjs')
+
+
+def refresh_slash_commands(cases, tmp, base=None):
+    """What Slack's composer does with each case's typed command: tools/oracles/slash_commands.cjs runs Slack's
+    send path (handleSlashCommand, executeCommand) in node over its CDN chunks (SLACK_CHUNKS, JSDOM)."""
+    node = shutil.which('node')
+    if not node:
+        raise Unavailable('no node on PATH')
+    f = os.path.join(tmp, 'snapshot.json')
+    with open(f, 'w', encoding='utf-8') as fh:
+        json.dump({'base': base or {}, 'cases': cases}, fh, ensure_ascii=False)
+    p = subprocess.run([node, SLASH_ORACLE, f], capture_output=True, text=True, timeout=900)
+    if p.returncode:
+        raise Unavailable(f'the harness failed ({p.returncode}): {p.stderr.strip()[-500:]}')
+    return json.loads(p.stdout.rstrip('\n').split('\n')[-1])
+
+
+REFRESHERS = {'emoji-rank': refresh_emoji_rank, 'message-actions': refresh_message_actions, 'slash-commands': refresh_slash_commands,
+              **{k: quip_refresher(k) for k in QUIP_SNAPSHOTS}}
 
 
 def dump_snapshot(s):
@@ -854,12 +929,13 @@ def refresh(reg, dims, dry_run=False, root=ROOT, refreshers=None, today=None):
             started = time.monotonic()
             try:
                 with tempfile.TemporaryDirectory(dir=os.environ.get('CLACK_PARITY_TMP')) as tmp:
-                    fresh = fn(s['cases'], tmp)
+                    # a snapshot's base (the inputs its cases share) goes to its oracle too
+                    fresh = fn(s['cases'], tmp, base=s['base']) if 'base' in s else fn(s['cases'], tmp)
             except Unavailable as e:
                 print(f'{d["id"]}: can\'t refresh here: {e}')
                 code = 2
                 continue
-            changed = 0
+            changed = remark = 0
             for case in s['cases']:
                 new = fresh.get(case['name'])
                 if new is None:
@@ -875,8 +951,21 @@ def refresh(reg, dims, dry_run=False, root=ROOT, refreshers=None, today=None):
                     print(f'    was {short(case["slack"])}\n    now {short(new)}')
                     case['slack'] = new
                     changed += 1
+                    if case.get('known'):
+                        # its reason (and the Clack output it recorded) was
+                        # about the old Slack side: the case fails until it's
+                        # looked at again, instead of skipping under it
+                        print(f'    its known divergence is dropped, as it was about the old Slack side: run the test, '
+                              f'then mark it again if Clack still differs (it said: {case["known"]})')
+                        case.pop('known')
+                        case.pop('clack', None)
+                        remark += 1
             print(f'{d["id"]}: {len(s["cases"])} cases through the oracle in {time.monotonic() - started:.1f}s, '
                   f'{changed} changed on Slack\'s side')
+            if remark:
+                print(f'{d["id"]}: {remark} known divergence(s) changed on Slack\'s side and lost their marks: '
+                      f'the refresh fails until they are marked again')
+                code = code or 3
             if changed and not dry_run:
                 s['slack']['captured'] = today
                 with open(path, 'w', encoding='utf-8') as f:
@@ -937,6 +1026,8 @@ def main(argv=None):
     results = collect(events)
     r = report(reg, results, module, {'what': what, 'events': results.events}, current_commit(), dims=dims)
     print('\n'.join(blunt(r)))
+    for c in r['regressions']:
+        print(f"regression {c['area']}: {c['status']} {c['test']}")
     if args.out or os.environ.get('GITHUB_STEP_SUMMARY'):
         md = markdown(r, slack_named_unregistered(reg))
         if args.out:
@@ -952,6 +1043,8 @@ def main(argv=None):
     if os.environ.get('GITHUB_ACTIONS') == 'true':
         annotate(r)
     print(f'({time.monotonic() - started:.1f}s)')
+    if not args.inputs and any(c['status'] != 'pass' for c in r['regressions']):
+        return 1
     if args.strict and any(d['status'] != 'match' for d in r['dimensions']):
         return 1
     return 0

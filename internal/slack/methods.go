@@ -65,7 +65,7 @@ func (c *Client) Conversations(ctx context.Context) ([]Conversation, error) {
 			}
 			all = append(all, ch)
 		}
-		if r.Meta.NextCursor == "" {
+		if r.Meta.NextCursor == "" || r.Meta.NextCursor == cursor {
 			return all, nil
 		}
 		cursor = r.Meta.NextCursor
@@ -152,10 +152,20 @@ type PostOpts struct {
 	Blocks                  json.RawMessage
 	Attachments             json.RawMessage // e.g. a shared section's [{blocks: [channel_section]}]
 	ClientMsgID             string
+	// BlocksOnly posts the blocks as Slack's sendMessage does for a
+	// message it built from a Delta (Run task now): no text, link_names
+	// or unfurl_links; the server makes the text from the blocks
+	BlocksOnly bool
+	// AgentMessageSourceType is agent_message_source_type: what sent a
+	// prompt to an agent (a shared prompt's "shared_prompt_link")
+	AgentMessageSourceType string
 }
 
 func (c *Client) Post(ctx context.Context, o PostOpts) (*Message, error) {
 	p := url.Values{"channel": {o.Channel}, "text": {o.Text}, "link_names": {"true"}, "unfurl_links": {"true"}}
+	if o.BlocksOnly && len(o.Blocks) > 0 {
+		p = url.Values{"channel": {o.Channel}}
+	}
 	if o.ThreadTS != "" {
 		p.Set("thread_ts", o.ThreadTS)
 		if o.Broadcast {
@@ -171,6 +181,9 @@ func (c *Client) Post(ctx context.Context, o PostOpts) (*Message, error) {
 	if o.ClientMsgID != "" {
 		p.Set("client_msg_id", o.ClientMsgID)
 	}
+	if o.AgentMessageSourceType != "" {
+		p.Set("agent_message_source_type", o.AgentMessageSourceType)
+	}
 	var r struct {
 		Message Message `json:"message"`
 		TS      string  `json:"ts"`
@@ -182,8 +195,11 @@ func (c *Client) Post(ctx context.Context, o PostOpts) (*Message, error) {
 	return &r.Message, err
 }
 
+// Update is chat.update for an edit. Slack's commitMessageEdit (boot-shared
+// 4Tc8) sends {channel, ts, skip_dlp_user_warning: false, blocks}; Clack
+// also sends the text and link_names.
 func (c *Client) Update(ctx context.Context, ch, ts, text string, blocks json.RawMessage) error {
-	p := url.Values{"channel": {ch}, "ts": {ts}, "text": {text}, "link_names": {"true"}}
+	p := url.Values{"channel": {ch}, "ts": {ts}, "text": {text}, "link_names": {"true"}, "skip_dlp_user_warning": {"false"}}
 	if len(blocks) > 0 {
 		p.Set("blocks", string(blocks))
 	}

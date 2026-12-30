@@ -10,9 +10,25 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/op"
-
 	"github.com/some-du6e/clack/internal/ui/slackc/css"
 )
+
+func TestSVGRendering(t *testing.T) {
+	t.Run("SVGParsePath", testSVGParsePath)
+	t.Run("SVGParseArc", testSVGParseArc)
+	t.Run("SVGParseTransform", testSVGParseTransform)
+	t.Run("SVGParseColor", testSVGParseColor)
+	t.Run("SVGRectRadii", testSVGRectRadii)
+	t.Run("SVGShapes", testSVGShapes)
+	t.Run("SVGUseSymbol", testSVGUseSymbol)
+	t.Run("SVGIntrinsic", testSVGIntrinsic)
+	t.Run("SVGViewBoxMat", testSVGViewBoxMat)
+	t.Run("SVGPaintInheritance", testSVGPaintInheritance)
+	t.Run("SVGEvenOdd", testSVGEvenOdd)
+	t.Run("SVGPaintSmoke", testSVGPaintSmoke)
+	t.Run("SVGStrokerCapsJoins", testSVGStrokerCapsJoins)
+	t.Run("SVGPaintAllocs", testSVGPaintAllocs)
+}
 
 func svgTestDoc(t *testing.T, js string) *svgDoc {
 	t.Helper()
@@ -61,7 +77,7 @@ func svgTC(a, b, c, d, e, f float32) svgSeg {
 
 var svgTZ = svgSeg{op: 'Z'}
 
-func TestSVGParsePath(t *testing.T) {
+func testSVGParsePath(t *testing.T) {
 	cases := []struct {
 		d    string
 		want []svgSeg
@@ -100,7 +116,7 @@ func TestSVGParsePath(t *testing.T) {
 	}
 }
 
-func TestSVGParseArc(t *testing.T) {
+func testSVGParseArc(t *testing.T) {
 	check := func(d string, end f32.Point, n int, center f32.Point, r float32) []svgSeg {
 		t.Helper()
 		segs := svgParsePath(d)
@@ -150,7 +166,7 @@ func TestSVGParseArc(t *testing.T) {
 	}
 }
 
-func TestSVGParseTransform(t *testing.T) {
+func testSVGParseTransform(t *testing.T) {
 	cases := []struct {
 		s       string
 		in, out f32.Point
@@ -192,7 +208,7 @@ func TestSVGParseTransform(t *testing.T) {
 	}
 }
 
-func TestSVGParseColor(t *testing.T) {
+func testSVGParseColor(t *testing.T) {
 	rgba := func(r, g, b, a uint8) color.NRGBA { return color.NRGBA{R: r, G: g, B: b, A: a} }
 	cases := []struct {
 		s    string
@@ -234,7 +250,7 @@ func TestSVGParseColor(t *testing.T) {
 	}
 }
 
-func TestSVGRectRadii(t *testing.T) {
+func testSVGRectRadii(t *testing.T) {
 	cases := []struct {
 		props  string
 		rx, ry float32
@@ -269,7 +285,7 @@ func TestSVGRectRadii(t *testing.T) {
 	}
 }
 
-func TestSVGShapes(t *testing.T) {
+func testSVGShapes(t *testing.T) {
 	d := svgTestDoc(t, `{"t":"svg","c":[
 		{"t":"circle","p":{"cx":5,"cy":5,"r":5}},
 		{"t":"ellipse","p":{"cx":5,"cy":5,"rx":4}},
@@ -313,7 +329,7 @@ func svgTestPaint(d *svgDoc, root svgPaint, sty func(*Node) *svgCSS) []svgDraw {
 
 var svgBlackRoot = svgPaint{Color: color.NRGBA{A: 255}, Fill: color.NRGBA{A: 255}, StrokeNone: true, StrokeWidth: 1, Opacity: 1}
 
-func TestSVGUseSymbol(t *testing.T) {
+func testSVGUseSymbol(t *testing.T) {
 	d := svgTestDoc(t, `{"t":"svg","p":{"viewBox":"0 0 24 24"},"c":[
 		{"t":"defs","c":[
 			{"t":"symbol","p":{"id":"s","viewBox":"0 0 1 1"},"c":[{"t":"rect","p":{"id":"r","width":1,"height":1,"fill":"red"}}]},
@@ -353,7 +369,7 @@ func TestSVGUseSymbol(t *testing.T) {
 	}
 }
 
-func TestSVGIntrinsic(t *testing.T) {
+func testSVGIntrinsic(t *testing.T) {
 	d := svgTestDoc(t, `{"t":"svg","p":{"width":"24","height":"50%","viewBox":"0 0 24 12"}}`)
 	w, h, wok, hok, vb, hasVB := d.intrinsic()
 	if w != 24 || !wok || hok || h != 0 || !hasVB || vb != [4]float32{0, 0, 24, 12} {
@@ -374,7 +390,7 @@ func TestSVGIntrinsic(t *testing.T) {
 	compileSVG(nil).paint(new(op.Ops), f32.Point{X: 1, Y: 1}, svgBlackRoot, nil, nil)
 }
 
-func TestSVGViewBoxMat(t *testing.T) {
+func testSVGViewBoxMat(t *testing.T) {
 	vb := [4]float32{0, 0, 10, 20}
 	cases := []struct {
 		par  svgPAR
@@ -403,7 +419,7 @@ func TestSVGViewBoxMat(t *testing.T) {
 	}
 }
 
-func TestSVGPaintInheritance(t *testing.T) {
+func testSVGPaintInheritance(t *testing.T) {
 	d := svgTestDoc(t, `{"t":"svg","p":{"viewBox":"0 0 24 24","fill":"none","stroke":"currentColor","strokeWidth":2},"c":[
 		{"t":"g","p":{"fill":"red","opacity":0.5},"c":[
 			{"t":"path","p":{"id":"inh","d":"M0 0h4v4z","fillOpacity":0.5}},
@@ -465,7 +481,7 @@ func TestSVGPaintInheritance(t *testing.T) {
 	}
 }
 
-func TestSVGEvenOdd(t *testing.T) {
+func testSVGEvenOdd(t *testing.T) {
 	// Two same-direction squares: evenodd needs the inner one reversed.
 	segs := svgParsePath("M0 0h10v10h-10z M2 2h6v6h-6z")
 	eo := svgEvenOddSegs(segs)
@@ -505,7 +521,7 @@ func TestSVGEvenOdd(t *testing.T) {
 
 const svgMaterialCheck = `{"t":"svg","p":{"viewBox":"0 0 24 24"},"c":[{"t":"path","p":{"d":"M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z"}}]}`
 
-func TestSVGPaintSmoke(t *testing.T) {
+func testSVGPaintSmoke(t *testing.T) {
 	d := svgTestDoc(t, svgMaterialCheck)
 	draws := svgTestPaint(d, svgBlackRoot, nil)
 	if len(draws) != 1 || draws[0].stroke || draws[0].c != (color.NRGBA{A: 255}) {
@@ -573,7 +589,7 @@ func TestSVGPaintSmoke(t *testing.T) {
 	}
 }
 
-func TestSVGStrokerCapsJoins(t *testing.T) {
+func testSVGStrokerCapsJoins(t *testing.T) {
 	// Every cap/join combination emits polygons for open, closed and curved
 	// subpaths.
 	ops := new(op.Ops)
@@ -602,7 +618,7 @@ func TestSVGStrokerCapsJoins(t *testing.T) {
 	}
 }
 
-func TestSVGPaintAllocs(t *testing.T) {
+func testSVGPaintAllocs(t *testing.T) {
 	d := svgTestDoc(t, `{"t":"svg","p":{"viewBox":"0 0 24 24"},"c":[
 		{"t":"path","p":{"d":"M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z","fillRule":"evenodd"}},
 		{"t":"rect","p":{"x":2,"y":2,"width":4,"height":4,"rx":1,"stroke":"red"}},

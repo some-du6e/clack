@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"maps"
 	"runtime"
+	"runtime/metrics"
 	"sort"
 	"strings"
 	"sync"
@@ -226,8 +227,14 @@ type memSample struct {
 	goroutines int
 }
 
+// sampleMem reads runtime/metrics, not ReadMemStats, which stops the
+// world (and waits for the plugin JS thread to leave wasm).
 func sampleMem() memSample {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
-	return memSample{heap: m.HeapAlloc, goroutines: runtime.NumGoroutine()}
+	s := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(s)
+	var heap uint64
+	if s[0].Value.Kind() == metrics.KindUint64 {
+		heap = s[0].Value.Uint64()
+	}
+	return memSample{heap: heap, goroutines: runtime.NumGoroutine()}
 }

@@ -262,12 +262,27 @@ func (d *snippetDialog) cancel() {
 	d.c.Focus()
 }
 
-// snippetUpload is uploadSnippet's file.
+// snippetUpload is uploadSnippet's file: a Blob of the content, typed
+// snippetBlobType, named the snippet's name.
 func snippetUpload(name, typ, content string) core.UploadFile {
 	if name == "" {
 		name = i18n.T("snippet-dialog", "Untitled")
 	}
-	return core.UploadFile{Name: name, Data: []byte(content), SnippetType: typ}
+	return core.UploadFile{Name: name, Data: []byte(content), SnippetType: typ, Type: snippetBlobType(typ)}
+}
+
+// snippetBlobType is uploadSnippet's Blob type: its type's mime type from
+// SnippetFileTypes, text/plain for "auto", "text" and a type with none
+// (type: g && g.mimeType || "text/plain").
+func snippetBlobType(typ string) string {
+	if typ != "auto" && typ != "text" {
+		for _, t := range snippetTypes {
+			if t.Key == typ && t.Mime != "" {
+				return t.Mime
+			}
+		}
+	}
+	return "text/plain"
 }
 
 // submit is handleSubmit: upload (and share) off the UI goroutine, close.
@@ -620,9 +635,9 @@ func (d *snippetDialog) openConvList(gtx layout.Context, x, w int) {
 		return
 	}
 	// the footer's select: its row is the card's bottom less the footer's
-	// 20px padding, from 28px in
+	// 20px padding, from c-dialog__footer's 24px in (FooterLeft's x)
 	r := d.m.Rect()
-	left := r.Min.X + gtx.Dp(28) + x
+	left := r.Min.X + gtx.Dp(24) + x
 	anchor := image.Rect(left, r.Max.Y-gtx.Dp(20)-popups.SelectFieldHeight(gtx), left+w, r.Max.Y-gtx.Dp(20))
 	d.chOv = newConvPicker(d, anchor)
 	d.h.ShowOverlay(d.chOv)

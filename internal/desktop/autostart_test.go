@@ -8,7 +8,12 @@ import (
 	"testing"
 )
 
-func TestAutostartEntry(t *testing.T) {
+func TestAutostart(t *testing.T) {
+	t.Run("AutostartEntry", testAutostartEntry)
+	t.Run("LaunchOnLoginLinux", testLaunchOnLoginLinux)
+}
+
+func testAutostartEntry(t *testing.T) {
 	got := autostartEntry(`/home/k/My "Apps"/Clack $1.AppImage`)
 	if !strings.Contains(got, "Exec=\"/home/k/My \\\"Apps\\\"/Clack \\$1.AppImage\"\n") || !strings.HasPrefix(got, "[Desktop Entry]\nType=Application\n") {
 		t.Errorf("entry:\n%s", got)
@@ -17,7 +22,7 @@ func TestAutostartEntry(t *testing.T) {
 
 // Launch on login on Linux: the autostart entry under $XDG_CONFIG_HOME,
 // written and removed (twice is fine).
-func TestLaunchOnLoginLinux(t *testing.T) {
+func testLaunchOnLoginLinux(t *testing.T) {
 	if runtime.GOOS != "linux" {
 		t.Skip("Linux's autostart entry")
 	}

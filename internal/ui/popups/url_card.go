@@ -44,6 +44,7 @@ type URLHoverCard struct {
 	anchor image.Rectangle
 	url    string
 	rect   image.Rectangle
+	keep   hovercard.Keep // placed once, again only when its size changes
 
 	open, copy       widget.Clickable
 	openTip, copyTip TipState
@@ -80,6 +81,10 @@ func (p *URLHoverCard) URL() string { return p.url }
 // Rect is the drawn card (window coordinates).
 func (p *URLHoverCard) Rect() image.Rectangle { return p.rect }
 
+// Placement is where the card sits (hovercard.Keep): its trigger's
+// Popover side carries over (Request.Opposite).
+func (p *URLHoverCard) Placement() *hovercard.Keep { return &p.keep }
+
 // CopyTip is the copy button's tooltip text now: "Copied!" for 2s after a
 // click, else "Copy link".
 func (p *URLHoverCard) CopyTip(now time.Time) string {
@@ -104,6 +109,12 @@ func (p *URLHoverCard) Layout(gtx layout.Context) layout.Dimensions {
 	if p.copy.Clicked(gtx) {
 		copyText(gtx, p.url)
 		p.copiedUntil = gtx.Now.Add(2 * time.Second)
+	}
+	if gtx.Now.Before(p.copiedUntil) {
+		// "Copied!"'s end, asked every frame until then: asked once, at
+		// the click, it was lost to a frame in between that asked for an
+		// earlier wakeup of its own (a tooltip's delay replaces the
+		// window's timer)
 		gtx.Execute(op.InvalidateCmd{At: p.copiedUntil})
 	}
 
@@ -145,13 +156,13 @@ func (p *URLHoverCard) Layout(gtx layout.Context) layout.Dimensions {
 		// the URL: five lines at most, broken anywhere
 		ud := at(gtx, image.Pt(pad, pad+b+gap), func(gtx layout.Context) layout.Dimensions {
 			g := loose(gtx, image.Pt(inner, 1<<20))
-			return th.Layout(g, theme.TextStyle{Size: unit.Sp(15), Weight: theme.Regular, Color: cl.Fg, LineHeight: unit.Sp(22),
+			return TextBox(g, th, theme.TextStyle{Size: unit.Sp(15), Weight: theme.Regular, Color: cl.Fg, LineHeight: unit.Sp(22),
 				MaxLines: 5, Wrap: gtext.WrapGraphemes}, shown)
 		})
 		return layout.Dimensions{Size: image.Pt(w, pad+b+gap+ud.Size.Y+pad)}
 	})
 	sz := image.Pt(w, d.Size.Y)
-	pos := hovercard.PlaceTop(p.anchor, sz, win, dp(gtx, hovercard.OffsetY), dp(gtx, hovercard.AllowanceX), dp(gtx, hovercard.AllowanceY))
+	pos := p.keep.PlaceTop(p.anchor, sz, win, dp(gtx, hovercard.OffsetY), dp(gtx, hovercard.AllowanceX), dp(gtx, hovercard.AllowanceY))
 	p.rect = image.Rectangle{Min: pos, Max: pos.Add(sz)}
 	bx := image.Rect(pad+inner-b, pad, pad+inner, pad+b).Add(pos)
 	p.copyR, p.openR = bx, bx.Sub(image.Pt(b+gap, 0))

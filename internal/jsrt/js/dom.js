@@ -725,21 +725,29 @@
     toBlob(cb) { setTimeout(() => cb(new Blob([], { type: 'image/png' })), 0); }
     captureStream() { throw new DOMException('captureStream is not supported', 'NotSupportedError'); }
     transferControlToOffscreen() { return new OffscreenCanvas(this.width, this.height); }
-    // media elements
-    play() { return Promise.reject(new DOMException('play() failed because media playback is not available.', 'NotSupportedError')); }
-    pause() { this._paused = true; }
-    load() {}
+    // media elements: a player of the host's behind the element (media.go;
+    // mediaPlay below), loaded by play() as the resource selection
+    // algorithm loads the element's resource
+    play() { return mediaPlay(this); }
+    pause() { mediaPause(this); }
+    load() { mediaReset(this); }
     canPlayType() { return ''; }
     get paused() { return this._paused !== false; }
-    get currentTime() { return this._t || 0; }
-    set currentTime(v) { this._t = +v || 0; }
-    get duration() { return NaN; }
+    get currentTime() { return this._media ? this._media.pos : 0; }
+    set currentTime(v) { const m = mediaOf(this); m.pos = +v || 0; m.ended = false; if (m.open) H.mediaCtl(m.h, 'seek', m.pos); }
+    get duration() { return this._media ? this._media.duration : NaN; }
     get volume() { return this._vol ?? 1; }
-    set volume(v) { this._vol = +v; }
+    set volume(v) {
+      v = +v;
+      if (!(v >= 0 && v <= 1)) throw new DOMException(`Failed to set the 'volume' property on 'HTMLMediaElement': The volume provided (${v}) is outside the range [0, 1].`, 'IndexSizeError');
+      this._vol = v;
+      if (this._media?.open) H.mediaCtl(this._media.h, 'volume', v);
+    }
     get muted() { return !!this._muted; }
-    set muted(v) { this._muted = !!v; }
-    get ended() { return false; }
-    get readyState() { return 0; }
+    set muted(v) { this._muted = !!v; if (this._media?.open) H.mediaCtl(this._media.h, 'muted', this._muted); }
+    get ended() { return this._media ? this._media.ended : false; }
+    get readyState() { return this._media ? this._media.ready : 0; }
+    get error() { return this._media?.error ?? null; }
     get srcObject() { return this._srcObj ?? null; }
     set srcObject(v) { this._srcObj = v; }
     get dataset() { return super.dataset; }
@@ -783,7 +791,131 @@
   };
   moveMembers(['src'], ['HTMLImageElement', 'HTMLIFrameElement', 'HTMLMediaElement', 'HTMLScriptElement', 'HTMLSourceElement', 'HTMLEmbedElement', 'HTMLInputElement', 'HTMLTrackElement']);
   moveMembers(['currentSrc'], ['HTMLImageElement', 'HTMLMediaElement']);
-  moveMembers(['play', 'pause', 'load', 'canPlayType', 'paused', 'currentTime', 'duration', 'volume', 'muted', 'ended', 'readyState', 'srcObject'], ['HTMLMediaElement']);
+  moveMembers(['play', 'pause', 'load', 'canPlayType', 'paused', 'currentTime', 'duration', 'volume', 'muted', 'ended', 'readyState', 'error', 'srcObject'], ['HTMLMediaElement']);
+  // the resource the element loaded ('' before it loads one)
+  Object.defineProperty(htmlClasses.HTMLMediaElement.prototype, 'currentSrc', { get() { return this._media?.src ?? ''; }, configurable: true, enumerable: true });
+
+  // ---- media playback ----
+  // An element's player is the host's (H.mediaOpen, internal/jsrt/media.go).
+  // play() loads the element's src when it hasn't (or src changed): http(s)
+  // URLs the host opens itself (Slack's sounds, from Clack's own copies), any
+  // other scheme (a blob: URL, a plugin's protocol) the page reads with fetch,
+  // as its own fetch handlers serve it, and hands the bytes over. The play()
+  // promise settles as Chromium's: resolved once the player is playing,
+  // rejected with NotSupportedError when the source can't be loaded,
+  // AbortError when pause() or a new load came first. play and pause are the
+  // element's own events; the others are the player's (mediaPump).
+  let mediaSeq = 0;
+  // h is the open player's handle (H.mediaOpen's), loading the src a load is under way for
+  const mediaOf = (el) => el._media || (el._media = { id: ++mediaSeq, gen: 0, src: '', open: false, h: 0, loading: null, pos: 0, duration: NaN, ready: 0, ended: false, owesPause: false, error: null, pending: [] });
+  const fireMedia = (el, type) => setTimeout(() => el.dispatchEvent(new G.Event(type)), 0);
+  const settlePlay = (m) => { const p = m.pending; m.pending = []; for (const w of p) w.resolve(); };
+  const rejectPlay = (m, err) => { const p = m.pending; m.pending = []; for (const w of p) w.reject(err); };
+  const mediaPlay = (el) => {
+    if (!H.mediaOpen) return Promise.reject(new DOMException('play() failed because media playback is not available.', 'NotSupportedError'));
+    const m = mediaOf(el);
+    const src = el.src;
+    if (!src) return Promise.reject(new DOMException('The element has no supported sources.', 'NotSupportedError'));
+    const p = new Promise((resolve, reject) => m.pending.push({ resolve, reject }));
+    if (m.ended && !el.loop) { m.ended = false; m.pos = 0; if (m.open) H.mediaCtl(m.h, 'seek', 0); }
+    if (m.owesPause) { m.owesPause = false; fireMedia(el, 'pause'); } // the end's, before this play
+    if (el._paused !== false) { el._paused = false; fireMedia(el, 'play'); }
+    // a load already under way for src plays it once it's open, this play()
+    // settling with the first's (Chromium doesn't fetch the resource again)
+    if (m.loading === src) return p;
+    if (!m.open || m.src !== src) mediaLoad(el, m, src);
+    else { H.mediaCtl(m.h, 'play'); if (m.ready >= 3) settlePlay(m); }
+    return p;
+  };
+  const mediaPause = (el) => {
+    const m = el._media;
+    if (el._paused === false) {
+      el._paused = true;
+      fireMedia(el, 'timeupdate');
+      fireMedia(el, 'pause');
+      if (m) rejectPlay(m, new DOMException('The play() request was interrupted by a call to pause().', 'AbortError'));
+    }
+    if (m?.open) H.mediaCtl(m.h, 'pause');
+  };
+  const mediaReset = (el) => {
+    const m = el._media;
+    if (!m) return;
+    m.gen++;
+    if (m.open) H.mediaCtl(m.h, 'close');
+    Object.assign(m, { src: '', open: false, h: 0, loading: null, pos: 0, duration: NaN, ready: 0, ended: false, owesPause: false, error: null });
+    if (el._paused === false) {
+      el._paused = true;
+      rejectPlay(m, new DOMException('The play() request was interrupted by a new load request.', 'AbortError'));
+    }
+  };
+  const mediaLoad = async (el, m, src) => {
+    const gen = ++m.gen;
+    if (m.open) H.mediaCtl(m.h, 'close');
+    Object.assign(m, { src, open: false, h: 0, loading: src, ready: 0, duration: NaN, error: null });
+    let h = 0;
+    try {
+      let data = null;
+      const scheme = src.slice(0, Math.max(0, src.indexOf(':'))).toLowerCase();
+      if (scheme !== 'http' && scheme !== 'https') {
+        const res = await G.fetch(src);
+        if (!res.ok) throw new TypeError('HTTP ' + res.status);
+        data = new Uint8Array(await res.arrayBuffer());
+      }
+      if (gen !== m.gen) return;
+      h = await H.mediaOpen(src, data);
+    } catch {
+      if (gen !== m.gen) return;
+      m.loading = null;
+      m.error = { code: 4, message: 'MEDIA_ELEMENT_ERROR: Format error', MEDIA_ERR_SRC_NOT_SUPPORTED: 4 };
+      fireMedia(el, 'error');
+      rejectPlay(m, new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
+      return;
+    }
+    if (gen !== m.gen) { H.mediaCtl(h, 'close'); return; } // left behind: its own player only
+    Object.assign(m, { open: true, h, loading: null });
+    H.mediaCtl(h, 'volume', el.volume);
+    H.mediaCtl(h, 'muted', el.muted);
+    H.mediaCtl(h, 'loop', !!el.loop);
+    if (m.pos > 0) H.mediaCtl(h, 'seek', m.pos);
+    if (el._paused === false) H.mediaCtl(h, 'play');
+    mediaPump(el, m, gen, h);
+  };
+  const mediaPump = async (el, m, gen, h) => {
+    for (;;) {
+      const ev = await H.mediaNext(h);
+      if (!ev || gen !== m.gen) return;
+      m.pos = ev.pos;
+      if (ev.duration === ev.duration) m.duration = ev.duration;
+      m.ready = ev.ready;
+      m.ended = ev.ended;
+      if (ev.ended && !el.loop && el._paused === false) {
+        // playback ended: paused from now on, as Chromium's TimeChanged
+        // sets it before the end's events (pause, then ended) fire
+        el._paused = true;
+        m.owesPause = true;
+      }
+      switch (ev.type) {
+        case 'play': continue; // the element fired its own
+        case 'pause':
+          if (m.owesPause) { m.owesPause = false; break; }
+          if (el._paused !== false) continue; // pause() fired it
+          el._paused = true;
+          break;
+        case 'playing':
+          settlePlay(m);
+          break;
+        case 'ended':
+          if (!el.loop) el._paused = true;
+          if (m.owesPause) { m.owesPause = false; el.dispatchEvent(new G.Event('pause')); } // the player sent none
+          break;
+        case 'error':
+          m.error = { code: ev.err || 4, message: '' };
+          rejectPlay(m, new DOMException('Failed to load because no supported source was found.', 'NotSupportedError'));
+          break;
+      }
+      el.dispatchEvent(new G.Event(ev.type));
+    }
+  };
   const svgClasses = {};
   for (const n of ['SVGSVGElement', 'SVGPathElement', 'SVGGElement', 'SVGCircleElement', 'SVGRectElement', 'SVGGraphicsElement', 'SVGUseElement', 'SVGTextElement']) svgClasses[n] = { [n]: class extends SVGElement {} }[n];
   const svgTag = { svg: 'SVGSVGElement', path: 'SVGPathElement', g: 'SVGGElement', circle: 'SVGCircleElement', rect: 'SVGRectElement', use: 'SVGUseElement', text: 'SVGTextElement' };
@@ -792,6 +924,7 @@
     const C = htmlClasses[tagClass[tag]] || (tag.includes('-') ? HTMLElement : htmlClasses.HTMLUnknownElement);
     const el = new C(tag);
     if (tag === 'img') initImage(el);
+    else if (tag === 'audio' || tag === 'video') el._onSrc = () => mediaReset(el); // a new src: the load algorithm
     return el;
   };
   jr.newElement = newElement;
@@ -1216,7 +1349,7 @@
 
   // ---- events from Go ----
   // target: host node k (0 = document); ev: parsed event JSON
-  let hovered = null;
+  let hovered = null, hoverAsked = false;
   // ---- links Clack draws natively (slackc/links.go) ----
   // A click on one, while a window/document click listener exists, comes
   // with e.native {key, tag, attrs, text, rect, activate}: it is
@@ -1260,6 +1393,22 @@
       try { __clack.nativeActivate(el._native); } catch (err) { jr.reportError(err); }
     }
   };
+  // Whether anything on target's path, window included, handles type: a DOM
+  // listener, an on<type> property or a React prop, capture or not. For the
+  // events that say the pointer crossed a box: six for each row a scroll or
+  // the pointer moves past, and hardly ever does anything listen.
+  const crossings = new Set(['mouseenter', 'mouseleave', 'mouseover', 'mouseout', 'pointerenter', 'pointerleave', 'pointerover', 'pointerout']);
+  const heard = (target, type) => {
+    const on = 'on' + type, capture = type + 'capture';
+    let last = null;
+    for (let n = target; n; n = n._parentForEvents ? n._parentForEvents() : null) {
+      const l = n[kListeners], h = n._h;
+      if ((l && l.has(type)) || (h && (h[type] || h[capture])) || typeof n[on] === 'function') return true;
+      last = n;
+      if (n === G) break;
+    }
+    return last !== G && ((G[kListeners] && G[kListeners].has(type)) || typeof G[on] === 'function');
+  };
   __clack.dispatch = (k, e) => {
     const target = e && e.native ? nativeLink(e.native) : k ? byK(k) : document;
     if (!target) return { defaultPrevented: false, propagationStopped: false };
@@ -1284,6 +1433,7 @@
     if (type === 'focus') { focusElement(target === document ? null : target); return { defaultPrevented: false, propagationStopped: false }; }
     if (type === 'blur') { if (activeEl === target || target === document) focusElement(null); return { defaultPrevented: false, propagationStopped: false }; }
     if (type === 'mouseenter') hovered = target;
+    if (crossings.has(type) && !heard(target, type)) return { defaultPrevented: false, propagationStopped: false };
     const init = Object.assign({}, e, { bubbles: !nonBubbling.has(type), cancelable: !/^(mouseenter|mouseleave|pointerenter|pointerleave|scroll|input)$/.test(type), composed: true, view: G });
     delete init.target; delete init.rects; delete init.type; delete init.native;
     if (type === 'scroll' && e.scrollTop != null) { target.scrollTop = e.scrollTop; target.scrollLeft = e.scrollLeft ?? target.scrollLeft; }
@@ -1618,25 +1768,551 @@
   AudioCtor.prototype = htmlClasses.HTMLAudioElement.prototype;
   const OptionCtor = function Option(text = '', value, defSel, sel) { const o = document.createElement('option'); o.textContent = text; if (value !== undefined) o.value = value; if (defSel) o.defaultSelected = true; if (sel) o.selected = true; return o; };
   OptionCtor.prototype = htmlClasses.HTMLOptionElement.prototype;
-  // Web Audio / media capture are not available natively; constructing
-  // them works, using them fails like a browser without permission.
-  const notSupported = (what) => () => Promise.reject(new DOMException(what + ' is not supported in Clack', 'NotSupportedError'));
-  class AudioContext extends EventTarget {
-    constructor() { super(); this.state = 'suspended'; this.sampleRate = 48000; this.currentTime = 0; this.destination = { maxChannelCount: 2 }; }
-    resume() { return Promise.resolve(); } suspend() { return Promise.resolve(); } close() { this.state = 'closed'; return Promise.resolve(); }
-    decodeAudioData(buf, ok, err) { const p = notSupported('decodeAudioData')(); if (err) p.catch(err); return p; }
-    createGain() { return { gain: { value: 1, setValueAtTime() {} }, connect() {}, disconnect() {} }; }
-    createOscillator() { return { frequency: { value: 440 }, connect() {}, disconnect() {}, start() {}, stop() {} }; }
-    createBufferSource() { return { buffer: null, connect() {}, disconnect() {}, start() {}, stop() {}, addEventListener() {} }; }
-    createMediaStreamDestination() { return { stream: new MediaStream(), connect() {}, disconnect() {} }; }
-    createAnalyser() { return { connect() {}, disconnect() {}, getByteFrequencyData() {}, fftSize: 2048 }; }
+  // ---- Web Audio and MediaRecorder ----
+  // Chromium's, over Options.Audio (audio.go: H.audioDecode, H.audioSupports,
+  // H.audioRecord*). An AudioContext keeps Chromium's clock: currentTime
+  // moves on in render quanta (128 frames) while the context runs and
+  // stands still while it is suspended or closed. decodeAudioData detaches
+  // its ArrayBuffer and decodes the whole file into an AudioBuffer at the
+  // context's rate. A buffer source plays its buffer from its start time
+  // (linear interpolation where its rate or playbackRate differs, as
+  // Chromium's AudioBufferSourceNode reads it), and fires ended once it has
+  // played out or reached its stop time. A MediaStreamAudioDestinationNode's
+  // stream carries what the nodes feeding it play (gain applied, channels up-
+  // or down-mixed by the speakers rules); a MediaRecorder of that stream
+  // records it from start() to stop() (pause() leaves a gap out), rendered
+  // as the context's clock moves and handed to the host as it goes, which
+  // encodes it at stop: one dataavailable with the whole file, then stop
+  // (the host records up to about six minutes of stereo: a longer
+  // recording stops there with an error event). Clack renders no sound to
+  // the speakers (the destination node plays nothing audible), records no
+  // microphone (getUserMedia rejects), fires no timeslice fragments
+  // (start(timeslice) records the one blob at stop; requestData() hands an
+  // empty one, so the blobs still join into the recording) and applies
+  // param automation at once.
+  const QUANTUM = 128;
+  const RATE_MIN = 3000, RATE_MAX = 768000;
+  const queueEvent = (t, ev) => setTimeout(() => t.dispatchEvent(ev), 0);
+  class AudioParam {
+    constructor(value, min = -3.4028234663852886e38, max = 3.4028234663852886e38) {
+      this.value = value; this.defaultValue = value; this.minValue = min; this.maxValue = max; this.automationRate = 'a-rate';
+    }
+    setValueAtTime(v) { this.value = +v; return this; }
+    linearRampToValueAtTime(v) { this.value = +v; return this; }
+    exponentialRampToValueAtTime(v) { this.value = +v; return this; }
+    setTargetAtTime(v) { this.value = +v; return this; }
+    setValueCurveAtTime(c) { if (c && c.length) this.value = +c[c.length - 1]; return this; }
+    cancelScheduledValues() { return this; }
+    cancelAndHoldAtTime() { return this; }
   }
-  class MediaStream extends EventTarget { constructor() { super(); this.id = crypto.randomUUID(); this.active = false; } getTracks() { return []; } getAudioTracks() { return []; } getVideoTracks() { return []; } addTrack() {} removeTrack() {} clone() { return new MediaStream(); } }
+  class AudioNode extends EventTarget {
+    constructor(context, ins, outs, channels = 2) {
+      super();
+      if (!(context instanceof BaseAudioContext)) throw new TypeError("Failed to construct 'AudioNode': parameter 1 is not of type 'BaseAudioContext'.");
+      def(this, '_ctx', context);
+      this.numberOfInputs = ins; this.numberOfOutputs = outs;
+      this.channelCount = channels; this.channelCountMode = 'max'; this.channelInterpretation = 'speakers';
+      def(this, '_ins', new Set()); def(this, '_outs', new Set());
+    }
+    get context() { return this._ctx; }
+    connect(dest, output = 0, input = 0) {
+      if (dest instanceof AudioParam) return undefined; // modulation isn't rendered
+      if (!(dest instanceof AudioNode)) throw new TypeError("Failed to execute 'connect' on 'AudioNode': parameter 1 is not of type 'AudioNode'.");
+      if (dest._ctx !== this._ctx) throw new DOMException("Failed to execute 'connect' on 'AudioNode': cannot connect to an AudioNode belonging to a different audio context.", 'InvalidAccessError');
+      if (output >= this.numberOfOutputs) throw new DOMException(`Failed to execute 'connect' on 'AudioNode': output index (${output}) exceeds number of outputs (${this.numberOfOutputs}).`, 'IndexSizeError');
+      if (input >= dest.numberOfInputs) throw new DOMException(`Failed to execute 'connect' on 'AudioNode': input index (${input}) exceeds number of inputs (${dest.numberOfInputs}).`, 'IndexSizeError');
+      this._outs.add(dest); dest._ins.add(this);
+      return dest;
+    }
+    disconnect(dest) {
+      if (dest === undefined || typeof dest === 'number') {
+        for (const d of this._outs) d._ins.delete(this);
+        this._outs.clear();
+        return;
+      }
+      if (!this._outs.has(dest)) throw new DOMException("Failed to execute 'disconnect' on 'AudioNode': the given destination is not connected.", 'InvalidAccessError');
+      this._outs.delete(dest); dest._ins.delete(this);
+    }
+  }
+  // mixInputs adds what node's inputs play over out's frames, from context
+  // time t0 at rate, into out (one Float32Array per channel).
+  const mixInputs = (node, out, t0, rate, depth = 0) => {
+    if (depth > 64) return;
+    for (const src of node._ins) {
+      if (src._render) { src._render(out, t0, rate); continue; }
+      const g = src instanceof GainNode ? +src.gain.value : src instanceof AnalyserNode ? 1 : 0;
+      if (!g) continue;
+      const tmp = out.map((c) => new Float32Array(c.length));
+      mixInputs(src, tmp, t0, rate, depth + 1);
+      for (let c = 0; c < out.length; c++) {
+        const o = out[c], x = tmp[c];
+        for (let i = 0; i < o.length; i++) o[i] += g * x[i];
+      }
+    }
+  };
+  // addFrame adds one frame of src channels into out's channels at i, by
+  // the speakers rules: mono to every front channel, 5.1 down to stereo,
+  // stereo down to mono; otherwise channel to channel.
+  const addFrame = (out, i, s) => {
+    const n = out.length, m = s.length;
+    if (m === n) { for (let c = 0; c < n; c++) out[c][i] += s[c]; return; }
+    if (m === 1) { out[0][i] += s[0]; if (n > 1) out[1][i] += s[0]; return; }
+    if (n === 1) { out[0][i] += m === 2 ? (s[0] + s[1]) / 2 : s[0]; return; }
+    if (m === 6 && n === 2) {
+      out[0][i] += s[0] + Math.SQRT1_2 * (s[2] + s[4]);
+      out[1][i] += s[1] + Math.SQRT1_2 * (s[2] + s[5]);
+      return;
+    }
+    for (let c = 0; c < Math.min(n, m); c++) out[c][i] += s[c];
+  };
+  class AudioScheduledSourceNode extends AudioNode {
+    constructor(context) {
+      super(context, 0, 1);
+      this.onended = null;
+      def(this, '_startAt', null); def(this, '_stopAt', Infinity); def(this, '_ended', false);
+    }
+    start(when = 0) {
+      if (this._startAt !== null) throw new DOMException("Failed to execute 'start' on 'AudioScheduledSourceNode': cannot call start more than once.", 'InvalidStateError');
+      when = +when;
+      if (!(when >= 0)) throw new RangeError(`Failed to execute 'start' on 'AudioScheduledSourceNode': The start time provided (${when}) is less than the minimum bound (0).`);
+      this._startAt = Math.max(when, this._ctx.currentTime);
+      this._schedule();
+    }
+    stop(when = 0) {
+      if (this._startAt === null) throw new DOMException("Failed to execute 'stop' on 'AudioScheduledSourceNode': cannot call stop without calling start first.", 'InvalidStateError');
+      when = +when;
+      if (!(when >= 0)) throw new RangeError(`Failed to execute 'stop' on 'AudioScheduledSourceNode': The stop time provided (${when}) is less than the minimum bound (0).`);
+      this._stopAt = Math.max(when, this._ctx.currentTime);
+      this._schedule();
+    }
+    _end() { return this._startAt === null ? Infinity : this._stopAt; }
+    _schedule() {
+      if (this._ended || this._startAt === null) return;
+      this._ctx._at(this, this._end(), () => {
+        if (this._ended) return;
+        this._ended = true;
+        this.dispatchEvent(new Event('ended'));
+      });
+    }
+  }
+  class AudioBufferSourceNode extends AudioScheduledSourceNode {
+    constructor(context, opts = {}) {
+      super(context);
+      def(this, '_buffer', null); def(this, '_offset', 0); def(this, '_dur', Infinity);
+      this.loop = !!opts.loop; this.loopStart = +opts.loopStart || 0; this.loopEnd = +opts.loopEnd || 0;
+      this.playbackRate = new AudioParam(opts.playbackRate ?? 1);
+      this.detune = new AudioParam(opts.detune ?? 0);
+      if (opts.buffer) this.buffer = opts.buffer;
+    }
+    get buffer() { return this._buffer; }
+    set buffer(b) {
+      if (b !== null && !(b instanceof AudioBuffer)) throw new TypeError("Failed to set the 'buffer' property on 'AudioBufferSourceNode': The provided value is not of type 'AudioBuffer'.");
+      if (b && this._buffer) throw new DOMException("Failed to set the 'buffer' property on 'AudioBufferSourceNode': Cannot set buffer to non-null after it has been already been set to a non-null buffer", 'InvalidStateError');
+      this._buffer = b;
+      this._schedule();
+    }
+    start(when = 0, offset = 0, duration = undefined) {
+      if (this._startAt !== null) throw new DOMException("Failed to execute 'start' on 'AudioScheduledSourceNode': cannot call start more than once.", 'InvalidStateError');
+      if (duration !== undefined && !(+duration >= 0)) throw new RangeError(`Failed to execute 'start' on 'AudioBufferSourceNode': The duration provided (${duration}) is less than the minimum bound (0).`);
+      if (!(+offset >= 0)) throw new RangeError(`Failed to execute 'start' on 'AudioBufferSourceNode': The offset provided (${offset}) is less than the minimum bound (0).`);
+      this._offset = +offset; this._dur = duration === undefined ? Infinity : +duration;
+      super.start(when);
+    }
+    _rate() { return +this.playbackRate.value * Math.pow(2, (+this.detune.value || 0) / 1200); }
+    _end() {
+      if (this._startAt === null) return Infinity;
+      const b = this._buffer, r = this._rate();
+      let end = this._stopAt;
+      if (b && r > 0) {
+        const left = this.loop ? this._dur : Math.min(this._dur, Math.max(0, b.duration - this._offset));
+        if (left !== Infinity) end = Math.min(end, this._startAt + left / r);
+      }
+      return end;
+    }
+    _render(out, t0, rate) {
+      const b = this._buffer, r = this._rate();
+      if (!b || this._startAt === null || !(r > 0)) return;
+      const start = this._startAt, end = this._end(), n = out[0].length, br = b.sampleRate, len = b.length;
+      const ls = this.loop && this.loopEnd > this.loopStart ? Math.max(0, this.loopStart) * br : 0;
+      const le = this.loop && this.loopEnd > this.loopStart ? Math.min(this.loopEnd * br, len) : len;
+      const chans = [];
+      for (let c = 0; c < b.numberOfChannels; c++) chans.push(b._data[c]);
+      const s = new Float32Array(chans.length);
+      const first = Math.max(0, Math.ceil((start - t0) * rate - 1e-9)), last = Math.min(n, Math.ceil((end - t0) * rate - 1e-9));
+      for (let i = first; i < last; i++) {
+        let pos = this._offset * br + (t0 + i / rate - start) * br * r;
+        if (this.loop && le > ls && pos >= le) pos = ls + ((pos - ls) % (le - ls));
+        if (pos < 0 || pos >= len) continue;
+        const j = Math.floor(pos), f = pos - j, k = j + 1 < (this.loop ? le : len) ? j + 1 : this.loop ? Math.floor(ls) : -1;
+        for (let c = 0; c < chans.length; c++) {
+          const x = chans[c];
+          s[c] = k < 0 ? x[j] * (1 - f) : x[j] + f * (x[k] - x[j]);
+        }
+        addFrame(out, i, s);
+      }
+    }
+  }
+  class OscillatorNode extends AudioScheduledSourceNode {
+    constructor(context, opts = {}) {
+      super(context);
+      this.type = opts.type || 'sine';
+      this.frequency = new AudioParam(opts.frequency ?? 440);
+      this.detune = new AudioParam(opts.detune ?? 0);
+    }
+    setPeriodicWave() { this.type = 'custom'; }
+    _render(out, t0, rate) {
+      if (this._startAt === null) return;
+      const n = out[0].length, f = +this.frequency.value * Math.pow(2, (+this.detune.value || 0) / 1200);
+      const first = Math.max(0, Math.ceil((this._startAt - t0) * rate - 1e-9)), last = Math.min(n, Math.ceil((this._end() - t0) * rate - 1e-9));
+      const s = new Float32Array(1);
+      for (let i = first; i < last; i++) {
+        const ph = (((t0 + i / rate - this._startAt) * f) % 1 + 1) % 1;
+        switch (this.type) {
+          case 'square': s[0] = ph < 0.5 ? 1 : -1; break;
+          case 'sawtooth': s[0] = 2 * ph - 1; break;
+          case 'triangle': s[0] = ph < 0.5 ? 4 * ph - 1 : 3 - 4 * ph; break;
+          case 'custom': s[0] = 0; break;
+          default: s[0] = Math.sin(2 * Math.PI * ph);
+        }
+        addFrame(out, i, s);
+      }
+    }
+  }
+  class GainNode extends AudioNode {
+    constructor(context, opts = {}) { super(context, 1, 1); this.gain = new AudioParam(opts.gain ?? 1); }
+  }
+  class AnalyserNode extends AudioNode {
+    constructor(context, opts = {}) {
+      super(context, 1, 1);
+      this.fftSize = opts.fftSize ?? 2048; this.minDecibels = -100; this.maxDecibels = -30; this.smoothingTimeConstant = 0.8;
+    }
+    get frequencyBinCount() { return this.fftSize / 2; }
+    getByteFrequencyData(a) { a.fill(0); } getFloatFrequencyData(a) { a.fill(-Infinity); }
+    getByteTimeDomainData(a) { a.fill(128); } getFloatTimeDomainData(a) { a.fill(0); }
+  }
+  class AudioDestinationNode extends AudioNode {
+    constructor(context, channels = 2) { super(context, 1, 0, channels); this.maxChannelCount = channels; this.channelCountMode = 'explicit'; }
+  }
+  class MediaStreamTrack extends EventTarget {
+    constructor(kind, node = null) {
+      super();
+      def(this, '_node', node);
+      this.kind = kind; this.id = crypto.randomUUID(); this.label = node ? 'MediaStreamAudioDestinationNode' : '';
+      this.enabled = true; this.muted = false; this.readyState = 'live'; this.contentHint = '';
+      this.onended = null; this.onmute = null; this.onunmute = null;
+    }
+    stop() { this.readyState = 'ended'; }
+    clone() { const t = new MediaStreamTrack(this.kind, this._node); t.enabled = this.enabled; return t; }
+    getSettings() { return this._node ? { channelCount: this._node.channelCount, sampleRate: this._node._ctx.sampleRate, deviceId: '', groupId: '' } : {}; }
+    getCapabilities() { return {}; }
+    getConstraints() { return {}; }
+    applyConstraints() { return Promise.resolve(); }
+  }
+  class MediaStream extends EventTarget {
+    constructor(x) {
+      super();
+      this.id = crypto.randomUUID();
+      def(this, '_tracks', x instanceof MediaStream ? x.getTracks() : Array.isArray(x) ? x.filter((t) => t instanceof MediaStreamTrack) : []);
+      this.onaddtrack = null; this.onremovetrack = null;
+    }
+    get active() { return this._tracks.some((t) => t.readyState === 'live'); }
+    getTracks() { return this._tracks.slice(); }
+    getAudioTracks() { return this._tracks.filter((t) => t.kind === 'audio'); }
+    getVideoTracks() { return this._tracks.filter((t) => t.kind === 'video'); }
+    getTrackById(id) { return this._tracks.find((t) => t.id === id) || null; }
+    addTrack(t) { if (t instanceof MediaStreamTrack && !this._tracks.includes(t)) this._tracks.push(t); }
+    removeTrack(t) { const i = this._tracks.indexOf(t); if (i >= 0) this._tracks.splice(i, 1); }
+    clone() { return new MediaStream(this._tracks.map((t) => t.clone())); }
+  }
+  class MediaStreamAudioDestinationNode extends AudioNode {
+    constructor(context, opts = {}) {
+      super(context, 1, 0, opts.channelCount ?? 2);
+      this.channelCountMode = 'explicit';
+      def(this, '_stream', new MediaStream([new MediaStreamTrack('audio', this)]));
+    }
+    get stream() { return this._stream; }
+  }
+  class AudioBuffer {
+    constructor(opts) {
+      if (!opts || typeof opts !== 'object') throw new TypeError("Failed to construct 'AudioBuffer': 1 argument required, but only 0 present.");
+      const ch = opts.numberOfChannels === undefined ? 1 : Math.floor(+opts.numberOfChannels), length = Math.floor(+opts.length), rate = +opts.sampleRate;
+      if (!(ch >= 1 && ch <= 32)) throw new DOMException(`Failed to construct 'AudioBuffer': The number of channels provided (${opts.numberOfChannels}) is outside the range [1, 32].`, 'NotSupportedError');
+      if (!(length >= 1)) throw new DOMException(`Failed to construct 'AudioBuffer': The number of frames provided (${opts.length}) is less than or equal to the minimum bound (0).`, 'NotSupportedError');
+      if (!(rate >= RATE_MIN && rate <= RATE_MAX)) throw new DOMException(`Failed to construct 'AudioBuffer': The sample rate provided (${opts.sampleRate}) is outside the range [${RATE_MIN}, ${RATE_MAX}].`, 'NotSupportedError');
+      def(this, '_rate', rate); def(this, '_len', length);
+      def(this, '_data', Array.from({ length: ch }, () => new Float32Array(length)));
+    }
+    get sampleRate() { return this._rate; }
+    get length() { return this._len; }
+    get duration() { return this._len / this._rate; }
+    get numberOfChannels() { return this._data.length; }
+    getChannelData(c) {
+      if (!(c >= 0 && c < this._data.length)) throw new DOMException(`Failed to execute 'getChannelData' on 'AudioBuffer': channel index (${c}) exceeds number of channels (${this._data.length})`, 'IndexSizeError');
+      return this._data[c];
+    }
+    copyFromChannel(dest, c, start = 0) {
+      const x = this.getChannelData(c);
+      if (start < x.length) dest.set(x.subarray(start, start + Math.min(dest.length, x.length - start)));
+    }
+    copyToChannel(src, c, start = 0) {
+      const x = this.getChannelData(c);
+      if (start < x.length) x.set(src.subarray(0, Math.min(src.length, x.length - start)), start);
+    }
+  }
+  class BaseAudioContext extends EventTarget {
+    constructor(rate, channels = 2) {
+      super();
+      def(this, '_rate', rate); def(this, '_t0', 0); def(this, '_wall', null); def(this, '_state', 'suspended'); def(this, '_timers', new Map());
+      this.onstatechange = null;
+      def(this, '_dest', new AudioDestinationNode(this, channels));
+    }
+    get sampleRate() { return this._rate; }
+    get state() { return this._state; }
+    get destination() { return this._dest; }
+    get currentTime() {
+      let t = this._t0;
+      if (this._wall !== null) t += (performance.now() - this._wall) / 1000;
+      return Math.floor(t * this._rate / QUANTUM + 1e-9) * QUANTUM / this._rate;
+    }
+    _setState(s) {
+      if (this._state === s) return;
+      this._state = s;
+      queueEvent(this, new Event('statechange'));
+    }
+    // the clock runs (resume) or stands (suspend, close)
+    _run() {
+      if (this._wall === null) this._wall = performance.now();
+      for (const [k, x] of this._timers) this._arm(k, x);
+    }
+    _halt() {
+      if (this._wall !== null) { this._t0 += (performance.now() - this._wall) / 1000; this._wall = null; }
+      for (const [, x] of this._timers) clearTimeout(x.id);
+    }
+    // _at runs fn once the clock reaches time (for key, replacing its last)
+    _at(key, time, fn) {
+      const old = this._timers.get(key);
+      if (old) clearTimeout(old.id);
+      if (!Number.isFinite(time)) { this._timers.delete(key); return; }
+      const x = { time, fn, id: null };
+      this._timers.set(key, x);
+      this._arm(key, x);
+    }
+    // (a timer's delay is at most 2^31-1 ms: one further off fires that
+    // far ahead and re-arms, where setTimeout would take it as 0 and the
+    // timer would re-arm at once, over and over)
+    _arm(key, x) {
+      if (this._wall === null) return;
+      clearTimeout(x.id);
+      x.id = setTimeout(() => {
+        if (this._timers.get(key) !== x || this._wall === null) return;
+        if (this.currentTime < x.time - 1e-9) { this._arm(key, x); return; }
+        this._timers.delete(key);
+        x.fn();
+      }, Math.min(2147483647, Math.max(0, (x.time - this.currentTime) * 1000)));
+    }
+    createBuffer(numberOfChannels, length, sampleRate) { return new AudioBuffer({ numberOfChannels, length, sampleRate }); }
+    createBufferSource() { return new AudioBufferSourceNode(this); }
+    createOscillator() { return new OscillatorNode(this); }
+    createGain() { return new GainNode(this); }
+    createAnalyser() { return new AnalyserNode(this); }
+    decodeAudioData(audioData, ok, err) {
+      const settle = (p) => {
+        p.then((b) => { if (typeof ok === 'function') ok(b); }, (e) => { if (typeof err === 'function') err(e); });
+        return p;
+      };
+      if (!(audioData instanceof ArrayBuffer)) return settle(Promise.reject(new TypeError("Failed to execute 'decodeAudioData' on 'BaseAudioContext': parameter 1 is not of type 'ArrayBuffer'.")));
+      if (audioData.detached === true) return settle(Promise.reject(new DOMException("Failed to execute 'decodeAudioData' on 'BaseAudioContext': Cannot decode detached ArrayBuffer", 'DataCloneError')));
+      if (!H.audioDecode) return settle(Promise.reject(new DOMException('Unable to decode audio data', 'EncodingError')));
+      const p = H.audioDecode(audioData, this._rate); // the host reads the bytes now
+      try { if (typeof audioData.transfer === 'function') audioData.transfer(0); } catch {}
+      return settle(p.then((d) => {
+        const b = new AudioBuffer({ numberOfChannels: d.channels, length: d.length, sampleRate: d.rate });
+        const all = new Float32Array(d.data.buffer, d.data.byteOffset, d.channels * d.length);
+        for (let c = 0; c < d.channels; c++) b._data[c].set(all.subarray(c * d.length, (c + 1) * d.length));
+        return b;
+      }, () => { throw new DOMException('Unable to decode audio data', 'EncodingError'); }));
+    }
+  }
+  class AudioContext extends BaseAudioContext {
+    constructor(opts = {}) {
+      const rate = opts && opts.sampleRate !== undefined ? +opts.sampleRate : 48000;
+      if (!(rate >= RATE_MIN && rate <= RATE_MAX)) throw new DOMException(`Failed to construct 'AudioContext': The provided sample rate (${opts.sampleRate}) is outside the range [${RATE_MIN}, ${RATE_MAX}].`, 'NotSupportedError');
+      super(rate);
+      this.baseLatency = QUANTUM / rate; this.outputLatency = 0; this.sinkId = '';
+      // allowed to start (Electron's autoplay policy): running at once
+      this._setState('running');
+      this._run();
+    }
+    resume() {
+      if (this._state === 'closed') return Promise.reject(new DOMException('Cannot resume a context that has been closed', 'InvalidStateError'));
+      this._setState('running');
+      this._run();
+      return Promise.resolve();
+    }
+    suspend() {
+      if (this._state === 'closed') return Promise.reject(new DOMException('Cannot suspend a context that has been closed', 'InvalidStateError'));
+      this._halt();
+      this._setState('suspended');
+      return Promise.resolve();
+    }
+    close() {
+      if (this._state === 'closed') return Promise.reject(new DOMException('Cannot close a context that is being closed or has already been closed.', 'InvalidStateError'));
+      this._halt();
+      this._timers.clear();
+      this._setState('closed');
+      return Promise.resolve();
+    }
+    getOutputTimestamp() { return { contextTime: this.currentTime, performanceTime: performance.now() }; }
+    createMediaStreamDestination(opts) { return new MediaStreamAudioDestinationNode(this, opts); }
+  }
+  class OfflineAudioContext extends BaseAudioContext {
+    constructor(a, b, c) {
+      const o = a !== null && typeof a === 'object' ? a : { numberOfChannels: a, length: b, sampleRate: c };
+      const ch = o.numberOfChannels === undefined ? 1 : Math.floor(+o.numberOfChannels), length = Math.floor(+o.length), rate = +o.sampleRate;
+      if (!(ch >= 1 && ch <= 32)) throw new DOMException(`Failed to construct 'OfflineAudioContext': The number of channels provided (${o.numberOfChannels}) is outside the range [1, 32].`, 'NotSupportedError');
+      if (!(length >= 1)) throw new DOMException(`Failed to construct 'OfflineAudioContext': The number of frames provided (${o.length}) is less than or equal to the minimum bound (0).`, 'NotSupportedError');
+      if (!(rate >= RATE_MIN && rate <= RATE_MAX)) throw new DOMException(`Failed to construct 'OfflineAudioContext': The sampleRate provided (${o.sampleRate}) is outside the range [${RATE_MIN}, ${RATE_MAX}].`, 'NotSupportedError');
+      super(rate, ch);
+      def(this, '_length', length); def(this, '_rendered', false);
+      this.oncomplete = null;
+    }
+    get length() { return this._length; }
+    startRendering() {
+      if (this._rendered) return Promise.reject(new DOMException("Failed to execute 'startRendering' on 'OfflineAudioContext': cannot call startRendering more than once", 'InvalidStateError'));
+      this._rendered = true;
+      this._setState('running');
+      const ch = this._dest.channelCount, out = Array.from({ length: ch }, () => new Float32Array(this._length));
+      mixInputs(this._dest, out, 0, this._rate);
+      const buf = new AudioBuffer({ numberOfChannels: ch, length: this._length, sampleRate: this._rate });
+      out.forEach((x, i) => buf._data[i].set(x));
+      this._t0 = this._length / this._rate;
+      const due = [...this._timers].filter(([, x]) => x.time <= this._t0 + 1e-9).sort((p, q) => p[1].time - q[1].time);
+      for (const [k] of due) this._timers.delete(k);
+      return new Promise((resolve) => setTimeout(() => {
+        for (const [, x] of due) x.fn();
+        this._setState('closed');
+        const ev = new Event('complete');
+        ev.renderedBuffer = buf;
+        this.dispatchEvent(ev);
+        resolve(buf);
+      }, 0));
+    }
+    resume() { return Promise.reject(new DOMException("Failed to execute 'resume' on 'OfflineAudioContext': cannot resume an offline context that has not started", 'InvalidStateError')); }
+    suspend() { return Promise.reject(new DOMException("Failed to execute 'suspend' on 'OfflineAudioContext': cannot suspend an offline context", 'NotSupportedError')); }
+  }
+  class BlobEvent extends Event {
+    constructor(type, init) {
+      super(type, init);
+      if (!init || !(init.data instanceof Blob)) throw new TypeError("Failed to construct 'BlobEvent': required member data is undefined.");
+      this.data = init.data;
+      this.timecode = init.timecode ?? 0;
+    }
+  }
+  // what a recorder records with no mimeType: the first type it supports
+  const recorderTypes = ['audio/mp4', 'audio/webm;codecs=opus', 'audio/webm'];
   class MediaRecorder extends EventTarget {
-    constructor(stream, opts) { super(); this.stream = stream; this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || ''; }
-    static isTypeSupported() { return false; }
-    start() { throw new DOMException('MediaRecorder is not supported in Clack', 'NotSupportedError'); }
-    stop() {} pause() {} resume() {} requestData() {}
+    constructor(stream, options = {}) {
+      super();
+      if (!(stream instanceof MediaStream)) throw new TypeError("Failed to construct 'MediaRecorder': parameter 1 is not of type 'MediaStream'.");
+      const mime = options && options.mimeType != null ? String(options.mimeType) : '';
+      if (mime && !MediaRecorder.isTypeSupported(mime)) throw new DOMException(`Failed to construct 'MediaRecorder': Failed to initialize native MediaRecorder the type provided (${mime}) is not supported.`, 'NotSupportedError');
+      def(this, '_stream', stream); def(this, '_mime', mime); def(this, '_type', null); def(this, '_state', 'inactive'); def(this, '_rec', null);
+      this.audioBitsPerSecond = (options && (options.audioBitsPerSecond ?? options.bitsPerSecond)) || 128000;
+      this.videoBitsPerSecond = (options && options.videoBitsPerSecond) || 0;
+      this.audioBitrateMode = (options && options.audioBitrateMode) || 'variable';
+      this.onstart = null; this.onstop = null; this.ondataavailable = null; this.onpause = null; this.onresume = null; this.onerror = null;
+    }
+    get stream() { return this._stream; }
+    get state() { return this._state; }
+    get mimeType() { return this._type ?? this._mime; }
+    static isTypeSupported(type) {
+      if (type === '') return true;
+      return typeof type === 'string' && typeof H.audioSupports === 'function' && H.audioSupports(type) === true;
+    }
+    start(timeslice) {
+      if (this._state !== 'inactive') throw new DOMException(`Failed to execute 'start' on 'MediaRecorder': The MediaRecorder's state is '${this._state}'.`, 'InvalidStateError');
+      const live = this._stream.getTracks().filter((t) => t.readyState === 'live');
+      if (!live.length) throw new DOMException("Failed to execute 'start' on 'MediaRecorder': The MediaRecorder cannot start because there are no audio or video tracks available.", 'NotSupportedError');
+      const track = live.find((t) => t.kind === 'audio' && t._node);
+      let type = this._mime || recorderTypes.find((t) => MediaRecorder.isTypeSupported(t));
+      if (!track || !type || live.some((t) => t.kind === 'video')) throw new DOMException("Failed to execute 'start' on 'MediaRecorder': There was an error starting the MediaRecorder.", 'NotSupportedError');
+      if (!/;\s*codecs=/i.test(type)) type += ';codecs=opus';
+      const node = track._node, ctx = node._ctx;
+      const rec = { node, ctx, ch: Math.min(2, Math.max(1, node.channelCount)), rate: ctx.sampleRate, at: ctx.currentTime, paused: false, id: H.audioRecord(), full: false, tick: null };
+      this._type = type; this._state = 'recording'; this._rec = rec;
+      rec.tick = setInterval(() => {
+        this._capture(rec);
+        if (rec.full && this._rec === rec) this._finish(); // the host holds all it records: stopped there
+      }, 100);
+      queueEvent(this, new Event('start'));
+    }
+    // _capture renders what the stream carried since the last capture and
+    // hands it to the host, which keeps the recording (audioRecordPush):
+    // the page holds 100 ms of it at a time. Once the host holds all it
+    // records (jsrt's maxRecordSamples), full: the recorder stops.
+    _capture(rec) {
+      const now = rec.ctx.currentTime;
+      if (!rec.paused && !rec.full && now > rec.at) {
+        const n = Math.round((now - rec.at) * rec.rate);
+        if (n > 0) {
+          const ch = rec.ch, out = Array.from({ length: ch }, () => new Float32Array(n));
+          mixInputs(rec.node, out, rec.at, rec.rate);
+          const pcm = new Float32Array(n * ch);
+          for (let i = 0; i < n; i++) for (let c = 0; c < ch; c++) pcm[i * ch + c] = out[c][i];
+          if (!H.audioRecordPush(rec.id, pcm)) rec.full = true;
+        }
+      }
+      rec.at = now;
+    }
+    stop() {
+      if (this._state === 'inactive') return;
+      this._capture(this._rec);
+      this._finish();
+    }
+    // _finish ends the recording: the host encodes what it holds, then
+    // dataavailable with the file and stop. One the host couldn't take
+    // all of (full) stops as on a fatal error (the spec's "stop media
+    // recorder with an error"): error first, then the file so far.
+    _finish() {
+      const rec = this._rec;
+      clearInterval(rec.tick);
+      this._rec = null; this._state = 'inactive';
+      const type = this._type;
+      const done = (bytes) => {
+        this.dispatchEvent(new BlobEvent('dataavailable', { data: new Blob(bytes ? [bytes] : [], { type }) }));
+        this.dispatchEvent(new Event('stop'));
+      };
+      const fail = (message) => {
+        const ev = new Event('error');
+        ev.error = new DOMException(message, 'UnknownError');
+        this.dispatchEvent(ev);
+      };
+      H.audioRecordEncode(rec.id, rec.ch, rec.rate, this.audioBitsPerSecond, type).then((bytes) => {
+        if (rec.full) fail('MediaRecorder: the recording is longer than this page records');
+        done(bytes);
+      }, (e) => {
+        fail((e && e.message) || String(e));
+        done(null);
+      });
+    }
+    pause() {
+      if (this._state === 'inactive') throw new DOMException("Failed to execute 'pause' on 'MediaRecorder': The MediaRecorder's state is 'inactive'.", 'InvalidStateError');
+      if (this._state === 'paused') return;
+      this._capture(this._rec);
+      if (this._rec.full) { this._finish(); return; }
+      this._rec.paused = true; this._state = 'paused';
+      queueEvent(this, new Event('pause'));
+    }
+    resume() {
+      if (this._state === 'inactive') throw new DOMException("Failed to execute 'resume' on 'MediaRecorder': The MediaRecorder's state is 'inactive'.", 'InvalidStateError');
+      if (this._state === 'recording') return;
+      this._rec.paused = false; this._rec.at = this._rec.ctx.currentTime; this._state = 'recording';
+      queueEvent(this, new Event('resume'));
+    }
+    requestData() {
+      if (this._state === 'inactive') throw new DOMException("Failed to execute 'requestData' on 'MediaRecorder': The MediaRecorder's state is 'inactive'.", 'InvalidStateError');
+      queueEvent(this, new BlobEvent('dataavailable', { data: new Blob([], { type: this.mimeType }) }));
+    }
   }
 
   // ---- CSSOM ----
@@ -2166,7 +2842,9 @@
       case 'focus': return (e) => e === activeEl;
       case 'focus-within': return (e) => !!activeEl && e.contains(activeEl);
       case 'focus-visible': return (e) => e === activeEl;
-      case 'hover': return (e) => !!hovered && e.contains(hovered);
+      case 'hover':
+        if (!hoverAsked) { hoverAsked = true; H.listen(':hover', 1); } // Go says at once where the pointer is, from now on
+        return (e) => !!hovered && e.contains(hovered);
       case 'active': case 'visited': case 'target': case 'fullscreen': case 'modal': case 'popover-open': case 'autofill': case 'placeholder-shown': case 'invalid': case 'user-invalid': case 'indeterminate': return () => false;
       case 'link': case 'any-link': return (e) => /^(a|area)$/.test(e.localName) && e.hasAttribute('href');
       case 'required': return (e) => e.hasAttribute('required');
@@ -2288,6 +2966,7 @@
   __clack.fnById = (id) => fnTable.get(id);
   const hasOwn = Object.prototype.hasOwnProperty;
   jr.releaseFns = (node) => { if (node._fnIds) { for (const id of node._fnIds.values()) fnTable.delete(id); node._fnIds = null; } };
+  jr.releaseTree = (node) => { jr.releaseFns(node); if (node._c) for (const c of node._c) jr.releaseTree(c); };
   const isElement = (v) => v !== null && typeof v === 'object' && (v.$$typeof === Symbol.for('react.transitional.element') || v.$$typeof === Symbol.for('react.element'));
   // plain JSON-able copy of a native component's props
   const nativeProps = (node, v, path, depth) => {
@@ -2318,6 +2997,26 @@
     for (const k of Object.keys(v)) { const r = nativeProps(node, v[k], path + '.' + k, depth + 1); if (r !== undefined) out[k] = r; }
     return out;
   };
+  // Whether JSON.stringify(v) says what nativeProps' copy of v would: plain
+  // data all the way down, as most props are (a message and its blocks).
+  // The copy, with a path for every key, cost four times the text itself.
+  const plainData = (v, depth) => {
+    switch (typeof v) {
+      case 'string': case 'boolean': case 'number': case 'undefined': return true;
+      case 'object': break;
+      default: return false;
+    }
+    if (v === null) return true;
+    if (depth > 12) return false;
+    if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) if (!plainData(v[i], depth + 1)) return false;
+      return v.toJSON === undefined;
+    }
+    if (Object.getPrototypeOf(v) !== Object.prototype || v.toJSON !== undefined) return false;
+    for (const k in v) if (!plainData(v[k], depth + 1)) return false;
+    return true;
+  };
+  const nativeJSON = (n) => !n._np ? '{}' : plainData(n._np, 0) ? J(n._np) : J(nativeProps(n, n._np, '', 0));
   const register = (n) => { if (!kmap.has(n._k)) { kmap.set(n._k, new WeakRef(n)); kfree.register(n, n._k); } };
   // Serialization produces JSON text directly. Each element caches its JSON
   // in _j; markDirty clears the caches up the ancestor path, so an update
@@ -2345,7 +3044,7 @@
     // no box of its own; what a plugin put in it is drawn in its place
     else if (n._mirror) out = serChildren(n);
     else if (n instanceof NativeElement) {
-      let pj = J(n._np ? nativeProps(n, n._np, '', 0) : {});
+      let pj = nativeJSON(n);
       let kids = '', slots = '';
       if (n._c) for (const c of n._c) {
         if (c._slot !== undefined) { register(c); slots += (slots ? ',' : '') + J(c._slot) + ':{"$el":[' + serChildren(c) + ']}'; continue; }
@@ -2383,6 +3082,9 @@
   };
   // object form (tests / debugging)
   const serializeNode = (n) => { const x = ser(n); return x ? JSON.parse(x) : null; };
+  // nodes whose handlers the tree doesn't list: Go hears of theirs as it does
+  // of the window's, or a pointer crossing them could wait (slackc KeepMove)
+  const unlisted = (n) => n === document || n._rootId !== undefined || n instanceof NativeElement || n._slot !== undefined || !!n._mirror;
   // on<type> event handler properties on elements (el.onclick = fn)
   const onProps = ['onclick', 'ondblclick', 'onauxclick', 'oncontextmenu', 'onmousedown', 'onmouseup', 'onmouseenter', 'onmouseleave', 'onmousemove', 'onmouseover', 'onmouseout', 'onpointerdown', 'onpointerup', 'onpointermove', 'onpointerenter', 'onpointerleave', 'onpointerover', 'onpointerout', 'onpointercancel', 'onkeydown', 'onkeyup', 'onkeypress', 'oninput', 'onbeforeinput', 'onchange', 'onfocus', 'onblur', 'onfocusin', 'onfocusout', 'onsubmit', 'onreset', 'onwheel', 'onscroll', 'onload', 'onerror', 'onabort', 'oncancel', 'onclose', 'ontoggle', 'onselect', 'oncopy', 'oncut', 'onpaste', 'ondrag', 'ondragstart', 'ondragend', 'ondragenter', 'ondragleave', 'ondragover', 'ondrop', 'onanimationend', 'onanimationstart', 'ontransitionend', 'ontouchstart', 'ontouchend', 'ontouchmove', 'oncompositionstart', 'oncompositionend', 'oninvalid', 'onresize', 'onplay', 'onpause', 'onended', 'ontimeupdate', 'onloadeddata', 'onloadedmetadata', 'oncanplay'];
   for (const name of onProps) {
@@ -2391,7 +3093,15 @@
       configurable: true, enumerable: false,
       get() { return (this._onp && this._onp[type]) || null; },
       // the "on" set changes when a type gets or loses its handler, not when one replaces another
-      set(fn) { const m = this._onp || (this._onp = Object.create(null)); const had = typeof m[type] === 'function'; if (typeof fn === 'function') m[type] = fn; else delete m[type]; if (had !== (typeof fn === 'function')) markDirty(this); },
+      set(fn) { const m = this._onp || (this._onp = Object.create(null)); const had = typeof m[type] === 'function'; if (typeof fn === 'function') m[type] = fn; else delete m[type]; if (had !== (typeof fn === 'function')) { if (crossings.has(type) && unlisted(this)) H.listen(type, had ? -1 : 1); markDirty(this); } },
+    });
+  }
+  for (const type of crossings) {
+    let fn = null;
+    Object.defineProperty(G, 'on' + type, {
+      configurable: true, enumerable: false,
+      get() { return fn; },
+      set(v) { const had = fn !== null; fn = typeof v === 'function' ? v : null; if (had !== (fn !== null)) H.listen(type, had ? -1 : 1); },
     });
   }
   for (const [name, field] of [['scrollTop', '_sT'], ['scrollLeft', '_sL']]) {
@@ -2408,7 +3118,10 @@
   // swapped for another, an effect's cleanup and setup, changes nothing)
   jr.onListen = (target, type, added, first) => {
     if (target === G || target === document) H.listen(type, added ? 1 : -1);
-    else if (target instanceof Node && first !== false) markDirty(target);
+    else if (target instanceof Node) {
+      if (crossings.has(type) && unlisted(target)) H.listen(type, added ? 1 : -1);
+      if (first !== false) markDirty(target);
+    }
   };
   jr.serializeNode = serializeNode;
 
@@ -2445,10 +3158,11 @@
   __clack.flush = () => {
     flushQueued = false;
     if (dirtyRoots.size) {
-      const list = [...dirtyRoots];
-      dirtyRoots.clear();
-      for (const c of list) {
-        if (!roots.has(c._rootId)) continue;
+      // one at a time, each off the list before it's serialized: an
+      // interrupt keeps the ones behind it, and a root whose props never
+      // finish serializing isn't tried forever
+      for (const c of [...dirtyRoots]) {
+        if (!dirtyRoots.delete(c) || roots.get(c._rootId) !== c) continue;
         H.commit(c._rootId, '[' + serChildren(c) + ']');
       }
     }
@@ -2461,6 +3175,10 @@
     }
   };
 
+  // after an interrupt: a flush cut short (or never started) runs again for
+  // what is still dirty. Left true, flushQueued stopped every later flush.
+  jr.resumeFlush = () => { flushQueued = false; if (dirtyRoots.size || docDirty) queueFlush(); };
+
   // ---- globals ----
   const globals = {
     Node, CharacterData, Text, Comment, DocumentFragment, Element, HTMLElement, SVGElement, Document, HTMLDocument: Document,
@@ -2469,7 +3187,9 @@
     SubmitEvent, AnimationEvent, TransitionEvent, ToggleEvent, StorageEvent, HashChangeEvent, PopStateEvent, BeforeUnloadEvent, DataTransfer,
     MutationObserver, WebKitMutationObserver: MutationObserver, ResizeObserver, IntersectionObserver, MediaQueryList, Animation,
     Range, Selection: Object, TreeWalker, NodeIterator: TreeWalker, CanvasRenderingContext2D, OffscreenCanvas, OffscreenCanvasRenderingContext2D: CanvasRenderingContext2D,
-    Image: ImageCtor, Audio: AudioCtor, Option: OptionCtor, AudioContext, webkitAudioContext: AudioContext, OfflineAudioContext: AudioContext,
+    Image: ImageCtor, Audio: AudioCtor, Option: OptionCtor, AudioContext, webkitAudioContext: AudioContext, OfflineAudioContext, BaseAudioContext,
+    AudioBuffer, AudioNode, AudioParam, AudioScheduledSourceNode, AudioBufferSourceNode, OscillatorNode, GainNode, AnalyserNode,
+    AudioDestinationNode, MediaStreamAudioDestinationNode, MediaStreamTrack, BlobEvent,
     MediaStream, MediaRecorder, CSSStyleSheet, CSSStyleDeclaration: Object, NodeList: Array, HTMLCollection: Array,
     CSSRule, CSSStyleRule, CSSGroupingRule, CSSConditionRule, CSSMediaRule, CSSSupportsRule, CSSContainerRule, CSSLayerBlockRule, CSSLayerStatementRule,
     CSSStartingStyleRule, CSSKeyframesRule, CSSKeyframeRule, CSSFontFaceRule, CSSImportRule, MediaList, CSSRuleList: Array, StyleSheetList: Array,

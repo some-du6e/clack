@@ -58,6 +58,7 @@ var (
 	mrkdwnElemClass  = slackc.Class("p-mrkdwn_element").Tag("span")
 	tombstoneClass   = slackc.Class("c-message__body c-message__body--tombstone")
 	editedClass      = slackc.Class("c-message__edited_label").Tag("span")
+	stoppedClass     = slackc.Class("c-message__stopped_label").Tag("span")
 
 	boldClass      = slackc.Class("", "data-stringify-type", "bold").Tag("b")
 	italicClass    = slackc.Class("", "data-stringify-type", "italic").Tag("i")
@@ -294,9 +295,10 @@ func (l *lay) spanPart(sp *richtext.Span) uint8 {
 		}
 		p = p.with(linkClass)
 	case richtext.Date:
-		if sp.URL != "" {
+		switch {
+		case sp.URL != "":
 			p = p.with(dateLinkClass)
-		} else {
+		case !l.opts.Canvas: // a canvas's date is Quip's span.slack-date-contents, not a message's
 			p = p.with(dateClass)
 		}
 	case richtext.User:
@@ -411,15 +413,20 @@ type Run struct {
 func (v *View) Runs(fn func(Run)) {
 	for i := range v.d.frags {
 		f := &v.d.frags[i]
-		if f.kind != fText || f.sh == nil {
+		if f.kind != fText || f.sh == nil && f.lazy == 0 {
 			continue
 		}
-		r := Run{Text: f.sh.str, Color: f.col, Comp: f.comp != 0}
+		r := Run{Color: f.col, Comp: f.comp != 0}
+		if f.sh != nil {
+			r.Text = f.sh.str
+		} else { // a lazy word away from the screen (giant.go)
+			r.Text = string(v.d.plain[f.p0:f.p1])
+		}
 		if ps := v.css.get(f.part); ps != nil {
 			r.Color = v.textCol(f)
 			r.Deco = ps.deco
 		}
-		r.Bold = f.sh != nil && f.weight >= font.SemiBold
+		r.Bold = f.weight >= font.SemiBold
 		fn(r)
 	}
 }

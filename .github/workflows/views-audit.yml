@@ -8,26 +8,6 @@ name: views-audit
 # folders (their rows, menus, modals and peeks) on #pins-gallery. Nothing
 # here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run views-audit.yml --ref <branch>)
-    paths:
-      - "internal/ui/views/**"
-      - "internal/fakeslack/views.go"
-      - "internal/fakeslack/drafts.go"
-      - "internal/core/drafts.go"
-      - "internal/core/reads.go"
-      - "internal/core/channel_pins*.go"
-      - "internal/core/bookmark_folders*.go"
-      - "internal/core/channel_managers*.go"
-      - "internal/ui/popups/bookmark_folder_modal.go"
-      - "internal/ui/views/folder_tab*.go"
-      - "internal/ui/views/file_picker*.go"
-      - "internal/fakeslack/pins_folders.go"
-      - "internal/ui/popups/bookmark_modals.go"
-      - "internal/ui/popups/modal.go"
-      - "internal/ui/later_beside*.go"
-      - "internal/ui/secondary*.go"
-      - ".github/workflows/views-audit.yml"
   workflow_dispatch:
 
 env:
@@ -45,6 +25,7 @@ concurrency:
 jobs:
   views-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (4.1 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -23,6 +23,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
+	"github.com/some-du6e/clack/internal/ui/popups"
 )
 
 const demoTestBanner = "Quillfeather Paper Co. and everyone in it are made up. Nothing here connects to Slack."
@@ -37,6 +38,8 @@ func demoEnv(t *testing.T, opts demo.Options) (*perfEnv, *demo.Session) {
 // leaves the banner out (the website's shots, TestDemoSiteShots).
 func demoEnvBanner(t *testing.T, opts demo.Options, banner string) (*perfEnv, *demo.Session) {
 	t.Helper()
+	popups.ResetSearchRecents()
+	t.Cleanup(popups.ResetSearchRecents)
 	s, err := demo.Start(opts)
 	if err != nil {
 		t.Fatal(err)

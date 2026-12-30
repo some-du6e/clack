@@ -11,7 +11,7 @@
 //   - js/*.js: the TautAPI itself (the `$taut` exports, redux mirror and
 //     patches, thunks, patchComponent registry, elements, storage, …).
 //   - runtime.go, host.go: jsrt wiring and the host functions JS calls.
-//   - manager.go, config.go, data.go: plugin files, config.json semantics,
+//   - manager.go, config.go, data.go: plugin files, plugins.json,
 //     secrets, plugin storage, lifecycle (enable/disable, restart on config
 //     change, 5 s start/stop timeout, errors), Hack Club gating.
 //   - mirror.go: the Slack-shaped Redux slices, built from core snapshots
@@ -23,7 +23,7 @@
 //   - settings.go: the Preferences > Taut model.
 //
 // Without an enabled plugin nothing here starts a JS engine or does
-// per-frame work: Taut.New only reads config.json and the plugin metadata
+// per-frame work: Taut.New only reads plugins.json and the plugin metadata
 // cache.
 package taut
 
@@ -36,12 +36,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/slack"
 
 	"github.com/some-du6e/clack/internal/slack/tlsfp"
@@ -135,7 +137,8 @@ var HackClubIDs = map[string]bool{"E09V59WQY1E": true, "T0266FRGM": true}
 // Options configures Taut. App is required; everything else is optional.
 type Options struct {
 	App *core.App
-	// Dir holds config.json, user.css, plugins/, storage/ and secrets.json.
+	// Dir holds user.css, plugins/, storage/ and secrets.json; plugins.json is
+	// beside it (pluginconf.PathFor).
 	// Default: $CLACK_HOME/taut or ~/.config/clack/taut.
 	Dir string
 	// CredsPath is Clack's creds.json (accounts, cookies). Default
@@ -158,27 +161,52 @@ type Options struct {
 	// PickFiles shows the native file picker for <input type=file> (nil:
 	// file inputs do nothing). Return nil, nil on cancel.
 	PickFiles func(accept string, multiple bool) ([]jsrt.PickedFile, error)
+	// Media plays the page's <audio> and <video> elements (jsrt's
+	// Options.Media): Slack's sound playback (PlaySound) and whatever a
+	// plugin plays. nil: play() rejects, and PlaySound reports false.
+	Media jsrt.MediaHost
+	// SoundFailed is called (on its own goroutine) with a sound PlaySound
+	// asked for that the page's sound playback couldn't play (a plugin
+	// swapped in a file Clack can't decode): the caller plays it itself.
+	SoundFailed func(url string)
+	// Audio decodes and encodes the page's audio (jsrt's Options.Audio):
+	// decodeAudioData and MediaRecorder, which CustomNameRecording reads
+	// and converts the file it uploads with. nil: neither works.
+	Audio jsrt.AudioHost
 	// TaskTimeout bounds one JS task (jsrt's Options.Timeout).
 	TaskTimeout time.Duration
 	// LifecycleTimeout is the start/stop limit (Taut: 5 s).
 	LifecycleTimeout time.Duration
 	// NoAutoStart keeps New from starting enabled plugins (tests).
 	NoAutoStart bool
+	// DeferStart: New does everything but start the enabled plugins (and
+	// so the JS engine): Start does, later. The user CSS is installed by
+	// New either way (the UI's launch shows it from its first frame and
+	// starts the plugins after it, internal/ui/backend.go).
+	DeferStart bool
 }
 
 // Taut is the plugin system. All methods are safe for concurrent use.
 type Taut struct {
 	startDone chan struct{} // closed when the start-up StartEnabled returned (StartDone)
+	startOnce sync.Once     // Start's (and Close's, for a Taut never started)
 	opts      Options
 	app       *core.App
 	dir       string
 
 	mu      sync.Mutex
 	startMu sync.Mutex // held while a runtime starts (ensureRuntime)
+	// dirMu: a write into dir that a plugin's register makes after its JS
+	// call (its cached metadata, a migrated config) holds it for reading
+	// and checks closed first (whileOpen); Close takes it once after
+	// setting closed, so nothing a register wrote lands after Close returns
+	// (a register past ensureRuntime when Close came wrote its meta.json
+	// after: the flakes-1122d review)
+	dirMu   sync.RWMutex
 	rt      *runtime
 	rtErr   error
 	plugins map[string]*plugin
-	cfg     *configFile
+	cfg     tautConfig // plugins.json, shared with Slick (fixed after New)
 	userCSS string
 	queues  map[string]*sync.Mutex // per-plugin lifecycle lock
 
@@ -192,15 +220,24 @@ type Taut struct {
 
 	changeMu sync.Mutex
 	changeCh map[chan struct{}]struct{}
+	// pluginsGen counts changes to the installed plugins (PluginsGen)
+	pluginsGen atomic.Uint64
+	// settingsGen counts what changed tells of (SettingsGen)
+	settingsGen atomic.Uint64
 
 	running   atomic.Int32 // plugins with a live instance
 	crashes   []time.Time  // recent runtime crashes (restartAfterCrash; under mu)
 	stopWatch chan struct{}
 	watchOnce sync.Once
 	closed    atomic.Bool
+	// composerFocused is the kind of the native composer that has the
+	// keyboard focus (ComposerFocus), nil for none: a new runtime is told,
+	// so its plugins see the stand-in Quill focused (ui.go)
+	composerFocused atomic.Pointer[string]
+	detached        atomic.Bool // Detach: the UI let go of it
 }
 
-// New loads config.json, user.css and the installed plugins' metadata. If
+// New loads plugins.json, user.css and the installed plugins' metadata. If
 // any plugin is enabled (and runs in this workspace) it starts the runtime
 // and the plugins in the background.
 func New(o Options) (*Taut, error) {
@@ -245,11 +282,14 @@ func New(o Options) (*Taut, error) {
 	t.mirror = newMirror(t)
 	t.thunks = newThunkTable(t)
 	t.ui = newUIState(t)
-	cfg, err := loadConfig(filepath.Join(o.Dir, "config.json"))
-	if err != nil {
-		t.logf("taut: config.json: %v (using defaults until it's fixed)", err)
+	t.cfg = tautConfig{pluginconf.Open(pluginconf.PathFor(o.Dir))}
+	// cmd/clack migrated already; this is for a config.json put there since
+	if err := t.cfg.MigrateTaut(o.Dir); err != nil {
+		t.logf("taut: moving its settings to %s: %v", pluginconf.FileName, err)
 	}
-	t.cfg = cfg
+	if err := t.cfg.Err(); err != nil {
+		t.logf("taut: %s: %v (using defaults until it's fixed)", pluginconf.FileName, err)
+	}
 	if b, err := os.ReadFile(filepath.Join(o.Dir, "user.css")); err == nil {
 		t.userCSS = string(b)
 	}
@@ -258,20 +298,41 @@ func New(o Options) (*Taut, error) {
 		o.UI.SetStyle("user", t.userCSS)
 	}
 	t.stopWatch = make(chan struct{})
-	if !o.NoAutoStart {
+	switch {
+	case o.NoAutoStart:
+		t.startOnce.Do(func() { close(t.startDone) })
+	case o.DeferStart: // Start, later
+	default:
+		t.Start()
+	}
+	return t, nil
+}
+
+// Start starts the plugins enabled at start in the background and
+// watches the plugin folder (once). New calls it unless
+// Options.NoAutoStart or DeferStart; StartDone closes when they started.
+func (t *Taut) Start() {
+	t.startOnce.Do(func() {
+		if t.closed.Load() {
+			close(t.startDone)
+			return
+		}
 		go func() {
 			t0 := time.Now()
 			t.StartEnabled(context.Background())
 			applog.Mark("taut-started", fmt.Sprintf("%d running, in %s", t.running.Load(), time.Since(t0).Round(time.Millisecond)))
+			// which ones, so a bug report's log says what plugins it ran
+			// (ids only, as Copy Diagnostics lists them)
+			log.Printf("taut: running %s", strings.Join(t.Running(), ", "))
 			close(t.startDone)
 		}()
-		if len(t.plugins) > 0 {
+		t.mu.Lock()
+		has := len(t.plugins) > 0
+		t.mu.Unlock()
+		if has {
 			t.startWatch()
 		}
-	} else {
-		close(t.startDone)
-	}
-	return t, nil
+	})
 }
 
 // StartDone is closed once the plugins enabled at start have started (or
@@ -284,6 +345,21 @@ func (t *Taut) Close() error {
 	if !t.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	defer t.cfg.Close()
+	defer huddles.Delete(t) // its huddle state beside it (huddle.go)
+	defer t.closeSubscribers()
+	// a start already under way finishes first: it holds startMu, and t.rt
+	// is nil until it ends, so this read none and returned while the boot
+	// went on writing its bytecode into CacheDir and then kept a live
+	// runtime on a closed Taut (TestPatchedReactionPillLikeNative's skip
+	// closed one mid-start: "TempDir RemoveAll cleanup: directory not
+	// empty", invalidate-relatives' full-test 45057092647). Started after
+	// closed is set, it sees it and closes what it made.
+	t.startMu.Lock()
+	t.startMu.Unlock()
+	t.dirMu.Lock() // a register's write in progress ends; later ones see closed (whileOpen)
+	t.dirMu.Unlock()
+	t.startOnce.Do(func() { close(t.startDone) }) // never started (DeferStart): nothing waits for it
 	ctx, cancel := context.WithTimeout(context.Background(), t.opts.LifecycleTimeout+time.Second)
 	defer cancel()
 	t.mu.Lock()
@@ -317,9 +393,44 @@ func (t *Taut) Close() error {
 	return t.data.flush()
 }
 
+// whileOpen runs f, a write into dir, unless Close came first (dirMu); it
+// reports whether f ran.
+func (t *Taut) whileOpen(f func()) bool {
+	t.dirMu.RLock()
+	defer t.dirMu.RUnlock()
+	if t.closed.Load() {
+		return false
+	}
+	f()
+	return true
+}
+
 // Runtime returns the JS runtime, starting it if needed (the ui root uses
 // it for slackc's DOM events, rects and viewport).
 func (t *Taut) Runtime() (*runtime, error) { return t.ensureRuntime() }
+
+// PlaySound plays url as Slack's sound playback does (client-boot Ofe8's
+// play: its <audio> element for the url, cached, restarted from 0 at
+// volume 1), on the page, so a plugin that patches
+// HTMLMediaElement.prototype.play sees it: Slick's CustomSounds swaps a
+// notification sound's source for the user's own. The element plays
+// through Options.Media. False, and nothing plays, while the runtime isn't
+// up or there is no media host: the caller plays the sound itself.
+func (t *Taut) PlaySound(url string) bool {
+	r := t.liveRuntime()
+	if r == nil || t.opts.Media == nil || url == "" {
+		return false
+	}
+	r.post("playSound", url)
+	return true
+}
+
+// StopSound stops what PlaySound started for url (Ofe8's stop).
+func (t *Taut) StopSound(url string) {
+	if r := t.liveRuntime(); r != nil && url != "" {
+		r.post("stopSound", url)
+	}
+}
 
 // Started reports whether the JS runtime is up, without starting it.
 func (t *Taut) Started() bool {
@@ -394,9 +505,22 @@ func (t *Taut) ensureRuntimeLocked() (*runtime, error) {
 		r.close()
 		return t.rt, nil
 	}
+	if t.closed.Load() { // Close came while it started: nothing keeps it
+		t.mu.Unlock()
+		r.close()
+		select {
+		case <-r.rt.Done():
+		case <-time.After(10 * time.Second):
+		}
+		t.mu.Lock()
+		return nil, jsrt.ErrClosed
+	}
 	t.rt = r
 	t.rtErr = nil
 	t.mirror.start()
+	if k := t.composerFocused.Load(); k != nil {
+		r.post("composerFocus", *k, true) // focused before the runtime was up
+	}
 	if t.opts.UI.Attached != nil {
 		t.opts.UI.Attached(t.Bridge())
 	}
@@ -423,6 +547,7 @@ func (t *Taut) restartAfterCrash(dead *runtime) {
 	t.ui.setPatchedComponents(nil)
 	t.ui.setComposerHooks(composerHooks{})
 	t.ui.setStatePatched(statePatchInfo{})
+	t.ui.history.reset()
 	t.ui.setOverlays(nil)
 	t.setPluginExperiments(nil) // the dead runtime's patches are gone
 	t.mu.Lock()
@@ -471,11 +596,26 @@ func (t *Taut) restartAfterCrash(dead *runtime) {
 	}()
 }
 
-// startWatch follows hand edits of config.json and user.css, from the first
+// startWatch follows hand edits of plugins.json and user.css, from the first
 // installed plugin on (nothing runs while there are none).
 func (t *Taut) startWatch() {
-	t.watchOnce.Do(func() { go t.watchFiles(t.stopWatch) })
+	t.watchOnce.Do(func() {
+		t.cfg.Watch(t.stopWatch, func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if err := t.ReloadConfig(ctx); err != nil {
+				t.logf("taut: %s: %v", pluginconf.FileName, err)
+			}
+		})
+		go t.watchUserCSS(t.stopWatch)
+	})
 }
+
+// Config is plugins.json, which Taut shares with Slick.
+func (t *Taut) Config() *pluginconf.Store { return t.cfg.Store }
+
+// Installed reports whether plugin id is installed.
+func (t *Taut) Installed(id string) bool { return t.get(id) != nil }
 
 func (t *Taut) logf(format string, args ...any) { log.Printf(format, args...) }
 
@@ -498,13 +638,42 @@ func (t *Taut) Subscribe() (<-chan struct{}, func()) {
 	t.changeCh[c] = struct{}{}
 	t.changeMu.Unlock()
 	return c, func() {
+		// whoever takes c out closes it (changed sends under changeMu): its
+		// range loop ends whether stop or Close comes first
 		t.changeMu.Lock()
-		delete(t.changeCh, c)
+		if _, live := t.changeCh[c]; live {
+			delete(t.changeCh, c)
+			close(c)
+		}
 		t.changeMu.Unlock()
 	}
 }
 
+// PluginsGen counts the changes to the installed plugins' files: one
+// read from disk, installed, replaced or removed (not one started,
+// stopped or set up). A reader that keeps what it read of them (the
+// plugin library's install states) reads again when it moves.
+func (t *Taut) PluginsGen() uint64 { return t.pluginsGen.Load() }
+
+// closeSubscribers closes every Subscribe channel (their range loops
+// end) and keeps no more: Close's, the Taut is done. Their goroutines kept
+// it, and the App they repainted, reachable for good (ci-speed-3).
+func (t *Taut) closeSubscribers() {
+	t.changeMu.Lock()
+	defer t.changeMu.Unlock()
+	for c := range t.changeCh {
+		close(c)
+	}
+	clear(t.changeCh)
+}
+
+// SettingsGen moves whenever what Settings returns may have changed
+// (plugins, switches, options, errors): a reader that keeps what it made of
+// Settings makes it again when this moves.
+func (t *Taut) SettingsGen() uint64 { return t.settingsGen.Load() }
+
 func (t *Taut) changed() {
+	t.settingsGen.Add(1)
 	t.changeMu.Lock()
 	for c := range t.changeCh {
 		select {

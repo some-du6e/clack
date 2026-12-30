@@ -86,88 +86,6 @@ func TestMemberIDByEmail(t *testing.T) {
 	}
 }
 
-// A direct invite: users.admin.inviteBulk with Slack's arguments, one
-// result per address.
-func TestSendInvitesDirect(t *testing.T) {
-	a, fs := inviteApp(t, slack.User{}, `{}`)
-	res, err := a.SendInvites(context.Background(), InviteOpts{
-		Emails: []string{"new@x.example", "already@x.example", "fail@x.example"}, Channels: []string{"C1", "C2"},
-		Message: "come along", Source: "team_menu"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := fs.InviteCalls()
-	if len(calls) != 1 || calls[0].Method != "users.admin.inviteBulk" {
-		t.Fatalf("calls %+v", calls)
-	}
-	f := calls[0].Form
-	want := map[string]string{
-		"invites":          `[{"email":"new@x.example","mode":"manual","type":"regular"},{"email":"already@x.example","mode":"manual","type":"regular"},{"email":"fail@x.example","mode":"manual","type":"regular"}]`,
-		"team_id":          fakeslack.TeamID,
-		"restricted":       "false",
-		"ultra_restricted": "false",
-		"campaign":         "team_menu",
-		"channels":         "C1,C2",
-		"extra_message":    "come along",
-	}
-	for k, v := range want {
-		if got := f.Get(k); got != v {
-			t.Errorf("%s = %q, want %q", k, got, v)
-		}
-	}
-	if f.Has("requester_message") || f.Has("requests") {
-		t.Errorf("request args on an invite: %v", f)
-	}
-	if len(res) != 3 || !res[0].OK || res[1].OK || res[1].Error != "already_in_team" || res[2].Error != "invite_failed" || res[0].Requested {
-		t.Errorf("results %+v", res)
-	}
-	// a guest: restricted
-	if _, err := a.SendInvites(context.Background(), InviteOpts{Emails: []string{"g@x.example"}, Type: InviteMultiChannelGuest, Channels: []string{"C1"}}); err != nil {
-		t.Fatal(err)
-	}
-	if calls := fs.InviteCalls(); calls[1].Method != "users.inviteRequests.create" {
-		// a member who can't invite guests asks an admin
-		t.Errorf("guest invite from a member went to %s", calls[1].Method)
-	} else if f := calls[1].Form; f.Get("restricted") != "true" || f.Get("ultra_restricted") != "false" ||
-		f.Get("requests") != `[{"email":"g@x.example","mode":"manual","type":"restricted"}]` {
-		t.Errorf("guest request form %v", f)
-	}
-	fs.SetInviteError("invite_limit_reached")
-	_, err = a.SendInvites(context.Background(), InviteOpts{Emails: []string{"n@x.example"}})
-	var ie *InviteError
-	if !errors.As(err, &ie) || ie.Code != "invite_limit_reached" || len(ie.Results) != 0 {
-		t.Errorf("whole-call failure: %v", err)
-	}
-}
-
-// A request for an admin: users.inviteRequests.create, requester_message,
-// every address Requested; a failure lists each request.
-func TestSendInvitesRequest(t *testing.T) {
-	a, fs := inviteApp(t, slack.User{}, `{"invites_only_admins":true,"invite_requests_enabled":true}`)
-	res, err := a.SendInvites(context.Background(), InviteOpts{Emails: []string{"a@x.example", "b@x.example"}, Message: "they run the club", Source: "huddles_page"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := fs.InviteCalls()
-	if len(calls) != 1 || calls[0].Method != "users.inviteRequests.create" {
-		t.Fatalf("calls %+v", calls)
-	}
-	f := calls[0].Form
-	if f.Get("requester_message") != "they run the club" || f.Has("extra_message") || f.Get("campaign") != "huddles_page" ||
-		f.Get("requests") != `[{"email":"a@x.example","mode":"manual","type":"regular"},{"email":"b@x.example","mode":"manual","type":"regular"}]` {
-		t.Errorf("form %v", f)
-	}
-	if len(res) != 2 || !res[0].OK || !res[0].Requested || res[1].Email != "b@x.example" {
-		t.Errorf("results %+v", res)
-	}
-	fs.SetInviteError("request_failed")
-	_, err = a.SendInvites(context.Background(), InviteOpts{Emails: []string{"c@x.example"}})
-	var ie *InviteError
-	if !errors.As(err, &ie) || ie.Code != "request_failed" || len(ie.Results) != 1 || ie.Results[0].Email != "c@x.example" || ie.Results[0].OK {
-		t.Errorf("failure %v %+v", err, ie)
-	}
-}
-
 func TestInviteLink(t *testing.T) {
 	a, fs := inviteApp(t, slack.User{}, `{}`)
 	ctx := context.Background()
@@ -197,4 +115,127 @@ func TestInviteLink(t *testing.T) {
 	if _, _, err := a.CurrentInviteLink(ctx); err == nil {
 		t.Error("list error not reported")
 	}
+}
+
+// fetchRecommendedChannels (GXKR) as Slack's fetcher sends it:
+// conversations.recommend with query [""] (getFormData JSON-encodes
+// objects), source joiner-preadd-channels, channels_info and limit 10.
+func TestInviteRecommendedChannels(t *testing.T) {
+	a, fs := inviteApp(t, slack.User{}, `{}`)
+	ctx := context.Background()
+	cs, err := a.RecommendedChannels(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cs) == 0 || len(cs) > 10 {
+		t.Fatalf("%d channels", len(cs))
+	}
+	for _, c := range cs {
+		if c.ID == "" || c.Name == "" || c.Kind != "channel" || c.IsArchived {
+			t.Errorf("channel %+v", c)
+		}
+	}
+	calls := fs.RecommendCalls()
+	if len(calls) != 1 || len(fs.InviteCalls()) != 0 {
+		t.Fatalf("recommend calls %+v, invite calls %+v", calls, fs.InviteCalls())
+	}
+	f := calls[0]
+	if f.Get("query") != `[""]` || f.Get("source") != InviteRecommendSource || f.Get("channels_info") != "true" || f.Get("limit") != "10" {
+		t.Errorf("form %v", f)
+	}
+	// the fake's answer, in its order; a channel the fake doesn't have is
+	// left out by it
+	fs.SetRecommendedChannels([]string{cs[len(cs)-1].ID, cs[0].ID, "C0NOTHERE1"})
+	got, err := a.RecommendedChannels(ctx, 10)
+	if err != nil || len(got) != 2 || got[0].ID != cs[len(cs)-1].ID || got[1].ID != cs[0].ID {
+		t.Errorf("set list: %+v %v", got, err)
+	}
+	fs.SetRecommendedChannels([]string{})
+	if got, err := a.RecommendedChannels(ctx, 10); err != nil || len(got) != 0 {
+		t.Errorf("none: %+v %v", got, err)
+	}
+}
+
+func TestInviteLinkInvite(t *testing.T) {
+	// A direct invite: users.admin.inviteBulk with Slack's arguments, one
+	// result per address.
+	t.Run("SendInvitesDirect", func(t *testing.T) {
+		a, fs := inviteApp(t, slack.User{}, `{}`)
+		res, err := a.SendInvites(context.Background(), InviteOpts{
+			Emails: []string{"new@x.example", "already@x.example", "fail@x.example"}, Channels: []string{"C1", "C2"},
+			Message: "come along", Source: "team_menu"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := fs.InviteCalls()
+		if len(calls) != 1 || calls[0].Method != "users.admin.inviteBulk" {
+			t.Fatalf("calls %+v", calls)
+		}
+		f := calls[0].Form
+		want := map[string]string{
+			"invites":          `[{"email":"new@x.example","mode":"manual","type":"regular"},{"email":"already@x.example","mode":"manual","type":"regular"},{"email":"fail@x.example","mode":"manual","type":"regular"}]`,
+			"team_id":          fakeslack.TeamID,
+			"restricted":       "false",
+			"ultra_restricted": "false",
+			"campaign":         "team_menu",
+			"channels":         "C1,C2",
+			"extra_message":    "come along",
+		}
+		for k, v := range want {
+			if got := f.Get(k); got != v {
+				t.Errorf("%s = %q, want %q", k, got, v)
+			}
+		}
+		if f.Has("requester_message") || f.Has("requests") {
+			t.Errorf("request args on an invite: %v", f)
+		}
+		if len(res) != 3 || !res[0].OK || res[1].OK || res[1].Error != "already_in_team" || res[2].Error != "invite_failed" || res[0].Requested {
+			t.Errorf("results %+v", res)
+		}
+		// a guest: restricted
+		if _, err := a.SendInvites(context.Background(), InviteOpts{Emails: []string{"g@x.example"}, Type: InviteMultiChannelGuest, Channels: []string{"C1"}}); err != nil {
+			t.Fatal(err)
+		}
+		if calls := fs.InviteCalls(); calls[1].Method != "users.inviteRequests.create" {
+			// a member who can't invite guests asks an admin
+			t.Errorf("guest invite from a member went to %s", calls[1].Method)
+		} else if f := calls[1].Form; f.Get("restricted") != "true" || f.Get("ultra_restricted") != "false" ||
+			f.Get("requests") != `[{"email":"g@x.example","mode":"manual","type":"restricted"}]` {
+			t.Errorf("guest request form %v", f)
+		}
+		fs.SetInviteError("invite_limit_reached")
+		_, err = a.SendInvites(context.Background(), InviteOpts{Emails: []string{"n@x.example"}})
+		var ie *InviteError
+		if !errors.As(err, &ie) || ie.Code != "invite_limit_reached" || len(ie.Results) != 0 {
+			t.Errorf("whole-call failure: %v", err)
+		}
+	})
+
+	// A request for an admin: users.inviteRequests.create, requester_message,
+	// every address Requested; a failure lists each request.
+	t.Run("SendInvitesRequest", func(t *testing.T) {
+		a, fs := inviteApp(t, slack.User{}, `{"invites_only_admins":true,"invite_requests_enabled":true}`)
+		res, err := a.SendInvites(context.Background(), InviteOpts{Emails: []string{"a@x.example", "b@x.example"}, Message: "they run the club", Source: "huddles_page"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls := fs.InviteCalls()
+		if len(calls) != 1 || calls[0].Method != "users.inviteRequests.create" {
+			t.Fatalf("calls %+v", calls)
+		}
+		f := calls[0].Form
+		if f.Get("requester_message") != "they run the club" || f.Has("extra_message") || f.Get("campaign") != "huddles_page" ||
+			f.Get("requests") != `[{"email":"a@x.example","mode":"manual","type":"regular"},{"email":"b@x.example","mode":"manual","type":"regular"}]` {
+			t.Errorf("form %v", f)
+		}
+		if len(res) != 2 || !res[0].OK || !res[0].Requested || res[1].Email != "b@x.example" {
+			t.Errorf("results %+v", res)
+		}
+		fs.SetInviteError("request_failed")
+		_, err = a.SendInvites(context.Background(), InviteOpts{Emails: []string{"c@x.example"}})
+		var ie *InviteError
+		if !errors.As(err, &ie) || ie.Code != "request_failed" || len(ie.Results) != 1 || ie.Results[0].Email != "c@x.example" || ie.Results[0].OK {
+			t.Errorf("failure %v %+v", err, ie)
+		}
+	})
 }

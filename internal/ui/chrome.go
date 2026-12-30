@@ -1,14 +1,18 @@
 package ui
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"math"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 
 	"gioui.org/f32"
+	"gioui.org/gesture"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -166,7 +170,7 @@ func (a *App) chromeBase(p image.Point) color.NRGBA {
 
 // ---- top nav (40px) ----
 
-func (a *App) layoutTopNav(gtx layout.Context, primaryX, width int) {
+func (a *App) layoutTopNav(gtx layout.Context, width int) {
 	c := &a.th.C
 	h := gtx.Dp(theme.TopNavH)
 	tn := clsTopNav.Enter(gtx, 0, a.scopeMod())
@@ -180,30 +184,48 @@ func (a *App) layoutTopNav(gtx layout.Context, primaryX, width int) {
 	// of the right container
 	wco := a.wcoNavReserve(gtx)
 	a.wcoNavAreas(gtx, width, h, wco, true)
-	sx, sw := a.topNavSearch(gtx, primaryX, width, wco)
+	sx, sw, grown := a.topNavSearch(gtx, width, wco)
 	left := clsTopNavLeft.Enter(gtx, 0, 0)
 	a.appMenuButton(gtx, h) // appmenu.go: Linux and Windows
-	// history buttons: 26×26, 6px gaps, right-aligned 9px before the search.
+	// history buttons (CPmx's back and forward, then HistoryButtons'
+	// clock): 26×26 (a 20px SvgIcon, padding 3), 6px apart, at the end of
+	// .p-ia4_top_nav__left_container--end (justify-content flex-end, the
+	// left container's flex basis), whose margin_right_25 (4px) and the
+	// container's 8px :after come before the search. The :after shrinks
+	// with the container's basis (to about 3.9px: the clock's box ends 9px
+	// before the search) and keeps its 8px where the container grows
+	// (13px).
 	b := gtx.Dp(26)
 	gap := gtx.Dp(6)
 	y := (h - b) / 2
 	x := sx - gtx.Dp(9) - b
+	if grown {
+		x = sx - gtx.Dp(13) - b
+	}
+	var histR image.Rectangle
 	for i := 2; i >= 0; i-- {
 		name := [...]string{"back", "forward", "history"}[i]
+		icon := [...]string{"back", "forward", "clock"}[i] // arrow-left, arrow-right, clock
 		btn := a.clicks.get("nav." + name)
 		col := c.ChromeText
 		disabled := (i == 0 && !a.router.CanBack()) || (i == 1 && !a.router.CanForward())
-		if disabled { // [aria-disabled=true]: opacity .45, and no :hover tile
-			col = theme.WithAlpha(col, 0x73)
-		}
 		org := image.Pt(x, y)
+		if disabled {
+			// [aria-disabled=true]: opacity .45 (composited in sRGB, as
+			// Chrome does, over the chrome behind it), and no :hover tile
+			col = theme.Over(theme.WithAlpha(col, 0x73), a.chromeBase(org.Add(image.Pt(b/2, b/2))))
+		}
+		a.navBtns[i] = image.Rectangle{Min: org, Max: org.Add(image.Pt(b, b))}
+		if i == 2 {
+			histR = a.navBtns[i]
+		}
 		at(gtx, org, image.Pt(b, b), func(gtx layout.Context) layout.Dimensions {
 			if i == 2 {
 				defer insNavHistory.Inspect(0).End(gtx, image.Pt(b, b))
 			} else {
 				defer insNavButton.Inspect(1<<i).End(gtx, image.Pt(b, b)) // -back, -forward
 			}
-			return a.chromeButtonHover(gtx, org, btn, name, 26, 18, col, 4, !disabled)
+			return a.chromeButtonHover(gtx, org, btn, icon, 26, 20, col, 4, !disabled)
 		})
 		x -= b + gap
 	}
@@ -213,11 +235,11 @@ func (a *App) layoutTopNav(gtx layout.Context, primaryX, width int) {
 	if clicked(a.clicks.get("nav.forward")) {
 		a.Forward()
 	}
-	slackc.InspectArea(gtx, image.Rect(0, 0, sx, h)) // the left container ends where the search box starts
+	// the left container: from the native UI spacer's end to the search
+	slackc.InspectArea(gtx, image.Rect(a.topNavSpacer(gtx), 0, sx, h))
 	left.Leave()
 	if clicked(a.clicks.get("nav.history")) { // the rightmost of the three
-		hx := sx - gtx.Dp(9) - b
-		a.openHistoryMenu(image.Rect(hx, y, hx+b, y+b))
+		a.openHistoryMenu(histR)
 	}
 
 	// search pill (topNavSearch)
@@ -235,8 +257,10 @@ func (a *App) layoutTopNav(gtx layout.Context, primaryX, width int) {
 		}, func(gtx layout.Context) layout.Dimensions {
 			sz := image.Pt(sw, sh)
 			if a.searchBoxIcon() {
-				at(gtx, image.Pt(gtx.Dp(10), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
-					return icons.Search(gtx, 16, c.SearchText)
+				// .p-top_nav__search: padding-left 12px
+				pillBg := theme.Over(c.ChromeHoverTint, theme.Over(c.SearchBg, a.chromeBase(sorg.Add(image.Pt(gtx.Dp(20), sh/2)))))
+				at(gtx, image.Pt(gtx.Dp(12), (sh-gtx.Dp(16))/2), sz, func(gtx layout.Context) layout.Dimensions {
+					return icons.DrawOn("search", gtx, 16, c.SearchText, pillBg)
 				})
 			}
 			tx, tw := a.searchBoxTextX(gtx), sw-gtx.Dp(44)
@@ -269,50 +293,386 @@ func (a *App) layoutTopNav(gtx layout.Context, primaryX, width int) {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(max(width-gtx.Dp(8)-wco-(sorg.X+sw+gtx.Dp(8)), b), h)}
 		return slackc.Component(gtx, "HelpButton", navHelp{a: a, org: horg, b: b}, nil, navHelp.layout)
 	})
+	if a.navRightContent(gtx) != d.Size.X {
+		gtx.Execute(op.InvalidateCmd{}) // the search was sized for the old width
+	}
+	a.navRightW = d.Size.X + 1
 	slackc.InspectArea(gtx, image.Rect(width-gtx.Dp(8)-wco-d.Size.X, 0, width, h))
 	rs.Leave()
 	place(gtx, call, image.Pt(width-gtx.Dp(8)-wco-d.Size.X, (h-d.Size.Y)/2))
 	if clicked(a.clicks.get("nav.help")) {
 		a.helpClick() // update_ui.go: the Help flexpane while an update waits
 	}
+	a.layoutTopNavUpdate(gtx, sorg.X+sw+gtx.Dp(8), width-gtx.Dp(8)-wco-d.Size.X-gtx.Dp(6), h)
 }
 
-// topNavSearch is the search box's x and width (px). Slack's middle
-// container is flex 2 1 0 (min 40px, max 1000px) beside a right container
-// of flex 1 0 auto (~88px of buttons, and on Windows the 138px windows
-// controls, wco px): ⅔ of what's left after the nav's 4px right padding,
-// the left container and the right container's own width. The left
-// container is the sidebar's edge (flex none, flexBasis
-// leftContainerWidth) except in a window narrower than 668px (668 +
-// 138/zoom with the windows controls: TopNav's leftContainerInlineStyle)
-// or wider than 2000px, where it grows too (flex 1 0 0, never under the
-// history buttons it holds) after .p-ia4_top_nav__native_ui_spacer (2 ×
-// 12px + 52px / zoom).
-func (a *App) topNavSearch(gtx layout.Context, primaryX, width, wco int) (x, w int) {
-	right := gtx.Dp(88) + wco
+// layoutTopNavUpdate draws a compact circular update icon button (like T3's)
+// in the top nav bar just left of the Help (?) button whenever an update is
+// available, downloading, or ready, with a hover popover.
+func (a *App) layoutTopNavUpdate(gtx layout.Context, minX, maxX, h int) {
+	u := &a.update
+	if u.info.Tag == "" {
+		u.pop = updatePopover{}
+		return
+	}
+	var title, sub string
+	ring := color.NRGBA{R: 0x3b, G: 0x9e, B: 0xe8, A: 0xff}
+	switch u.phase {
+	case updDownloading:
+		if frac := u.prog.frac(); frac > 0 {
+			title = fmt.Sprintf("Downloading %s (%d%%)", u.info.Tag, int(frac*100+0.5))
+		} else {
+			title = "Downloading " + u.info.Tag + "…"
+		}
+		sub = "Click to view progress"
+	case updReady:
+		title = "Update ready · " + u.info.Tag
+		sub = "Click to restart and install"
+		ring = color.NRGBA{R: 0x2b, G: 0xac, B: 0x76, A: 0xff}
+	case updInstalling:
+		title = "Installing " + u.info.Tag + "…"
+		sub = "Clack will restart shortly"
+	case updAvailable:
+		title = "Update available · " + u.info.Tag
+		sub = "Click to download"
+		if a.opts.DownloadUpdate == nil {
+			sub = "Click to view update instructions"
+		}
+	case updFailed:
+		title = "Update failed · " + u.info.Tag
+		sub = "Click to retry"
+		ring = color.NRGBA{R: 0xe0, G: 0x48, B: 0x62, A: 0xff}
+	default:
+		u.pop = updatePopover{}
+		return
+	}
+	sz := gtx.Dp(26)
+	if maxX-minX < sz {
+		u.pop = updatePopover{}
+		return
+	}
+	x := maxX - sz
+	y := (h - sz) / 2
+	btn := a.clicks.get("nav.update")
+	rect := image.Rect(x, y, x+sz, y+sz)
+	if btn.Hovered() {
+		paint.FillShape(gtx.Ops, a.th.C.ChromeHoverTint, clip.UniformRRect(rect, gtx.Dp(4)).Op(gtx.Ops))
+	}
+	at(gtx, image.Pt(x, y), image.Pt(sz, sz), func(gtx layout.Context) layout.Dimensions {
+		gtx.Constraints.Min = gtx.Constraints.Max
+		return clickArea(gtx, btn, nil, func(gtx layout.Context) layout.Dimensions {
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return layoutTopNavUpdateIcon(gtx, ring, u.phase, u.prog.frac())
+			})
+		})
+	})
+	if u.pop.update(gtx, btn.Hovered()) {
+		a.layoutUpdatePopover(gtx, rect, h, title, sub)
+	}
+	if clicked(btn) {
+		switch u.phase {
+		case updReady, updFailed:
+			a.updateRowClick(updRowRestart)
+		case updAvailable:
+			if a.opts.DownloadUpdate != nil {
+				a.updateRowClick(updRowGet)
+				return
+			}
+			a.openPrefsSection("clack")
+		case updDownloading:
+			a.openPrefsSection("clack")
+		}
+	}
+}
+
+// layoutTopNavUpdateIcon draws a 20dp circular update icon matching the
+// neighbouring Help (?) button's 16.5dp circle and 1.5dp stroke. While
+// downloading, the ring tracks progress (or spins while indeterminate).
+func layoutTopNavUpdateIcon(gtx layout.Context, col color.NRGBA, phase updatePhase, frac float32) layout.Dimensions {
+	d := gtx.Dp(20)
+	sc := float32(d) / 20
+	ctr := f32.Pt(float32(d)/2, float32(d)/2)
+	r := 8.25 * sc
+	sw := 1.5 * sc
+
+	if phase == updDownloading {
+		paint.FillShape(gtx.Ops, theme.WithAlpha(col, 0x48), clip.Stroke{Path: theme.RingPath(gtx.Ops, ctr, r), Width: sw}.Op())
+		if frac >= 0.995 {
+			paint.FillShape(gtx.Ops, col, clip.Stroke{Path: theme.RingPath(gtx.Ops, ctr, r), Width: sw}.Op())
+		} else {
+			a0 := float32(-math.Pi / 2)
+			var sweep float32
+			if frac < 0 {
+				const period = 1200 // ms
+				t := float64(gtx.Now.UnixMilli()%period) / period
+				a0 = float32(t*2*math.Pi - math.Pi/2)
+				sweep = float32(0.65 * math.Pi)
+				gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(33 * time.Millisecond)})
+			} else if frac > 0 {
+				sweep = max(float32(0.15), float32(2*math.Pi)*frac)
+			}
+			if sweep > 0 {
+				var ap clip.Path
+				ap.Begin(gtx.Ops)
+				ap.MoveTo(f32.Pt(ctr.X+r*float32(math.Cos(float64(a0))), ctr.Y+r*float32(math.Sin(float64(a0)))))
+				ap.ArcTo(ctr, ctr, sweep)
+				paint.FillShape(gtx.Ops, col, clip.Stroke{Path: ap.End(), Width: sw}.Op())
+			}
+		}
+	} else {
+		paint.FillShape(gtx.Ops, col, clip.Stroke{Path: theme.RingPath(gtx.Ops, ctr, r), Width: sw}.Op())
+	}
+
+	// Centered downward arrow inside the circle.
+	pt := func(x, y float32) f32.Point { return f32.Pt(x*sc, y*sc) }
+	aw := 1.6 * sc
+	var stem clip.Path
+	stem.Begin(gtx.Ops)
+	stem.MoveTo(pt(10, 5.75))
+	stem.LineTo(pt(10, 13.4))
+	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: stem.End(), Width: aw}.Op())
+
+	var head clip.Path
+	head.Begin(gtx.Ops)
+	head.MoveTo(pt(6.75, 10.45))
+	head.LineTo(pt(10, 13.7))
+	head.LineTo(pt(13.25, 10.45))
+	paint.FillShape(gtx.Ops, col, clip.Stroke{Path: head.End(), Width: aw}.Op())
+
+	return layout.Dimensions{Size: image.Pt(d, d)}
+}
+
+// updatePopoverGrace is how long the update popover outlives the pointer,
+// so a diagonal move from the button to the card doesn't close it.
+const updatePopoverGrace = 120 * time.Millisecond
+
+// updatePopover is the update button's hover popover: open while the
+// pointer is on the button, the card, or the gap between them.
+type updatePopover struct {
+	open         bool
+	left         time.Time // when the pointer left; zero while it's on
+	card, bridge gesture.Hover
+	list         widget.List // the release notes
+}
+
+// update reports whether the popover shows this frame.
+func (p *updatePopover) update(gtx layout.Context, onButton bool) bool {
+	// read both every frame, so neither drops an event
+	onCard := p.card.Update(gtx.Source)
+	onBridge := p.bridge.Update(gtx.Source)
+	switch {
+	case onButton || p.open && (onCard || onBridge || p.list.Scrollbar.Dragging()):
+		p.open, p.left = true, time.Time{}
+	case !p.open:
+	default:
+		if p.left.IsZero() {
+			p.left = gtx.Now
+		}
+		if end := p.left.Add(updatePopoverGrace); gtx.Now.Before(end) {
+			gtx.Execute(op.InvalidateCmd{At: end})
+		} else {
+			*p = updatePopover{} // reopens at the top of the notes
+		}
+	}
+	return p.open
+}
+
+// layoutUpdatePopover draws the card under the update button at btn, over
+// everything: the status, then the release notes, scrolling past 360dp.
+func (a *App) layoutUpdatePopover(gtx layout.Context, btn image.Rectangle, navH int, title, sub string) {
+	pop := &a.update.pop
+	m := op.Record(gtx.Ops)
+	padX, padY := gtx.Dp(14), gtx.Dp(10)
+	tw := max(a.th.Measure(gtx, 13, theme.Bold, title), a.th.Measure(gtx, 12, theme.Regular, sub))
+	noteItems := parseUpdateNotes(a.update.info.Notes)
+	if len(noteItems) > 0 {
+		tw = max(tw, gtx.Dp(380))
+	}
+	cw := tw + padX*2
+	lh1, lh2 := gtx.Sp(13)+gtx.Dp(5), gtx.Sp(12)+gtx.Dp(4)
+	headerH := padY + lh1 + gtx.Dp(2) + lh2
+	cx := max(gtx.Dp(8), btn.Max.X-cw)
+	cy := navH + gtx.Dp(4)
+
+	notesH, total := 0, 0
+	var notes []updNoteRow
+	var notesCall op.CallOp
+	if len(noteItems) > 0 {
+		notes = a.layoutUpdateNotes(gtx, tw, noteItems)
+		for _, n := range notes {
+			total += n.h
+		}
+		// shorter in a window too small for the full card
+		room := gtx.Constraints.Max.Y - cy - headerH - gtx.Dp(12) - padY - gtx.Dp(8)
+		maxH := max(min(gtx.Dp(360), room), gtx.Dp(60))
+		l := &pop.list
+		l.Axis = layout.Vertical
+		if d := l.Scrollbar.ScrollDistance(); d != 0 { // the thumb, dragged
+			l.Position.Offset += int(math.Round(float64(d * float32(total))))
+			l.Position.BeforeEnd = true
+		}
+		nr := op.Record(gtx.Ops)
+		ng := gtx
+		ng.Constraints = layout.Constraints{Max: image.Pt(tw, maxH)}
+		d := l.List.Layout(ng, len(notes), func(gtx layout.Context, i int) layout.Dimensions {
+			notes[i].call.Add(gtx.Ops)
+			return layout.Dimensions{Size: image.Pt(tw, notes[i].h)}
+		})
+		notesCall = nr.Stop()
+		notesH = d.Size.Y
+	}
+	ch := headerH + padY
+	if notesH > 0 {
+		ch += gtx.Dp(12) + notesH
+	}
+	crect := image.Rect(cx, cy, cx+cw, cy+ch)
+	cr := gtx.Dp(8)
+
+	// the gap under the button keeps the popover open and blocks nothing
+	func() {
+		defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+		slop := gtx.Dp(8)
+		defer clip.Rect(image.Rect(btn.Min.X-slop, btn.Max.Y, btn.Max.X+slop, cy)).Push(gtx.Ops).Pop()
+		pop.bridge.Add(gtx.Ops)
+	}()
+	border := crect.Inset(-gtx.Dp(1))
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.UniformRRect(border, cr+gtx.Dp(1)).Op(gtx.Ops))
+	paint.FillShape(gtx.Ops, color.NRGBA{R: 0x1a, G: 0x1d, B: 0x21, A: 0xff}, clip.UniformRRect(crect, cr).Op(gtx.Ops))
+	// the card takes the pointer: nothing under it hovers, clicks or
+	// scrolls, and the notes list inside it gets the wheel
+	area := clip.Rect(border).Push(gtx.Ops)
+	pop.card.Add(gtx.Ops)
+	at(gtx, image.Pt(cx+padX, cy+padY), image.Pt(tw, lh1), func(gtx layout.Context) layout.Dimensions {
+		return a.th.Label(gtx, 13, theme.Bold, color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}, title)
+	})
+	at(gtx, image.Pt(cx+padX, cy+padY+lh1+gtx.Dp(2)), image.Pt(tw, lh2), func(gtx layout.Context) layout.Dimensions {
+		return a.th.Label(gtx, 12, theme.Regular, color.NRGBA{R: 0xab, G: 0xab, B: 0xad, A: 0xff}, sub)
+	})
+	if notesH > 0 {
+		dy := cy + headerH + gtx.Dp(6)
+		paint.FillShape(gtx.Ops, color.NRGBA{R: 0x38, G: 0x3a, B: 0x40, A: 0xff}, clip.Rect{Min: image.Pt(cx+padX, dy), Max: image.Pt(cx+cw-padX, dy+max(1, gtx.Dp(1)))}.Op())
+		top := cy + headerH + gtx.Dp(12)
+		st := op.Offset(image.Pt(cx+padX, top)).Push(gtx.Ops)
+		notesCall.Add(gtx.Ops)
+		st.Pop()
+		if total > notesH {
+			first := min(pop.list.Position.First, len(notes))
+			scrolled := pop.list.Position.Offset
+			for _, n := range notes[:first] {
+				scrolled += n.h
+			}
+			// in the card's right padding
+			sw := gtx.Dp(6)
+			sx := cx + cw - sw - gtx.Dp(3)
+			layoutUpdateScrollbar(gtx, &pop.list, image.Rect(sx, top, sx+sw, top+notesH), scrolled, total)
+		}
+	}
+	area.Pop()
+	op.Defer(gtx.Ops, m.Stop())
+}
+
+// layoutUpdateScrollbar draws the notes' thumb in track: view px of total,
+// scrolled px down.
+func layoutUpdateScrollbar(gtx layout.Context, l *widget.List, track image.Rectangle, scrolled, total int) {
+	view := track.Dy()
+	start := min(max(float32(scrolled)/float32(total), 0), 1)
+	end := min(float32(scrolled+view)/float32(total), 1)
+	l.Scrollbar.Update(gtx, layout.Vertical, start, end)
+	th := min(max(view*view/total, gtx.Dp(24)), view)
+	y0 := track.Min.Y + (view-th)*min(max(scrolled, 0), total-view)/(total-view)
+	thumb := image.Rect(track.Min.X, y0, track.Max.X, y0+th)
+	func() {
+		defer clip.Rect(track).Push(gtx.Ops).Pop()
+		l.Scrollbar.AddTrack(gtx.Ops)
+	}()
+	func() {
+		defer clip.Rect(thumb).Push(gtx.Ops).Pop()
+		l.Scrollbar.AddIndicator(gtx.Ops)
+		l.Scrollbar.AddDrag(gtx.Ops)
+	}()
+	col := color.NRGBA{R: 0x45, G: 0x48, B: 0x4f, A: 0xff}
+	if l.Scrollbar.IndicatorHovered() || l.Scrollbar.Dragging() {
+		col = color.NRGBA{R: 0x6b, G: 0x6f, B: 0x76, A: 0xff}
+	}
+	paint.FillShape(gtx.Ops, col, clip.UniformRRect(thumb, thumb.Dx()/2).Op(gtx.Ops))
+}
+
+// navRightContent is the width of the nav's right container: the help
+// button and any a plugin put before it, as drawn last frame; the help
+// button alone before the first.
+func (a *App) navRightContent(gtx layout.Context) int {
+	if a.navRightW > 0 {
+		return a.navRightW - 1
+	}
+	return gtx.Dp(26)
+}
+
+// topNavSearch is the search box's x and width (px), and whether the
+// left container grows. Slack's middle container is flex 2 1 0 (min 40px,
+// max 1000px) beside a right container of flex 1 0 auto (its buttons, its
+// 4px right margin, and on Windows the 138px windows controls, wco px): ⅔
+// of what's left after the nav's 4px right padding, the left container and
+// the right container's own width. In a 1200px window with the box at 340
+// that is 550px beside the help button alone, and 528px with Taut's What's
+// new button 8px before it. The left container (flex none,
+// flexBasis leftContainerWidth: topNavLeftEnd) follows
+// .p-ia4_top_nav__native_ui_spacer, except in a window narrower than
+// 668px (668 + 138/zoom with the windows controls: TopNav's
+// leftContainerInlineStyle) or wider than 2000px, where it grows too
+// (flex 1 0 0, never under its min-content of 104px: the history
+// buttons' 92, margin_right_25's 4 and the :after's 8).
+func (a *App) topNavSearch(gtx layout.Context, width, wco int) (x, w int, grown bool) {
+	right := gtx.Dp(4) + a.navRightContent(gtx) + wco
 	css := float32(width) / gtx.Metric.PxPerDp
 	narrowAt := float32(wcoNarrowW)
 	if wco > 0 {
 		narrowAt += wcoReserveW / a.zoomFactor()
 	}
-	x = primaryX
 	if css < narrowAt || css > wcoWideW {
-		spacer := gtx.Dp(wcoNativeUIPad) + int(math.Round(float64(wcoNativeUIW*a.wcoScale(gtx))))
+		spacer := a.topNavSpacer(gtx)
 		free := max(width-gtx.Dp(4)-spacer-right, 0)
 		left, mid := free/4, free/2 // grow 1 : 2 : 1
 		if mid > gtx.Dp(1000) {
 			mid = gtx.Dp(1000)
 			left = (free - mid) / 2
 		}
-		if minLeft := gtx.Dp(26*3 + 6*2 + 9); left < minLeft { // the history buttons
+		if minLeft := gtx.Dp(104); left < minLeft { // the history buttons
 			left = minLeft
 			mid = min((free-left)*2/3, gtx.Dp(1000))
 		}
-		x, w = spacer+left, mid
-	} else {
-		w = min((width-gtx.Dp(4)-primaryX-right)*2/3, gtx.Dp(1000))
+		return spacer + left, max(mid, gtx.Dp(200)), true
 	}
-	return x, max(w, gtx.Dp(200))
+	x = a.topNavLeftEnd(gtx, width)
+	w = min((width-gtx.Dp(4)-x-right)*2/3, gtx.Dp(1000))
+	return x, max(w, gtx.Dp(200)), false
+}
+
+// topNavSpacer is .p-ia4_top_nav__native_ui_spacer's width (px): 2 ×
+// 12px + 52px / zoom, on every platform (the macOS traffic lights sit in
+// it; Windows and Linux put the app menu button there).
+func (a *App) topNavSpacer(gtx layout.Context) int {
+	return gtx.Dp(wcoNativeUIPad) + int(math.Round(float64(wcoNativeUIW*a.wcoScale(gtx))))
+}
+
+// topNavLeftEnd is where the top nav's left container ends (px), in a
+// window between the narrow and wide breakpoints: the native UI spacer,
+// then the container's flex basis, useCalculateMainWindowClientLayout's
+// topNavLeftContainer.width = ef + eb + ex - 76 (boot-render 3/9m): the
+// workspace switcher (none in Clack), the tab rail, and ex, the
+// sidebar's automatic width, clamp(.24 × (max(window, minWindowWidth) -
+// switcher - rail - 4), 180, 450). It reads neither the sidebar's
+// collapsed state nor its dragged width, so hiding the sidebar
+// (Cmd+Shift+D) or dragging it leaves the history buttons and the search
+// where they are; at zoom 1 it is the default sidebar's edge. The -76 is
+// the spacer at zoom 1, not rescaled: zoom moves the nav by 52/zoom - 52.
+func (a *App) topNavLeftEnd(gtx layout.Context, width int) int {
+	css := float32(width) / gtx.Metric.PxPerDp
+	minW := float32(theme.RailW) + 320 + splitMinW + sbRightPad // minWindowWidth: rail + 320 + 300 (+ 300 with the split view) + 4
+	if a.splitOpen() {
+		minW += splitMinW
+	}
+	ex := clampF(sbWidthFrac*(max(css, minW)-theme.RailW-sbRightPad), sbWidthMin, sbWidthMax)
+	return a.topNavSpacer(gtx) + gtx.Dp(unit.Dp(float32(theme.RailW)+ex-(wcoNativeUIPad+wcoNativeUIW)))
 }
 
 // ---- tab rail (70px) ----
@@ -469,13 +829,42 @@ func (a *App) layoutRail(gtx layout.Context, top, height int) {
 	// workspace icon 36×36 at (17, top+8), radius 8.
 	ws := gtx.Dp(36)
 	x0 := gtx.Dp(17)
-	at(gtx, image.Pt(x0, top+gtx.Dp(8)), image.Pt(ws, ws), func(gtx layout.Context) layout.Dimensions {
-		return clickArea(gtx, a.clicks.get("rail.team"), nil, func(gtx layout.Context) layout.Dimensions {
+	teamOrg := image.Pt(x0, top+gtx.Dp(8))
+	teamRect := image.Rectangle{Min: teamOrg, Max: teamOrg.Add(image.Pt(ws, ws))}
+	a.ws.railRect = teamRect
+	teamBtn := a.clicks.get("rail.team")
+	if teamBtn.Hovered() || a.workspaceSwitcherOpen() {
+		pad := gtx.Dp(3)
+		ring := image.Rectangle{Min: teamRect.Min.Sub(image.Pt(pad, pad)), Max: teamRect.Max.Add(image.Pt(pad, pad))}
+		a.chrome(gtx, image.Point{}, ring, gtx.Dp(10), c.ChromeActive)
+	}
+	at(gtx, teamOrg, image.Pt(ws, ws), func(gtx layout.Context) layout.Dimensions {
+		return clickArea(gtx, teamBtn, nil, func(gtx layout.Context) layout.Dimensions {
 			return a.teamIcon(gtx, ws)
 		})
 	})
-	if clicked(a.clicks.get("rail.team")) {
-		a.Navigate("home")
+	if bgMentions, bgUnread := a.backgroundUnreadTotals(a.currentWorkspaceID()); bgMentions > 0 {
+		bw := a.railCountWidth(gtx, bgMentions)
+		bh := gtx.Dp(16)
+		bx := min(gtx.Dp(theme.RailW)-bw-gtx.Dp(2), teamRect.Max.X-bw/2)
+		by := max(top+gtx.Dp(2), teamRect.Min.Y-bh/3)
+		at(gtx, image.Pt(bx, by), image.Pt(bw, bh), func(gtx layout.Context) layout.Dimensions {
+			return a.railCount(gtx, bgMentions)
+		})
+	} else if bgUnread {
+		dot := gtx.Dp(8)
+		ring := gtx.Dp(12)
+		cx := teamRect.Max.X - gtx.Dp(1)
+		cy := teamRect.Min.Y + gtx.Dp(1)
+		theme.Circle(gtx, image.Pt(cx, cy), ring, c.ChromeB)
+		theme.Circle(gtx, image.Pt(cx, cy), dot, c.ChromeText)
+	}
+	if clicked(teamBtn) {
+		if a.canOpenWorkspaceSwitcher() {
+			a.toggleWorkspaceSwitcher(teamRect)
+		} else {
+			a.Navigate("home")
+		}
 	}
 
 	y := top + gtx.Dp(61)
@@ -539,8 +928,12 @@ func (a *App) layoutRail(gtx layout.Context, top, height int) {
 					isz = 23
 				}
 				io := (tile.Dx() - gtx.Dp(isz) + 1) / 2
+				tileBg := a.chromeBase(org.Add(image.Pt(gtx.Dp(26), gtx.Dp(26))))
+				if sel || btn.Hovered() || peek {
+					tileBg = theme.Over(c.ChromeActive, tileBg)
+				}
 				at(gtx, tile.Min.Add(image.Pt(io, io)), image.Pt(gtx.Dp(isz), gtx.Dp(isz)), func(gtx layout.Context) layout.Dimensions {
-					return icons.Get(name)(gtx, isz, c.ChromeText)
+					return icons.DrawOn(name, gtx, isz, c.ChromeText, tileBg)
 				})
 				// unread badge / dot on the tile's top-right corner. The
 				// badge's right edge is fixed (.p-tab_rail__button .c-badge
@@ -590,8 +983,9 @@ func (a *App) layoutRail(gtx layout.Context, top, height int) {
 
 	// control strip: + (new), Slack's focus mode button when the account
 	// has it (SilentSidebarTrigger, focus_mode.go), avatar with presence.
+	// .p-control_strip: 3×36px + 2×16px gap + 24px bottom padding = 164px.
 	cs := gtx.Dp(36)
-	by := top + height - gtx.Dp(164) + gtx.Dp(4)
+	by := top + height - gtx.Dp(164)
 	if !a.focusModeOn() {
 		by += gtx.Dp(52) // the strip keeps its bottom
 	}
@@ -668,8 +1062,16 @@ func (a *App) chromeButtonHover(gtx layout.Context, org image.Point, c *widget.C
 		s := gtx.Dp(box)
 		is := gtx.Dp(iconSz)
 		off := (s - is) / 2
+		bg := a.chromeBase(org.Add(image.Pt(s/2, s/2)))
+		switch {
+		case !hoverable:
+		case c.Pressed():
+			bg = theme.Over(a.th.C.ChromePressed, bg)
+		case c.Hovered():
+			bg = theme.Over(a.th.C.ChromeHover, bg)
+		}
 		t := op.Offset(image.Pt(off, off)).Push(gtx.Ops)
-		icons.Get(name)(gtx, iconSz, col)
+		icons.DrawOn(name, gtx, iconSz, col, bg)
 		t.Pop()
 		return layout.Dimensions{Size: image.Pt(s, s)}
 	})
@@ -741,6 +1143,15 @@ func (a *App) teamIcon(gtx layout.Context, s int) layout.Dimensions {
 // avatar draws a user image (or a colored initial tile while loading).
 func (a *App) avatar(gtx layout.Context, url, name string, s, radius int) layout.Dimensions {
 	if url != "" {
+		// a member's larger picture past 72 device pixels (core.AvatarAt),
+		// the one asked for while it loads
+		if c := a.Core(); c != nil {
+			if big := c.AvatarAt(url, s); big != url {
+				if img, ok := a.images.Get(big, s*2); ok {
+					return theme.Image(gtx, img, image.Pt(s, s), radius)
+				}
+			}
+		}
 		if img, ok := a.images.Get(url, s*2); ok {
 			return theme.Image(gtx, img, image.Pt(s, s), radius)
 		}
@@ -782,4 +1193,149 @@ func railCountText(n int) string {
 		return "99+"
 	}
 	return itoa(n)
+}
+
+type updNoteKind uint8
+
+const (
+	updNoteH1 updNoteKind = iota // ## Heading
+	updNoteH2                    // ### Subheading
+	updNoteBullet
+	updNotePara
+)
+
+type updNoteItem struct {
+	kind updNoteKind
+	lead string // bold lead-in from **...** on a bullet
+	text string
+}
+
+// parseUpdateNotes turns a GitHub release markdown body into structured items
+// with headings, bold bullet lead-ins, and body text for the update hover card.
+func parseUpdateNotes(raw string) []updNoteItem {
+	raw = strings.TrimSpace(strings.ReplaceAll(raw, "\r\n", "\n"))
+	if raw == "" {
+		return nil
+	}
+	cleanInline := func(s string) string {
+		s = strings.ReplaceAll(s, "**", "")
+		s = strings.ReplaceAll(s, "`", "")
+		return strings.TrimSpace(s)
+	}
+	var out []updNoteItem
+	for _, ln := range strings.Split(raw, "\n") {
+		s := strings.TrimSpace(ln)
+		if s == "" {
+			continue
+		}
+		if strings.HasPrefix(s, "###") {
+			if t := cleanInline(strings.TrimLeft(s, "#")); t != "" {
+				out = append(out, updNoteItem{kind: updNoteH2, text: t})
+			}
+			continue
+		}
+		if strings.HasPrefix(s, "#") {
+			if t := cleanInline(strings.TrimLeft(s, "#")); t != "" {
+				out = append(out, updNoteItem{kind: updNoteH1, text: t})
+			}
+			continue
+		}
+		if strings.HasPrefix(s, "- ") || strings.HasPrefix(s, "* ") {
+			body := strings.TrimSpace(s[2:])
+			var lead string
+			if strings.HasPrefix(body, "**") {
+				if end := strings.Index(body[2:], "**"); end > 0 {
+					lead = strings.TrimRight(cleanInline(body[2:2+end]), ":.")
+					body = strings.TrimSpace(strings.TrimLeft(body[2+end+2:], ":.–—- "))
+				}
+			}
+			out = append(out, updNoteItem{kind: updNoteBullet, lead: lead, text: cleanInline(body)})
+			continue
+		}
+		out = append(out, updNoteItem{kind: updNotePara, text: cleanInline(s)})
+	}
+	return out
+}
+
+// updNoteRow is one laid-out release note: its drawing and height, the gap
+// above it included.
+type updNoteRow struct {
+	call op.CallOp
+	h    int
+}
+
+// layoutUpdateNotes records each release note at width w, in full.
+func (a *App) layoutUpdateNotes(gtx layout.Context, w int, items []updNoteItem) []updNoteRow {
+	colH1 := color.NRGBA{R: 0xff, G: 0xff, B: 0xff, A: 0xff}
+	colH2 := color.NRGBA{R: 0x8e, G: 0x92, B: 0x99, A: 0xff}
+	colLead := color.NRGBA{R: 0xf2, G: 0xf3, B: 0xf5, A: 0xff}
+	colBody := color.NRGBA{R: 0xb5, G: 0xb7, B: 0xbc, A: 0xff}
+	indent := gtx.Dp(12)
+	const tall = 1 << 20
+
+	rows := make([]updNoteRow, 0, len(items))
+	for i, it := range items {
+		gap := 0
+		switch it.kind {
+		case updNoteH1:
+			if i > 0 {
+				gap = gtx.Dp(10)
+			}
+		case updNoteH2:
+			if i > 0 {
+				gap = gtx.Dp(7)
+			}
+		case updNoteBullet, updNotePara:
+			if i > 0 {
+				gap = gtx.Dp(5)
+			}
+		}
+
+		itemH := 0
+		mr := op.Record(gtx.Ops)
+		top := op.Offset(image.Pt(0, gap)).Push(gtx.Ops)
+		switch it.kind {
+		case updNoteH1:
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, tall)}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 12, Weight: theme.Bold, LineHeight: 16, Color: colH1}, it.text)
+			itemH = d.Size.Y
+		case updNoteH2:
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, tall)}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 11, Weight: theme.Bold, LineHeight: 15, Color: colH2}, it.text)
+			itemH = d.Size.Y
+		case updNoteBullet:
+			bg := gtx
+			bg.Constraints = layout.Constraints{Max: image.Pt(indent, gtx.Dp(20))}
+			a.th.Layout(bg, theme.TextStyle{Size: 12, LineHeight: 16, Color: colH2}, "•")
+			bw := max(w-indent, gtx.Dp(60))
+			by := 0
+			if it.lead != "" {
+				lg := gtx
+				lg.Constraints = layout.Constraints{Max: image.Pt(bw, tall)}
+				st := op.Offset(image.Pt(indent, by)).Push(gtx.Ops)
+				d := a.th.Layout(lg, theme.TextStyle{Size: 12, Weight: theme.Bold, LineHeight: 16, Color: colLead}, it.lead)
+				st.Pop()
+				by += d.Size.Y + gtx.Dp(1)
+			}
+			if it.text != "" {
+				tg := gtx
+				tg.Constraints = layout.Constraints{Max: image.Pt(bw, tall)}
+				st := op.Offset(image.Pt(indent, by)).Push(gtx.Ops)
+				d := a.th.Layout(tg, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody}, it.text)
+				st.Pop()
+				by += d.Size.Y
+			}
+			itemH = by
+		case updNotePara:
+			ng := gtx
+			ng.Constraints = layout.Constraints{Max: image.Pt(w, tall)}
+			d := a.th.Layout(ng, theme.TextStyle{Size: 12, LineHeight: 16, Color: colBody}, it.text)
+			itemH = d.Size.Y
+		}
+		top.Pop()
+		rows = append(rows, updNoteRow{call: mr.Stop(), h: gap + itemH})
+	}
+	return rows
 }

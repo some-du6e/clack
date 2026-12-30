@@ -56,7 +56,8 @@ type sbRow struct {
 }
 
 type sidebarState struct {
-	width int // dp: the width drawn (widthFor, each layout)
+	pane  keptPane[sidebarKey] // what it drew last (keep_pane.go)
+	width int                  // dp: the width drawn (widthFor, each layout)
 	sbWidthState
 	hidden    bool
 	list      widget.List
@@ -70,6 +71,7 @@ type sidebarState struct {
 	acctCollapsed map[string]bool
 	rowCount      int
 	hover         bool            // pointer over the sidebar (.p-channel_sidebar:hover)
+	hoverR        image.Rectangle // where that is, window px (rootKeep)
 	headTags      map[string]*int // section headings' right-click tags (create_channel.go)
 	headHovers    map[string]*gesture.Hover
 	headCtl       string // the heading whose ⋯ (and +) this frame drew, "" for none
@@ -80,6 +82,7 @@ type sidebarState struct {
 	outboxTip   popups.TipState
 	codeTips    map[string]*codeRowTip // code channel rows' name tooltips (codechannel.go)
 	sharedTips  map[string]*codeRowTip // shared channel rows' name tooltips (sidebar_connect.go)
+	nameTips    map[string]*codeRowTip // other rows' truncated-name tooltips (sidebar_connect.go)
 	teamAsked   map[string]bool        // external teams asked for (sidebar_connect.go)
 
 	// ChannelSidebar (slick_shell.go)
@@ -133,6 +136,12 @@ type sidebarState struct {
 	// the controller's Gen when last checked and its HuddleChannels then
 	hudGen uint64
 	hudKey string
+
+	// floating "↑/↓ More unreads" pills over the list (sidebar_more_unreads.go)
+	moreUnreads sbMoreUnreads
+	sb          sbScrollbar
+	selFor      string
+	draftChans  map[string]bool
 }
 
 // sbLinks are the page links in Slack's order (client-channel-list-view
@@ -260,8 +269,9 @@ func (s *sidebarState) rebuildRows(m *model, rows []sbRow) []sbRow {
 		}
 	}
 	rows = append(rows, sbRow{kind: sbDivider, gap: 24})
-	for i := range m.Sections {
-		sec := m.Sections[i]
+	secs := sbEffectiveSections(m, s.selFor, s.draftChans)
+	for i := range secs {
+		sec := secs[i]
 		if i > 0 {
 			rows = append(rows, sbRow{kind: sbGap, gap: 10})
 		}
@@ -283,7 +293,7 @@ func (s *sidebarState) rebuildRows(m *model, rows []sbRow) []sbRow {
 			if s.edit.collapsed[sec.ID] {
 				continue
 			}
-			for _, id := range sbEditRows(m, &m.Sections[i], s.improveMute) {
+			for _, id := range sbEditRows(m, &secs[i], s.improveMute) {
 				rows = append(rows, sbRow{kind: sbConv, key: id, section: sec.ID})
 			}
 			continue
@@ -339,6 +349,12 @@ func (a *App) sbStale(m *model) bool {
 	s.fq, s.fm2, s.fm3, s.filterFor = q, m2, m3, key
 	s.improveMute = im
 	s.starBadgeID, s.starForcedID = badge, forced
+	s.selFor = a.router.Current().Channel()
+	if a.data != nil {
+		s.draftChans = a.data.draftChans
+	} else {
+		s.draftChans = nil
+	}
 	return stale
 }
 
@@ -384,27 +400,32 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 
 	// header: team name 18px/900 + chevron; settings + compose on the right.
+	// Record the ellipsized title first so the chevron hugs the drawn text
+	// instead of leaving dead space up to the maximum width budget.
 	hh := gtx.Dp(49)
-	nameW := a.th.Measure(gtx, 18, theme.Black, m.TeamName)
-	if max := sz.X - gtx.Dp(110); nameW > max {
-		nameW = max
-	}
-	at(gtx, image.Pt(gtx.Dp(8), gtx.Dp(9)), image.Pt(nameW+gtx.Dp(34), gtx.Dp(32)), func(gtx layout.Context) layout.Dimensions {
+	h := gtx.Dp(32)
+	maxNameW := max(0, sz.X-gtx.Dp(114))
+	rec := op.Record(gtx.Ops)
+	lg := gtx
+	lg.Constraints = layout.Constraints{Max: image.Pt(maxNameW, h)}
+	nd := a.th.Label(lg, 18, theme.Black, c.SidebarTextUnread, m.TeamName)
+	nameCall := rec.Stop()
+	drawnW := min(nd.Size.X, maxNameW)
+	btnW := gtx.Dp(8) + drawnW + gtx.Dp(2) + gtx.Dp(16) + gtx.Dp(6)
+	at(gtx, image.Pt(gtx.Dp(8), gtx.Dp(9)), image.Pt(btnW, h), func(gtx layout.Context) layout.Dimensions {
 		return clickArea(gtx, a.clicks.get("sb.team"), func(gtx layout.Context, sz image.Point, hovered bool) {
 			if hovered {
 				theme.RRect(gtx, image.Rectangle{Max: sz}, gtx.Dp(6), c.SidebarHover)
 			}
 		}, func(gtx layout.Context) layout.Dimensions {
-			h := gtx.Dp(32)
-			at(gtx, image.Pt(gtx.Dp(8), 0), image.Pt(nameW, h), func(gtx layout.Context) layout.Dimensions {
-				return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-					return a.th.Label(gtx, 18, theme.Black, c.SidebarTextUnread, m.TeamName)
-				})
-			})
-			at(gtx, image.Pt(gtx.Dp(10)+nameW, (h-gtx.Dp(16))/2+gtx.Dp(1)), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
+			ny := max(0, (h-nd.Size.Y)/2)
+			st := op.Offset(image.Pt(gtx.Dp(8), ny)).Push(gtx.Ops)
+			nameCall.Add(gtx.Ops)
+			st.Pop()
+			at(gtx, image.Pt(gtx.Dp(10)+drawnW, (h-gtx.Dp(16))/2+gtx.Dp(1)), image.Pt(gtx.Dp(16), gtx.Dp(16)), func(gtx layout.Context) layout.Dimensions {
 				return icons.Get("chevron-down")(gtx, 16, c.SidebarTextUnread)
 			})
-			return layout.Dimensions{Size: image.Pt(nameW+gtx.Dp(34), h)}
+			return layout.Dimensions{Size: image.Pt(btnW, h)}
 		})
 	})
 	if clicked(a.clicks.get("sb.team")) {
@@ -412,8 +433,13 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 	for i, b := range []string{"compose", "settings"} {
 		x := sz.X - gtx.Dp(8) - gtx.Dp(28)*(i+1) - gtx.Dp(6)*i
+		btn := a.clicks.get("sb." + b)
+		col := c.SidebarText // .p-ia4_sidebar_header__controls: content-inv-sec at rest, content-inv-pry on hover
+		if btn.Hovered() {
+			col = c.SidebarTextUnread
+		}
 		at(gtx, image.Pt(x, gtx.Dp(11)), image.Pt(gtx.Dp(28), gtx.Dp(28)), func(gtx layout.Context) layout.Dimensions {
-			return iconButton(gtx, a.clicks.get("sb."+b), b, 28, 20, c.SidebarTextUnread, c.SidebarHover, 6)
+			return iconButton(gtx, btn, b, 28, 20, col, c.SidebarHover, 6)
 		})
 	}
 	if clicked(a.clicks.get("sb.compose")) {
@@ -424,7 +450,7 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 
 	// SidebarTextFilterInput (sidebar_text_filter): the header slot's
-	// .headerWrapper__pdaIJ (margin 0 8px, padding 0 0 4px under the
+	// .headerWrapper__pdaIJ (margin 0 8px, padding 8px 0 4px under the
 	// header) holds the 28px input; the list's own 6px top spacer follows.
 	// Without the experiment there's no input: the list starts under the
 	// header (sidebar_filter.go).
@@ -435,10 +461,11 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 	}
 	if filterOn {
 		fh := gtx.Dp(28)
-		at(gtx, image.Pt(gtx.Dp(8), hh), image.Pt(sz.X-gtx.Dp(16), fh), func(gtx layout.Context) layout.Dimensions {
+		fy := hh + gtx.Dp(8)
+		at(gtx, image.Pt(gtx.Dp(8), fy), image.Pt(sz.X-gtx.Dp(16), fh), func(gtx layout.Context) layout.Dimensions {
 			return a.layoutSidebarFilter(gtx, gtx.Constraints.Max)
 		})
-		top = hh + fh + gtx.Dp(10)
+		top = fy + fh + gtx.Dp(10)
 	}
 
 	// scrolling list
@@ -482,14 +509,19 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 		a.sbListEvents(gtx)
 		area := a.sbListFocusArea(gtx, gtx.Constraints.Max)
 		defer area.Pop()
+		var d layout.Dimensions
 		if shown != nil {
-			return s.list.List.Layout(gtx, len(shown), func(gtx layout.Context, i int) layout.Dimensions {
+			d = s.list.List.Layout(gtx, len(shown), func(gtx layout.Context, i int) layout.Dimensions {
 				return a.layoutSidebarRow(gtx, &s.rows[shown[i]])
 			})
+		} else {
+			d = s.list.List.Layout(gtx, len(s.rows), func(gtx layout.Context, i int) layout.Dimensions {
+				return a.layoutSidebarRow(gtx, &s.rows[i])
+			})
 		}
-		return s.list.List.Layout(gtx, len(s.rows), func(gtx layout.Context, i int) layout.Dimensions {
-			return a.layoutSidebarRow(gtx, &s.rows[i])
-		})
+		a.layoutSidebarMoreUnreads(gtx, sz.X, listH)
+		a.layoutSidebarScrollbar(gtx, sz.X, listH)
+		return d
 	})
 	// the Home header's divider (.p-ia4_home_header--with_divider: box-shadow
 	// 0 1px 0 0 rgba(var(--sk_foreground_low), .13)) shows once the list
@@ -499,6 +531,17 @@ func (a *App) layoutSidebarNative(gtx layout.Context, p slackc.Props) layout.Dim
 		theme.Fill(gtx, image.Rect(0, hh, sz.X, hh+max(1, gtx.Dp(1))), theme.Over(a.th.C.SidebarRule, a.sbBase))
 	}
 	return layout.Dimensions{Size: sz}
+}
+
+// sbRowIndent returns Slack's channel/action row left indent past the row's
+// 8dp padding: 16dp regular (.p-channel_sidebar__channel { padding-left: 24px }),
+// tightened to 8dp when the sidebar is compact (< 220dp wide,
+// .p-channel_sidebar--compact .p-channel_sidebar__channel { padding-left: 16px }).
+func (a *App) sbRowIndent(gtx layout.Context) int {
+	if a.sidebar.width > 0 && a.sidebar.width < 220 {
+		return gtx.Dp(8)
+	}
+	return gtx.Dp(16)
 }
 
 // sbRowH is --sidebar_item_height (X4Y6 getSidebarItemHeight):
@@ -590,6 +633,16 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 			weight = theme.Black
 			col = c.SidebarTextUnread
 		}
+		// AllThreadsRowElement: hasUnreads (the threads' unread state)
+		// bolds it, but under focus mode, and channel_badges'
+		// thread_mentions is its badge (core ThreadsLink)
+		if r.key == "threads" {
+			if a.model().threadsUnread && !a.focusQuiet() {
+				weight = theme.Black
+				col = c.SidebarTextUnread
+			}
+			mentions = a.model().threadMentions
+		}
 	case sbHeading:
 		clickPrefix = "sbh."
 		if a.sbCollapsed(r) {
@@ -600,13 +653,13 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 		if conv == nil {
 			return layout.Dimensions{}
 		}
-		indent = gtx.Dp(16)
+		indent = a.sbRowIndent(gtx)
 		label = conv.displayName()
 		a.sbTouchMembers(conv)
 		// organize mode highlights the picks, not the open conversation
 		// (isChannelUiSelected = isEditModeSelected)
 		sel = (route.Channel() == conv.ID || sbDocSelected(conv, route)) && !a.sidebar.edit.on
-		if conv.Unread && !conv.Muted && !a.focusQuiet() { // focus mode: no bolding (focus_mode.go)
+		if conv.Unread && !conv.Muted && !a.focusQuietIn(conv.ID) { // focus mode: no bolding (focus_mode.go)
 			weight = theme.Black
 			col = c.SidebarTextUnread
 		}
@@ -618,7 +671,7 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 			suffix = "you"
 		}
 	case sbAction:
-		indent = gtx.Dp(16)
+		indent = a.sbRowIndent(gtx)
 	}
 	if a.sbBBMBox(r) {
 		sel = false // "--selected" is only added outside the mode (Jbto: n&&!w)
@@ -627,6 +680,7 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 	if btn == nil {
 		btn = a.clicks.get(clickPrefix + r.key)
 	}
+	takeClicks(gtx, btn) // the text's colour and :hover are this frame's, as the tile is
 	hovered := btn.Hovered()
 	var headHov *gesture.Hover
 	if r.kind == sbHeading {
@@ -653,7 +707,7 @@ func (a *App) layoutSidebarRow(gtx layout.Context, r *sbRow) layout.Dimensions {
 	switch {
 	case conv != nil:
 		var mods uint64
-		if conv.Unread && !a.focusQuiet() {
+		if conv.Unread && !a.focusQuietIn(conv.ID) {
 			mods |= 1
 		}
 		if conv.Muted {
@@ -790,6 +844,27 @@ func (a *App) presenceDot(gtx layout.Context, center image.Point, active, sel bo
 	theme.Circle(gtx, center, gtx.Dp(4), ring)
 }
 
+// presenceHeart is presenceDot for Slackbot and the Slack system user:
+// BasePresence's status-slackbot-filled (isSystemUser) in the d×d box,
+// colored like the dot. Every presence glyph is drawn in the same 20-unit
+// box, where the member circle is 9 units across, so the heart's box is
+// the 7dp dot's ·20/9, centred on it.
+func (a *App) presenceHeart(gtx layout.Context, d int, active, sel bool) {
+	c := &a.sbPal
+	col := c.SidebarText
+	if sel {
+		col = c.SidebarActiveText
+	}
+	if active {
+		col = c.Presence
+	}
+	sz := float32(7) * 20 / 9
+	off := (gtx.Dp(unit.Dp(sz)) - d) / 2
+	t := op.Offset(image.Pt(-off, -off)).Push(gtx.Ops)
+	icons.Get("status-slackbot-filled")(gtx, unit.Dp(sz), col)
+	t.Pop()
+}
+
 var _ color.NRGBA
 
 // sbRowState is what layoutSidebarRow resolved for a row.
@@ -901,7 +976,11 @@ func (a *App) sidebarRowBody(gtx layout.Context, r *sbRow, btn *widget.Clickable
 			m := op.Record(gtx.Ops)
 			bd := a.badge(gtx, rs.mentions, c.Badge, c.BadgeText)
 			call := m.Stop()
-			if a.focusQuiet() && !btn.Hovered() {
+			quiet := a.focusQuiet()
+			if conv != nil {
+				quiet = a.focusQuietIn(conv.ID) // a breakthrough's conversation keeps its count
+			}
+			if quiet && !btn.Hovered() {
 				// focus mode: c-badge--dot, the pill clipped to a 16px circle
 				// at scale .4445 (the count shows again on hover)
 				ctr := image.Pt(right-bd.Size.X/2, rowH/2)

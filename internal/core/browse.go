@@ -8,6 +8,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/url"
 	"sort"
@@ -16,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
@@ -40,9 +42,21 @@ type File struct {
 	// IsImage is Slack's fileIsImage (slack.FileIsImage): image/* with
 	// thumbs, so an image Slack made no thumbs for is a plain file.
 	IsImage bool
+	// IsVideo is Slack's fileIsPlayableVideo (slack.FileIsPlayableVideo):
+	// a video/* file that won't play (an mkv with no mp4 yet) is a plain
+	// file. MP4 is its transcode, the media viewer's source with URL.
+	IsVideo bool
+	MP4     string
+	// IsAudio is Slack's fileIsPlayableAudio (slack.FileIsPlayableAudio):
+	// a hosted m4a, mp3 or wav, or an audio clip; any other audio/* file
+	// (an ogg, a flac) is a plain file.
+	IsAudio bool
 	// LastRead is when the viewer last opened it (last_read: milliseconds
 	// or seconds, 0 never), for the collections' Last viewed sort.
 	LastRead int64
+	// TitleBlocks is a canvas's title_blocks: its title as rich text,
+	// emoji included (richtext.CanvasTitle).
+	TitleBlocks json.RawMessage
 }
 
 type FilePage struct {
@@ -65,6 +79,13 @@ type FilesOpts struct {
 	// last_engaged, or score with a query), "timestamp" (Last updated)
 	// or "score" (Most relevant).
 	Sort string
+	// The browser's advanced filters (useUnifiedFilesFilters'
+	// advancedFilters, which the Filters modal sets): From are people
+	// (from:<@U…>), In conversations or people (in:<#C…|name>, in:<#G…>
+	// for a group DM, in:<@U…> for a person or a DM), After and Before
+	// exclusive YYYY-MM-DD dates (after:, before:).
+	From, In      []string
+	After, Before string
 }
 
 // Huddle is an active or past huddle.
@@ -162,6 +183,18 @@ type UsergroupOpts struct {
 	ExcludeDisabled bool
 	// Team is the Workspaces filter (search_only_team).
 	Team string
+	// Cursor is the previous page's UsergroupPage.Next ("" the first page).
+	Cursor string
+}
+
+// UsergroupPage is a page of the user group directory.
+type UsergroupPage struct {
+	Groups []Usergroup
+	// Total is num_found: every group the directory has for the query
+	// and filters (Slack pages until it has that many).
+	Total int
+	// Next is next_cursor_mark, the next page's Cursor ("" when done).
+	Next string
 }
 
 // Tab is one entry of a channel's tab bar, in server order. The UI adds
@@ -206,6 +239,10 @@ type Tab struct {
 // MemberCounts is edge users/counts. Slack's channel header shows People.
 type MemberCounts struct {
 	People, Everyone, Bots, Apps, Guests int
+	// ByTeam is by_team (membershipCounts' member_count_by_team): the
+	// people of each organization in a Slack Connect channel; nil when the
+	// answer had none.
+	ByTeam map[string]int
 }
 
 // ---- loose JSON helpers ----
@@ -287,12 +324,18 @@ type browseFileRaw struct {
 	Thumb360H  int             `json:"thumb_360_h"`
 	ThumbPDF   string          `json:"thumb_pdf"`
 	ThumbVideo string          `json:"thumb_video"`
+	MP4        string          `json:"mp4"`
+	Subtype    string          `json:"subtype"`
+	IsExternal bool            `json:"is_external"`
+	ExtType    string          `json:"external_type"`
 	Channels   []string        `json:"channels"`
 	Groups     []string        `json:"groups"`
 	IMs        []string        `json:"ims"`
 	Mode       string          `json:"mode"`
 	IsDeleted  bool            `json:"is_deleted"`
 	FileAccess string          `json:"file_access"`
+	// a canvas's title as rich text (its :emoji: as emoji elements)
+	TitleBlocks json.RawMessage `json:"title_blocks"`
 	// fileIsImage's other thumbs and its Salesforce case (slack.FileIsImage)
 	Thumb360GIF      string `json:"thumb_360_gif"`
 	Thumb800         string `json:"thumb_800"`
@@ -319,9 +362,19 @@ func (r *browseFileRaw) file() File {
 	// channel Files tab (getMainFileAction "download", not the viewer)
 	f.IsImage = slack.FileIsImage(&slack.File{Mimetype: r.Mimetype, Filetype: r.Filetype, Thumb360: r.Thumb360,
 		Thumb360GIF: r.Thumb360GIF, Thumb800: r.Thumb800, IsSalesforceFile: r.IsSalesforceFile})
+	f.IsVideo = slack.FileIsPlayableVideo(&slack.File{Mimetype: r.Mimetype, Filetype: r.Filetype, MP4: r.MP4, Subtype: r.Subtype,
+		Mode: r.Mode, IsExternal: r.IsExternal, ExternalType: r.ExtType})
+	if f.IsVideo {
+		f.MP4 = r.MP4
+	}
+	f.IsAudio = slack.FileIsPlayableAudio(&slack.File{Mimetype: r.Mimetype, Filetype: r.Filetype, Subtype: r.Subtype,
+		Mode: r.Mode, IsExternal: r.IsExternal, ExternalType: r.ExtType})
 	var lr json.Number
 	if len(r.LastRead) > 0 && json.Unmarshal(r.LastRead, &lr) == nil {
 		f.LastRead, _ = lr.Int64()
+	}
+	if f.IsCanvas {
+		f.TitleBlocks = r.TitleBlocks
 	}
 	return f
 }
@@ -337,44 +390,52 @@ func (a *App) filePage(ctx context.Context, raws []browseFileRaw) []File {
 	return out
 }
 
-// filesParams builds search.modules.files params for the Files browser.
-func filesParams(o FilesOpts, self string) url.Values {
+// filesQuery is the browser's request query (client-boot nzlP
+// querySuggestionFromQueryAndFilter, then toString().trim();
+// files_query.go): the typed query's tokens first, those of a filter's
+// kind only when the filter holds them, then the filters' tokens in
+// Slack's order: from:, in:, before:, after:, the type: tokens, creator:.
+// lk resolves the typed tokens and the in: values (nil: none resolve).
+func filesQuery(ctx context.Context, o FilesOpts, self string, lk filesLookup) string {
+	var types []string
+	switch {
+	case o.Kind == "canvases":
+		types = []string{"quip"}
+	case o.Kind == "lists":
+		types = []string{"lists"}
+	case len(o.Types) > 0:
+		types = o.Types
+	case o.Mine || o.SharedWithMe:
+		types = strings.Fields(strings.ReplaceAll(fileTypesOwned, "type:", ""))
+	default:
+		types = strings.Fields(strings.ReplaceAll(fileTypesAll, "type:", ""))
+	}
+	var creator []string
+	if o.Mine {
+		creator = []string{self}
+	}
+	return filesQueryTokens(ctx, o.Query, o, types, creator, lk)
+}
+
+// filesParams builds search.modules.files params for the Files browser
+// (the query as filesQuery; ctx stops a long query's tokenizing).
+func filesParams(ctx context.Context, o FilesOpts, self string, lk filesLookup) url.Values {
 	page := o.Page
 	if page < 1 {
 		page = 1
 	}
-	types := fileTypesAll
-	switch {
-	case o.Kind == "canvases":
-		types = "type:quip"
-	case o.Kind == "lists":
-		types = "type:lists"
-	case len(o.Types) > 0:
-		ts := make([]string, 0, len(o.Types))
-		for _, t := range o.Types {
-			ts = append(ts, "type:"+t)
-		}
-		types = strings.Join(ts, " ")
-	case o.Mine || o.SharedWithMe:
-		types = fileTypesOwned
-	}
-	parts := []string{types}
 	sortBy := "last_engaged"
 	q := strings.TrimSpace(o.Query)
 	if q != "" || o.SharedWithMe {
 		sortBy = "score"
 	}
 	if o.Mine {
-		parts = append(parts, "creator:<@"+self+">")
 		sortBy = "timestamp"
 	}
 	if o.Sort != "" {
 		sortBy = o.Sort
 	}
-	if q != "" {
-		parts = append(parts, q)
-	}
-	p := url.Values{"module": {"files"}, "query": {strings.Join(parts, " ")}, "page": {strconv.Itoa(page)},
+	p := url.Values{"module": {"files"}, "query": {filesQuery(ctx, o, self, lk)}, "page": {strconv.Itoa(page)},
 		"count": {"50"}, "sort": {sortBy}, "search_context": {"desktop_files_browser"},
 		"include_files_shares": {"1"}, "extracts": {"1"}, "highlight": {"1"}, "max_extract_len": {"200"},
 		"extra_message_data": {"1"}, "no_user_profile": {"1"}, "file_title_only": {"false"},
@@ -392,7 +453,10 @@ func filesParams(o FilesOpts, self string) url.Values {
 // unified files view calls it).
 func (a *App) Files(ctx context.Context, o FilesOpts) (FilePage, error) {
 	t0 := time.Now()
-	p := filesParams(o, a.S.SelfID())
+	p := filesParams(ctx, o, a.S.SelfID(), newFilesLookup(a))
+	if err := ctx.Err(); err != nil { // the query's tokenizing stopped short
+		return FilePage{}, err
+	}
 	var res struct {
 		Pagination searchPagination `json:"pagination"`
 		Items      []browseFileRaw  `json:"items"`
@@ -713,18 +777,25 @@ type channelItemRaw struct {
 	IsPrivate   bool            `json:"is_private"`
 	IsArchived  bool            `json:"is_archived"`
 	IsMember    bool            `json:"is_member"`
+	IsChannel   bool            `json:"is_channel"`
+	IsGeneral   bool            `json:"is_general"`
 	IsMPIM      bool            `json:"is_mpim"`
 	NumMembers  int             `json:"num_members"`
 	MemberCount int             `json:"member_count"`
 	Created     json.RawMessage `json:"created"`
 	Timestamp   json.RawMessage `json:"timestamp"`
+	Creator     string          `json:"creator"`
 	Purpose     json.RawMessage `json:"purpose"`
 	Topic       json.RawMessage `json:"topic"`
+	// ContextTeamID is the channel's workspace (on Grid, another
+	// workspace's channels list too): /open and /msg refuse those
+	ContextTeamID string `json:"context_team_id"`
 }
 
 func (r *channelItemRaw) hit() slack.ChannelHit {
 	h := slack.ChannelHit{ID: r.ID, Name: r.Name, IsPrivate: r.IsPrivate, IsArchived: r.IsArchived, IsMember: r.IsMember,
-		IsMPIM: r.IsMPIM, NumMembers: r.NumMembers, MemberCount: r.MemberCount, Created: looseInt(r.Created)}
+		IsChannel: r.IsChannel, IsGeneral: r.IsGeneral, IsMPIM: r.IsMPIM, NumMembers: r.NumMembers, MemberCount: r.MemberCount,
+		Created: looseInt(r.Created), Creator: r.Creator, ContextTeamID: r.ContextTeamID}
 	if h.Created == 0 {
 		h.Created = looseInt(r.Timestamp)
 	}
@@ -835,8 +906,26 @@ func (a *App) BrowsePeople(ctx context.Context, o PeopleBrowseOpts) (PeoplePage,
 	return out, nil
 }
 
-// SearchUsergroups is the user group directory (usergroups.search).
-func (a *App) SearchUsergroups(ctx context.Context, o UsergroupOpts) ([]Usergroup, error) {
+// SearchUsergroups is one page of the user group directory, as Slack's
+// BrowseUserGroupsView fetches it (useBrowser's fetchUserGroups, client-boot
+// wBUp N; build a09b625d90aa, 2026-11-22): 50 groups a page, the next page
+// from the previous one's next_cursor_mark, the whole directory's size in
+// num_found.
+//
+//   - On a grid (isEnterprise, THpq: an enterprise id) userGroupsForSearcher
+//     (wBUp _) asks usergroups.search {keyword, sort, sort_dir,
+//     search_only_team?, include_hidden: false, include_disabled: !the
+//     "Exclude deactivated" filter, cursor_mark?, count: 50}.
+//   - Elsewhere fetchPaginatedUserGroupsWithQuery (D8Wa TC) asks
+//     search.team {query: {and: [is group, external false, a
+//     fuzzy_with_email clause per word]}, count: 50, sort, sort_dir,
+//     include_users: false, include_deleted: 1 unless deactivated groups
+//     are left out, cursor_mark?, org_wide_aware: true, search_only_team?}
+//     and reads its items.
+//
+// Both answers' groups go to the store (bulkAddGroups, d92s A), so a row's
+// User Group pane finds a group the boot list doesn't have (a disabled one).
+func (a *App) SearchUsergroups(ctx context.Context, o UsergroupOpts) (UsergroupPage, error) {
 	sortBy := o.Sort
 	switch sortBy {
 	case "date_create", "member_count":
@@ -847,30 +936,130 @@ func (a *App) SearchUsergroups(ctx context.Context, o UsergroupOpts) ([]Usergrou
 	if count <= 0 {
 		count = 50
 	}
-	p := url.Values{"keyword": {strings.TrimPrefix(strings.TrimSpace(o.Query), "@")}, "sort": {sortBy},
-		"sort_dir": {browseSortDir(o.Desc)}, "include_hidden": {"false"}, "include_disabled": {strconv.FormatBool(!o.ExcludeDisabled)},
-		"count": {strconv.Itoa(count)}}
-	if o.Team != "" {
-		p.Set("search_only_team", o.Team)
-	}
 	var res struct {
-		Usergroups []struct {
-			ID          string          `json:"id"`
-			Handle      string          `json:"handle"`
-			Name        string          `json:"name"`
-			Description string          `json:"description"`
-			UserCount   json.RawMessage `json:"user_count"`
-		} `json:"usergroups"`
+		Usergroups []usergroupRaw `json:"usergroups"`
+		Items      []usergroupRaw `json:"items"`
+		NumFound   int            `json:"num_found"`
+		NextCursor string         `json:"next_cursor_mark"`
 	}
-	if err := a.C.Call(ctx, "usergroups.search", p, &res); err != nil {
-		return nil, err
+	if a.C.Creds.EnterpriseID != "" {
+		p := url.Values{"keyword": {strings.TrimPrefix(strings.TrimSpace(o.Query), "@")}, "sort": {sortBy},
+			"sort_dir": {browseSortDir(o.Desc)}, "include_hidden": {"false"}, "include_disabled": {strconv.FormatBool(!o.ExcludeDisabled)},
+			"count": {strconv.Itoa(count)}}
+		if o.Team != "" {
+			p.Set("search_only_team", o.Team)
+		}
+		if o.Cursor != "" {
+			p.Set("cursor_mark", o.Cursor)
+		}
+		if err := a.C.Call(ctx, "usergroups.search", p, &res); err != nil {
+			return UsergroupPage{}, err
+		}
+	} else {
+		// getSortParams: the directory's date sorts are "date" here
+		if sortBy == "date_create" {
+			sortBy = "date"
+		}
+		clauses := []map[string]any{{"type": "is", "value": "group"}, {"type": "external", "value": false}}
+		for _, w := range strings.Split(o.Query, " ") {
+			if w != "" {
+				clauses = append(clauses, map[string]any{"type": "fuzzy_with_email", "value": w})
+			}
+		}
+		q, _ := json.Marshal(map[string]any{"type": "and", "clauses": clauses})
+		p := url.Values{"query": {string(q)}, "count": {strconv.Itoa(count)}, "sort": {sortBy}, "sort_dir": {browseSortDir(o.Desc)},
+			"include_users": {"false"}, "org_wide_aware": {"true"}}
+		if !o.ExcludeDisabled {
+			p.Set("include_deleted", "1")
+		}
+		if o.Cursor != "" {
+			p.Set("cursor_mark", o.Cursor)
+		}
+		if o.Team != "" {
+			p.Set("search_only_team", o.Team)
+		}
+		if err := a.C.Call(ctx, "search.team", p, &res); err != nil {
+			// fetchPaginatedUserGroupsWithQuery's catch: only a cancelled
+			// fetch fails; any other error is logged and answers an empty
+			// page ({items: [], num_found: 0}), the browser's "No results"
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				return UsergroupPage{}, err
+			}
+			log.Printf("user groups: search.team: %v", err)
+			return UsergroupPage{Groups: []Usergroup{}}, nil
+		}
+		res.Usergroups = res.Items
 	}
-	out := make([]Usergroup, 0, len(res.Usergroups))
-	for _, g := range res.Usergroups {
-		out = append(out, Usergroup{ID: g.ID, Handle: g.Handle, Name: g.Name, Description: g.Description,
-			UserCount: int(looseInt(g.UserCount))})
+	out := UsergroupPage{Groups: make([]Usergroup, 0, len(res.Usergroups)), Total: res.NumFound, Next: res.NextCursor}
+	if out.Total == 0 {
+		out.Total = len(res.Usergroups) // userGroupsForSearcher: num_found ?? the page's length
+	}
+	for _, r := range res.Usergroups {
+		if r.ID == "" {
+			continue
+		}
+		out.Groups = append(out.Groups, usergroupOf(a.S.MergeUsergroup(r.ID, r.over)))
 	}
 	return out, nil
+}
+
+// usergroupRaw is a group as usergroups.search, search.team and
+// usergroups.create carry it (user_count a number or a numeric string),
+// with the keys it had: upsertEntity merges an answer over the stored
+// group ({...stored, ...answer}), so a key an answer leaves out (off a
+// grid search.team's items may lack team_id, auto_type, is_section,
+// date_update) keeps the stored value.
+type usergroupRaw struct {
+	has         map[string]bool
+	ID          string          `json:"id"`
+	Handle      string          `json:"handle"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	UserCount   json.RawMessage `json:"user_count"`
+	DateDelete  int64           `json:"date_delete"`
+	DateUpdate  int64           `json:"date_update"`
+	TeamID      string          `json:"team_id"`
+	AutoType    string          `json:"auto_type"`
+	IsSection   bool            `json:"is_section"`
+}
+
+func (r *usergroupRaw) UnmarshalJSON(b []byte) error {
+	type plain usergroupRaw
+	var p plain
+	if err := json.Unmarshal(b, &p); err != nil {
+		return err
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(b, &keys); err != nil {
+		return err
+	}
+	*r = usergroupRaw(p)
+	r.has = make(map[string]bool, len(keys))
+	for k := range keys {
+		r.has[k] = true
+	}
+	return nil
+}
+
+// over writes the answer's keys over g (MergeUsergroup's set).
+func (r usergroupRaw) over(g *slack.Usergroup) {
+	for k, set := range map[string]func(){
+		"handle":      func() { g.Handle = r.Handle },
+		"name":        func() { g.Name = r.Name },
+		"description": func() { g.Description = r.Description },
+		"date_delete": func() { g.DateDelete = r.DateDelete },
+		"date_update": func() { g.DateUpdate = r.DateUpdate },
+		"team_id":     func() { g.TeamID = r.TeamID },
+		"auto_type":   func() { g.AutoType = r.AutoType },
+		"is_section":  func() { g.IsSection = r.IsSection },
+	} {
+		if r.has[k] {
+			set()
+		}
+	}
+	// upsertEntity's user_count is parseInt(user_count) || 0 whether or not
+	// the answer has the key
+	g.UserCount = int(looseInt(r.UserCount))
 }
 
 // ---- channel tab bar ----
@@ -878,7 +1067,7 @@ func (a *App) SearchUsergroups(ctx context.Context, o UsergroupOpts) ([]Usergrou
 // builtinTabTitles names built-in tabs that have no label, by type.
 var builtinTabTitles = map[string]string{
 	"folder": "Bookmarks", "bookmarks": "Pins", "files": "Files & links", "workflows": "Workflows",
-	"channel_canvas": "Canvas", "canvas": "Untitled", "list": "Untitled list",
+	"channel_canvas": "Add canvas", "canvas": "Untitled", "list": "Untitled list",
 }
 
 // builtinTabIDTitles is Slack's channel tab label switch on the tab id
@@ -906,6 +1095,39 @@ type tabRaw struct {
 	} `json:"data"`
 }
 
+// AddCanvasTabDisabled reports whether ch explicitly disabled the built-in
+// channel_canvas ("Add canvas") tab in properties.tabs or properties.tabz.
+func (a *App) AddCanvasTabDisabled(ch string) bool {
+	a.mu.Lock()
+	off := a.addCanvasOff[ch]
+	a.mu.Unlock()
+	if off {
+		return true
+	}
+	c, ok := a.S.Conv(ch)
+	if !ok || len(c.Properties) == 0 {
+		return false
+	}
+	var p struct {
+		Tabs []tabRaw `json:"tabs"`
+		Tabz []tabRaw `json:"tabz"`
+	}
+	if json.Unmarshal(c.Properties, &p) != nil {
+		return false
+	}
+	for _, r := range p.Tabs {
+		if (r.Type == "channel_canvas" || r.ID == "channel_canvas") && r.IsDisabled {
+			return true
+		}
+	}
+	for _, r := range p.Tabz {
+		if (r.Type == "channel_canvas" || r.ID == "channel_canvas") && r.IsDisabled {
+			return true
+		}
+	}
+	return false
+}
+
 // Tabs lists a channel's tab bar (conversations.info properties.tabs),
 // in server order, without disabled built-ins. Canvas and list tabs are
 // titled from files.info; folder tabs carry the channel's bookmarks.
@@ -923,8 +1145,12 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 	}
 	var out []Tab
 	var fileTabs, folderTabs []int
+	addCanvasDisabled := false
 	for _, r := range res.Channel.Properties.Tabs {
 		if r.IsDisabled {
+			if r.Type == "channel_canvas" || r.ID == "channel_canvas" {
+				addCanvasDisabled = true
+			}
 			continue
 		}
 		t := Tab{ID: r.ID, Type: r.Type, Label: r.Label, Title: r.Label, FileID: r.Data.FileID, DefaultView: r.Data.DefaultView,
@@ -943,6 +1169,16 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 		}
 		out = append(out, t)
 	}
+	a.mu.Lock()
+	if addCanvasDisabled {
+		if a.addCanvasOff == nil {
+			a.addCanvasOff = map[string]bool{}
+		}
+		a.addCanvasOff[ch] = true
+	} else if a.addCanvasOff != nil {
+		delete(a.addCanvasOff, ch)
+	}
+	a.mu.Unlock()
 	var wg sync.WaitGroup
 	if len(folderTabs) > 0 {
 		wg.Add(1)
@@ -950,7 +1186,7 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 			defer wg.Done()
 			bms, err := a.Bookmarks(ctx, ch)
 			if err != nil {
-				log.Printf("tabs %s: bookmarks.list: %v", ch, err)
+				log.Printf("tabs %s: bookmarks.list: %v", logtag.ID(ch), err)
 				for _, i := range folderTabs {
 					out[i].BookmarksUnknown = true
 				}
@@ -978,7 +1214,7 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 			defer func() { <-sem }()
 			f, err := a.tabFileTitle(ctx, t.FileID)
 			if err != nil {
-				log.Printf("tabs %s: files.info %s: %v", ch, t.FileID, err)
+				log.Printf("tabs %s: files.info %s: %v", logtag.ID(ch), logtag.ID(t.FileID), err)
 				t.TitleUnknown = true
 				return
 			}
@@ -1002,7 +1238,7 @@ func (a *App) Tabs(ctx context.Context, ch string) ([]Tab, error) {
 		}(&out[i])
 	}
 	wg.Wait()
-	log.Printf("tabs %s: %d tabs (%d files) in %s", ch, len(out), len(fileTabs), time.Since(t0).Round(time.Millisecond))
+	log.Printf("tabs %s: %d tabs (%d files) in %s", logtag.ID(ch), len(out), len(fileTabs), time.Since(t0).Round(time.Millisecond))
 	return out, nil
 }
 
@@ -1066,13 +1302,9 @@ func (a *App) tabTitleSpans(ctx context.Context, blocks json.RawMessage, title s
 	case "", "null", "[]":
 		return nil
 	}
-	build := func() []richtext.Span {
-		d := richtext.FromMessage(a.S, &slack.Message{Text: title, Blocks: blocks})
-		if len(d.Blocks) == 0 {
-			return nil
-		}
-		return d.Blocks[0].Spans
-	}
+	// an emoji the store can't name yet stays an Emoji span (the tab bar
+	// and the canvas header resolve it when they draw)
+	build := func() []richtext.Span { return richtext.TitleBlocks(a.S, title, blocks) }
 	sp := build()
 	var users []string
 	fetched := false
@@ -1117,6 +1349,8 @@ func parseMemberCounts(raw json.RawMessage) (MemberCounts, error) {
 			Guests   int `json:"guests"`
 			Bots     int `json:"bots"`
 			Apps     int `json:"apps"`
+
+			ByTeam map[string]int `json:"by_team"`
 		} `json:"counts"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
@@ -1127,7 +1361,7 @@ func parseMemberCounts(raw json.RawMessage) (MemberCounts, error) {
 	if people == 0 {
 		people = c.Members
 	}
-	return MemberCounts{People: people, Everyone: c.Everyone, Bots: c.Bots, Apps: c.Apps, Guests: c.Guests}, nil
+	return MemberCounts{People: people, Everyone: c.Everyone, Bots: c.Bots, Apps: c.Apps, Guests: c.Guests, ByTeam: c.ByTeam}, nil
 }
 
 // MemberCounts returns a channel's member counts (edge users/counts, what

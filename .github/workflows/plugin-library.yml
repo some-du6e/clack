@@ -8,11 +8,11 @@ name: plugin-library
 # `plugins` pre-release. internal/pluginlib downloads from there and checks
 # each sha256. The bundles are third-party GPLv3 code: never committed here.
 #
-# Tracks upstream: weekly, on demand, and when this workflow changes (the
+# Tracks upstream: daily, on demand, and when this workflow changes (the
 # publish job runs for main, ui and live-taut only).
 on:
   schedule:
-    - cron: "17 6 * * 1"
+    - cron: "17 6 * * *" # daily: a plugin merged upstream shows up in Clack within a day
   workflow_dispatch:
     inputs:
       taut_ref:
@@ -23,12 +23,6 @@ on:
         description: "slick git ref"
         required: false
         default: "main"
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run plugin-library.yml --ref <branch>)
-    paths:
-      - ".github/workflows/plugin-library.yml"
-      - ".github/scripts/plugin-index.mjs"
-
 permissions:
   contents: read
 

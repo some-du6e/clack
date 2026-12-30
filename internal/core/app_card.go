@@ -4,12 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/url"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/some-du6e/clack/internal/slack"
 )
 
 // AppCard is what Slack's AppHoverCard (AppProfileCard, boot-render
@@ -71,14 +75,55 @@ type appCardEntry struct {
 	err  error
 	at   time.Time
 	wait chan struct{}
+	// last is the card a refetch replaces, kept while it runs and after
+	// it fails: Slack's stored app profile (+MzB T, 2MXT v ?? gvD6 sO)
+	// stays while it refetches, so what reads it (the Tasks tab rule)
+	// doesn't see an app that stopped being an agent for a moment
+	last    AppCard
+	hasLast bool
+	// app is the app the fetch asked for with the bot (the user's
+	// api_app_id), so an app event finds an entry whose fetch failed
+	app string
+}
+
+// appCardAttempt is one apps.profile.get's limit and appCardTries how
+// many a fetch makes while they time out (UnknownFetchManager's
+// fetchWithRetries, 0mwJ: 65 s, three attempts; any other error ends it).
+var appCardAttempt = 65 * time.Second
+
+const appCardTries = 3
+
+// AppCardSettled is CachedAppCard for a reader that must not start a
+// fetch on every frame (the Tasks tab rule): known also holds, with no
+// card, for an app whose fetch failed, which Slack keeps as non-existent
+// until a slow reconnect or an app event marks it stale.
+func (a *App) AppCardSettled(userID, botID string) (card AppCard, ok, known bool) {
+	k := a.appCardKey(userID, botID)
+	c := a.appCards()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	a.appCardsFreshLocked(c)
+	e := c.m[k]
+	switch {
+	case e == nil:
+		return AppCard{}, false, false
+	case e.wait != nil:
+		return e.last, e.hasLast, e.hasLast
+	case e.err != nil:
+		return AppCard{}, false, true
+	}
+	return e.card, true, true
 }
 
 type appCardCache struct {
 	mu sync.Mutex
 	m  map[string]*appCardEntry
+	// epoch is the slow connection count the cards were read in
+	// (_maybeResetState's freshness epoch: 1 before any connect)
+	epoch int
 }
 
-var appCardIndex sync.Map // *App → *appCardCache
+var appCardIndex = newPerApp() // *App → *appCardCache
 
 // appCardTTL is how long a fetched card is reused.
 const appCardTTL = 10 * time.Minute
@@ -88,6 +133,109 @@ func (a *App) appCards() *appCardCache {
 	return v.(*appCardCache)
 }
 
+// appCardsFreshLocked is _maybeResetState for the cards (p7oS, which the
+// apps refetcher FftE runs with no max age and the default slow-reconnect
+// rule): a slow connection count other than the one the cards were read
+// in marks them all stale ("Connection count a -> n: marking all as
+// stale"). A fetch in flight runs its course. c.mu is held; it reports
+// whether any was marked.
+func (a *App) appCardsFreshLocked(c *appCardCache) bool {
+	n := max(int(a.slowConnectionCount().Load()), 1)
+	if c.epoch == 0 {
+		c.epoch = 1
+	}
+	if n == c.epoch {
+		return false
+	}
+	c.epoch = n
+	marked := false
+	for k, e := range c.m {
+		if e.wait == nil {
+			staleAppCardLocked(c, k, e)
+			marked = true
+		}
+	}
+	return marked
+}
+
+// staleAppCardLocked marks entry k stale (markObjectsAsStale): an app
+// remembered as non-existent is forgotten, so its next read asks again;
+// a card stays for its next read to refetch (kept while that runs).
+func staleAppCardLocked(c *appCardCache, k string, e *appCardEntry) {
+	if e.err != nil {
+		delete(c.m, k)
+		return
+	}
+	e.at = time.Time{}
+}
+
+// appCardsReconnected runs the cards' reset at a slow reconnect
+// (socketConnected), so what reads them (the Tasks tab rule) reads again
+// at once: an "app_card" event when any was marked stale.
+func (a *App) appCardsReconnected() {
+	c := a.appCards()
+	c.mu.Lock()
+	marked := a.appCardsFreshLocked(c)
+	c.mu.Unlock()
+	if marked {
+		a.emit(Event{Type: "app_card"})
+	}
+}
+
+// onAppCardEvent is boot-render's app events for the cards: apps_installed
+// and apps_changed (sharedUpsertAppFromImsg: markObjectsAsStale of
+// event.app.id), apps_uninstalled (sharedAppUninstalled:
+// markAsStaleByAppId of event.app_id) and bot_changed (botChanged: of
+// event.bot.app_id, or the bot). Each card of that app or bot is marked
+// stale, and an "app_card" event lets what reads them read again.
+func (a *App) onAppCardEvent(typ string, raw json.RawMessage) {
+	var e struct {
+		App *struct {
+			ID string `json:"id"`
+		} `json:"app"`
+		AppID string `json:"app_id"`
+		Bot   *struct {
+			ID    string `json:"id"`
+			AppID string `json:"app_id"`
+		} `json:"bot"`
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return
+	}
+	var app, bot string
+	switch typ {
+	case "apps_installed", "apps_changed":
+		if e.App != nil {
+			app = e.App.ID
+		}
+	case "apps_uninstalled":
+		app = e.AppID
+	case "bot_changed":
+		if e.Bot != nil {
+			app, bot = e.Bot.AppID, e.Bot.ID
+		}
+	}
+	if app == "" && bot == "" {
+		return
+	}
+	c := a.appCards()
+	c.mu.Lock()
+	marked := false
+	for k, en := range c.m {
+		if en.wait != nil {
+			continue
+		}
+		if app != "" && (en.app == app || en.card.AppID == app) || bot != "" && (k == "B:"+bot || en.card.BotID == bot) {
+			staleAppCardLocked(c, k, en)
+			marked = true
+		}
+	}
+	c.mu.Unlock()
+	if marked {
+		a.emit(Event{Type: "app_card"})
+	}
+}
+
 // CachedAppCard returns a card fetched before (AppCardOf) for the bot
 // user userID or the bot botID.
 func (a *App) CachedAppCard(userID, botID string) (AppCard, bool) {
@@ -95,9 +243,13 @@ func (a *App) CachedAppCard(userID, botID string) (AppCard, bool) {
 	c := a.appCards()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	a.appCardsFreshLocked(c)
 	e, ok := c.m[k]
-	if !ok || e.wait != nil || e.err != nil {
+	if !ok {
 		return AppCard{}, false
+	}
+	if e.wait != nil || e.err != nil {
+		return e.last, e.hasLast
 	}
 	return e.card, true
 }
@@ -118,8 +270,12 @@ func (a *App) appCardKey(userID, botID string) string {
 var ErrNotAnApp = errors.New("not an app")
 
 // AppCardOf reads the app card of the bot user userID or the bot botID
-// (apps.profile.get bot=…&app=…), cached for appCardTTL; concurrent
-// callers share one request.
+// (apps.profile.get bot=…&app=…), cached for appCardTTL. Concurrent
+// callers share one fetch, which runs on its own clock (runAppCardFetch):
+// a caller whose context ends stops waiting without ending it for the
+// others. An app whose fetch failed is Slack's non-existent app: every
+// caller gets the error without a request until a slow reconnect or an
+// app event marks it stale.
 func (a *App) AppCardOf(ctx context.Context, userID, botID string) (AppCard, error) {
 	appID := ""
 	if userID != "" {
@@ -131,56 +287,100 @@ func (a *App) AppCardOf(ctx context.Context, userID, botID string) (AppCard, err
 			appID = u.Profile.APIAppID
 		}
 	}
-	if botID == "" && appID == "" {
-		return AppCard{}, ErrNotAnApp
-	}
 	k := a.appCardKey(userID, botID)
 	c := a.appCards()
 	c.mu.Lock()
-	if e, ok := c.m[k]; ok {
-		if w := e.wait; w != nil {
-			c.mu.Unlock()
-			select {
-			case <-w:
-			case <-ctx.Done():
-				return AppCard{}, ctx.Err()
-			}
-			c.mu.Lock()
-			e = c.m[k]
-			c.mu.Unlock()
-			if e == nil {
-				return AppCard{}, ErrNotAnApp
-			}
-			return e.card, e.err
+	a.appCardsFreshLocked(c)
+	if botID == "" && appID == "" { // no app to ask for (getAppById answers false): known, never fetched
+		if e, ok := c.m[k]; !ok || e.wait == nil {
+			c.m[k] = &appCardEntry{err: ErrNotAnApp, at: time.Now()}
 		}
-		if e.err == nil && time.Since(e.at) < appCardTTL {
-			c.mu.Unlock()
-			return e.card, nil
+		c.mu.Unlock()
+		return AppCard{}, ErrNotAnApp
+	}
+	e := c.m[k]
+	switch {
+	case e == nil || e.wait == nil && e.err == nil && time.Since(e.at) >= appCardTTL:
+		ne := &appCardEntry{wait: make(chan struct{}), app: appID}
+		if e != nil { // a stale card: kept while this one is fetched
+			ne.last, ne.hasLast = e.card, true
+		}
+		c.m[k] = ne
+		e = ne
+		go a.runAppCardFetch(c, e, botID, appID, userID)
+	case e.wait == nil && e.err != nil: // non-existent until it is marked stale
+		c.mu.Unlock()
+		return AppCard{}, e.err
+	case e.wait == nil:
+		c.mu.Unlock()
+		return e.card, nil
+	}
+	w := e.wait
+	c.mu.Unlock()
+	select {
+	case <-w:
+	case <-ctx.Done():
+		return AppCard{}, ctx.Err()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return e.card, e.err
+}
+
+// runAppCardFetch is UnknownFetchManager.fetchWithRetries for one card,
+// on the App's context: each apps.profile.get gets appCardAttempt, one
+// that times out is sent again up to appCardTries in all, and any other
+// error ends the fetch. A fetch that fails keeps the card it refetched
+// (Slack's refetcher swallows the error and marks the app fresh); with no
+// card the app is non-existent (upsertNonExistent, marked fresh with no
+// max age) until it is marked stale. Every attempt goes past the client's
+// failure backoff (slack.NoBackoff): the card's own rule decides when to
+// ask (a first read, a read after a reset, a stale card), and the guard
+// would answer the read after a reset with the failure it just forgot.
+func (a *App) runAppCardFetch(c *appCardCache, e *appCardEntry, botID, appID, userID string) {
+	var card AppCard
+	var err error
+	for try := 1; try <= appCardTries; try++ {
+		actx, cancel := context.WithTimeout(slack.NoBackoff(a.bg), appCardAttempt)
+		card, err = a.fetchAppCard(actx, botID, appID, a.botHomeTeam(botID, userID))
+		cancel()
+		if !appCardTimedOut(err) {
+			break
 		}
 	}
-	e := &appCardEntry{wait: make(chan struct{})}
-	c.m[k] = e
-	c.mu.Unlock()
-
-	card, err := a.fetchAppCard(ctx, botID, appID)
 	if err == nil && card.AppUserID == "" {
 		card.AppUserID = userID
 	}
 	c.mu.Lock()
-	e.card, e.err, e.at = card, err, time.Now()
+	e.at = time.Now()
+	switch {
+	case err == nil:
+		e.card, e.err = card, nil
+	case e.hasLast:
+		e.card, e.err = e.last, nil
+	default:
+		e.card, e.err = AppCard{}, err
+	}
+	e.last, e.hasLast = AppCard{}, false
 	close(e.wait)
 	e.wait = nil
-	if err != nil {
-		delete(c.m, k) // retry next time
-	}
 	c.mu.Unlock()
-	return card, err
 }
 
-func (a *App) fetchAppCard(ctx context.Context, botID, appID string) (AppCard, error) {
+// appCardTimedOut is fetchWithRetries' TimeoutError test: the attempt ran
+// out of time, its own limit or the request's (the client's "timeout").
+func appCardTimedOut(err error) bool {
+	var ne net.Error
+	return err != nil && (errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout())
+}
+
+func (a *App) fetchAppCard(ctx context.Context, botID, appID, home string) (AppCard, error) {
 	p := url.Values{}
 	if botID != "" {
 		p.Set("bot", botID)
+		if home != "" { // fcgE fetchProfileViaApi: bot_home_team, the homeWorkspaceId param
+			p.Set("bot_home_team", home)
+		}
 	}
 	if appID != "" {
 		p.Set("app", appID)
@@ -192,6 +392,138 @@ func (a *App) fetchAppCard(ctx context.Context, botID, appID string) (AppCard, e
 		return AppCard{}, err
 	}
 	return a.appCardOf(res.AppProfile, botID), nil
+}
+
+// botHomeTeam is the homeWorkspaceId Slack's hover card asks for the app
+// with: useProfileHoverApp's rIIG getTeamIdFromBotOrUser, sent as
+// bot_home_team (fcgE fetchProfileViaApi). In its order: the bot's
+// team_id when it is a workspace's (bots.info), else the message's
+// bot_profile.team_id when it is (botProfileTeam), else
+// getTeamIdFromBotAppUser over the member. Without it apps.profile.get
+// answers a bot the member's profile names but bots.info no longer finds
+// (most of Hack Club's #new-bots) as the org's app, not installed; with it
+// as the workspace's install, and an external Slack Connect bot as its
+// own team's.
+func (a *App) botHomeTeam(botID, userID string) string {
+	cur := a.viewerTeam()
+	if botID != "" {
+		if b, ok := a.S.Bot(botID); ok && looksLikeTeamID(b.TeamID) {
+			return b.TeamID
+		}
+		if t, ok := a.botProfileTeams.Load(botID); ok && looksLikeTeamID(t.(string)) {
+			return t.(string)
+		}
+	}
+	var u *slack.User
+	if userID != "" {
+		if m, ok := a.S.User(userID); ok {
+			u = m
+		}
+	}
+	return teamIDFromBotAppUser(u, cur)
+}
+
+// SenderBot is the bot a message's sender stands for, beside its member:
+// Emf2 maybeGetBotAndMemberByIds' bot, which MessageSender hands
+// BaseMessageSender as botId and both its hover card (ProfileHoverTrigger
+// serviceId) and its click (openProfile serviceId) ask for. The message's
+// bot_id when the store holds that bot; else the member's own bot
+// (getBotIdFromMember: an app or bot member's profile.bot_id) when it's
+// another one and the store holds it; else the message's bot_profile;
+// else whichever was tried last. A message posted with a bot that's gone
+// (an app reinstalled under a new bot) stands for its member's live bot;
+// a bot user posting with a newer bot than its profile names, for the
+// newer.
+//
+// ask (the sender's hover trigger or click is in use) asks bots.info for
+// the bots whose answer can change the pick, as getBotById would: the
+// message's bot while the member's stands in for it, then the member's
+// when it's unknown too, each with its app (getBotByMsg's app_id: the
+// message's bot_profile.app_id; the member's api_app_id), never Slack's
+// own bots (Emf2's d) or ids that don't look like a bot's. A row's draw
+// asks nothing (senderOf leaves a sender with a user or a bot_profile to
+// the member and the profile).
+func (a *App) SenderBot(m *Message, ask bool) string {
+	held := func(id string) bool {
+		if id == "" {
+			return false
+		}
+		_, ok := a.S.Bot(id)
+		return ok
+	}
+	note := func(id, app string) {
+		if ask && id != "" && !slackInternalBots[id] && botIDRe.MatchString(id) && !a.S.BotNonexistent(id) {
+			a.S.NoteMissingBotApp(id, app)
+		}
+	}
+	bot, bp := m.BotID, m.BotProfile
+	msgApp := ""
+	if bp != nil {
+		msgApp = bp.AppID
+	}
+	c, ok := bot, held(bot)
+	if !ok && m.User != "" {
+		if u, found := a.S.User(m.User); found && (u.IsBot || u.IsAppUser || u.ID == "USLACK") && !u.Deleted {
+			if mb := u.Profile.BotID; mb != "" && mb != bot {
+				note(bot, msgApp) // once it's known it's the pick
+				c, ok = mb, held(mb)
+				if !ok {
+					note(mb, u.Profile.APIAppID)
+				}
+			}
+		}
+	}
+	if !ok && bp != nil && bp.ID != "" {
+		c = bp.ID
+	}
+	return c
+}
+
+// teamIDFromBotAppUser is rIIG getTeamIdFromBotAppUser: the member's
+// workspace when its team_id is one; the viewer's for no member, one with
+// neither a team_id nor enterprise_user, Slackbot, the system user, or a
+// deactivated member of an org; else the member's Grid workspaces' (the
+// viewer's when it is among them, else the first), else the viewer's.
+func teamIDFromBotAppUser(u *slack.User, cur string) string {
+	if u == nil || u.TeamID == "" && u.EnterpriseUser == nil || u.IsSlackbot || u.ID == "USLACKBOT" || u.ID == "USLACK" {
+		return cur
+	}
+	if looksLikeTeamID(u.TeamID) {
+		return u.TeamID
+	}
+	if looksLikeEnterpriseID(u.TeamID) && u.Deleted {
+		return cur
+	}
+	if eu := u.EnterpriseUser; eu != nil && len(eu.Teams) > 0 {
+		for _, t := range eu.Teams {
+			if t == cur {
+				return cur
+			}
+		}
+		return eu.Teams[0]
+	}
+	return cur
+}
+
+// looksLikeTeamID and looksLikeEnterpriseID are uVRc's: T or E then 8 or
+// more of A-Z0-9.
+var (
+	teamIDRe       = regexp.MustCompile(`^T[A-Z0-9]{8,}$`)
+	enterpriseIDRe = regexp.MustCompile(`^E[A-Z0-9]{8,}$`)
+)
+
+func looksLikeTeamID(id string) bool       { return id != "" && teamIDRe.MatchString(id) }
+func looksLikeEnterpriseID(id string) bool { return id != "" && enterpriseIDRe.MatchString(id) }
+
+// noteBotProfileTeam remembers a message's bot_profile.team_id for its
+// bot (botHomeTeam's second source, the trigger's botProfile).
+func (a *App) noteBotProfileTeam(bot, team string) {
+	if bot == "" || team == "" {
+		return
+	}
+	if t, ok := a.botProfileTeams.Load(bot); !ok || t.(string) != team {
+		a.botProfileTeams.Store(bot, team)
+	}
 }
 
 // appCardOf maps app_profile like Slack's ToML F.
@@ -349,11 +681,18 @@ func (a *App) Team(id string, px int) (name, icon string, ok bool) {
 	}
 	a.mu.Lock()
 	name, ok = a.icon.names[id]
-	raw := a.icon.icons[id]
-	a.mu.Unlock()
-	if raw != nil {
-		icon = pickTeamIcon(raw, px)
+	k := teamIconKey{id, px}
+	icon, had := a.icon.picked[k]
+	if !had {
+		if raw := a.icon.icons[id]; raw != nil {
+			icon = pickTeamIcon(raw, px)
+			if a.icon.picked == nil {
+				a.icon.picked = map[teamIconKey]string{}
+			}
+			a.icon.picked[k] = icon // message rows read it every frame
+		}
 	}
+	a.mu.Unlock()
 	return name, icon, ok
 }
 

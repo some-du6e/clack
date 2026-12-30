@@ -28,13 +28,60 @@ func (d *srDrv) gtx() layout.Context {
 	return layout.Context{Ops: new(op.Ops), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Now: time.Now()}
 }
 
+func TestSearchQuery(t *testing.T) {
+	t.Run("searchDateMatch", testSearchDateMatch)
+	t.Run("searchDateOps", testSearchDateOps)
+	t.Run("searchQuickFilters", testSearchQuickFilters)
+	t.Run("searchQuickFilterRow", testSearchQuickFilterRow)
+	t.Run("searchDatePicker", testSearchDatePicker)
+	t.Run("searchDateRange", testSearchDateRange)
+	t.Run("searchTokenPills", testSearchTokenPills)
+	t.Run("searchToolbar", testSearchToolbar)
+	t.Run("searchFilterMatch", testSearchFilterMatch)
+	t.Run("searchMentionMatch", testSearchMentionMatch)
+	t.Run("searchFilterPick", testSearchFilterPick)
+	t.Run("searchTokens", testSearchTokens)
+	t.Run("searchPopoverFilterCompleter", testSearchPopoverFilterCompleter)
+	t.Run("searchMatchTiers", testSearchMatchTiers)
+	t.Run("searchRankOrder", testSearchRankOrder)
+	t.Run("searchRankBoostWithinTier", testSearchRankBoostWithinTier)
+	t.Run("searchRankSecondaryKeys", testSearchRankSecondaryKeys)
+	t.Run("searchRankGroupDMMembers", testSearchRankGroupDMMembers)
+	t.Run("searchMpdmNames", testSearchMpdmNames)
+	t.Run("searchRankLimitAndKeepAll", testSearchRankLimitAndKeepAll)
+	t.Run("searchMerge", testSearchMerge)
+	t.Run("searchMergeTiers", testSearchMergeTiers)
+	t.Run("searchNoScatteredMatches", testSearchNoScatteredMatches)
+	t.Run("searchBoldRanges", testSearchBoldRanges)
+	t.Run("searchFileRowIcon", testSearchFileRowIcon)
+	t.Run("searchPopoverBox", testSearchPopoverBox)
+	t.Run("searchPopColors", testSearchPopColors)
+	t.Run("searchRunStyles", testSearchRunStyles)
+	t.Run("searchMsgBadge", testSearchMsgBadge)
+	t.Run("searchParse", testSearchParse)
+	t.Run("searchParseEdgeCases", testSearchParseEdgeCases)
+	t.Run("searchSetToggle", testSearchSetToggle)
+	t.Run("searchRefID", testSearchRefID)
+	t.Run("searchDates", testSearchDates)
+	t.Run("searchHighlight", testSearchHighlight)
+	t.Run("searchFlatten", testSearchFlatten)
+	t.Run("searchSplitWords", testSearchSplitWords)
+	t.Run("searchPushMRU", testSearchPushMRU)
+	t.Run("searchRecents", testSearchRecents)
+	t.Run("searchParseModifiers", testSearchParseModifiers)
+	t.Run("searchDatePresetsAndCounts", testSearchDatePresetsAndCounts)
+	t.Run("searchParseSlackModifiers", testSearchParseSlackModifiers)
+	t.Run("searchDateLabel", testSearchDateLabel)
+	t.Run("searchExactNameRules", testSearchExactNameRules)
+}
+
 // matchIncompleteDateFilter and getDateModifierAtCaret: before:, after:
 // or on: (a "-" kept, any case) at the start or after whitespace, its
 // value a partial date (isPartialDateValue takes one digit of the day:
 // a whole date isn't partial any more); the date runs on through the
 // word after the caret; a token ending the text before the caret matches
 // nothing.
-func TestSearchDateMatch(t *testing.T) {
+func testSearchDateMatch(t *testing.T) {
 	cases := []struct {
 		text               string
 		ok                 bool
@@ -101,7 +148,7 @@ func TestSearchDateMatch(t *testing.T) {
 
 // opsWithCompletedDateToken, opsWithCompletedRangeToken,
 // opsWithBareModifierRemoved and getRangeAnchorPrefixLength.
-func TestSearchDateOps(t *testing.T) {
+func testSearchDateOps(t *testing.T) {
 	ps := []srPiece{srText("zephyr before:2026-1")}
 	m, _ := srDateAt(ps, -1)
 	b := srJoin(srWithDateToken(ps, m, srDateToken("before", "2026-11-05", false)))
@@ -143,7 +190,7 @@ func TestSearchDateOps(t *testing.T) {
 // and takes it out again; a mention typed after "from:" counts as the
 // filter and goes with its "from:"; Last 7 days is after: a week ago and
 // before: tomorrow; In this channel follows the conversation on screen.
-func TestSearchQuickFilters(t *testing.T) {
+func testSearchQuickFilters(t *testing.T) {
 	e := srNewEnv(t, false)
 	p := NewSearchPopover(e.h, "", image.Rectangle{})
 	d := &srDrv{size: image.Pt(1280, 800), w: p}
@@ -268,7 +315,7 @@ func TestSearchQuickFilters(t *testing.T) {
 // The filter button toggles the row ("Show filters" / "Hide filters");
 // the row hides under a completer's menu; a box opening with a token
 // shows it; pills that don't fit go to the + menu.
-func TestSearchQuickFilterRow(t *testing.T) {
+func testSearchQuickFilterRow(t *testing.T) {
 	e := srNewEnv(t, false)
 	p := NewSearchPopover(e.h, fakeslack.SearchWord, image.Rectangle{})
 	d := &srDrv{size: image.Pt(1280, 800), w: p}
@@ -349,7 +396,7 @@ func TestSearchQuickFilterRow(t *testing.T) {
 // its footer hide); ↓ moves into its grid, → a day, Enter completes the
 // token; Escape closes it until the modifier changes; the typed month is
 // the one shown.
-func TestSearchDatePicker(t *testing.T) {
+func testSearchDatePicker(t *testing.T) {
 	e := srNewEnv(t, false)
 	p := NewSearchPopover(e.h, "", image.Rectangle{})
 	d := &srDrv{size: image.Pt(1280, 800), w: p}
@@ -357,7 +404,7 @@ func TestSearchDatePicker(t *testing.T) {
 	d.frame()
 	srType(d, p, "zephyr before:")
 	d.until(t, "the date picker", func() bool { return p.dpk.open && p.dpk.cal != nil && !p.dpk.rect.Empty() })
-	if p.rect.Dy() != dp(d.gtx(), 48)+1 {
+	if p.rect.Dy() != dp(d.gtx(), srInputRowH)+1 {
 		t.Errorf("card %v: the list didn't hide under the picker", p.rect)
 	}
 	x := d.scan()
@@ -367,7 +414,7 @@ func TestSearchDatePicker(t *testing.T) {
 	if w := p.dpk.rect.Dx(); w != 333 {
 		t.Errorf("surface %d wide, want 333", w)
 	}
-	if p.dpk.rect.Min.Y != p.rect.Min.Y+49 {
+	if p.dpk.rect.Min.Y != p.rect.Min.Y+srInputRowH+1 {
 		t.Errorf("surface top %d, card %v", p.dpk.rect.Min.Y, p.rect)
 	}
 	d.press(key.NameDownArrow)
@@ -421,7 +468,7 @@ func TestSearchDatePicker(t *testing.T) {
 // calendar without future days; the first pick completes after:, the
 // second before: and ends range mode; closing after the first pick drops
 // the bare before:.
-func TestSearchDateRange(t *testing.T) {
+func testSearchDateRange(t *testing.T) {
 	e := srNewEnv(t, false)
 	p := NewSearchPopover(e.h, "zephyr", image.Rectangle{})
 	d := &srDrv{size: image.Pt(1280, 800), w: p}
@@ -484,7 +531,7 @@ func TestSearchDateRange(t *testing.T) {
 // A filter token's modifier sits after the pill's margin and icon column
 // (24px), its value is bold; the icon's click deletes the token and the
 // space after it.
-func TestSearchTokenPills(t *testing.T) {
+func testSearchTokenPills(t *testing.T) {
 	e := srNewEnv(t, false)
 	p := NewSearchPopover(e.h, "", image.Rectangle{})
 	d := &srDrv{size: image.Pt(1280, 800), w: p}
@@ -561,7 +608,7 @@ func (h *srSplitHost) OpenSearchInChannel(ch string) { h.searches = append(h.sea
 // channel's Search in channel, a recent search's Copy search query and
 // Delete; Tab focuses the first button, Enter runs it; the footer reads
 // "Tab Actions".
-func TestSearchToolbar(t *testing.T) {
+func testSearchToolbar(t *testing.T) {
 	e := srNewEnv(t, false)
 	sh := &srSplitHost{tzHost: e.h}
 	labels := func(p *SearchPopover) string {
@@ -676,6 +723,7 @@ func TestSearchToolbar(t *testing.T) {
 		t.Fatalf("history actions %q", got)
 	}
 	p.tb.run = 1
+	d.now = time.Now() // the test's clock from the copy on
 	d.frame()
 	if _, data, ok := d.r.WriteClipboard(); !ok || string(data) != "alpha launch" {
 		t.Errorf("copied %q %v", data, ok)
@@ -683,6 +731,13 @@ func TestSearchToolbar(t *testing.T) {
 	if p.tb.active != 1 {
 		t.Error("Copy search query didn't show Query copied!")
 	}
+	// a frame 100 ms on, before its 3 s are up (the pointer moved), asks
+	// for the label's end again (persisted_test.go)
+	d.now = d.now.Add(100 * time.Millisecond)
+	if at := wakesDuring(d.frame); !asked(at, p.tb.until) {
+		t.Errorf("a frame while Query copied! shows asked for %v, not its end at %v", at, p.tb.until)
+	}
+	d.now = time.Time{}
 	p.tb.run = 2
 	d.frame()
 	d.until(t, "search.delete", func() bool { return len(e.fs.SearchForms("search.delete")) == 1 })

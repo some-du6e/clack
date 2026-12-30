@@ -164,7 +164,7 @@ def labels(r, dense):
         return ""
     return ('<div class="c-message_kit__labels p-message_pane_message__message_label c-message_kit__labels--%s">'
             '<div class="c-message_kit__labels__label c-message_kit__labels--pinned"><span class="c-message_kit__labels__icon" style="display:flex;justify-content:flex-end">%s</span>'
-            '<span class="c-message_kit__labels__text">Pinned by you</span></div></div>' % ("dense" if dense else "light", svg("thumb-tack-filled", 13)))
+            '<span class="c-message_kit__labels__text">Pinned by you</span></div></div>' % ("dense" if dense else "light", svg("pin-filled", 13)))
 
 
 def gutter(left, right, dense, has_left=True):
@@ -203,7 +203,7 @@ def wrap(r, inner, extra=""):
 
 
 def system_row(r, dense):
-    icon = "user-plus"
+    icon = "user-add"
     text = '<span class="text__nwvni">%s</span>' % E(r["Text"])
     if dense:
         body = ('<div class="c-message__body c-message__body--automated c-message__system_message"><div class="container__OsSxI containerCompact__TswCu">'

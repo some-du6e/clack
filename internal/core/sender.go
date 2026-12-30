@@ -142,6 +142,9 @@ const avatarPx = 72
 func (a *App) senderOf(v *Message, m *slack.Message) {
 	v.Username = m.Username
 	v.Icons = iconsOf(m.Icons)
+	if m.BotProfile != nil && m.BotProfile.ID != "" && m.BotProfile.UserID != "" {
+		a.S.NoteBotUserID(m.BotProfile.ID, m.BotProfile.UserID)
+	}
 	if v.BotProfile != nil {
 		if ic := iconsOf(&m.BotProfile.Icons); ic != nil {
 			v.BotProfile.Icons = *ic

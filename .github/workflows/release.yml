@@ -32,71 +32,79 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' && !github.event.inputs.tag }}
 
 env:
+  GOGC: "1000"
   GIO_DEPS: libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config
   NFPM_VERSION: 2.48.0
   APPIMAGETOOL_VERSION: 1.9.1
   GO_WINRES_VERSION: v0.3.3
 
 jobs:
-  meta:
-    runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.v.outputs.tag }}
-      version: ${{ steps.v.outputs.version }}
-      num: ${{ steps.v.outputs.num }}
-      ref: ${{ steps.v.outputs.ref }}
-      publish: ${{ steps.v.outputs.publish }}
-      prerelease: ${{ steps.v.outputs.prerelease }}
-    steps:
-      - id: v
-        env:
-          INPUT_TAG: ${{ github.event.inputs.tag }}
-        run: |
-          set -eu
-          if [ -n "$INPUT_TAG" ]; then
-            tag=$INPUT_TAG ref=refs/tags/$INPUT_TAG publish=true
-          elif [ "$GITHUB_REF_TYPE" = tag ]; then
-            tag=$GITHUB_REF_NAME ref=$GITHUB_SHA publish=true
-          else
-            tag="v0.0.0-dev+${GITHUB_SHA::7}" ref=$GITHUB_SHA publish=false
-          fi
-          version=${tag#v}
-          # numeric x.y.z for Info.plist, the Windows version resource and Inno Setup
-          num=$(printf '%s\n' "$version" | grep -oE '^[0-9]+\.[0-9]+\.[0-9]+' || true)
-          if [ "${tag#v}" = "$tag" ] || [ -z "$num" ]; then
-            echo "::error::tag '$tag' must look like v1.2.3 or v1.2.3-something"; exit 1
-          fi
-          case $tag in *-*) prerelease=true ;; *) prerelease=false ;; esac
-          {
-            echo "tag=$tag"; echo "version=$version"; echo "num=$num"; echo "ref=$ref"
-            echo "publish=$publish"; echo "prerelease=$prerelease"
-          } | tee -a "$GITHUB_OUTPUT"
-
-  # Same tests as ci.yml, on the same runner image (the 22.04 package
+  # Same tests as ci.yml, sharded across 6 runners like ci's linux-test (~4m
+  # instead of ~14m on one runner), on the same runner image (the 22.04 package
   # builders below lay out text 1px differently in internal/ui/slackc).
   test:
+    name: test (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/4, 2/4, 3/4, 4/4, rest 1/2, rest 2/2]
     runs-on: ubuntu-latest
-    needs: meta
+    timeout-minutes: 15 # budget, min (sharded like ci's linux-test, ~4m per shard): docs/CI-SPEED.md
+    permissions:
+      contents: read
+      actions: read # prior: ci's runs and jobs
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.ref }}
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+      # the tag, version and publish decision (TAG, VERSION, NUM): each
+      # job works them out itself rather than queueing behind a meta job
+      - id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        # the script as this run's workflow has it, from its own commit: a tag
+        # cut before it (a republish with -f tag=) has none in its tree
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/release-meta.sh" > "$RUNNER_TEMP/release-meta.sh"
+          bash "$RUNNER_TEMP/release-meta.sh"
+      # The same suite already passed on this tree in ci's full-test (this
+      # job step for step): a second run adds no coverage, only flakes, so
+      # it's skipped, and the summary links the run that passed
+      # (prior-full-test.sh, docs/CI-SPEED.md "The release's test job")
+      - id: prior
+        name: ci's full-test passed on this tree already?
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git show "$GITHUB_SHA:.github/scripts/prior-full-test.sh" > "$RUNNER_TEMP/prior-full-test.sh"
+          bash "$RUNNER_TEMP/prior-full-test.sh"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        if: ${{ steps.prior.outputs.passed != 'true' }}
         with:
           go-version-file: go.mod
-          cache: false # release binaries build from a clean module/build cache
+          cache: true # test shards reuse Go/Gio build cache; release binaries below still build clean
       - name: gio deps
+        if: ${{ steps.prior.outputs.passed != 'true' }}
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
       - name: test
-        # one job runs every package (ci shards internal/ui across jobs);
-        # internal/ui alone passed Go's 10m default on 2026-11-13 (v0.1.0-alpha.64's
-        # run 43503494822 timed out), so give the whole suite room
-        run: go test -timeout 30m ./...
+        if: ${{ steps.prior.outputs.passed != 'true' }}
+        env:
+          GOGC: "100"
+          SHARD: ${{ matrix.shard }}
+          HEAVY: github.com/some-du6e/clack/internal/ui,github.com/some-du6e/clack/internal/ui/messages
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/test-shard.py" > "$RUNNER_TEMP/test-shard.py"
+          git show "$GITHUB_SHA:.github/test-times.json" > "$RUNNER_TEMP/test-times.json"
+          case $SHARD in rest*) set -- --rest --part "${SHARD#rest }" ;; *) set -- --shard "$SHARD" --split 2 --times "$RUNNER_TEMP/test-times.json" ;; esac
+          python3 "$RUNNER_TEMP/test-shard.py" run --heavy "$HEAVY" "$@" --out "$RUNNER_TEMP/shard"
 
   linux:
     name: linux-${{ matrix.arch }}
-    needs: [meta]
     strategy:
       fail-fast: false
       matrix:
@@ -105,15 +113,26 @@ jobs:
           - { runner: ubuntu-22.04, arch: amd64, rpmarch: x86_64, aiarch: x86_64, nfpmarch: x86_64 }
           - { runner: ubuntu-22.04-arm, arch: arm64, rpmarch: aarch64, aiarch: aarch64, nfpmarch: arm64 }
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15 # budget, min (p95 4.5): docs/CI-SPEED.md
     env:
-      TAG: ${{ needs.meta.outputs.tag }}
-      VERSION: ${{ needs.meta.outputs.version }}
       ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.ref }}
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+      # the tag, version and publish decision (TAG, VERSION, NUM): each
+      # job works them out itself rather than queueing behind a meta job
+      - id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        # the script as this run's workflow has it, from its own commit: a tag
+        # cut before it (a republish with -f tag=) has none in its tree
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/release-meta.sh" > "$RUNNER_TEMP/release-meta.sh"
+          bash "$RUNNER_TEMP/release-meta.sh"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -123,7 +142,7 @@ jobs:
       - name: build
         run: |
           mkdir -p build/linux dist
-          CGO_ENABLED=1 go build -trimpath -ldflags="-s -w -X main.version=$TAG" -o build/linux/clack ./cmd/clack
+          CGO_ENABLED=1 go build -trimpath -gcflags=all=-dwarf=false -ldflags="-s -w -X main.version=$TAG" -o build/linux/clack ./cmd/clack
           build/linux/clack -version | tee /dev/stderr | grep -qF "$TAG"
           echo "linked libraries:"; readelf -d build/linux/clack | grep NEEDED
           echo "glibc symbol versions:"; objdump -T build/linux/clack | grep -oE 'GLIBC_[0-9.]+' | sort -uV | tail -3
@@ -168,6 +187,7 @@ jobs:
           app=build/AppDir
           mkdir -p $app/usr/bin $app/usr/share/applications
           cp build/linux/clack $app/usr/bin/clack
+          sh packaging/linux/bundle-appimage-libs.sh build/linux/clack "$app"
           cp packaging/linux/AppRun $app/AppRun && chmod +x $app/AppRun
           cp packaging/linux/clack.desktop $app/clack.desktop
           cp packaging/linux/clack.desktop $app/usr/share/applications/clack.desktop
@@ -229,16 +249,42 @@ jobs:
           done
           EOF
           d="-v $PWD/dist:/dist:ro -v $RUNNER_TEMP/check.sh:/check.sh:ro"
+          pids=""
           for img in debian:12 ubuntu:22.04 ubuntu:24.04; do
-            echo "::group::$img"
-            docker run --rm $d $img sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq && apt-get install -y -qq /dist/*.deb >/dev/null && sh /check.sh && apt-get remove -y -qq clack >/dev/null && ! test -e /usr/bin/clack'
-            echo "::endgroup::"
+            (
+              docker run --rm $d $img sh -c 'export DEBIAN_FRONTEND=noninteractive; o="-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"; timeout 300 apt-get $o update -qq && timeout 600 apt-get $o install -y -qq /dist/*.deb >/dev/null && sh /check.sh && apt-get remove -y -qq clack >/dev/null && ! test -e /usr/bin/clack'
+            ) > "$RUNNER_TEMP/distro-${img//:/-}.log" 2>&1 &
+            pids="$pids $!:$img"
           done
           for img in fedora:41 fedora:42; do
+            (
+              docker run --rm $d $img sh -c 'timeout 600 dnf install -y -q --setopt=timeout=30 --setopt=retries=3 /dist/*.rpm && sh /check.sh && dnf remove -y -q clack && ! test -e /usr/bin/clack'
+            ) > "$RUNNER_TEMP/distro-${img//:/-}.log" 2>&1 &
+            pids="$pids $!:$img"
+          done
+          (
+            docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 sh -c '
+              set -eu
+              export DEBIAN_FRONTEND=noninteractive
+              o="-o Acquire::Retries=2 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30"
+              timeout 300 apt-get $o update -qq
+              timeout 600 apt-get $o install -y -qq --no-install-recommends libx11-6 libegl1 libxcb1 >/dev/null
+              ! ldconfig -p | grep -qF libxkbcommon-x11.so.0
+              cd "$(mktemp -d)"
+              /dist/Clack-*.AppImage --appimage-extract >/dev/null
+              squashfs-root/AppRun -version | grep -qF "'"$TAG"'"
+            '
+          ) > "$RUNNER_TEMP/distro-appimage-minimal.log" 2>&1 &
+          pids="$pids $!:appimage-minimal"
+          rc=0
+          for item in $pids; do
+            pid="${item%%:*}"; img="${item#*:}"
             echo "::group::$img"
-            docker run --rm $d $img sh -c 'dnf install -y -q /dist/*.rpm && sh /check.sh && dnf remove -y -q clack && ! test -e /usr/bin/clack'
+            if ! wait "$pid"; then rc=1; fi
+            cat "$RUNNER_TEMP/distro-${img//:/-}.log"
             echo "::endgroup::"
           done
+          exit $rc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-linux-${{ matrix.arch }}
@@ -246,17 +292,25 @@ jobs:
           if-no-files-found: error
 
   windows:
-    needs: [meta]
     runs-on: ubuntu-latest
-    env:
-      TAG: ${{ needs.meta.outputs.tag }}
-      VERSION: ${{ needs.meta.outputs.version }}
-      NUM: ${{ needs.meta.outputs.num }}
+    timeout-minutes: 15 # budget, min (p95 4.3): docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.ref }}
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+      # the tag, version and publish decision (TAG, VERSION, NUM): each
+      # job works them out itself rather than queueing behind a meta job
+      - id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        # the script as this run's workflow has it, from its own commit: a tag
+        # cut before it (a republish with -f tag=) has none in its tree
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/release-meta.sh" > "$RUNNER_TEMP/release-meta.sh"
+          bash "$RUNNER_TEMP/release-meta.sh"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -273,32 +327,38 @@ jobs:
         run: |
           set -eu
           mkdir -p dist
+          pids=""
           for arch in amd64 arm64; do
-            mkdir -p build/windows-$arch/Clack
-            cgo=0; cc=; if [ $arch = amd64 ]; then cgo=1; cc=x86_64-w64-mingw32-gcc; fi
-            CGO_ENABLED=$cgo CC=$cc GOOS=windows GOARCH=$arch go build -trimpath -ldflags="-s -w -H windowsgui -X main.version=$TAG" -o build/windows-$arch/Clack/Clack.exe ./cmd/clack
-            cp packaging/windows/README.txt build/windows-$arch/Clack/README.txt
-            cp LICENSE build/windows-$arch/Clack/LICENSE.txt
-            cp THIRD_PARTY_NOTICES.md build/windows-$arch/Clack/THIRD_PARTY_NOTICES.md
-            target=windows/$arch; extra=()
-            if [ $cgo = 1 ]; then
-              target=$target/cgo
-              # cgo links the MinGW-w64 runtime (gdtoa, mingw_pformat, the x86
-              # libm, crt2) into Clack.exe, which go list can't see: the build
-              # machine's package records its licences
-              mingw=/usr/share/doc/mingw-w64-x86-64-dev/copyright
-              test -s $mingw
-              extra=(--extra "the MinGW-w64 runtime cgo links into Clack.exe, as the build machine's mingw-w64-x86-64-dev records it=$mingw")
-            fi
-            python3 tools/licenses.py --target $target "${extra[@]}" --for "Clack for Windows ($arch)" -o build/windows-$arch/Clack/THIRD_PARTY_LICENSES.txt ./cmd/clack
-            (cd build/windows-$arch && zip -9 -r "../../dist/Clack-${VERSION}-windows-$arch.zip" Clack)
-            unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | tee /dev/stderr | grep -q 'Clack/LICENSE.txt'
-            unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | grep -q 'Clack/THIRD_PARTY_NOTICES.md'
-            unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | grep -q 'Clack/THIRD_PARTY_LICENSES.txt'
-            if [ $cgo = 1 ]; then
-              unzip -p "dist/Clack-${VERSION}-windows-$arch.zip" Clack/THIRD_PARTY_LICENSES.txt | grep -qF 'the MinGW-w64 runtime cgo links into Clack.exe'
-            fi
+            (
+              set -eu
+              mkdir -p build/windows-$arch/Clack
+              cgo=0; cc=; if [ $arch = amd64 ]; then cgo=1; cc=x86_64-w64-mingw32-gcc; fi
+              CGO_ENABLED=$cgo CC=$cc GOOS=windows GOARCH=$arch go build -trimpath -gcflags=all=-dwarf=false -ldflags="-s -w -H windowsgui -X main.version=$TAG" -o build/windows-$arch/Clack/Clack.exe ./cmd/clack
+              cp packaging/windows/README.txt build/windows-$arch/Clack/README.txt
+              cp LICENSE build/windows-$arch/Clack/LICENSE.txt
+              cp THIRD_PARTY_NOTICES.md build/windows-$arch/Clack/THIRD_PARTY_NOTICES.md
+              target=windows/$arch; extra=()
+              if [ $cgo = 1 ]; then
+                target=$target/cgo
+                # cgo links the MinGW-w64 runtime (gdtoa, mingw_pformat, the x86
+                # libm, crt2) into Clack.exe, which go list can't see: the build
+                # machine's package records its licences
+                mingw=/usr/share/doc/mingw-w64-x86-64-dev/copyright
+                test -s $mingw
+                extra=(--extra "the MinGW-w64 runtime cgo links into Clack.exe, as the build machine's mingw-w64-x86-64-dev records it=$mingw")
+              fi
+              python3 tools/licenses.py --target $target "${extra[@]}" --for "Clack for Windows ($arch)" -o build/windows-$arch/Clack/THIRD_PARTY_LICENSES.txt ./cmd/clack
+              (cd build/windows-$arch && zip -6 -r "../../dist/Clack-${VERSION}-windows-$arch.zip" Clack)
+              unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | tee /dev/stderr | grep -q 'Clack/LICENSE.txt'
+              unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | grep -q 'Clack/THIRD_PARTY_NOTICES.md'
+              unzip -l "dist/Clack-${VERSION}-windows-$arch.zip" | grep -q 'Clack/THIRD_PARTY_LICENSES.txt'
+              if [ $cgo = 1 ]; then
+                unzip -p "dist/Clack-${VERSION}-windows-$arch.zip" Clack/THIRD_PARTY_LICENSES.txt | grep -qF 'the MinGW-w64 runtime cgo links into Clack.exe'
+              fi
+            ) &
+            pids="$pids $!"
           done
+          for pid in $pids; do wait "$pid"; done
       - name: check resources in Clack.exe
         run: |
           set -eu
@@ -324,12 +384,9 @@ jobs:
           if-no-files-found: error
 
   windows-installer:
-    needs: [meta, windows]
+    needs: [windows]
     runs-on: windows-latest
-    env:
-      TAG: ${{ needs.meta.outputs.tag }}
-      VERSION: ${{ needs.meta.outputs.version }}
-      NUM: ${{ needs.meta.outputs.num }}
+    timeout-minutes: 15 # budget, min (p95 1.3): docs/CI-SPEED.md
     defaults:
       run:
         shell: pwsh
@@ -337,7 +394,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.ref }}
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+      # the tag, version and publish decision (TAG, VERSION, NUM): each
+      # job works them out itself rather than queueing behind a meta job
+      - id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        # the script as this run's workflow has it, from its own commit: a tag
+        # cut before it (a republish with -f tag=) has none in its tree
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/release-meta.sh" > "$RUNNER_TEMP/release-meta.sh"
+          bash "$RUNNER_TEMP/release-meta.sh"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: windows-amd64-exe
@@ -360,7 +429,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
           if (-not (Test-Path $iscc)) {
-            choco install innosetup -y --no-progress
+            choco install innosetup -y --no-progress --execution-timeout=300
             if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
           }
           & $iscc /Qp "/DAppVersion=$env:VERSION" "/DAppVersionNum=$env:NUM.0" "/DSourceExe=$PWD\build\windows-amd64\Clack.exe" "/DLicensesTxt=$PWD\build\windows-amd64\THIRD_PARTY_LICENSES.txt" "/DOutputDir=$PWD\dist" packaging\windows\clack.iss
@@ -446,19 +515,28 @@ jobs:
           if-no-files-found: error
 
   macos:
-    needs: [meta]
     runs-on: macos-latest
+    timeout-minutes: 15 # budget, min (p95 4.3): docs/CI-SPEED.md
     env:
-      TAG: ${{ needs.meta.outputs.tag }}
-      VERSION: ${{ needs.meta.outputs.version }}
-      NUM: ${{ needs.meta.outputs.num }}
       # Go 1.24 needs macOS 11; keep the cgo objects at the same floor.
       MACOSX_DEPLOYMENT_TARGET: '11.0'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-          ref: ${{ needs.meta.outputs.ref }}
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+      # the tag, version and publish decision (TAG, VERSION, NUM): each
+      # job works them out itself rather than queueing behind a meta job
+      - id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        # the script as this run's workflow has it, from its own commit: a tag
+        # cut before it (a republish with -f tag=) has none in its tree
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/release-meta.sh" > "$RUNNER_TEMP/release-meta.sh"
+          bash "$RUNNER_TEMP/release-meta.sh"
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -468,8 +546,11 @@ jobs:
           set -eu
           mkdir -p build dist
           flags="-s -w -X main.version=$TAG"
-          CGO_ENABLED=1 GOARCH=arm64 CC="clang -arch arm64" go build -trimpath -ldflags="$flags" -o build/clack-arm64 ./cmd/clack
-          CGO_ENABLED=1 GOARCH=amd64 CC="clang -arch x86_64" go build -trimpath -ldflags="$flags" -o build/clack-amd64 ./cmd/clack
+          CGO_ENABLED=1 GOARCH=arm64 CC="clang -arch arm64" go build -trimpath -gcflags=all=-dwarf=false -ldflags="$flags" -o build/clack-arm64 ./cmd/clack &
+          p1=$!
+          CGO_ENABLED=1 GOARCH=amd64 CC="clang -arch x86_64" go build -trimpath -gcflags=all=-dwarf=false -ldflags="$flags" -o build/clack-amd64 ./cmd/clack &
+          p2=$!
+          wait "$p1" "$p2"
           lipo -create -output build/clack build/clack-arm64 build/clack-amd64
           lipo -info build/clack
           lipo build/clack -verify_arch arm64 x86_64
@@ -518,6 +599,21 @@ jobs:
             echo "hdiutil create failed (try $i)"; sleep 5
           done
           test -f "$dmg"
+          # Per-arch DMGs (~half the size for auto-updates) alongside the universal DMG
+          for arch in arm64 amd64; do
+            stage="build/dmg-${arch}"
+            mkdir -p "$stage"
+            ditto build/Clack.app "$stage/Clack.app"
+            cp "build/clack-${arch}" "$stage/Clack.app/Contents/MacOS/clack"
+            codesign --force --deep --sign - --entitlements packaging/macos/Clack.entitlements "$stage/Clack.app"
+            ln -s /Applications "$stage/Applications"
+            admg="dist/Clack-${VERSION}-macos-${arch}.dmg"
+            for i in 1 2 3 4 5; do
+              hdiutil create -volname Clack -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$admg" && break
+              echo "hdiutil create ${arch} failed (try $i)"; sleep 5
+            done
+            test -f "$admg"
+          done
       - name: check zip + dmg
         run: |
           set -eu
@@ -545,12 +641,29 @@ jobs:
   publish:
     permissions:
       contents: write # gh release create/upload
-    needs: [meta, test, linux, windows, windows-installer, macos]
-    if: needs.meta.outputs.publish == 'true'
+    needs: [test, linux, windows, windows-installer, macos]
+    # release-meta.sh's publish=true: a tag push, or a dispatch naming a tag
+    if: github.event.inputs.tag != '' || github.ref_type == 'tag'
     runs-on: ubuntu-latest
-    env:
-      TAG: ${{ needs.meta.outputs.tag }}
+    timeout-minutes: 15 # budget, min (p95 0.5): docs/CI-SPEED.md
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.sha }}
+          sparse-checkout: .github/scripts
+      # the tag, version and publish decision (TAG, VERSION, NUM): each
+      # job works them out itself rather than queueing behind a meta job
+      - id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        # the script as this run's workflow has it, from its own commit: a tag
+        # cut before it (a republish with -f tag=) has none in its tree
+        run: |
+          git fetch -q --depth=1 origin "$GITHUB_SHA"
+          git show "$GITHUB_SHA:.github/scripts/release-meta.sh" > "$RUNNER_TEMP/release-meta.sh"
+          bash "$RUNNER_TEMP/release-meta.sh"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: dist-*
@@ -561,7 +674,7 @@ jobs:
       - name: publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PRERELEASE: ${{ needs.meta.outputs.prerelease }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
         # Files go up to a draft, published only once every one is uploaded:
         # the releases API (which Clack's update check reads) hides drafts, so
         # no Clack sees a release with files missing or half uploaded, and a

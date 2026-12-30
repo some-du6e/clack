@@ -110,6 +110,23 @@ func testCard(member bool) *rt.Attachment {
 	return a
 }
 
+// InlineChannelEntity's icon sits 2px before the channel's name
+// (.c-inline_channel_icon--space{margin-right:2px}).
+func TestMsgCardChannelIconGap(t *testing.T) {
+	a := testCard(true)
+	v := layoutAt(newTestStyle(), doc(rt.Block{Kind: rt.AttachmentBlock, Att: a}), Options{}, 600)
+	name := findFrag(t, &v.d, "release")
+	for i := range v.d.frags {
+		if f := &v.d.frags[i]; f.url == iconURL+"hash" {
+			if gap := name.x - (f.x + f.w); !near(gap, 2) {
+				t.Errorf("icon to name %.1fpx, want 2", gap)
+			}
+			return
+		}
+	}
+	t.Fatal("no hash icon")
+}
+
 // cardTargets finds the card's time and context link targets.
 func cardTargets(t *testing.T, v *View, a *rt.Attachment) (tm, ctx int16) {
 	t.Helper()
@@ -335,4 +352,22 @@ func TestDecorationShots(t *testing.T) {
 			}
 		}
 	}
+}
+
+// A message unfurl's pretext sits above its card
+// (c-message_attachment_with_pretext).
+func TestMsgCardPretext(t *testing.T) {
+	a := testCard(true)
+	a.Pretext = []rt.Span{{Kind: rt.Text, Text: "above"}}
+	v := layoutAt(newTestStyle(), doc(rt.Block{Kind: rt.AttachmentBlock, Att: a}), Options{}, 600)
+	pre := findFrag(t, &v.d, "above")
+	for _, b := range v.d.boxes {
+		if b.kind == bBorder {
+			if pre.y >= b.r.Min.Y {
+				t.Errorf("pretext at %v, card from %d", pre.y, b.r.Min.Y)
+			}
+			return
+		}
+	}
+	t.Fatal("no card border")
 }

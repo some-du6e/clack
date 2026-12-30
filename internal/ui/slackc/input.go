@@ -63,16 +63,23 @@ func (p *painter) img(b *box, r rectF) {
 	if im == nil || src == "" || r.empty() {
 		return
 	}
-	img, ok := im.Get(src, 0)
+	src = p.v.imageURL(src)
+	var img paint.ImageOp
+	ok := false
+	if src != "" {
+		img, ok = im.Get(src, 0)
+	}
 	if !ok {
-		if im.Failed(src, 0) {
+		// a page shows the alt text until (or unless) the picture comes
+		if src == "" || p.v.page != nil || im.Failed(src, 0) {
 			if alt, _ := b.n.AttrString("alt"); alt != "" {
 				st := &b.st
 				sh := word(p.v.face(st), alt)
 				_, _, fa, _ := p.v.metrics(st)
 				p.drawWord(sh, r.x0, r.y0+fa, p.col(st.Color), st)
 			}
-		} else {
+		}
+		if src != "" && !im.Failed(src, 0) {
 			p.v.pendingImg = true
 		}
 		return
@@ -388,10 +395,8 @@ func (p *painter) input(b *box, r rectF, visible bool) {
 		}
 	}
 	v.focusEvents(s, b)
-	if ed.Len() == 0 {
-		v.setState(b, css.StatePlaceholderShown, true)
-	} else {
-		v.setState(b, css.StatePlaceholderShown, false)
+	if v.setState(b, css.StatePlaceholderShown, ed.Len() == 0) {
+		v.invalidate(s)
 	}
 	if !visible {
 		return

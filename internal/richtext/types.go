@@ -63,7 +63,7 @@ const (
 // Span is one run of inline content.
 type Span struct {
 	Kind  SpanKind
-	Text  string // display text, already unescaped and resolved ("@karim", "#general", "@here", formatted date); never contains "\n" (see Break)
+	Text  string // display text, already unescaped and resolved ("@karim", "#general", "@here", formatted date); never contains "\n" (see Break) unless Br is a raw kind
 	Style Style
 	URL   string // Link: target. Emoji: image URL (custom or Slack CDN standard).
 	ID    string // User/Channel/Usergroup id; Emoji: name (with ::skin-tone-N); Broadcast: "here"|"channel"|"everyone"; Date: unix seconds
@@ -80,8 +80,11 @@ type Span struct {
 	Parts *SpanParts
 
 	// ChannelTab (tabslug.go): the channel's icon before its name ("" for
-	// "#name") and the channel's name.
+	// "#name") and the channel's name. MessageMention (msgmention.go):
+	// Chan is the linked message's conversation id (ID its ts), ThreadTS
+	// its thread_ts; Slack's MessageMention jumps with the three.
 	ChIcon, Chan string
+	ThreadTS     string
 
 	// Hidden (User): a member the viewer hid, in a rollup or a system
 	// message's text (RollupName, boot-shared quVX): Text is "Name hidden"
@@ -98,7 +101,9 @@ type Span struct {
 
 	// Br (Break) is how a rich_text newline draws (BrKind). Every "\n"
 	// stays one Break whatever its Br, so plain text, copy and the
-	// newline budgets count the newlines the message has.
+	// newline budgets count the newlines the message has. On a Text span
+	// a raw kind (BrRaw…) says Text is a long rich_text element's text
+	// kept whole (rawtext.go), its newlines in it.
 	Br BrKind
 
 	// Pending (User, Channel, Usergroup in a canvas): the store can't
@@ -106,6 +111,11 @@ type Span struct {
 	// a control as Quip's slack-control-missing-content skeleton, never
 	// its id (core NameCanvasMention, richview canvasMissing).
 	Pending bool
+
+	// Control (Link in a canvas): the link is a Quip control's, a canvas,
+	// file, message or list mention (canvas/parse.go), not a link in the
+	// text: a save has to keep the control, never write it as a link.
+	Control bool
 }
 
 // BrKind says how a Break draws. A rich_text text element's newlines go
@@ -142,6 +152,18 @@ const (
 	BrPara
 	// BrNone draws nothing (a newline Slack's placeholders swallow).
 	BrNone
+
+	// The raw kinds go on a Text span, never on a Break: its Text is a
+	// rich_text text element's text kept whole, newlines and all, and it
+	// stands for the Text and Break spans the element would be cut into
+	// (rawtext.go: RawLines, Pieces). BrRaw is an element after its
+	// section's first, BrRawLead isFirstElementInSection, BrRawFirst
+	// isFirstElementInFirstSection, BrRawPre a rich_text_preformatted
+	// element's text (rawLineBreaks: each "\n" a BrPlain Break).
+	BrRaw
+	BrRawLead
+	BrRawFirst
+	BrRawPre
 )
 
 // BlockKind says what a block is.
@@ -175,14 +197,66 @@ const (
 	// viewer's uploads finish (PendingFilesMetaTextWrapper,
 	// c-message_kit__file__meta): Spans holds "Uploading…" and the like.
 	FileStatus
+	// CallBlock is a call block (call.go): Call holds what Slack's
+	// PlatformCallSubtype card shows.
+	CallBlock
+	// AlertBlock is an alert block (kitcards.go): Slack's c-alert box,
+	// Tone its level, Children the text.
+	AlertBlock
+	// CalloutBlock is a callout block: a tinted box (Tone the colour)
+	// around its child blocks (Children).
+	CalloutBlock
+	// LoadingBlock is a loading block: the jumbo spinner.
+	LoadingBlock
+	// RichHeader is a rich_text_header (Slack's RichTextHeader, h1–h3 by
+	// Level, p-rich_text_header--level_N); First marks the rich_text
+	// block's first element, which loses its top margin.
+	RichHeader
+	// RichDivider is a rich_text_divider: .p-rich_text_divider's rule.
+	RichDivider
+	// ContainerBlock is a container block (kitcards.go): Container holds
+	// its header, Children its child blocks.
+	ContainerBlock
+	// ShortcutBlock is a share_shortcut block (shortcut.go): Shortcut
+	// holds the workflow card.
+	ShortcutBlock
+	// CardBlock is a card block (card.go): Card holds its parts.
+	CardBlock
+	// DataVizBlock is a data_visualization block (dataviz.go): DataViz
+	// holds its title and chart.
+	DataVizBlock
+	// DataTableBlock is a data_table block (datatable.go): DataTable
+	// holds its caption and rows.
+	DataTableBlock
+	// TimelineBlock is a timeline block (timeline.go): Timeline holds its
+	// points.
+	TimelineBlock
+	// ContactCardBlock is a contact_card block (contact.go): Contact holds
+	// its member.
+	ContactCardBlock
+	// SharePromptBlock is a share_prompt block (shareprompt.go): Prompt
+	// holds its prompt and agent.
+	SharePromptBlock
+	// EventBlock is an event block (event.go): Event holds the calendar
+	// event as the card reads it.
+	EventBlock
+	// CarouselBlock is a carousel block (carousel.go): Children are its
+	// cards, Carousel its label.
+	CarouselBlock
 )
 
 // Block is one vertical unit of a document.
 type Block struct {
-	Kind       BlockKind
-	Spans      []Span   // inline content (Paragraph, Preformatted, Quote, Header, Context, Section text, Tombstone)
-	Items      [][]Span // List items
-	Ordered    bool     // List
+	Kind    BlockKind
+	Spans   []Span   // inline content (Paragraph, Preformatted, Quote, Header, Context, Section text, Tombstone)
+	Items   [][]Span // List items
+	Ordered bool     // List
+	// Check: a check list (N8wa BS: checklist true or style "check");
+	// Checked is each item's state (its checked, else the list's). Slack
+	// draws its checkboxes only where the rich_text renderable allows them
+	// (richview Options.CheckLists), bullets elsewhere.
+	Check      bool     // List
+	Checked    []bool   // List
 	Indent     int      // List
 	Offset     int      // List
 	Border     bool     // List (also Quote/Preformatted from rich_text border)
@@ -196,6 +270,9 @@ type Block struct {
 	Rows       [][][]Span // Table: rows → cells → inline spans (multi-paragraph cells joined by Break)
 	ColAlign   []string   // Table: per-column "left" | "center" | "right" ("" = left)
 	ColWrap    []bool     // Table: per-column is_wrapped
+	// Whole: a Table drawn whole, as a modal's (TableFullscreenModal: a
+	// chart's View as table), not TablePreview's first 10 rows
+	Whole bool
 	// Kit marks a block made from a Block Kit layout block (section,
 	// context, header, divider, image, actions, table): it gets Slack's
 	// p-*_block margins and chrome. Canvases and attachments reuse the
@@ -209,6 +286,50 @@ type Block struct {
 	// Level is a header block's level (1–4, 0 for none): Slack's Header
 	// (/WQN) classes its text p-header_block--level_1/2/3 (4 draws as 3).
 	Level int
+	// Call is a CallBlock's call (call.go).
+	Call *CallCard
+	// Tone is an AlertBlock's level (default, info, success, warning,
+	// error) or a CalloutBlock's background colour (kitcards.go).
+	Tone string
+	// First: a RichHeader that is its rich_text block's first element.
+	First bool
+	// Container is a ContainerBlock's header and options (kitcards.go).
+	Container *Container
+	// Shortcut is a ShortcutBlock's workflow card (shortcut.go).
+	Shortcut *ShortcutCard
+	// Card is a CardBlock's parts (card.go).
+	Card *Card
+	// DataViz is a DataVizBlock's title and chart (dataviz.go).
+	DataViz *DataViz
+	// DataTable is a DataTableBlock's caption and rows (datatable.go).
+	DataTable *DataTable
+	// Timeline is a TimelineBlock's points (timeline.go).
+	Timeline *Timeline
+	// Contact is a ContactCardBlock's member (contact.go).
+	Contact *ContactCard
+	// Prompt is a SharePromptBlock's prompt and agent (shareprompt.go).
+	Prompt *SharePrompt
+	// Event is an EventBlock's calendar event (event.go).
+	Event *Event
+	// Carousel is a CarouselBlock's label (carousel.go).
+	Carousel *Carousel
+}
+
+// Container is a container block's header and options (Slack's
+// ContainerBlock, boot-shared yWQF).
+type Container struct {
+	Title, Subtitle []Span // one line each
+	Icon            string // 36px image ("" none)
+	// Width is narrow, standard, wide or full (the max-width class).
+	Width string
+	// Collapsible: the header toggles the content, which starts hidden
+	// with DefaultCollapsed. HeaderDivider draws a rule under a fixed
+	// header.
+	Collapsible, DefaultCollapsed, HeaderDivider bool
+	// Key names the container within its message across rebuilds: its
+	// block_id, else "#n", its place among the message's containers
+	// (richview keeps the collapse state by it).
+	Key string
 }
 
 // Image is a remote image reference.
@@ -230,6 +351,13 @@ type Button struct {
 	Value    string
 	BlockID  string
 	Kind     string // addition: "button", "overflow", "select", "datepicker", "timepicker", "datetimepicker", "input", "checkboxes", "radio_buttons"
+	// Invisible: an Actions block's element whose visible_to_user_ids
+	// leave the viewer out (blocks.go actionHidden). It isn't drawn, but
+	// it keeps its place: Slack's Actions block counts it for "+ N more"
+	// and for the five shown before it. A hidden icon_button keeps its
+	// empty action box (X2Vm hides only itself); a button or checkboxes
+	// leaves none (maybeRenderActionsElement).
+	Invisible bool
 }
 
 // Attachment is a legacy attachment, link unfurl or shared/forwarded message.
@@ -261,6 +389,9 @@ type Attachment struct {
 	AuthorSubname  string // e.g. "@handle" next to the author name in unfurls
 	ShareChannelID string // shared message's channel id
 	VideoURL       string // video block: the playable/embeddable URL
+	// AppUnfurlURL is app_unfurl_url: an app's unfurl, the link
+	// getExternalSourceUrl falls back to after title_link and original_url.
+	AppUnfurlURL string
 
 	// MsgCard is a message permalink unfurl (is_msg_unfurl) drawn as
 	// Slack's MessageAttachmentSlackMessageCard: 36px avatar, author,
@@ -269,6 +400,9 @@ type Attachment struct {
 	// author, MsgTS its ts.
 	MsgCard  bool
 	AuthorID string
+	// Embed: a message_embed block's card (messageembed.go: MessageEmbed's
+	// .container, margin 12px 0)
+	Embed bool
 
 	// Unfurl fields Slack's MessageAttachment reads (gantry-v2 shared boot
 	// async, 2026-11): ID is the attachment's id (chat.deleteAttachment's
@@ -284,8 +418,17 @@ type Attachment struct {
 	// Hidden is attachment.hidden.
 	// Legacy: made from a message's attachments array (not a video or
 	// call block, a huddle card or a file).
-	Legacy      bool
-	ID          string
+	Legacy bool
+	ID     string
+	// Index is the attachment's place in the message's attachments array
+	// (the search answer's order: core.AttachmentKey keys an attachment
+	// without an id by it).
+	Index int
+	// MediaKey is the attachment's media expandable without the view's
+	// context (getExpandableKey("attachment", the message's ts, {id,
+	// imageUrl, …}): richview appends Options.ViewContext; "" for an
+	// attachment without image, audio or video).
+	MediaKey    string
 	OriginalURL string
 	ServiceURL  string
 	VideoHTML   bool
@@ -307,12 +450,22 @@ type Attachment struct {
 	BotName      string
 	LinkedInText bool
 	Hidden       bool
+	// HideBorder is MessageAttachment's hideBorder (a canvas link card's
+	// EmbeddedFallbackUnfurl): no colour bar. NoMaxWidth is its
+	// unsetWidthStyle (.p-embedded_fallback_unfurl .c-message_attachment
+	// {max-width:none}): the card's width, not the 600px cap.
+	HideBorder bool
+	NoMaxWidth bool
 	// Kit: the attachment has Block Kit blocks (Slack draws it as
 	// MessageAttachmentDefaultV2: the color bar and the blocks only);
 	// they are Text[KitFrom:].
 	Kit     bool
 	KitFrom int
-	MsgTS   string
+	// HasBlocks: the attachment's blocks field is set (JS-truthy, as
+	// MessageKitAttachments reads `t.blocks`: an empty list or blocks
+	// Clack draws nothing of count), whatever Kit drew of them.
+	HasBlocks bool
+	MsgTS     string
 	// Context is the card's second line: plain spans and at most one
 	// Channel span, drawn as Slack's InlineChannelEntity (hash or, with
 	// ContextLock, lock icon + name). ContextLink is where it links.
@@ -339,6 +492,11 @@ type Attachment struct {
 	// draws such an attachment as MessageAttachmentWorkObject, an entity
 	// card, instead of an unfurl.
 	WorkObject *WorkObject
+
+	// VideoBlock: a video block's, which Slack draws as VideoBlock (u8h8),
+	// not an unfurl; BlockID is its block_id ("" without one).
+	VideoBlock bool
+	BlockID    string
 }
 
 // File is a file shared in a message.
@@ -347,7 +505,7 @@ type File struct {
 	Size                                    int64
 	URL, Download, Permalink                string
 	Thumb                                   *Image // best thumb for images/videos/pdfs
-	IsImage, IsVideo, IsAudio, IsSnippet    bool
+	IsImage, IsVideo, IsAudio, IsSnippet    bool   // IsVideo: Slack's fileIsPlayableVideo
 	Preview                                 string
 	Lines                                   int
 	DurationMS                              int
@@ -366,6 +524,27 @@ type File struct {
 	// FileActions' Expand need.
 	Still     *Image
 	Deanimate bool
+	// A playable video's (IsVideo; URL is its progressive source, mp4 ||
+	// url_private, and Thumb its poster, thumb_video_ts ?? thumb_video):
+	// where the viewer stopped watching it (media_progress.offset_ms) and
+	// whether they watched it to the end (media_watched), which make the
+	// player start there or at 0 (xnwb).
+	MediaOffsetMS int
+	MediaWatched  bool
+	// A playable audio file's (IsAudio, Slack's fileIsPlayableAudio):
+	// MediaURL is its aac rendition, which FileAudio plays first
+	// (getMediaURL's aac || url_private; a build that can't decode AAC
+	// plays URL, the upload, as do Download, Open in new tab and the
+	// plugins' url_private). Transcript is its transcription's status ("",
+	// none, processing, complete, failed, fatal), TranscriptRegion
+	// is_transcription_region_supported and VTT its captions' URL
+	// (MediaTranscriptPopoverButton).
+	MediaURL         string
+	Transcript       string
+	TranscriptRegion bool
+	VTT              string
+	// Salesforce is is_salesforce_file: its progress is never sent (9NKl)
+	Salesforce bool
 	// Pending: the viewer's own upload, not finished yet (drawn at .5
 	// with a spinner, c-pending_files__thumbnail--pending); Percent is its
 	// percentComplete.
@@ -375,9 +554,15 @@ type File struct {
 	// Canvases (canvasfile.go): TitleSpans is the title as Slack's
 	// CanvasFileName draws it (title_blocks, else the title with its
 	// :emoji:); CanvasPreview is the canvas's opening sections for the
-	// message card's preview (FileQuip), nil while not fetched.
-	TitleSpans    []Span
-	CanvasPreview []Block
+	// message card's preview (FileQuip: the Block Kit thumbnail's
+	// opening blocks), nil when it has none or while not fetched.
+	// CanvasPreviewWanted: no thumbnail read since the file's updated
+	// time CanvasUpdated is held, so the card asks for one once it is on
+	// screen (richview.WantCanvasPreview).
+	TitleSpans          []Span
+	CanvasPreview       []Block
+	CanvasPreviewWanted bool
+	CanvasUpdated       int64
 	// Uploader is the file's owner's name when someone other than the
 	// message's sender owns it (FilesMetaTextWrapper's renderUploader),
 	// UploaderID their id.
@@ -402,12 +587,66 @@ type File struct {
 	Expanded, Expanding bool
 	Content             *CodeMirror
 	ContentTruncated    bool
+
+	// Email is an email file's message (mode "email"; email.go), nil for
+	// any other file.
+	Email *Email
+}
+
+// Email is an email file as Slack's FileEmailV2 and EmailFileDetails
+// draw it (new_email_rendering): who sent it and to whom, the subject (the
+// file's title), the body (HTML is its preview's HTML, PlainText the
+// plain text whose length sizes the inline body), the files it carried,
+// the sender's DMARC check, and the email app that brought it in.
+type Email struct {
+	From, To, Cc []EmailAddress
+	Subject      string
+	HTML         string
+	// Title is the file's title with its :shortcode: emoji resolved, nil
+	// when it has none.
+	Title     []Span
+	PlainText string
+	// Preview is preview_plain_text: the legacy FileEmail's (new_email_
+	// rendering off) collapsed view shows it.
+	Preview     string
+	Attachments []EmailAttachment
+	// Removed is how many of the email's attachments Slack dropped
+	// (original_attachment_count less the attachments and the inline
+	// ones): the legacy FileEmail says so.
+	Removed int
+	// Unverified: email_security.has_valid_dmarc is false (FileEmailV2's
+	// "Heads up" under From). An absent check counts as valid.
+	Unverified bool
+	// Timestamp is the email's own time (the file's timestamp).
+	Timestamp int64
+	// AppID and AppName are the app that posted it (renderEmailMetaText's
+	// "Email from {appName}").
+	AppID, AppName string
+}
+
+// EmailAddress is one of an email's senders or recipients: UserID is the
+// member who it is (slack_user_id), when Slack knows.
+type EmailAddress struct {
+	Name, Address, UserID string
+}
+
+// EmailAttachment is a file an email carried (FileID: its Slack file).
+type EmailAttachment struct {
+	Name, Mime, URL, FileID string
+	Size                    int64
 }
 
 // Doc is a whole message body.
 type Doc struct {
 	Blocks []Block
 	Jumbo  bool // emoji-only, render emoji 32px
+	// Fallback is the message's own text, converted, when its blocks
+	// drew instead and give no plain text (FromMessage: a carousel of
+	// cards): what PlainText reads then, as convertMessageToPlainText
+	// falls back to getMessageText. Plain data like the rest of Doc: a
+	// conversion again of the same message is DeepEqual to this one
+	// (messages' takeConverted).
+	Fallback []Block
 }
 
 // MemberNamer is an optional Resolver extension: a member's name as

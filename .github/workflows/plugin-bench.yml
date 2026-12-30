@@ -21,23 +21,6 @@ on:
         default: ""
   schedule:
     - cron: "41 9 * * 1" # after plugin-library's weekly rebuild
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run plugin-bench.yml --ref <branch>)
-    paths:
-      - "internal/pluginbench/**"
-      - "internal/ui/plugin_bench*"
-      - "internal/ui/library_prefs.go"
-      - "internal/ui/taut_wire.go"
-      - "internal/fakeslack/plugin_bench.go"
-      - "internal/taut/**"
-      - "internal/slick/**"
-      - "internal/jsrt/**"
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/**"
-      - "internal/ui/slackc/**"
-      - "internal/fakeslack/fakeslack.go"
-      - ".github/workflows/plugin-bench.yml"
-
 permissions:
   contents: read
 
@@ -88,7 +71,7 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p dist/bench dist/shots
-          xvfb-run -a go test -count=1 -timeout 55m -v -run 'TestPluginBench$' ./internal/ui/ 2>&1 | tee dist/bench-${{ matrix.shard }}.log
+          xvfb-run -a go test -count=1 -timeout 54m -v -run 'TestPluginBench$' ./internal/ui/ 2>&1 | tee dist/bench-${{ matrix.shard }}.log
       - name: summary
         if: ${{ !cancelled() }}
         run: grep -E 'winner|^\s+(taut|slick) |\[(true|false)\]|console:|--- (PASS|FAIL)' dist/bench-${{ matrix.shard }}.log || true
@@ -107,7 +90,9 @@ jobs:
 
   # The host gaps the bench found (internal/ui/plugin_gaps_test.go), each
   # with the Library's published bundle in the whole client: Streamer
-  # Mode's rows, pronouns in the thread pane, Quick Join's double click.
+  # Mode's rows, pronouns in the thread pane, Quick Join's double click,
+  # Online Count's count beside the header's avatar stack
+  # (plugin_gap_onlinecount_test.go).
   gaps:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -153,9 +138,14 @@ jobs:
           pattern: plugin-bench-results-*
           path: dist/results
       - name: report (fails when a committed winner regressed)
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
-          go run ./internal/pluginbench/report -in dist/results -check \
+          # a run limited to some plugins keeps the committed data's others
+          set --
+          if [ -n "$ONLY" ]; then set -- -keep; fi
+          go run ./internal/pluginbench/report -in dist/results -check "$@" \
             -run "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
       - name: generated data
         if: ${{ !cancelled() }}

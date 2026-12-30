@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"gioui.org/io/key"
 )
 
 // phDump renders a Doc one line per entry: "kind[indent] text", with runs
@@ -58,7 +60,14 @@ func phCheck(t *testing.T, name string, d *Doc, want ...string) {
 	}
 }
 
-func TestDocFromHTMLLists(t *testing.T) {
+func TestDocFromClipboard(t *testing.T) {
+	t.Run("DocFromHTMLLists", subDocFromHTMLLists)
+	t.Run("DocFromHTMLMarks", subDocFromHTMLMarks)
+	t.Run("DocFromHTMLHostile", subDocFromHTMLHostile)
+	t.Run("DocFromPlainText", subDocFromPlainText)
+}
+
+func subDocFromHTMLLists(t *testing.T) {
 	// Chrome/Notes-style nested lists, with the whitespace pretty HTML has.
 	phCheck(t, "nested ul", docFromHTML(`<meta charset='utf-8'>
 <ul>
@@ -110,7 +119,7 @@ func TestDocFromHTMLLists(t *testing.T) {
 	phCheck(t, "stray li", docFromHTML(`<li>loose</li>`), "ul0 loose")
 }
 
-func TestDocFromHTMLMarks(t *testing.T) {
+func subDocFromHTMLMarks(t *testing.T) {
 	phCheck(t, "mixed marks", docFromHTML(`<p>a <b>bold <i>both</i></b> <s>s</s> <del>d</del> <code>c</code> <em>e</em> <strong>st</strong> <u>u</u></p>`),
 		"p a *bold **_both_* ~s~ ~d~ `c` _e_ *st* +u+")
 	phCheck(t, "links", docFromHTML(`<p>see <a href="https://example.com/x">the docs</a> or <a href="mailto:a@b.test">mail</a>, bare <a href="https://example.com">https://example.com</a></p>`),
@@ -135,7 +144,7 @@ func TestDocFromHTMLMarks(t *testing.T) {
 	phCheck(t, "table", docFromHTML(`<table><tr><td>a</td><td>b</td></tr><tr><th>c</th></tr></table>`), "p a b", "p *c*")
 }
 
-func TestDocFromHTMLHostile(t *testing.T) {
+func subDocFromHTMLHostile(t *testing.T) {
 	phCheck(t, "scripts and styles", docFromHTML(`<script>alert("x")</script><style>p{}</style><p>ok<script>document.cookie</script></p><noscript>ns</noscript><template>t</template><svg><text>s</text></svg>`),
 		"p ok")
 	phCheck(t, "bad links", docFromHTML(`<a href="javascript:alert(1)">js</a> <a href="JaVaScRiPt:x">js2</a> <a href="data:text/html,x">data</a> <a href="file:///etc/passwd">file</a> <a href="/rel">rel</a> <a href="slack://open">app</a> <a href="https://user:pw@e.test/">cred</a> <a href="https://e.test/a b">sp</a> <a href=" java&#x0A;script:x">nl</a> <a>none</a>`),
@@ -171,7 +180,7 @@ func TestDocFromHTMLHostile(t *testing.T) {
 	}
 }
 
-func TestDocFromPlainText(t *testing.T) {
+func subDocFromPlainText(t *testing.T) {
 	phCheck(t, "dashes", docFromPlainText("- one\n- two\n  - nested\n- three", true),
 		"ul0 one", "ul0 two", "ul1 nested", "ul0 three")
 	phCheck(t, "bullets and numbers", docFromPlainText("Groceries:\n• milk\n◦ eggs\n1. first\n2) second\n10. tenth", true),
@@ -192,7 +201,12 @@ func TestDocFromPlainText(t *testing.T) {
 	}
 }
 
-func TestClipPickTypes(t *testing.T) {
+func TestClipHTML(t *testing.T) {
+	t.Run("ClipPickTypes", subClipPickTypes)
+	t.Run("ClipHTMLText", subClipHTMLText)
+}
+
+func subClipPickTypes(t *testing.T) {
 	cases := []struct {
 		in   []string
 		want string
@@ -255,7 +269,7 @@ func TestCFHTML(t *testing.T) {
 	}
 }
 
-func TestClipHTMLText(t *testing.T) {
+func subClipHTMLText(t *testing.T) {
 	le := []byte{0xff, 0xfe, '<', 0, 'b', 0, '>', 0, 0xe9, 0, '<', 0}
 	if got := clipHTMLText(le); got != "<b>é<" {
 		t.Errorf("utf-16le: %q", got)
@@ -272,7 +286,57 @@ func TestClipHTMLText(t *testing.T) {
 	}
 }
 
-func TestPasteHTMLIntoEditor(t *testing.T) {
+// Editor.MaxIndent caps the list level Tab and a paste make (a canvas's
+// editor: Slack's maxListIndentationLevel 4, capEntityIndentation_ on a
+// paste); unset, the composer's own.
+func TestEditorMaxIndent(t *testing.T) {
+	deepest := func(e *Editor) int {
+		n := 0
+		for _, l := range e.doc.Lines {
+			n = max(n, l.Indent)
+		}
+		return n
+	}
+	tabs := func(e *Editor) {
+		for i := 0; i < 9; i++ {
+			e.SetSelection(0, 0) // Slack's "indent" takes a collapsed caret at the item's start
+			edPress(e, key.NameTab, 0)
+		}
+	}
+	deep := strings.Repeat("<ul><li>x", 9) + strings.Repeat("</li></ul>", 9)
+	for _, c := range []struct {
+		max, want int
+	}{{0, edMaxIndent}, {4, 4}} {
+		e := NewEditor()
+		e.MaxIndent = c.max
+		edType(e, "- a")
+		tabs(e)
+		if got := e.doc.Lines[0].Indent; got != c.want {
+			t.Errorf("MaxIndent %d: Tab went to level %d, want %d", c.max, got, c.want)
+		}
+		e.SetSelection(e.doc.Len(), e.doc.Len())
+		e.newline()
+		e.pasteHTML("x", deep) // nested under the deepest item
+		if got := deepest(e); got != c.want {
+			t.Errorf("MaxIndent %d: a deep list pasted under an item reached level %d, want %d", c.max, got, c.want)
+		}
+		e = NewEditor()
+		e.MaxIndent = c.max
+		e.pasteHTML("x", deep)
+		if got := deepest(e); got != c.want {
+			t.Errorf("MaxIndent %d: a deep list pasted reached level %d, want %d", c.max, got, c.want)
+		}
+	}
+}
+
+func TestPasteRichContent(t *testing.T) {
+	t.Run("PasteHTMLIntoEditor", subPasteHTMLIntoEditor)
+	t.Run("PasteLinkTransforms", subPasteLinkTransforms)
+	t.Run("PasteKeepsMentions", subPasteKeepsMentions)
+	t.Run("TransformPastedLinks", subTransformPastedLinks)
+}
+
+func subPasteHTMLIntoEditor(t *testing.T) {
 	list := `<ul><li><b>one</b></li><li>two<ul><li>deep</li></ul></li></ul>`
 	plain := "one\ntwo\ndeep"
 
@@ -336,7 +400,7 @@ func TestPasteHTMLIntoEditor(t *testing.T) {
 	}
 }
 
-func TestPasteLinkTransforms(t *testing.T) {
+func subPasteLinkTransforms(t *testing.T) {
 	old := LinkTransforms
 	defer func() { LinkTransforms = old }()
 	LinkTransforms = func(u string) string { return strings.Replace(u, "?utm=1", "", 1) }
@@ -364,7 +428,7 @@ func pasteAtoms(d *Doc) []string {
 // mention, as Texty's mention matcher makes it; the cleaned text/html
 // (no marks) and other apps' links stay text (Karim 2026-11-13: "one is
 // a mention while the other isnt").
-func TestPasteKeepsMentions(t *testing.T) {
+func subPasteKeepsMentions(t *testing.T) {
 	slack := `<meta charset="utf-8">hey <a target="_blank" class="c-link c-member_slug c-member_slug--link" data-member-id="U0FAKE00001" ` +
 		`data-member-label="@karim" data-stringify-type="mention" data-stringify-id="U0FAKE00001" data-stringify-label="@karim" href="/team/U0FAKE00001">@karim</a>` +
 		` and <span data-stringify-type="mention" data-stringify-id="S0FAKEWKSP" data-stringify-label="@snackcrew">@snackcrew</span>, ` +
@@ -385,16 +449,15 @@ func TestPasteKeepsMentions(t *testing.T) {
 	}
 	texty := `{"ops":[{"insert":"cc "},{"insert":"@karim","attributes":{"slackmention":{"id":"U0FAKE00001","label":"@karim","mention":false,"unverified":false}}},` +
 		`{"insert":" now","attributes":{"bold":true}},{"insert":"\n"}]}`
-	h := textyHTML(texty)
-	if h == "" {
-		t.Fatal("slack/texty made no html")
+	d = textyDoc(texty)
+	if d == nil {
+		t.Fatal("slack/texty made no doc")
 	}
-	d = docFromHTML(h)
 	if got := pasteAtoms(d); len(got) != 1 || got[0] != fmt.Sprintf("%d:U0FAKE00001:@karim", AtomUser) {
-		t.Errorf("slack/texty atoms %q (html %q)", got, h)
+		t.Errorf("slack/texty atoms %q", got)
 	}
 	phCheck(t, "slack/texty text", d, "p cc "+string(ObjRune)+"* now*")
-	if textyHTML(`not json`) != "" || textyHTML(`{"ops":[]}`) != "" {
-		t.Error("textyHTML took junk")
+	if textyDoc(`not json`) != nil || textyDoc(`{"ops":[]}`) != nil {
+		t.Error("textyDoc took junk")
 	}
 }

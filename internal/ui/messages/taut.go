@@ -102,22 +102,40 @@ type commitEditArgs struct {
 // file_ids.
 func commitEdit(ctx context.Context, app *core.App, ch, ts, text string, blocks json.RawMessage, fileIDs []string) error {
 	t := tautOf()
+	_, err := taut.Dispatch(ctx, t, "commitMessageEdit", commitArgs(ch, ts, text, blocks, fileIDs), commitNative(t, app))
+	return err
+}
+
+// commitEditThen is commitEdit queuing its JS call before it returns
+// (taut.DispatchThen: the UI goroutine's, at Enter, ahead of a plugin
+// click after it); done hears the outcome on another goroutine.
+func commitEditThen(ctx context.Context, app *core.App, ch, ts, text string, blocks json.RawMessage, fileIDs []string, done func(error)) {
+	t := tautOf()
+	taut.DispatchThen(ctx, t, "commitMessageEdit", commitArgs(ch, ts, text, blocks, fileIDs), commitNative(t, app),
+		func(_ any, err error) { done(err) })
+}
+
+func commitArgs(ch, ts, text string, blocks json.RawMessage, fileIDs []string) commitEditArgs {
 	args := commitEditArgs{ChannelID: ch, TS: ts, Blocks: blocks, Text: text}
 	if fileIDs != nil {
 		args.FileIDs = &fileIDs
 	}
-	_, err := taut.Dispatch(ctx, t, "commitMessageEdit", args,
-		func(ctx context.Context, a commitEditArgs) (any, error) {
-			b := a.Blocks
-			if t != nil && len(b) > 0 && t.HasSendTransforms() {
-				b = t.TransformSendBlocks(ctx, b)
-			}
-			if a.FileIDs != nil {
-				return nil, app.EditWithFiles(ctx, a.ChannelID, a.TS, a.Text, b, *a.FileIDs)
-			}
-			return nil, app.Edit(ctx, a.ChannelID, a.TS, a.Text, b)
-		})
-	return err
+	return args
+}
+
+// commitNative is commitMessageEdit's native: the plugins' send
+// transforms, then core's edit.
+func commitNative(t *taut.Taut, app *core.App) func(context.Context, commitEditArgs) (any, error) {
+	return func(ctx context.Context, a commitEditArgs) (any, error) {
+		b := a.Blocks
+		if t != nil && len(b) > 0 && t.HasSendTransforms() {
+			b = t.TransformSendBlocks(ctx, b)
+		}
+		if a.FileIDs != nil {
+			return nil, app.EditWithFiles(ctx, a.ChannelID, a.TS, a.Text, b, *a.FileIDs)
+		}
+		return nil, app.Edit(ctx, a.ChannelID, a.TS, a.Text, b)
+	}
 }
 
 // deleteArgs is Slack's chatDeleteFetcher {channel, ts}.
@@ -157,11 +175,13 @@ func (r *row) pane(p slackc.Props) slackc.Props {
 
 // ThreadPane answers UIHooks.ThreadPane for the pane showing ch/threadTs:
 // "loaded" → the loaded message timestamps (root first), "topReply" → the
-// first reply's ts, "jumpToReply" (arg = ts) → scrolls to it and flashes
-// it, true when the reply is loaded. Safe from any goroutine (it reads the
-// shared models, never the UI-goroutine state).
+// message at the top edge of the pane (else the first loaded reply),
+// "jumpToReply" (arg = ts) → the pane loads the slice at it when it has to,
+// scrolls it to the top and flashes it; true when a pane took the jump.
+// Safe from any goroutine (it reads the shared models, never the
+// UI-goroutine state).
 func ThreadPane(op, ch, threadTS, arg string) any {
-	m := threadModelFor(ch, threadTS)
+	hb, m := threadModelFor(ch, threadTS)
 	if m == nil {
 		switch op {
 		case "loaded":
@@ -170,6 +190,18 @@ func ThreadPane(op, ch, threadTS, arg string) any {
 			return false
 		}
 		return nil
+	}
+	if op == "jumpToReply" {
+		if arg == "" {
+			return false
+		}
+		hb.jumpThread(m, arg) // Slack's jumpToReply loads a reply it doesn't hold
+		m.mu.Lock()
+		m.jump = arg
+		m.rev++
+		m.mu.Unlock()
+		go invalidateAll()
+		return true
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -181,37 +213,62 @@ func ThreadPane(op, ch, threadTS, arg string) any {
 		}
 		return out
 	case "topReply":
+		if m.top != "" && m.find(m.top) >= 0 {
+			return m.top
+		}
 		for i := range m.msgs {
 			if m.msgs[i].m.TS != threadTS {
 				return m.msgs[i].m.TS
 			}
 		}
-		return nil
-	case "jumpToReply":
-		if m.find(arg) < 0 {
-			return false
-		}
-		m.jump = arg
-		m.rev++
-		go invalidateAll()
-		return true
 	}
 	return nil
 }
 
-// threadModelFor finds an open thread's model in any hub.
-func threadModelFor(ch, ts string) *model {
+// threadModelFor finds an open thread's model and its hub: with several
+// accounts holding the thread, the one a pane drew last.
+func threadModelFor(ch, ts string) (owner *hub, best *model) {
+	var hubsOpen []*hub
 	hubsMu.Lock()
-	defer hubsMu.Unlock()
 	for _, hb := range hubs {
+		hubsOpen = append(hubsOpen, hb)
+	}
+	hubsMu.Unlock()
+	var at time.Time
+	for _, hb := range hubsOpen {
 		hb.mu.Lock()
 		m := hb.thread[ch+"/"+ts]
 		hb.mu.Unlock()
-		if m != nil {
-			return m
+		if m == nil {
+			continue
+		}
+		m.mu.Lock()
+		drawn := m.topAt
+		m.mu.Unlock()
+		if best == nil || drawn.After(at) {
+			owner, best, at = hb, m, drawn
 		}
 	}
-	return nil
+	return owner, best
+}
+
+// topSlack is how much of a row may still show above the pane's top edge
+// without it being the top message (a placement a pixel or two off).
+const topSlack = 4
+
+// noteTop records, for ThreadPane's "topReply" (Slack's getScrollmark),
+// the message at the top edge of a thread pane's list as just laid out.
+func (s *listState) noteTop(now time.Time) {
+	top := ""
+	for _, r := range s.laid {
+		if r.y+r.h > topSlack {
+			top = r.key
+			break
+		}
+	}
+	s.m.mu.Lock()
+	s.m.top, s.m.topAt = top, now
+	s.m.mu.Unlock()
 }
 
 func invalidateAll() {
@@ -244,7 +301,7 @@ func (s *listState) applyView(t *taut.Taut, r *row, now time.Time) {
 	// viewRefresh: the frame that came for a change within 250 ms of the
 	// row's last read skipped it, and an idle window drew no other
 	ep := t.ViewEpoch()
-	if now.Sub(r.viewAt) < viewRefresh && r.viewRev == r.rev && r.viewEpoch == ep {
+	if now.Sub(r.viewAt) < viewRefresh && r.viewRev == r.rev && r.viewEpoch == ep && (r.heldTil.IsZero() || now.Before(r.heldTil)) {
 		return
 	}
 	// taut keeps each view converted until something it reads changes;
@@ -271,6 +328,7 @@ func (s *listState) applyView(t *taut.Taut, r *row, now time.Time) {
 	mv, conv, ready, ok := t.MessageViewState(r.src.Channel, r.src.TS, changed, r.need)
 	wasReady := r.viewReady
 	r.viewReady = ready && ok
+	r.viewAwait = !ready
 	if !ok {
 		if r.viewed {
 			r.viewed, r.vmsg = false, nil
@@ -294,6 +352,13 @@ func (s *listState) applyView(t *taut.Taut, r *row, now time.Time) {
 	// it caught up (Karim, 2026-11-19: "reactions are not syncing", "in a
 	// channel for another")
 	mv.Reactions = r.src.Reactions
+	if ready && mv.Text != r.src.Text && !t.TextRewrites() {
+		// JS's copy of this revision says another text: the plugins rewrite
+		// text. The text alone, which a rewrite changes (Censorship's mask
+		// is in it, Message Logger's marks): the Doc of a view converted at
+		// another moment can name a mention otherwise and say nothing
+		t.NoteTextRewrite()
+	}
 	// A row drawing the view takes one converted again (or the fresh one
 	// of a new revision) that differs only in its Doc, past what sameView
 	// compares: a name in it (a file's uploader, a tab slug), which taut
@@ -318,6 +383,21 @@ func (s *listState) applyView(t *taut.Taut, r *row, now time.Time) {
 		// conversion: JS's answer of the same bytes as the copy it took
 		// while not ready makes no new conversion, and the row stayed
 		// viewed, its next update drawn late from JS's old copy
+		// An edit of a message the plugins rewrite keeps its view of the
+		// revision before while JS answers, however long (what it masks
+		// never shows, a rewritten author never flashes back: the rows'
+		// trade-off, held through a stalled JS). One the plugins left alone,
+		// held for its old text under plugins that rewrite text (below),
+		// holds for EditHold at most, then draws core's copy of the edit.
+		switch {
+		case ready:
+			r.heldTil = time.Time{}
+		case !r.heldTil.IsZero() && !now.Before(r.heldTil):
+			r.heldTil = time.Time{}
+			r.viewed, r.vmsg = false, nil
+			r.recompose()
+			return
+		}
 		turned := ready && !wasReady
 		if !again && !changed && !turned {
 			return
@@ -348,7 +428,19 @@ func (s *listState) applyView(t *taut.Taut, r *row, now time.Time) {
 		// change to it still queued for JS): the row draws its new source
 		// until JS's copy of it comes, on every read, not the revision
 		// before. On the read after the update only, a first reaction
-		// showed, went, and came back; a vote's count went N, N-1, N
+		// showed, went, and came back; a vote's count went N, N-1, N.
+		// Unless the plugins rewrite text (one rewrote a message's text:
+		// taut TextRewrites): an edit may bring in what they rewrite (a word
+		// Censorship masks) to a message they left alone, which Slack's
+		// patched selector draws already rewritten in the render after the
+		// edit. Its row draws JS's copy of the revision before, the text it
+		// drew, until JS's copy of the edit comes or EditHold passes. A
+		// patch that rewrites no text (ShowRealUser's sender) holds
+		// nothing: the edit draws in the next frame
+		if changed && t.TextRewrites() {
+			r.viewed, r.vmsg, r.heldTil = true, &mv, now.Add(taut.EditHold)
+			r.recompose()
+		}
 		return
 	}
 	r.viewWait = false
@@ -485,10 +577,22 @@ func (s *listState) injVisible(m *core.Message) bool {
 }
 
 // mergeInjected inserts the injected messages into s.snap.msgs in ts order,
-// skipping any the snapshot already has (same ts or client_msg_id).
+// skipping any the snapshot already has (same ts or client_msg_id). A
+// jump's window takes only the ones its slice covers, as injectMessages'
+// withTimestamps adds an injected ts to a channelHistory slice (05_slack.js):
+// from its first message on (anywhere before once it has no older
+// messages) up to its last (anywhere after once it met the newest). A
+// deletion Message Logger kept today came under a window from months ago.
 func (s *listState) mergeInjected() {
 	if len(s.inj.msgs) == 0 {
 		return
+	}
+	first, last, ok := s.ends()
+	covers := func(ts string) bool {
+		if s.win == nil || s.m != s.win {
+			return true
+		}
+		return ok && (!s.snap.hasMore || !tsLess(ts, first)) && (!s.snap.newestMissing || !tsLess(last, ts))
 	}
 	have := make(map[string]bool, len(s.snap.msgs))
 	for i := range s.snap.msgs {
@@ -500,7 +604,7 @@ func (s *listState) mergeInjected() {
 	}
 	inj := make([]core.Message, 0, len(s.inj.msgs))
 	for _, m := range s.inj.msgs {
-		if have[m.TS] || m.ClientMsgID != "" && have["c:"+m.ClientMsgID] {
+		if have[m.TS] || m.ClientMsgID != "" && have["c:"+m.ClientMsgID] || !covers(m.TS) {
 			continue
 		}
 		inj = append(inj, m)
@@ -519,6 +623,69 @@ func (s *listState) mergeInjected() {
 	}
 	for ; j < len(inj); j++ {
 		out = append(out, entry{m: inj[j], rev: s.inj.rev(inj[j].TS)})
+	}
+	s.snap.msgs = out
+}
+
+// historyHidden is what plugins' patches took out of the list's
+// channelHistory (Taut.HistoryHidden): the channel's, or the thread's
+// under ch-threadTs. Slack's lists draw that history, so a patch that
+// filters it (Slick's HideResolved, a help channel's resolved tickets)
+// hides rows. nil, one atomic load, while nothing patches channelHistory.
+// It sets histOK: false while taut waits on JS's answer as of the latest
+// change Go made that the patches may read (a jump's highlight).
+func (s *listState) historyHidden(t *taut.Taut) *taut.Hidden {
+	s.histOK = true
+	key := s.ch
+	if s.thread {
+		key = s.ch + "-" + s.ts
+	}
+	if f := historyHiddenHook; f != nil {
+		h, ok := f(key)
+		s.histOK = ok
+		return h
+	}
+	if t == nil || !t.SlicePatched("channelHistory") {
+		return nil
+	}
+	h, ok := t.HistoryHidden(key)
+	s.histOK = ok
+	return h
+}
+
+// historyHiddenHook, when set (tests), answers historyHidden for a key in
+// place of taut.
+var historyHiddenHook func(key string) (*taut.Hidden, bool)
+
+// noteViewHighlight tells plugins the channel view's highlightTs (Slack's
+// viewUiState: Taut.SetViewHighlight), the message a jump highlights, ""
+// after a navigation without one. A thread list's is Slack's
+// threadMetadata's, which Clack doesn't mirror.
+func (s *listState) noteViewHighlight(ts string) {
+	if t := tautOf(); t != nil && !s.thread {
+		t.SetViewHighlight(s.ch, ts)
+	}
+}
+
+// dropHidden takes what plugins' patches took out of the list's
+// channelHistory out of the snapshot (historyHidden). Only what the
+// history listed goes: a pending send, an ephemeral message, a message
+// the mirror hasn't shown JS yet, an injected one stay.
+func (s *listState) dropHidden() {
+	n := 0
+	for i := range s.snap.msgs {
+		if s.hid.Has(s.snap.msgs[i].m.TS) {
+			n++
+		}
+	}
+	if n == 0 {
+		return
+	}
+	out := make([]entry, 0, len(s.snap.msgs)-n)
+	for _, e := range s.snap.msgs {
+		if !s.hid.Has(e.m.TS) {
+			out = append(out, e)
+		}
 	}
 	s.snap.msgs = out
 }

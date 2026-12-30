@@ -7,18 +7,6 @@ name: create-channel
 # its shots light and dark. Synthetic only: nothing here talks to Slack,
 # and the invites go to internal/fakeslack's recorder.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run create-channel.yml --ref <branch>)
-    paths:
-      - "internal/ui/create_channel*.go"
-      - "internal/ui/popups/create_channel*.go"
-      - "internal/ui/popups/modal.go"
-      - "internal/core/create*.go"
-      - "internal/core/invite*.go"
-      - "internal/ui/popups/invite*.go"
-      - "internal/fakeslack/channels.go"
-      - "internal/fakeslack/invites.go"
-      - ".github/workflows/create-channel.yml"
   workflow_dispatch:
 
 env:
@@ -36,6 +24,7 @@ concurrency:
 jobs:
   create-channel:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.4 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -59,7 +48,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$CREATE_CHANNEL_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestCreateChannelEntryPoints|TestCreateChannelFlow' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 9m -run 'TestCreateChannelEntryPoints|TestCreateChannelFlow' ./internal/ui/
           ls -l "$CREATE_CHANNEL_SHOTS_DIR"
       - name: invite modal screenshots (light, dark)
         if: ${{ !cancelled() }}
@@ -70,7 +59,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$INVITE_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestInviteShots$' ./internal/ui/popups
+          xvfb-run -a go test -count=1 -v -timeout 7m -run 'TestInviteShots$' ./internal/ui/popups
           ls -l "$INVITE_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

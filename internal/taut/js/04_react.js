@@ -225,7 +225,7 @@ const KNOWN_COMPONENTS = ('MessageBackground;MessageWrapper;MessageListItem;Sear
   'HuddleInviteWindowWithPreviewContent;HuddleMiniPanel;HuddleMvaWindowTitle;HuddleRecordingIndicator;LocalTimeRow;MemberProfileBaseEntity;' +
   'MemberSlug;Menu;Message;MessageActionsMenu;MessageAttachmentYouTube;MessageFile;MessageFiles;MessageKitAttachments;MessageText;' +
   'MultiFileUploadItem;PeopleGrid;Presence;ProfileHoverCard;ProgressiveDisclosureSuccessCoachmarkWrapper;ReplyBarAvatar;SearchAutocomplete;' +
-  'SearchInputBox;SendButton;TextyAutocomplete;ThreadReplies;ThreadReplyGeneric;MessageAvatar;MessageKitGutter;' +
+  'SearchInputBox;SendButton;TextyAutocomplete;ThreadReplies;ThreadReplyGeneric;MessageAvatar;MessageKitGutter;ViewHeaderSearch;' +
   // Slick's api.menu.addMessageActions (since #473) and BetterMessageMenu;
   // the message actions submenus, each with a MAMenu of its own
   'MAMenu;OrganizeMessageActionsSubmenu;ConnectToAppsMessageActionsSubmenu').split(';')
@@ -483,8 +483,24 @@ function patchComponent(matcher, replacement) {
   return addPatch(matcher, replacement, false)
 }
 
+/**
+ * Slack renames components between gantry builds (Slick's
+ * src/app/slack/renamedComponents.ts). Resolve renamed names to Clack's
+ * boundary names so old and new Slick/Taut builds both reach the same
+ * component.
+ */
+const COMPONENT_ALIASES = {
+  MenuFromTemplateInner: 'MenuFromTemplate',
+  BaseMrkdwnChannelComponent: 'BaseMrkdwnChannel',
+  BaseMessageFile: 'MessageFile',
+  BroadcastPreamble: 'BaseBroadcastPreamble',
+  ContextMenuTrigger: 'ContextMenuTriggerWithKeyboardFocus',
+}
+const canonicalComponentName = (name) => (typeof name === 'string' ? (COMPONENT_ALIASES[name] ?? name) : name)
+
 function addPatch(matcher, replacement, inner) {
-  const displayName = typeof matcher === 'string' ? matcher : matcher?.displayName
+  const rawDisplayName = typeof matcher === 'string' ? matcher : matcher?.displayName
+  const displayName = rawDisplayName !== undefined ? canonicalComponentName(rawDisplayName) : undefined
   const filter = typeof matcher === 'string' ? undefined : matcher?.filter
   const component = typeof matcher === 'string' ? undefined : matcher?.component
   const fn = (comp, name) => {
@@ -525,6 +541,21 @@ T.componentElement = (name, props) => {
   // components inside a thread pane get it from Clack's thread view as $pane
   if (p && p.$pane) el = React.createElement(PaneContext().Provider, { value: paneFrom(p.$pane) }, el)
   return el
+}
+/**
+ * Go → JS: the elements of several roots, for __clack.renderMany: [[root, host k, 'componentElement' or 'fnElement', its arguments…], …]
+ * One that throws is logged and left out.
+ */
+T.mountElements = (list) => {
+  const out = []
+  for (const [root, k, fn, ...args] of list) {
+    try {
+      out.push([root, k, T[fn](...args)])
+    } catch (err) {
+      error(`${fn} ${args[0]} failed:`, err)
+    }
+  }
+  return out
 }
 /** Go → JS: a render-prop root (MenuTrigger.renderMenu, Tooltip tip fns): fn called with args */
 T.fnElement = (fnId, args) => {
@@ -573,6 +604,7 @@ T.patchCounts = () => {
 // ---- lookups (getComponent, lazyComponent, …) ----
 
 function lookup(name, filter) {
+  name = canonicalComponentName(name)
   const c = slackComponent(name)
   if (filter) {
     let ok = false

@@ -7,7 +7,12 @@ import (
 	"github.com/some-du6e/clack/internal/store"
 )
 
-func TestClockTime24(t *testing.T) {
+func TestDisplayPrefs(t *testing.T) {
+	t.Run("ClockTime24", testClockTime24)
+	t.Run("DefaultsAndGen", testDefaultsAndGen)
+}
+
+func testClockTime24(t *testing.T) {
 	t.Cleanup(Reset)
 	at := time.Date(2026, 11, 8, 15, 4, 0, 0, time.UTC)
 	if Clock(at) != "3:04 PM" || ShortClock(at) != "3:04" || Layout("Mon Jan 2 at 3:04 PM") != "Mon Jan 2 at 3:04 PM" {
@@ -19,7 +24,7 @@ func TestClockTime24(t *testing.T) {
 	}
 }
 
-func TestDefaultsAndGen(t *testing.T) {
+func testDefaultsAndGen(t *testing.T) {
 	Reset()
 	t.Cleanup(Reset)
 	if p := Get(); !p.Jumbomoji || !p.ShowTyping || p.UnderlineLinks {

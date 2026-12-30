@@ -9,6 +9,7 @@ import (
 	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
+	"gioui.org/op/paint"
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/richtext"
@@ -39,10 +40,22 @@ func paintIconAt(ops *op.Ops, name string, r image.Rectangle, col color.NRGBA) {
 	icons.GetSlack(name)(gtx, unit.Dp(r.Dx()), col)
 }
 
+// paintArtAt paints the art name in r (its width square), at opacity
+// alpha (0 or 1: opaque).
+func paintArtAt(ops *op.Ops, name string, r image.Rectangle, alpha float32) {
+	gtx := layout.Context{Ops: ops, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Exact(r.Size())}
+	defer op.Offset(r.Min).Push(ops).Pop()
+	if alpha > 0 && alpha < 1 {
+		defer paint.PushOpacity(ops, alpha).Pop()
+	}
+	icons.Art(gtx, name, r.Dx())
+}
+
 // addIcon adds an inline icon of px at the flow's position.
 func (l *lay) addIcon(name string, px int, k faceKey, col color.NRGBA, dc, tg int16) {
 	p0, p1 := l.plainAdd("")
-	l.items = append(l.items, item{kind: itImage, face: k, w: float32(px + 2*l.dp(1)), url: iconURL + name, size: px,
+	l.items = append(l.items, item{kind: itImage, face: k, w: float32(px + 2*l.dp(1)), edge: l.dpf(1), url: iconURL + name, size: px,
 		col: col, deco: dc, target: tg, p0: p0, p1: p1})
 }
 
@@ -50,30 +63,33 @@ func (l *lay) addIcon(name string, px int, k faceKey, col color.NRGBA, dc, tg in
 // (content-hgl-1 on surf-hgl-1, 3px radius, 1px 2px padding; hovered
 // #0b4c8c on #1d9bd133; never underlined: .p-rich_text_slug .c-link and
 // its :hover are text-decoration none, Slack's bv1-13 CSS), the
-// "message" icon (4px gap), the label; a private channel's lock icon goes
-// before its name. Disabled ("Private message"): content-pry on
-// foreground_soft .06, no link.
+// "message" icon (4px gap), the label as it reads now (slugs.go: the
+// linked message's sender); a private channel's lock icon goes before
+// its name. Disabled ("Private message": the message isn't there, or
+// can't be): content-pry on foreground_soft .06, no link.
 func (l *lay) messageMention(sp *richtext.Span, fs *flowStyle, k faceKey, pt uint8) {
 	p := &l.st.Palette
-	bg, fg := p.MentionBg, p.MentionText
+	txt, lock, pre, off := l.slugLabel(sp)
+	bg, fg, see := p.MentionBg, p.MentionText, p.raw.MentionBg
 	var tg int16 = -1
-	if sp.Off {
-		bg, fg = rgba(p.Text.R, p.Text.G, p.Text.B, 0.06), p.Text
-	} else if sp.URL != "" {
-		tg = l.d.addTarget(target{kind: tLink, url: sp.URL, slug: true})
+	if off {
+		bg, fg, see = rgba(p.Text.R, p.Text.G, p.Text.B, 0.06), p.Text, color.NRGBA{} // drawn translucent
+	} else if sp.URL != "" || sp.Chan != "" && sp.ID != "" {
+		// MessageMention's click: jumpToMessage with the element's own
+		// channel_id, message_ts and thread_ts (p9lB)
+		tg = l.d.addTarget(target{kind: tLink, url: sp.URL, slug: true, id: sp.ID, msgCh: sp.Chan, msgThread: sp.ThreadTS})
 	}
 	pad, padV := l.dpf(2), l.dpf(1)
-	l.decos = append(l.decos, deco{kind: 1, bg: bg, padL: pad, padR: pad, padT: padV, padB: padV, radius: l.dp(3), target: tg, face: k, self: sp.Off, part: pt})
+	l.decos = append(l.decos, deco{kind: 1, bg: bg, see: see, padL: pad, padR: pad, padT: padV, padB: padV, radius: l.dp(3), target: tg, face: k, self: off, part: pt})
 	dc := int16(len(l.decos) - 1)
 	ip := fs.size
 	l.addOpen(pad, dc, k)
 	l.addIcon("message", ip, k, fg, dc, tg)
 	l.addPad(l.dpf(3), dc, k) // icon margin-right 4 (the icon item ends with 1px)
-	txt := sp.Text
-	if sp.Lock && sp.Pre > 0 && sp.Pre <= len(txt) {
-		l.addText(txt[:sp.Pre], fs, k, fg, sp.Style, dc, tg)
+	if lock && pre > 0 && pre <= len(txt) {
+		l.addText(txt[:pre], fs, k, fg, sp.Style, dc, tg)
 		l.addIcon("lock-filled", ip, k, fg, dc, tg)
-		txt = txt[sp.Pre:]
+		txt = txt[pre:]
 	}
 	l.addText(txt, fs, k, fg, sp.Style, dc, tg)
 	l.addClose(pad, dc, k)
@@ -90,9 +106,9 @@ func (l *lay) messageMention(sp *richtext.Span, fs *flowStyle, k faceKey, pt uin
 // click opens the URL.
 func (l *lay) truncatedLink(sp *richtext.Span, fs *flowStyle, k faceKey, pt uint8) {
 	p := &l.st.Palette
-	tg := l.d.addTarget(target{kind: tLink, url: sp.URL, slug: true, urlCard: true})
+	tg := l.d.addTarget(target{kind: tLink, url: sp.URL, slug: true, urlCard: true, mrkdwn: true})
 	pad, padV := l.dpf(2), l.dpf(1)
-	l.decos = append(l.decos, deco{kind: 1, bg: p.MentionBg, padL: pad, padR: pad, padT: padV, padB: padV, radius: l.dp(3), target: tg, face: k, part: pt})
+	l.decos = append(l.decos, deco{kind: 1, bg: p.MentionBg, see: p.raw.MentionBg, padL: pad, padR: pad, padT: padV, padB: padV, radius: l.dp(3), target: tg, face: k, part: pt})
 	dc := int16(len(l.decos) - 1)
 	l.addOpen(pad, dc, k)
 	l.addIcon("link", fs.size, k, p.MentionText, dc, tg)
@@ -117,7 +133,7 @@ func (l *lay) privateChannel(sp *richtext.Span, fs *flowStyle, k faceKey, pt uin
 	if sp.ID != "" {
 		tg = l.d.addTarget(target{kind: tChannel, id: sp.ID, cardOnly: true})
 	}
-	l.decos = append(l.decos, deco{kind: 1, bg: p.CodeBorder, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
+	l.decos = append(l.decos, deco{kind: 1, bg: p.MutedChipBg, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
 	dc := int16(len(l.decos) - 1)
 	l.addIcon("lock", fs.size, k, fg, dc, tg)
 	l.addPad(l.dpf(3), dc, k) // gap 4 (the icon item ends with 1px)
@@ -136,7 +152,7 @@ func (l *lay) hiddenMember(sp *richtext.Span, fs *flowStyle, k faceKey, pt uint8
 	p := &l.st.Palette
 	fg := rgba(p.Text.R, p.Text.G, p.Text.B, 0.7)
 	tg := l.d.addTarget(target{kind: tUser, id: sp.ID, underline: true})
-	l.decos = append(l.decos, deco{kind: 1, bg: p.CodeBorder, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
+	l.decos = append(l.decos, deco{kind: 1, bg: p.MutedChipBg, padR: l.dpf(2), padB: l.dpf(1), radius: l.dp(3), target: tg, face: k, self: true, part: pt})
 	dc := int16(len(l.decos) - 1)
 	l.addIcon("user-hide", fs.size, k, fg, dc, tg)
 	l.addText("\u00a0"+sp.Text, fs, k, fg, sp.Style, dc, tg)
@@ -240,6 +256,17 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 	a := b.Att
 	p := &l.st.Palette
 	w = min(w, l.dp(716))
+	top := y
+	if len(a.Pretext) > 0 { // c-message_attachment_with_pretext
+		fs := l.bodyStyle()
+		fs.lineH = l.dp(attBodyLH)
+		ct := l.enter(attPretextClass)
+		l.addSpans(a.Pretext, &fs)
+		h, _ := l.flow(x, y, w, &fs)
+		l.leave(ct)
+		y += h + l.dp(4)
+		l.plainAdd("\n")
+	}
 	bw := max(1, l.dp(1))
 	pad := l.dp(12)
 	gap := l.dp(4)
@@ -340,7 +367,7 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 					ic = "lock"
 				}
 				l.addIcon(ic, l.dp(13), k, p.CardFooter, -1, tg)
-				l.addPad(l.dpf(2), -1, k)
+				l.addPad(l.dpf(1), -1, k) // margin-right 2 (the icon item ends with 1px)
 				l.addText(strings.TrimPrefix(sp.Text, "#"), &cs, k, p.CardFooter, 0, -1, tg)
 			default:
 				l.addText(sp.Text, &cs, k, p.CardFooter, 0, -1, tg)
@@ -386,5 +413,5 @@ func (l *lay) msgCard(b *richtext.Block, x, y, w int) int {
 	if hi >= 0 {
 		l.d.hits[hi].r = r
 	}
-	return bot - y
+	return bot - top
 }

@@ -7,13 +7,6 @@ name: slick
 # plugins are Slick's (GPLv3) and are never committed here. Taut's tests
 # run too, since Slick shares Taut's runtime.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run slick.yml --ref <branch>)
-    paths:
-      - "internal/slick/**"
-      - "internal/taut/**"
-      - "internal/jsrt/**"
-      - ".github/workflows/slick.yml"
   workflow_dispatch:
     inputs:
       ref:
@@ -34,8 +27,31 @@ on:
 # MainCtx, which has no node:http, child_process or fs writes: SlickMCP's
 # local HTTP server can't start there (its main half fails, and says so),
 # and SelfCare's badge and audio muting are accepted and change nothing.
+# f6be3bd (2026-11-23, plugins-work-1), the commit the published Library is
+# built from, reviewed from b6392ab: the build Clack runs
+# (scripts/build/plugin.ts, scripts/build/app.ts) is unchanged; dev deps
+# only (electron 45.3.2, oxfmt, oxlint; installed with --ignore-scripts);
+# release scripts and settings credits Clack doesn't run; plugin changes
+# (BetterBlock, BetterMessageMenu, MessageLogger, SlickMCP's tool controls,
+# the new NeutralPronouns) use only APIs the bridge has (isActive,
+# settings.panel, onMessageSendBlocks, main.call and main.on,
+# redux.getStore). SlickMCP's main half still needs node:http and fails.
+# Acceptance passed 58/58 at it (slick run 45097512723).
+# 05fa29d (2026-11-23, Slick v161 and v162, slick-v162) reviewed from
+# f6be3bd: one dependency bump (amazon-chime-sdk-js 3.33.0, BetterHuddles'
+# bundle; installed with --ignore-scripts); scripts/build/app.ts's
+# pageBuildOptions takes an optional themes map and __SLICK_THEMES__ is now
+# a JSON string (only Slick's own app reads it), while pageBuildOptions({})
+# and pagePlugins, which build.mjs uses, are as they were; loader v3, the
+# Check for updates button and the media keys change Slick's desktop and
+# extension loaders, which Clack doesn't run. Plugin changes: the new
+# CustomAppIcon, whose main half uses electron's nativeImage, nativeTheme,
+# systemPreferences, app.dock and BrowserWindow.setIcon (Clack's shims
+# since slick-v162), a `hidden` setting, ChatTabs' header-tab views
+# (Slack's view state and navigate), and Snappy's extension opt-in (not
+# Clack's loader).
 env:
-  SLICK_PIN: b6392ababb7ad5206ed0f9e44feebfe729d0aa8e
+  SLICK_PIN: 05fa29dcc1381bc3e44cfc28930cb06c2b53e979
 
 permissions:
   contents: read
@@ -50,6 +66,7 @@ concurrency:
 jobs:
   plugins:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.8 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -73,12 +90,17 @@ jobs:
         run: |
           git clone -q https://github.com/3kh0/slick /tmp/slick
           case "$SLICK_REF" in -*|"") echo "bad slick ref: $SLICK_REF" >&2; exit 1;; esac
-          git -C /tmp/slick checkout -q "$SLICK_REF"
+          # a pull request's head (pull/<n>/head, or its sha) isn't in the clone
+          git -C /tmp/slick checkout -q "$SLICK_REF" 2>/dev/null || { git -C /tmp/slick fetch -q origin "$SLICK_REF" && git -C /tmp/slick checkout -q FETCH_HEAD; }
           echo "SLICK_SHA=$(git -C /tmp/slick rev-parse HEAD)" >> "$GITHUB_ENV"
           git -C /tmp/slick log --oneline -1
       - name: "install slick deps (no scripts, so no electron download)"
         working-directory: /tmp/slick
         run: bun install --frozen-lockfile --ignore-scripts
+      - name: build.mjs on synthetic plugins (assets, import.meta, node:module)
+        run: node --test internal/slick/build/build.test.mjs
+        env:
+          SLICK_SRC: /tmp/slick
       - name: build every plugin with slick's build
         run: |
           set -o pipefail
@@ -103,13 +125,14 @@ jobs:
       - name: slick unit + acceptance tests
         env:
           SLICK_PLUGINS_DIR: ${{ github.workspace }}/dist/slick-plugins
+          SLICK_SRC: /tmp/slick # Slick's source at the ref, for the tests that keep Clack's copies of its tables in step
           RUN: ${{ inputs.run }}
         run: |
           set -o pipefail
-          go test -count=1 -timeout 20m -v ${RUN:+-run "$RUN"} ./internal/slick/... 2>&1 | tee dist/slick-test.log
+          go test -count=1 -timeout 10m -v ${RUN:+-run "$RUN"} ./internal/slick/... 2>&1 | tee dist/slick-test.log
       - name: acceptance summary
         if: ${{ !cancelled() }}
         run: |
           grep -E '^\s*--- (PASS|FAIL|SKIP)|^(ok|FAIL)\b|ACCEPT' dist/slick-test.log | tail -150 || true
       - name: taut tests still green (shared runtime)
-        run: go test -count=1 -timeout 15m ./internal/taut/...
+        run: go test -count=1 -timeout 9m ./internal/taut/...

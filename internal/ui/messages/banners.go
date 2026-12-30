@@ -112,12 +112,30 @@ func (s *listState) unreadPlacement(since, newest string) int {
 	return 3
 }
 
-// newestTS is the newest loaded message's ts.
+// newestTS is the newest loaded message's ts that the list draws.
 func (s *listState) newestTS() string {
 	if n := len(s.snap.msgs); n > 0 {
 		return s.snap.msgs[n-1].m.TS
 	}
 	return ""
+}
+
+// latestTS is the ts marking the channel read marks: Slack's getLatestTs
+// (markMostRecentMsgRead), the newer of the channel's latest (latest,
+// channelLatests) and the loaded slice's last real message. That's the
+// newest message whether or not a plugin's patch takes it out of the list
+// (dropHidden: s.own is read before the drop), so a hidden newest message
+// is marked read with the rest. "" when it's before the read cursor
+// (lastRead): marking never moves the cursor back.
+func (s *listState) latestTS(latest, lastRead string) string {
+	ts := s.own[1]
+	if tsLess(ts, latest) {
+		ts = latest
+	}
+	if ts == "" || tsLess(ts, lastRead) {
+		return ""
+	}
+	return ts
 }
 
 // paneUnreadBanner draws the message pane's UnreadBanner (the thread pane has
@@ -196,14 +214,20 @@ func (s *listState) paneUnreadBanner(gtx layout.Context, h Host, rc *rowCtx, siz
 	act := func(mark bool) {
 		if mark {
 			ub.marked, ub.shown, ub.fadeAt = newest, false, time.Time{}
-			ch := s.ch
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				defer cancel()
-				_ = markRead(ctx, app, ch, newest) // markMostRecentMsgRead
-			}()
+			if ts := s.latestTS(cnt.Latest, cnt.LastRead); ts != "" { // markMostRecentMsgRead
+				if tsLess(newest, ts) {
+					ub.marked = ts // shown again for a message newer than what's marked
+				}
+				ch := s.ch
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+					defer cancel()
+					_ = markRead(ctx, app, ch, ts)
+				}()
+			}
 		} else if ui := s.unreadIndex(); ui >= 0 { // jumpToUnread
 			s.list.Position = layout.Position{BeforeEnd: true, First: max(0, ui-1)}
+			s.stopScroll()
 		}
 		h.Invalidate()
 	}
@@ -342,8 +366,12 @@ func (s *listState) archivesBanner(gtx layout.Context, h Host, size image.Point)
 	bw := dp(gtx, 8) + gs + dp(gtx, 4) + sz.X + dp(gtx, 16)
 	r := image.Rect((size.X-bw)/2, size.Y-bh-dp(gtx, 16), (size.X-bw)/2+bw, size.Y-dp(gtx, 16))
 	s.latestR = r
-	if s.jump.Clicked(gtx) { // jumpToMostRecent
-		s.list.Position = layout.Position{}
+	if s.jump.Clicked(gtx) { // jumpToMostRecent: the newest page in the window's place
+		if s.win != nil {
+			s.jumpToLatest()
+		} else {
+			s.toEnd()
+		}
 		h.Invalidate()
 	}
 	at(gtx, r.Min.X, r.Min.Y, func(gtx layout.Context) layout.Dimensions {
@@ -479,27 +507,61 @@ func (s *listState) openDayMenu(h Host, req dayMenuReq, now time.Time, gtx layou
 	h.ShowOverlay(popups.NewMenuOpts(h, items, popups.MenuOpts{Anchor: anchor, Side: popups.Below}))
 }
 
-// jumpToTime is jumpToTimestamp: the zero time is the most recent
-// messages, else the first message at or after t, paging back until it
-// is loaded (layoutList's pendingDate).
+// jumpToTime is MessageList.jumpToDate: the zero time is the most recent
+// messages, else the first message at or after t (layoutList's
+// pendingDate). A date outside what the list loaded loads the window
+// around it, as jumpToDate's jumpToTimestamp at the date shows the slice
+// holding it (AEjl), never a walk back from the newest page. In a window
+// short of the newest messages, the zero time is jumpToTimestamp({ts:
+// ""}) (jumpToDate(null) takes the last timestamp only with reachedEnd,
+// AEjl): the newest messages, where the window's end was its top
+// (Position{}).
 func (s *listState) jumpToTime(h Host, t time.Time) {
-	if t.IsZero() {
-		s.list.Position = layout.Position{}
+	s.dateFor = ""
+	switch {
+	case t.IsZero() && s.win != nil && s.snap.newestMissing:
+		s.jumpToLatest()
 		s.pendingDate = time.Time{}
-	} else {
+	case t.IsZero():
+		s.toEnd()
+		s.pendingDate = time.Time{}
+	default:
 		s.pendingDate, s.jumpPages = t, 0
 	}
 	h.Invalidate()
 }
 
-// pendingDateJump pages back until a message at or before pendingDate is
-// loaded (or history ends), then shows the first message at or after it.
+// pendingDateJump shows the first message at or after pendingDate: one the
+// list holds scrolls to it, and a date outside its range opens the window
+// around it (jumpToTimestamp at the date: the slice holding it, AEjl),
+// whether the list shows the newest messages or a window. A window takes
+// a date it doesn't reach the way jumpToDate does: the conversation's
+// newest messages when they hold it, else the window around it. A list
+// that can't open a window (no conversation model) pages back until the
+// date is loaded or history ends.
 func (s *listState) pendingDateJump(now time.Time) {
-	if s.pendingDate.IsZero() || s.thread || !s.snap.loaded || s.snap.older {
+	// an older page out doesn't hold it: a window it opens turns the page
+	// away, and paging back below waits while one is out (loadOlder)
+	if s.pendingDate.IsZero() || s.thread || !s.snap.loaded {
 		return
 	}
 	msgs := s.snap.msgs
-	if len(msgs) > 0 && s.snap.hasMore && tsTime(msgs[0].m.TS).After(s.pendingDate) && s.jumpPages < 20 {
+	first, last, ok := s.ends()
+	if ok && s.snap.around == "" && !s.snap.newer {
+		ts := strconv.FormatInt(s.pendingDate.Unix(), 10) + ".000000"
+		before := s.snap.hasMore && tsLess(ts, first)
+		after := s.snap.newestMissing && tsLess(last, ts)
+		switch {
+		case after && s.newestHold(ts):
+			s.leaveWindow() // the next frame finds it in the newest messages
+			return
+		case (before || after) && s.dateFor != ts:
+			s.dateFor = ts
+			s.openWindow(ts)
+			return
+		}
+	}
+	if ok && s.snap.hasMore && tsTime(first).After(s.pendingDate) && s.jumpPages < 20 {
 		if now.Sub(s.lastOlder) > 300*time.Millisecond && s.hb.loadOlder(s.m) {
 			s.jumpPages++
 			s.lastOlder = now

@@ -29,6 +29,7 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"sync"
 
 	"github.com/some-du6e/clack/internal/imgcache/internal/budget"
 )
@@ -383,16 +384,29 @@ func (d *decoder) Read(p []byte) (int, error) {
 	return n, err
 }
 
+var zlibPool sync.Pool
+
 // decode decodes the IDAT data into an image.
 func (d *decoder) decode() (image.Image, error) {
 	if err := d.budget.Charge(inflaterBytes); err != nil { // Clack
 		return nil, err
 	}
-	r, err := zlib.NewReader(d)
+	var r io.ReadCloser
+	var err error
+	if zr, ok := zlibPool.Get().(io.ReadCloser); ok {
+		if err = zr.(zlib.Resetter).Reset(d, nil); err == nil {
+			r = zr
+		}
+	} else {
+		r, err = zlib.NewReader(d)
+	}
 	if err != nil {
 		return nil, err
 	}
-	defer r.Close()
+	defer func() {
+		r.Close()
+		zlibPool.Put(r)
+	}()
 	defer d.budget.Free(inflaterBytes) // Clack: garbage once the stream is read
 	var img image.Image
 	if d.interlace == itNone {

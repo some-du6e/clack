@@ -1,8 +1,10 @@
 package messages
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,5 +243,315 @@ func TestHubReloadKeepsRangeAfterOldChange(t *testing.T) {
 	if m.msgs[0].m.TS != first || !m.hasMore || m.find(old.TS) >= 0 {
 		t.Fatalf("the list loaded again from %s (hasMore %v, holds the old message %v); load-older would read before it, want %s",
 			m.msgs[0].m.TS, m.hasMore, m.find(old.TS) >= 0, first)
+	}
+}
+
+// The lists' side of a history rewritten on Slack's side
+// (hub_history_changed.go): a load out across the change doesn't bring
+// what went back, and an open inline edit survives the purge. Core's
+// side is played here as core plays it (store TruncateHistoryBefore and
+// DropHistory, then the events). Synthetic history on the fake.
+
+// hcLoading reports whether the list's model has a load out.
+func (e *winEnv) hcLoading() bool {
+	m := e.v.s.m
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.loading
+}
+
+func hcHas(tss []string, ts string) bool {
+	for _, x := range tss {
+		if x == ts {
+			return true
+		}
+	}
+	return false
+}
+
+func TestHistoryChangeAcrossMultipleCuts(t *testing.T) {
+	for _, tc := range []struct {
+		first, second string
+		kept          int
+	}{
+		{"3.000000", "2.000000", 1},
+		{"2.000000", "3.000000", 1},
+		{"", "2.000000", 0},
+		{"2.000000", "", 0},
+	} {
+		m := &model{loading: true}
+		hb := &hub{chans: map[string]*model{"C1": m}}
+		hb.historyChanged("C1", tc.first)
+		hb.historyChanged("C1", tc.second)
+		m.setAll([]core.Message{{TS: "2.000000"}, {TS: "3.000000"}})
+		m.applyCut()
+		if len(m.msgs) != tc.kept || (tc.kept == 1 && m.msgs[0].m.TS != "3.000000") || m.cutSet {
+			t.Errorf("cuts %q then %q left %d messages, pending=%v", tc.first, tc.second, len(m.msgs), m.cutSet)
+		}
+	}
+}
+
+// A newest-page load that read core's cached history before the change
+// and lands after it: the messages before the change don't come back
+// (mergeNewest kept everything older than the page's first for good).
+func TestHistoryChangeAcrossALoad(t *testing.T) {
+	const ch = "C0HCRACE01"
+	e, fs := guardEnv(t, ch, nil, nil)
+	loaded := e.v.LoadedTS()
+	n := len(loaded)
+	if n < 30 {
+		t.Fatalf("control: the list holds %d messages", n)
+	}
+	gone, latest := append([]string(nil), loaded[n-25:n-15]...), loaded[n-15]
+	release := HoldLoad(ch, "")
+	defer release()
+	e.v.s.hb.refresh(e.v.s.m) // a reload out: its answer is core's history as it is now
+	e.await(t, "the reload out", func() bool { return e.hcLoading() })
+	time.Sleep(100 * time.Millisecond) // its answer read (HoldLoad holds it once it's in)
+	fs.DeleteQuiet(ch, gone...)
+	app := e.h.app
+	for _, g := range app.S.TruncateHistoryBefore(ch, latest, nil) {
+		ts := g.Oldest
+		if g.Whole {
+			ts = ""
+		}
+		e.v.s.hb.apply(core.Event{Type: "evicted", Channel: g.Channel, ThreadTS: g.Thread, TS: ts})
+	}
+	e.v.s.hb.apply(core.Event{Type: "history_changed", Channel: ch, TS: latest})
+	release()
+	e.await(t, "the reload landed", func() bool { return !e.hcLoading() })
+	for k := 0; k < 5; k++ {
+		e.rt.frame()
+	}
+	var ghosts []string
+	for _, ts := range e.v.LoadedTS() {
+		if hcHas(gone, ts) {
+			ghosts = append(ghosts, ts)
+		}
+	}
+	if len(ghosts) > 0 {
+		t.Errorf("the load out across the change brought back %d messages from before it (%v)", len(ghosts), ghosts)
+	}
+	if !hcHas(e.v.LoadedTS(), loaded[n-1]) {
+		t.Errorf("the newest message went with the history before the change")
+	}
+}
+
+// An inline edit open with text typed when core purges the conversation
+// (counts' newer history_invalid): its row comes back with the newest
+// page, and the editor with it, the text kept (keepEdit).
+func TestHistoryPurgeKeepsTheInlineEdit(t *testing.T) {
+	const ch = "C0HCEDIT01"
+	e, _ := guardEnv(t, ch, func(i int) bool { return i == 235 }, nil)
+	mine := e.tss[235]
+	e.v.Edit(mine)
+	e.await(t, "the editor", func() bool {
+		ed := e.v.EditComposer()
+		return ed != nil && strings.Contains(ed.DocText(), "note 235")
+	})
+	ed := e.v.EditComposer()
+	ed.InsertText(" and more")
+	want := ed.DocText()
+	app := e.h.app
+	for _, g := range app.S.DropHistory(ch, nil) {
+		e.v.s.hb.apply(core.Event{Type: "evicted", Channel: g.Channel, ThreadTS: g.Thread})
+	}
+	e.v.s.hb.apply(core.Event{Type: "history_changed", Channel: ch})
+	e.await(t, "the newest page again, with the edited message", func() bool { return e.drawn(e.newest()) && hcHas(e.v.LoadedTS(), mine) })
+	e.frames(200 * time.Millisecond)
+	got := e.v.EditComposer()
+	if got == nil {
+		t.Fatalf("after the purge the inline edit is gone: %s", e.state())
+	}
+	if got.DocText() != want {
+		t.Errorf("after the purge the editor holds %q, want %q", got.DocText(), want)
+	}
+}
+
+// historyCalls opens a channel whose history fails with code, draws frames
+// for d (like a window repainting on every invalidate), and counts the
+// conversations.history requests.
+func historyCalls(t *testing.T, code string, d time.Duration, during func(v *ChannelView)) (int, *ChannelView) {
+	n, v, _ := historyCallsAPI(t, code, d, during)
+	return n, v
+}
+
+func historyCallsAPI(t *testing.T, code string, d time.Duration, during func(v *ChannelView)) (int, *ChannelView, *fakeSlack) {
+	app, api := newTestApp(t)
+	api.mu.Lock()
+	api.fail["conversations.history"] = code
+	api.mu.Unlock()
+	v := NewChannelView(coreHost{app: app, th: theme.New(false)}, tEmpty)
+	v.Preview = true
+	f := frameFn(v)
+	end := time.Now().Add(d)
+	for time.Now().Before(end) {
+		f()
+		if during != nil {
+			during(v)
+		}
+		time.Sleep(16 * time.Millisecond)
+	}
+	return len(api.called("conversations.history")), v, api
+}
+
+// How a failed history load is retried, or not.
+func TestHistoryRetry(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"backoff", testHistoryFailureBacksOff},
+		{"auth failure", testHistoryAuthFailureStops},
+		{"auth_failed event", testAuthFailedEventStops},
+		{"reconnect", testHistoryRetriesOnReconnect},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+// A failing load backs off (1 s, 2 s, 4 s …) instead of refetching every
+// frame: at most 3 requests in 3.5 s (0 s, 1 s, 3 s), not ~3 a second.
+func testHistoryFailureBacksOff(t *testing.T) {
+	n, v := historyCalls(t, "fatal_error", 3500*time.Millisecond, nil)
+	t.Logf("conversations.history: %d calls in 3.5 s", n)
+	if n < 2 || n > 3 {
+		t.Errorf("%d history calls in 3.5 s, want 2–3 (exponential backoff)", n)
+	}
+	if v.s.snap.err == nil || v.s.snap.loaded {
+		t.Errorf("no error state: err=%v loaded=%v", v.s.snap.err, v.s.snap.loaded)
+	}
+	if backoff(1) != time.Second || backoff(3) != 4*time.Second || backoff(20) != maxBackoff {
+		t.Errorf("backoff: %v %v %v", backoff(1), backoff(3), backoff(20))
+	}
+}
+
+// An auth failure stops loading: one request, then none.
+func testHistoryAuthFailureStops(t *testing.T) {
+	n, v, api := historyCallsAPI(t, "invalid_auth", 2500*time.Millisecond, nil)
+	if n != 1 {
+		t.Errorf("%d history calls after invalid_auth, want 1", n)
+	}
+	if !v.s.hb.authFailed.Load() {
+		t.Error("invalid_auth didn't stop the hub")
+	}
+	// core stops all Slack traffic once the session ended: Retry can't
+	// load until the user signs in again (no request goes out), and the
+	// list keeps showing "Couldn't load messages · Retry".
+	if !v.s.hb.app.SignedOut() {
+		t.Error("core didn't record the ended session")
+	}
+	v.s.hb.retry(v.s.m)
+	f := frameFn(v)
+	for i := 0; i < 60; i++ {
+		f()
+		time.Sleep(16 * time.Millisecond)
+	}
+	if got := len(api.called("conversations.history")); got != 1 {
+		t.Errorf("%d history calls after Retry on an ended session, want still 1", got)
+	}
+	if v.s.snap.err == nil || v.s.snap.loaded {
+		t.Errorf("no error state after Retry: err=%v loaded=%v", v.s.snap.err, v.s.snap.loaded)
+	}
+	// the Retry link is the sign-in prompt now
+	sh := &signInHost{coreHost: coreHost{app: v.s.hb.app, th: theme.New(false)}}
+	v.s.retryBtn.Click()
+	v2 := &ChannelView{h: sh, ch: tEmpty, s: v.s}
+	frameFn(v2)()
+	if sh.shown != 1 {
+		t.Errorf("Retry on an ended session showed sign-in %d times, want 1", sh.shown)
+	}
+	if got := len(api.called("conversations.history")); got != 1 {
+		t.Errorf("%d history calls after the sign-in Retry, want 1", got)
+	}
+}
+
+// core's auth_failed event stops every load, even ones that would retry.
+func testAuthFailedEventStops(t *testing.T) {
+	sent := false
+	n, v := historyCalls(t, "fatal_error", 3500*time.Millisecond, func(v *ChannelView) {
+		if !sent {
+			sent = true
+			v.s.hb.apply(core.Event{Type: "auth_failed"})
+		}
+	})
+	if n > 1 {
+		t.Errorf("%d history calls after auth_failed, want at most the one in flight", n)
+	}
+	// the connection coming back resumes
+	v.s.hb.apply(core.Event{Type: "connection", Connected: true})
+	if v.s.hb.authFailed.Load() {
+		t.Error("still stopped after reconnecting")
+	}
+}
+
+type signInHost struct {
+	coreHost
+	shown int
+}
+
+func (h *signInHost) ShowSignIn() { h.shown++ }
+
+// The socket coming back ends a failed load's backoff, the one still out
+// included.
+func testHistoryRetriesOnReconnect(t *testing.T) {
+	app, _ := newTestApp(t)
+	hb := &hub{app: app, chans: map[string]*model{}, thread: map[string]*model{}}
+	m := hb.channel(tEmpty)
+	m.fails, m.retryAt = 6, time.Now().Add(time.Minute)
+	hb.apply(core.Event{Type: "connection", Connected: true})
+	if m.fails != 0 || !m.retryAt.IsZero() {
+		t.Errorf("backoff stands: fails=%d retryAt=%v", m.fails, m.retryAt)
+	}
+	m.loading = true
+	hb.apply(core.Event{Type: "connection", Connected: true})
+	m.failed(hb, context.DeadlineExceeded, false, time.Now())
+	if !m.retryAt.IsZero() {
+		t.Errorf("a load sent before the reconnect backs off until %v", m.retryAt)
+	}
+}
+
+// core trimmed a conversation to Slack's message cache budget
+// (core/evict.go, "evicted"): its model drops the same messages and says
+// older ones exist, or starts over when the whole history went; a list
+// that isn't on screen lets its rows and copy of the messages go, and one
+// on screen keeps them (its next sync prunes what went).
+func TestEvictedModelAndRows(t *testing.T) {
+	m := &model{ch: "C1", typing: map[string]typingEntry{}}
+	var page []core.Message
+	for i := 0; i < 10; i++ {
+		page = append(page, core.Message{TS: fmt.Sprintf("1762500%03d.000100", i), Channel: "C1"})
+	}
+	m.setAll(page)
+	m.loaded = true
+	rev := m.rev
+	m.evict("1762500004.000100")
+	if len(m.msgs) != 6 || m.msgs[0].m.TS != "1762500004.000100" || !m.hasMore || m.rev == rev {
+		t.Fatalf("after evicting before 4: %d msgs from %s, hasMore %v", len(m.msgs), m.msgs[0].m.TS, m.hasMore)
+	}
+
+	s := &listState{m: m, rows: map[string]*row{"1762500004.000100": {}}, items: make([]item, 3)}
+	s.snap.msgs = make([]entry, 6)
+	s.snap.rev = 7
+	prevC, prevT := lastChannel, lastThread
+	defer func() { lastChannel, lastThread = prevC, prevT }()
+	lastChannel, lastThread = s, nil
+	if s.releaseEvicted() || len(s.rows) != 1 {
+		t.Fatal("the list on screen let its rows go")
+	}
+	lastChannel = nil
+	if !s.releaseEvicted() || len(s.rows) != 0 || s.items != nil || s.snap.msgs != nil || s.snap.rev != 0 {
+		t.Fatalf("the list off screen kept %d rows", len(s.rows))
+	}
+	if s.releaseEvicted() {
+		t.Fatal("released twice for one eviction")
+	}
+
+	m.evict("")
+	if len(m.msgs) != 0 || m.loaded || m.hasMore {
+		t.Fatalf("a whole eviction left %d msgs (loaded %v)", len(m.msgs), m.loaded)
+	}
+	if !s.releaseEvicted() {
+		t.Fatal("the second eviction wasn't seen")
 	}
 }

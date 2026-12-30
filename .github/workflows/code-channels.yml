@@ -7,34 +7,6 @@ name: code-channels
 # Block Kit, canvas, html), light and dark, rendered headlessly over an
 # offline core or fakeslack. Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run code-channels.yml --ref <branch>)
-    paths:
-      - "internal/core/codechannel*.go"
-      - "internal/core/codediff*.go"
-      - "internal/core/codehighlight.go"
-      - "internal/core/interactive.go"
-      - "internal/core/app.go"
-      - "internal/core/events.go"
-      - "internal/fakeslack/codechannels.go"
-      - "internal/fakeslack/canvas.go"
-      - "internal/ui/codechannel*.go"
-      - "internal/ui/icons/codechannel.go"
-      - "internal/ui/channel.go"
-      - "internal/ui/sidebar.go"
-      - "internal/ui/slackc_shell.go"
-      - "internal/ui/composer/slack.go"
-      - "internal/ui/messages/list.go"
-      - "internal/richtext/blocks.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/richview/flow.go"
-      - "internal/ui/messages/host.go"
-      - "internal/ui/secondary.go"
-      - "internal/ui/app.go"
-      - "internal/ui/desktop.go"
-      - "internal/ui/blockkit/surface.go"
-      - "internal/ui/blockkit/thunks.go"
-      - ".github/workflows/code-channels.yml"
   workflow_dispatch:
 
 env:
@@ -52,6 +24,7 @@ concurrency:
 jobs:
   code-channels:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # budget: 1.5 x p95 (8.3 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

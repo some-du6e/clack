@@ -11,10 +11,18 @@ import (
 	"testing"
 
 	"gioui.org/font"
-
 	"github.com/some-du6e/clack/assets/fonts"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
+
+func TestFontChoices(t *testing.T) {
+	t.Run("OptionsSlackOrder", testOptionsSlackOrder)
+	t.Run("Weights", testWeights)
+	t.Run("SystemFontFallback", testSystemFontFallback)
+	t.Run("SystemFontWindows", testSystemFontWindows)
+	t.Run("CDNFontsFetchCacheAndInstance", testCDNFontsFetchCacheAndInstance)
+	t.Run("MatchCSS", testMatchCSS)
+}
 
 func labels(os []Option) []string {
 	var out []string
@@ -24,9 +32,9 @@ func labels(os []Option) []string {
 	return out
 }
 
-// TestOptionsSlackOrder: getAllFontOptions sorted by label ("ofdg".tw),
+// testOptionsSlackOrder: getAllFontOptions sorted by label ("ofdg".tw),
 // with the system font only where "wj/S".qL names one.
-func TestOptionsSlackOrder(t *testing.T) {
+func testOptionsSlackOrder(t *testing.T) {
 	base := []string{"Arial", "Atkinson Hyperlegible Next", "Comic Sans", "Georgia", "Lato (Default)", "Noto Sans", "OpenDyslexic", "Roboto Mono"}
 	for goos, want := range map[string][]string{
 		"darwin":  append(append([]string(nil), base...), "San Francisco Pro (System)", "Verdana"),
@@ -54,7 +62,7 @@ func TestOptionsSlackOrder(t *testing.T) {
 	}
 }
 
-func TestWeights(t *testing.T) {
+func testWeights(t *testing.T) {
 	for _, c := range []struct {
 		label       string
 		bold, black float32
@@ -109,10 +117,10 @@ func slotFiles(t *testing.T, u *theme.UIFont) []string {
 	return out
 }
 
-// TestSystemFontFallback: a missing system font falls back like Chrome:
+// testSystemFontFallback: a missing system font falls back like Chrome:
 // the next family of the CSS list, Linux's metric-compatible substitutes,
 // then the standard font, then the last resort, and at worst Lato.
-func TestSystemFontFallback(t *testing.T) {
+func testSystemFontFallback(t *testing.T) {
 	ctx := context.Background()
 	opt := func(v string) Option { o, _ := Find("linux", v); return o }
 	four := []string{"/fonts/R.ttf", "/fonts/B.ttf", "/fonts/I.ttf", "/fonts/K.ttf"}
@@ -164,7 +172,7 @@ func TestSystemFontFallback(t *testing.T) {
 
 // TestSystemFontMacOS: San Francisco Pro is -apple-system (SFNS), with
 // Slack's 600/700 weights; Windows' stack reaches Segoe UI.
-func TestSystemFontWindows(t *testing.T) {
+func testSystemFontWindows(t *testing.T) {
 	o, _ := Find("windows", SystemFont)
 	l := &Loader{GOOS: "windows", ReadFile: fakeRead, System: fakeSys{"segoe ui": {"/fonts/R.ttf", "/fonts/B.ttf", "/fonts/K.ttf"}}}
 	f, err := l.Load(context.Background(), o)
@@ -196,10 +204,10 @@ func (c *cdn) fetch(ctx context.Context, url string) ([]byte, error) {
 	return c.b, nil
 }
 
-// TestCDNFontsFetchCacheAndInstance: a web family is fetched from
+// testCDNFontsFetchCacheAndInstance: a web family is fetched from
 // Slack's CDN once, kept in the cache dir, read back offline, and its
 // variable faces are instanced at Slack's weights.
-func TestCDNFontsFetchCacheAndInstance(t *testing.T) {
+func testCDNFontsFetchCacheAndInstance(t *testing.T) {
 	b, err := os.ReadFile("../../woff2/testdata/robotomono-cyr.woff2")
 	if err != nil {
 		t.Fatal(err)
@@ -261,8 +269,8 @@ func TestCDNFontsFetchCacheAndInstance(t *testing.T) {
 	}
 }
 
-// TestMatchCSS is CSS font matching on weights.
-func TestMatchCSS(t *testing.T) {
+// testMatchCSS is CSS font matching on weights.
+func testMatchCSS(t *testing.T) {
 	fs := []*face{{wmin: 300, wmax: 300}, {wmin: 400, wmax: 400}, {wmin: 600, wmax: 600}, {wmin: 800, wmax: 800}}
 	for w, want := range map[float32]float32{100: 300, 300: 300, 450: 400, 500: 400, 550: 600, 700: 800, 900: 800, 350: 300} {
 		if f, _ := match(fs, w, false); f.wmin != want {

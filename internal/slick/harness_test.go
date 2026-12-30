@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/jsrt"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
@@ -102,7 +103,34 @@ type testUI struct {
 	overlays []taut.Overlay
 	tabs     []taut.PreferencesTab
 	toasts   []string
-	goCalls  []int64 // the {"$gofn"} ids JS called (UIHooks.CallGo)
+	goCalls  []int64  // the {"$gofn"} ids JS called (UIHooks.CallGo)
+	goArgs   [][]byte // each call's arguments (JSON), as goCalls
+}
+
+// argsOf is the arguments (JSON) of each call JS made to Go func id.
+func (u *testUI) argsOf(id int64) []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []string
+	for i, c := range u.goCalls {
+		if c == id {
+			out = append(out, string(u.goArgs[i]))
+		}
+	}
+	return out
+}
+
+// callOrder is the Go funcs among ids JS called, in call order.
+func (u *testUI) callOrder(ids ...int64) []int64 {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	var out []int64
+	for _, c := range u.goCalls {
+		if slices.Contains(ids, c) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // called reports how many times JS called Go func id.
@@ -129,6 +157,7 @@ func (u *testUI) hooks() taut.UIHooks {
 		CallGo: func(id int64, args []byte) ([]byte, error) {
 			u.mu.Lock()
 			u.goCalls = append(u.goCalls, id)
+			u.goArgs = append(u.goArgs, append([]byte(nil), args...))
 			u.mu.Unlock()
 			return []byte("null"), nil
 		},
@@ -197,13 +226,18 @@ func (u *testUI) style(substr string) string {
 }
 
 type harness struct {
-	t   *testing.T
-	tt  *taut.Taut
-	s   *Slick
-	app *core.App
-	api *fakeAPI
-	ui  *testUI
-	dir string
+	media *harnessMedia // what the page's <audio> elements open (media_api_test.go)
+	t     *testing.T
+	tt    *taut.Taut
+	s     *Slick
+	app   *core.App
+	api   *fakeAPI
+	ui    *testUI
+	dir   string
+
+	pickMu  sync.Mutex
+	picks   [][]jsrt.PickedFile // what the next choosers give (willPick), oldest first
+	accepts []string            // each chooser's accept attribute
 
 	fetchMu sync.Mutex
 	fetches map[string]string // URL prefix → JSON body
@@ -212,6 +246,29 @@ type harness struct {
 
 	spellMu sync.Mutex
 	spell   []bool // Options.SpellChecker calls (Electron's session spellchecker)
+
+	iconMu sync.Mutex
+	icons  [][]byte // Options.SetAppIcon calls (nil: Clack's own icon)
+	pick   string   // what Options.OpenFile answers ("" cancelled)
+}
+
+func (h *harness) setAppIcon(png []byte) {
+	h.iconMu.Lock()
+	h.icons = append(h.icons, png)
+	h.iconMu.Unlock()
+}
+
+// appIcons is the SetAppIcon calls so far.
+func (h *harness) appIcons() [][]byte {
+	h.iconMu.Lock()
+	defer h.iconMu.Unlock()
+	return append([][]byte(nil), h.icons...)
+}
+
+func (h *harness) openFile(title, accept string) (string, error) {
+	h.iconMu.Lock()
+	defer h.iconMu.Unlock()
+	return h.pick, nil
 }
 
 func (h *harness) spellChecker(on bool) {
@@ -230,6 +287,55 @@ func (h *harness) spellOn() bool {
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	api := newFakeAPI(t)
+	return newHarnessOn(t, api, slack.New(slack.Creds{Token: "xoxc-test", Cookie: "xoxd-test%2Fcookie", UserID: selfID, Team: teamID, EnterpriseID: entID,
+		TeamURL: api.srv.URL + "/", EnterpriseURL: api.srv.URL + "/"}))
+}
+
+// newHarnessOn is newHarness with Clack's client c (on another fake
+// Slack, e.g. internal/fakeslack's); api still answers fetches of its own
+// URL.
+func newHarnessOn(t *testing.T, api *fakeAPI, c *slack.Client) *harness {
+	t.Helper()
+	st := store.New("")
+	seed(st)
+	app := core.New(c, st)
+	if u, ok := st.User(selfID); ok {
+		app.S.Self = *u
+	}
+	app.ServeOffline()
+	return newHarnessApp(t, api, app)
+}
+
+// newBootedHarness is the harness over fakeslack's own workspace, booted
+// as Clack boots, with the realtime socket up: presence_sub goes out and
+// the gateway's answers (presence_change) come in.
+func newBootedHarness(t *testing.T, fs *fakeslack.Server) *harness {
+	t.Helper()
+	app := core.New(slack.New(fs.Creds()), store.New(t.TempDir()))
+	t.Cleanup(app.Shutdown)
+	evs, stop := app.Subscribe()
+	if err := app.Boot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	app.SetRealtime(true)
+	deadline := time.After(15 * time.Second)
+	for connected := false; !connected; {
+		select {
+		case ev := <-evs:
+			connected = ev.Type == "connection" && ev.Connected
+		case <-deadline:
+			t.Fatal("timed out waiting for the realtime socket")
+		}
+	}
+	stop()
+	return newHarnessApp(t, newFakeAPI(t), app)
+}
+
+// newHarnessWithTimeout is newHarness with a custom JS task timeout (for
+// interrupt-recovery tests).
+func newHarnessWithTimeout(t *testing.T, taskTimeout time.Duration) *harness {
+	t.Helper()
+	api := newFakeAPI(t)
 	c := slack.New(slack.Creds{Token: "xoxc-test", Cookie: "xoxd-test%2Fcookie", UserID: selfID, Team: teamID, EnterpriseID: entID,
 		TeamURL: api.srv.URL + "/", EnterpriseURL: api.srv.URL + "/"})
 	st := store.New("")
@@ -239,9 +345,19 @@ func newHarness(t *testing.T) *harness {
 		app.S.Self = *u
 	}
 	app.ServeOffline()
+	return newHarnessAppOpts(t, api, app, func(o *taut.Options) { o.TaskTimeout = taskTimeout })
+}
+
+// newHarnessApp is the harness's Taut, Slick and UI over app.
+func newHarnessApp(t *testing.T, api *fakeAPI, app *core.App) *harness {
+	return newHarnessAppOpts(t, api, app, nil)
+}
+
+func newHarnessAppOpts(t *testing.T, api *fakeAPI, app *core.App, tweak func(*taut.Options)) *harness {
+	t.Helper()
 	h := &harness{t: t, app: app, api: api, dir: t.TempDir(), fetches: map[string]string{},
-		ui: &testUI{trees: map[uint64][]byte{}, styles: map[string]string{}}}
-	tt, err := taut.New(taut.Options{
+		ui: &testUI{trees: map[uint64][]byte{}, styles: map[string]string{}}, media: &harnessMedia{}}
+	opts := taut.Options{
 		App: app, Dir: filepath.Join(h.dir, "taut"), CredsPath: filepath.Join(h.dir, "creds.json"), UI: h.ui.hooks(), NoAutoStart: true,
 		CacheDir: filepath.Join(os.TempDir(), "clack-slick-test-cache"), Fetch: h.fetch,
 		Log: func(level, msg string) {
@@ -249,13 +365,21 @@ func newHarness(t *testing.T) *harness {
 				t.Logf("js %s: %s", level, msg)
 			}
 		},
-	})
+	}
+	withPageMedia(&opts, h.media) // media_api_test.go
+	withPageAudio(&opts)          // audio_api_test.go: decodeAudioData and MediaRecorder, as the client has them
+	opts.PickFiles = h.pickFiles  // what a file input's chooser gives (willPick)
+	if tweak != nil {
+		tweak(&opts)
+	}
+	tt, err := taut.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h.tt = tt
 	s, err := New(Options{Taut: tt, Dir: filepath.Join(h.dir, "slick"), NoAutoStart: true, NoUpdates: true,
-		SlackCSS: slackc.NativeTransitionsCSS, SlackCSSHref: slackc.SlackCSSHref, SpellChecker: h.spellChecker})
+		SlackCSS: slackc.NativeTransitionsCSS, SlackCSSHref: slackc.SlackCSSHref, SpellChecker: h.spellChecker,
+		SetAppIcon: h.setAppIcon, OpenFile: h.openFile})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,6 +456,34 @@ func seed(s *store.Store) {
 	}, false)
 	s.SetLatest(dmAlice, []slack.Message{{Type: "message", TS: "1700000010.000100", User: aliceID, Text: "hi"}}, false)
 	s.PutBot("B0BOT00001", store.BotInfo{Name: "Helper Bot"})
+}
+
+// willPick makes the next file chooser a page opens give files (none:
+// the user cancels it).
+func (h *harness) willPick(files ...jsrt.PickedFile) {
+	h.pickMu.Lock()
+	h.picks = append(h.picks, files)
+	h.pickMu.Unlock()
+}
+
+// pickFiles is the harness's file chooser (taut.Options.PickFiles).
+func (h *harness) pickFiles(accept string, multiple bool) ([]jsrt.PickedFile, error) {
+	h.pickMu.Lock()
+	defer h.pickMu.Unlock()
+	h.accepts = append(h.accepts, accept)
+	if len(h.picks) == 0 {
+		return nil, nil
+	}
+	files := h.picks[0]
+	h.picks = h.picks[1:]
+	return files, nil
+}
+
+// choosers is the accept attribute of each file chooser a page opened.
+func (h *harness) choosers() []string {
+	h.pickMu.Lock()
+	defer h.pickMu.Unlock()
+	return append([]string(nil), h.accepts...)
 }
 
 func (h *harness) ctx() context.Context {
@@ -485,6 +637,7 @@ type state struct {
 	NotifyFilters    int            `json:"notificationFilters"`
 	Switches         []string       `json:"switches"`
 	MessageActions   int            `json:"messageActions"`
+	ExportHooks      []string       `json:"exportHooks"`
 	Panels           []string       `json:"panels"`
 	// MessageMenu: Slick's own MAMenu patch is installed (with the first
 	// message action provider, until the last goes)
@@ -523,6 +676,7 @@ func (st state) registrations() []string {
 		}
 	}
 	add("panel", st.Panels)
+	add("export", st.ExportHooks)
 	add("thunk", st.Thunks)
 	add("rtm", st.RTM)
 	add("style", st.Styles)

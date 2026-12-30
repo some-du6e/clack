@@ -1,12 +1,12 @@
 package richview
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/color"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"gioui.org/f32"
@@ -21,6 +21,7 @@ import (
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uipref"
@@ -30,8 +31,16 @@ import (
 // across frames; the layout is cached until the doc, the width, the scale
 // or the Style generation changes.
 type View struct {
-	doc  richtext.Doc
-	opts Options
+	// hitImgs is the last Layout's image cache, for HitAt (an
+	// AttachmentImage's PlayPauseAnimations turns on once its image
+	// decodes as an animation)
+	hitImgs Images
+	doc     richtext.Doc
+	opts    Options
+	// under is the opaque fill the View sits on when it isn't its
+	// palette's panel (SetUnder): the boxes' see-through fills (box.see)
+	// composite over it
+	under color.NRGBA
 
 	d       display
 	laidW   int
@@ -40,6 +49,7 @@ type View struct {
 	laidGen uint32
 	laidEl  uint32 // Options.Elements version the layout was made with
 	laidPf  uint32 // uipref.Gen the layout was made with (jumbomoji, swatches, link underlines, inline media)
+	laidXp  uint64 // the expandables' generation it was made with (expander.go: collapsed previews)
 	dirty   bool
 
 	ops      op.Ops
@@ -80,9 +90,16 @@ type View struct {
 	selA     int32
 	selB     int32
 	focused  bool
-	lastTap  time.Duration
-	tapCount int
+	// clicks counts the view's presses (the window's count, Gio patch 48;
+	// gio_patch48.go), tapCount the last press's, and gran the granule it
+	// selected by (a double click's word, a triple's paragraph), granA and
+	// granB that first granule, which a drag extends by gran
+	clicks       clickCounter
+	tapCount     int
+	gran         uint8
+	granA, granB int32
 	// clicks on a link target sent to the DOM (clickLink): its click count
+	// on stock Gio, which has no window count
 	clickT   int16
 	clickAt  time.Duration
 	clickN   int
@@ -90,10 +107,14 @@ type View struct {
 	ptr      f32.Point       // last pointer position (view coordinates)
 	tipFrag  int             // emoji frag under the pointer, -1 none
 	tipAt    time.Time       // when the pointer reached it (gtx.Now)
+	tipGen   uint64          // the TooltipManager generation then (theme.HideTooltips)
 	tipOrg   theme.TipOrigin // the view's window origin, so tooltips keep inside the window
 	dark     bool            // the last layout's Palette.Dark (MemberSlug's c-member_slug--dark)
 	hovMen   mentionKey      // the @mention last reported to the hover card
 	hovOn    bool
+	probe    hovercard.Probe // keeps ptr and hover honest when the layout moves (hovercard/anchor.go)
+	side     map[any]bool    // each trigger's Popover side (hovercard Request.Opposite), while drawn
+	origin   int             // a tag: the view's area, for its window origin as the layout put it (follow)
 	// the link preview whose hover trigger was last reported, and each
 	// preview's hover card content (unfurl_hover.go)
 	prevKey  previewKey
@@ -107,6 +128,7 @@ type View struct {
 	copied    int
 	copiedAt  time.Time
 	copyTipAt time.Time
+	copyGen   uint64 // the TooltipManager generation at copyTipAt
 	copyHot   int
 	// the file cards' section buttons (filesection.go): card index+1
 	// under the press, and under the pointer
@@ -114,6 +136,15 @@ type View struct {
 	// the files' FileActions (file_actions.go): the button under the
 	// press (barKey; -1 the group between its buttons) and the pointer
 	barPress, barHot int
+	// the chart under the pointer (index+1, 0 none) and what it points
+	// at there (dataviz.go)
+	vizHot, vizIdx int
+	// remHot is the attachment remove button under the pointer (its
+	// index in removes, +1), for its "Remove preview" tooltip
+	remHot int
+	// spinHot is the pending upload spinner under the pointer (its index
+	// in pendSpins, +1), for its "Uploading… n%" tooltip
+	spinHot int
 
 	// Origin, if set by the owner, is added to click anchors so they are in
 	// window coordinates.
@@ -121,9 +152,36 @@ type View struct {
 
 	// expanded: attachments whose collapsed text was expanded (truncate.go)
 	expanded map[*richtext.Attachment]bool
-	// collapsed: image blocks hidden with their title-row toggle
-	collapsed map[*richtext.Image]bool
-	redraw    bool // ask for a frame after this frame's events
+	// collapsed: image blocks hidden with their title-row toggle (keys
+	// *richtext.Image), and call cards and containers toggled by the
+	// viewer, by keys that outlive a rebuilt Doc ("call:" + the call id,
+	// "container:" + Container.Key): the row's View keeps them through
+	// reactions, replies and chat.update, as Slack's component state and
+	// its redux expandables do. collapseDefs is the is_collapsible and
+	// default_collapsed each container key was last laid out with: a
+	// change resets its toggle (ContainerBlock's useEffect).
+	collapsed    map[any]bool
+	collapseDefs map[string]uint8
+	// tables: each data_table's page, sort and filter (datatable.go), by
+	// its block_id
+	tables map[any]*tableState
+	// carousels: each carousel's scroller (carousel.go), by block_id
+	carousels map[string]*carouselState
+	// layH is the handler of the Layout under way (its carousels' cards
+	// lay out with it)
+	layH   Handler
+	redraw bool // ask for a frame after this frame's events
+	// imgMenu: the handler opens AttachmentImageActions' menu
+	// (ImageMenuHandler), so the hover group has its More actions; a
+	// host without one gets no More (a button that would do nothing)
+	imgMenu bool
+	// imgDL: the handler downloads an image's Slack file
+	// (ImageDownloadHandler), so the group can lead with Download
+	imgDL bool
+	// menuImg is the image whose group's More menu is open: the group
+	// stays up until the host says the menu went
+	// (p-attachment_image_actions--menu-open)
+	menuImg *richtext.Image
 
 	// lead: the first line's start (SetLead)
 	lead int
@@ -132,6 +190,13 @@ type View struct {
 	// in a list): the View still handles clicks and hover but never changes
 	// its selection or takes focus; the owner calls SetSelection.
 	External bool
+
+	// win is where the owner says the View is on screen (SetWindow); a
+	// View taller than three screens records [clipA, clipB) of itself
+	// only (clipOn: the last recording did; giant.go)
+	win          Window
+	clipOn       bool
+	clipA, clipB int
 }
 
 // OffsetAt maps a point in View coordinates to a plain-text offset (valid
@@ -166,6 +231,12 @@ func (v *View) WordAt(off int32) (int32, int32) {
 	return a, b
 }
 
+// WordAtPoint returns what a double click at p selects (the message
+// list's): the image or emoji under p whole, else the word around p's
+// offset, the last word of a line that wraps when p is at or past its end
+// (wordAtPoint).
+func (v *View) WordAtPoint(p f32.Point) (int32, int32) { return v.wordAtPoint(p) }
+
 // LineAt returns the line (paragraph) range around off (triple-click).
 func (v *View) LineAt(off int32) (int32, int32) {
 	sa, sb := v.selA, v.selB
@@ -191,6 +262,7 @@ func (v *View) Set(doc richtext.Doc, o Options) {
 	v.selA, v.selB = 0, 0
 	v.hover, v.press = -1, -1
 	v.tipFrag = -1
+	v.vizHot, v.vizIdx = 0, -1 // a chart's hover from the doc before
 }
 
 // SetOptions changes only the options (e.g. edited flag, pending state).
@@ -228,6 +300,13 @@ func (v *View) Doc() richtext.Doc { return v.doc }
 // state (selection, component states) is kept. For rows that have been
 // off screen for a while.
 func (v *View) Release() {
+	for _, c := range v.carousels { // the cards' views hold their own
+		for _, cv := range c.cards {
+			if cv != nil {
+				cv.Release()
+			}
+		}
+	}
 	if !v.recorded && len(v.d.frags) == 0 {
 		return
 	}
@@ -254,11 +333,82 @@ func (v *View) SelectedText() string {
 	return string(v.d.plain[a:b])
 }
 
-// Hovered reports whether the pointer is over a clickable item.
-func (v *View) Hovered() bool { return v.hover >= 0 }
+// Hovered reports whether the pointer is over a clickable item. A canvas's
+// date isn't one: an editor's pointer is the hand over it (HandCursors),
+// but it has no click here, so a press on it is the text's (canvasview's
+// press area: the editor, or its can't-edit feedback).
+func (v *View) Hovered() bool {
+	return v.hover >= 0 && (int(v.hover) >= len(v.d.targets) || v.d.targets[v.hover].kind != tDate)
+}
 
 // Pointer reports whether the pointer is inside the view.
 func (v *View) Pointer() bool { return v.hovering }
+
+// HandCursors adds the hand over v's links, mentions, cards and buttons
+// once more, in areas that pass every event on: for an input area laid
+// out over the view after its Layout, at the same origin (a canvas
+// editor's press area, which takes the text cursor for presses on plain
+// text), whose cursor would otherwise win over the view's own. dates
+// gives a canvas's dates the hand too: an editor's (Quip's
+// control.c68 .slack-date-contents:not(.read-only)).
+func (v *View) HandCursors(gtx layout.Context, dates bool) {
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	v.handAreas(gtx, dates)
+}
+
+// handAreas sets the hand over everything a click acts on (Layout's own
+// cursors, after its text cursor for the whole view).
+func (v *View) handAreas(gtx layout.Context, dates bool) {
+	for i := range v.d.hits {
+		hr := &v.d.hits[i]
+		if hr.r.Empty() {
+			continue
+		}
+		if hr.t >= 0 && int(hr.t) < len(v.d.targets) && v.d.targets[hr.t].menuOnly || v.inert(hr.t) {
+			continue // no click: the text cursor stays
+		}
+		s := clip.Rect(hr.r).Push(gtx.Ops)
+		pointer.CursorPointer.Add(gtx.Ops)
+		s.Pop()
+	}
+	v.barCursors(gtx, false) // the shown FileActions' buttons
+	for i := range v.d.codes {
+		if c := &v.d.codes[i]; c.block {
+			s := clip.Rect(v.copyButton(c)).Push(gtx.Ops)
+			pointer.CursorPointer.Add(gtx.Ops)
+			s.Pop()
+		}
+	}
+	for i := range v.d.frags {
+		f := &v.d.frags[i]
+		if v.handFrag(f, dates) && v.inClip(f.top, f.bot) {
+			s := clip.Rect(fragRect(f)).Push(gtx.Ops)
+			pointer.CursorPointer.Add(gtx.Ops)
+			s.Pop()
+		}
+	}
+}
+
+// handFrag reports whether frag f takes the hand: a link, a mention or a
+// card does; a chip that isn't a link (a channel the viewer can't see)
+// only in a canvas, where Quip draws it as an <a> all the same
+// (ChannelMentionView; .document a:not(.c-link):hover{cursor:pointer});
+// a canvas's date only for an editor (dates).
+func (v *View) handFrag(f *frag, dates bool) bool {
+	if f.target < 0 || v.inert(f.target) {
+		return false
+	}
+	if int(f.target) >= len(v.d.targets) {
+		return true
+	}
+	switch tg := &v.d.targets[f.target]; {
+	case tg.kind == tDate:
+		return dates
+	case tg.cardOnly:
+		return v.opts.Canvas
+	}
+	return true
+}
 
 func (v *View) selRange() (int32, int32) {
 	if v.selA <= v.selB {
@@ -269,7 +419,13 @@ func (v *View) selRange() (int32, int32) {
 
 // Layout draws the doc at the constraints' max width and returns its size.
 func (v *View) Layout(gtx layout.Context, st *Style, h Handler) layout.Dimensions {
+	v.layH = h
 	v.dark = st != nil && st.Palette.Dark
+	_, v.imgMenu = h.(ImageMenuHandler)
+	_, v.imgDL = h.(ImageDownloadHandler)
+	if st != nil {
+		v.hitImgs = st.Images
+	}
 	w := gtx.Constraints.Max.X
 	if v.opts.MaxWidth > 0 {
 		if mw := gtx.Dp(dpUnit(v.opts.MaxWidth)); mw < w {
@@ -283,24 +439,47 @@ func (v *View) Layout(gtx layout.Context, st *Style, h Handler) layout.Dimension
 	if el := v.opts.Elements; el != nil && el.ElementsVersion() != v.laidEl {
 		v.dirty = true
 	}
-	if relay, rec := v.css.sync(slackc.CurrentScope()); relay {
-		v.dirty = true
-	} else if rec {
-		v.recorded = false
+	if !v.opts.EmailBody { // the iframe's page: the client's CSS doesn't reach it
+		if relay, rec := v.css.sync(slackc.CurrentScope()); relay {
+			v.dirty = true
+		} else if rec {
+			v.recorded = false
+		}
 	}
 	if v.namesChanged() {
 		v.dirty = true // a mention's plugin label changed (members.go)
 	}
-	if v.dirty || w != v.laidW || gtx.Metric.PxPerDp != v.laidPx || gtx.Metric.PxPerSp != v.laidSp || st.gen != v.laidGen || mode != v.laidMode || uipref.Gen() != v.laidPf {
+	if v.groupsChanged() {
+		v.dirty = true // the viewer joined or left a mentioned group (groups.go)
+	}
+	if v.slugsChanged() {
+		v.dirty = true // a message slug's label reads otherwise now (slugs.go)
+	}
+	if v.tablesChanged() {
+		v.dirty = true // a data_table's menu sorted it (datatable.go)
+	}
+	if v.dirty || w != v.laidW || gtx.Metric.PxPerDp != v.laidPx || gtx.Metric.PxPerSp != v.laidSp || st.gen != v.laidGen || mode != v.laidMode || uipref.Gen() != v.laidPf || expGen() != v.laidXp {
 		v.relayout(st, w, gtx.Metric.PxPerDp, gtx.Metric.PxPerSp)
 	} else if len(v.pending) > 0 && v.anyReady(st) {
 		v.recorded = false
 	}
-	if !v.recorded {
+	if !v.recorded || v.windowStale() {
 		v.record(st)
+	}
+	if v.probe.Missed() {
+		// not laid out for a frame: Gio forgot the handler and the Leave
+		// it was owed (Slack's spans unmounted, and mount unhovered, with
+		// new Popovers)
+		clear(v.side)
+		if v.hovering {
+			v.left()
+		}
 	}
 	v.events(gtx, st, h)
 	v.hoverCard(st, h)
+	if v.opts.EmailBody {
+		return v.draw(gtx, st)
+	}
 
 	// Slack's .p-rich_text_block > .p-rich_text_section, for CSS.
 	bs := richBlockClass.Enter(gtx, 0, 0)
@@ -369,12 +548,14 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 					// Card hover: stronger border on top.
 					strokeRRect(gtx.Ops, b.r, b.radius, b.bw, b.hover)
 				default:
-					fillRadii(gtx.Ops, b.r, b.radii(), b.hover) // a wrapped pill's lines: square where it broke
+					fillRadii(gtx.Ops, b.r, b.radii(), v.overUnder(b.hover, b.seeHover)) // a wrapped pill's lines: square where it broke
 				}
 			}
 		}
 	}
 	v.call.Add(gtx.Ops)
+	v.drawChartHover(gtx, st)
+	v.chartSemantics(gtx)
 	for _, i := range v.liveImgs { // animated GIFs: their frame now, over what's under them
 		v.drawImg(gtx.Ops, st, int(i), false)
 	}
@@ -383,8 +564,8 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 	// over the recorded fill, under its text. Components draw their own.
 	if v.hover >= 0 {
 		for i := range v.d.boxes {
-			if b := &v.d.boxes[i]; b.hoverOver && b.hov == 0 && b.comp == 0 && b.target == v.hover && b.hover.A > 0 && v.pillHoverFill(b) {
-				fillRadii(gtx.Ops, b.r, b.radii(), b.hover)
+			if b := &v.d.boxes[i]; v.hoverOverShown(b) {
+				fillRadii(gtx.Ops, b.r, b.radii(), v.overUnder(b.hover, b.seeHover))
 			}
 		}
 	}
@@ -397,7 +578,6 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 		v.paintSelection(gtx, st)
 	}
 	v.callTop.Add(gtx.Ops)
-	v.drawPlays(gtx, st)
 	for _, i := range v.live {
 		if f := &v.d.frags[i]; st.Images != nil {
 			if img, ok := st.Images.Get(f.url, f.size); ok {
@@ -412,11 +592,16 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 			}
 		}
 	}
-	for i := range v.d.spinners {
-		v.d.spinners[i].draw(gtx, st)
-	}
 	if len(v.d.comps) > 0 {
 		v.layoutComps(gtx, st)
+	}
+	// over the components: a play button sits on its media, a spinner on
+	// its tile or a pillow's corner, which a MessageFile or attachment
+	// component (any theme or plugin stylesheet, a patch) paints after
+	// the static pass and would hide, as it hid the svgicons
+	v.drawPlays(gtx, st)
+	for i := range v.d.spinners {
+		v.d.spinners[i].draw(gtx, st)
 	}
 	if v.d.ells > 0 {
 		v.callEll.Add(gtx.Ops)
@@ -437,10 +622,11 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 	v.drawCopyButtons(gtx, st)
 	v.drawFileSecs(gtx, st)
 	v.drawExpands(gtx, st)
-	v.drawPills(gtx, st)    // snippet.go
-	v.drawFileBars(gtx, st) // file_actions.go
+	v.drawPills(gtx, st)           // snippet.go
+	v.drawFileBars(gtx, st, false) // file_actions.go
 	v.drawHoverLayers(gtx, st)
 	v.drawRemoves(gtx, st)
+	v.pendSpinTip(gtx, st) // pending.go
 	if v.opts.Dim {
 		opac.Pop()
 	}
@@ -449,45 +635,16 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 	// Input areas: the whole view takes text-selection input; clickable
 	// things show the hand cursor.
 	event.Op(gtx.Ops, v)
-	pointer.CursorText.Add(gtx.Ops)
-	for i := range v.d.hits {
-		hr := &v.d.hits[i]
-		if hr.r.Empty() {
-			continue
-		}
-		if hr.t >= 0 && int(hr.t) < len(v.d.targets) && v.d.targets[hr.t].menuOnly {
-			continue // no click: the text cursor stays
-		}
-		s := clip.Rect(hr.r).Push(gtx.Ops)
-		pointer.CursorPointer.Add(gtx.Ops)
-		s.Pop()
+	if v.hovering {
+		v.probe.Layout(gtx, v.ptr)
 	}
-	for i := range v.d.bars { // the shown FileActions' buttons
-		if !v.barShown(i) {
-			continue
-		}
-		_, rs := v.barRects(i)
-		for _, r := range rs {
-			s := clip.Rect(r).Push(gtx.Ops)
-			pointer.CursorPointer.Add(gtx.Ops)
-			s.Pop()
-		}
-	}
-	for i := range v.d.codes {
-		if c := &v.d.codes[i]; c.block {
-			s := clip.Rect(v.copyButton(c)).Push(gtx.Ops)
-			pointer.CursorPointer.Add(gtx.Ops)
-			s.Pop()
-		}
-	}
-	for i := range v.d.frags {
-		f := &v.d.frags[i]
-		if f.target >= 0 && (int(f.target) >= len(v.d.targets) || !v.d.targets[f.target].cardOnly) {
-			s := clip.Rect(fragRect(f)).Push(gtx.Ops)
-			pointer.CursorPointer.Add(gtx.Ops)
-			s.Pop()
-		}
-	}
+	v.mounted(gtx, size)
+	v.textCursors(gtx, size) // the text cursor, the card blocks' boxes left to their own (cursors.go)
+	v.regionCursors(gtx)     // the card blocks' text's I-beam, hands and the charts' items (cursors.go)
+	v.handAreas(gtx, false)
+	v.drawCarousels(gtx, st, v.layH) // the carousels' cards and arrows (carousel.go)
+	v.drawBusy(gtx, st)              // the writing buttons whose call is out (writes.go)
+	v.drawEventRefresh(gtx)          // an event card's next change of state (event.go)
 	// Element runs (Options.Elements) go last: their input areas must be
 	// above the cursor/hit areas of cards and links registered above.
 	if el := v.opts.Elements; el != nil && len(v.d.slots) > 0 {
@@ -507,6 +664,17 @@ func (v *View) draw(gtx layout.Context, st *Style) layout.Dimensions {
 			opac.Pop()
 		}
 	}
+	v.layoutMedia(gtx) // video tiles (Options.Media), likewise over the rest
+	// an audio card's FileActions, over its player (Slack's absolutely
+	// placed hover actions)
+	if v.opts.Dim {
+		opac = paint.PushOpacity(gtx.Ops, 0.5)
+	}
+	v.drawFileBars(gtx, st, true)
+	if v.opts.Dim {
+		opac.Pop()
+	}
+	v.barCursors(gtx, true)
 	d := layout.Dimensions{Size: size}
 	if b := v.d.firstBaseline(); b >= 0 && b <= size.Y {
 		d.Baseline = size.Y - b
@@ -544,6 +712,27 @@ func fragRect(f *frag) image.Rectangle {
 	return image.Rect(int(f.x), f.top, int(f.x+f.w+0.999), f.bot)
 }
 
+// fragSpan is frag f's extent across as hit tests take it, half-open like
+// Chromium's hit test rects ([left, right)). Where two frags touch
+// (consecutive emoji), the edge and the pixel column it falls in belong to
+// one frag only, the one that starts there. An image's box is where it is
+// painted (whole pixels, as Layout draws it). fragRect's floor and ceiling
+// gave a shared column to both, and the earlier one took it.
+func fragSpan(f *frag) (x0, x1 float32) {
+	if f.kind == fImage {
+		x := float32(int(f.x + 0.5))
+		return x, x + float32(f.size)
+	}
+	return f.x, f.x + f.w
+}
+
+// fragHas reports whether p is on frag f: fragSpan across, its line box
+// down.
+func fragHas(f *frag, p f32.Point) bool {
+	x0, x1 := fragSpan(f)
+	return p.X >= x0 && p.X < x1 && p.Y >= float32(f.top) && p.Y < float32(f.bot)
+}
+
 func (v *View) relayout(st *Style, w int, pxdp, pxsp float32) {
 	mode := compMode()
 	if el := v.opts.Elements; el != nil {
@@ -551,21 +740,32 @@ func (v *View) relayout(st *Style, w int, pxdp, pxsp float32) {
 	}
 	v.d.reset()
 	v.laidPf = uipref.Gen()
+	v.laidXp = expGen()
 	v.tipFrag = -1
 	if v.expanded == nil {
 		v.expanded = map[*richtext.Attachment]bool{}
 	}
 	if v.collapsed == nil {
-		v.collapsed = map[*richtext.Image]bool{}
+		v.collapsed = map[any]bool{}
+		v.collapseDefs = map[string]uint8{}
 	}
 	if v.playing == nil {
 		v.playing = map[string]bool{}
+	}
+	if v.carousels == nil {
+		v.carousels = map[string]*carouselState{}
+	}
+	if v.tables == nil {
+		v.tables = map[any]*tableState{}
 	}
 	// JUMBOMOJI is off under Compact (client-boot Y9zX: jumbomoji &&
 	// messages_theme != "dense")
 	pf := uipref.Get()
 	l := lay{st: st, d: &v.d, scale: pxdp, spx: pxsp, jumbo: v.doc.Jumbo && pf.Jumbomoji && !pf.Dense, lead: float32(v.lead), opts: v.opts, mode: mode, cs: &v.cs,
-		expanded: v.expanded, collapsed: v.collapsed, playing: v.playing, noAnim: uipref.Get().NoAnimations}
+		expanded: v.expanded, collapsed: v.collapsed, collapseDefs: v.collapseDefs, playing: v.playing, noAnim: uipref.Get().NoAnimations, tables: v.tables, carousels: v.carousels}
+	if v.opts.FillBlocks {
+		l.filled = 1 // a view's blocks (FillBlocks)
+	}
 	v.css.parts = v.css.parts[:0]
 	if v.css.scope.Active() {
 		l.css = &v.css
@@ -580,41 +780,28 @@ func (v *View) relayout(st *Style, w int, pxdp, pxsp float32) {
 	var h int
 	if v.opts.HoverCard {
 		h = l.hoverCardDoc(v.doc.Blocks, w)
+	} else if v.opts.EmailBody {
+		h = l.emailBody(v.doc.Blocks, w)
 	} else {
 		h = l.blocks(v.doc.Blocks, 0, 0, w, true)
 	}
 	v.d.pillRects()
-	maxX := 0
-	for i := range v.d.frags {
-		if x := int(v.d.frags[i].x + v.d.frags[i].w + 0.999); x > maxX {
-			maxX = x
-		}
-	}
 	for i := range v.d.boxes {
-		if x := v.d.boxes[i].r.Max.X; x > maxX {
-			maxX = x
-		}
 		if y := v.d.boxes[i].r.Max.Y; y > h {
 			h = y
 		}
 	}
 	for i := range v.d.imgs {
-		if x := v.d.imgs[i].r.Max.X; x > maxX {
-			maxX = x
-		}
 		if y := v.d.imgs[i].r.Max.Y; y > h {
 			h = y
 		}
 	}
-	for i := range v.d.removes { // a remove button sits 9px past its card
-		if x := v.d.removes[i].r.Max.X; x > maxX {
-			maxX = x
+	for i := range v.d.carousels { // the cards are Views of their own: the scroller is the carousel's box
+		if y := v.d.carousels[i].r.Max.Y; y > h {
+			h = y
 		}
 	}
-	if maxX > w {
-		maxX = w
-	}
-	v.d.size = image.Pt(maxX, h)
+	v.d.size = image.Pt(v.d.contentWidth(w), h)
 	v.laidW, v.laidPx, v.laidSp, v.laidGen, v.laidMode = w, pxdp, pxsp, st.gen, mode
 	v.dirty = false
 	v.recorded = false
@@ -626,6 +813,30 @@ func (v *View) relayout(st *Style, w int, pxdp, pxsp float32) {
 	}
 }
 
+// contentWidth is how wide what's laid out reaches, at most w: its words,
+// boxes, images and remove buttons (one sits 9px past its card).
+func (d *display) contentWidth(w int) int {
+	maxX := 0
+	for i := range d.frags {
+		if x := int(d.frags[i].x + d.frags[i].w + 0.999); x > maxX {
+			maxX = x
+		}
+	}
+	for i := range d.boxes {
+		maxX = max(maxX, d.boxes[i].r.Max.X)
+	}
+	for i := range d.imgs {
+		maxX = max(maxX, d.imgs[i].r.Max.X)
+	}
+	for i := range d.removes {
+		maxX = max(maxX, d.removes[i].r.Max.X)
+	}
+	for i := range d.carousels { // the cards are Views of their own: the scroller is the carousel's box
+		maxX = max(maxX, d.carousels[i].r.Max.X)
+	}
+	return min(maxX, w)
+}
+
 func (v *View) anyReady(st *Style) bool {
 	if st.Images == nil {
 		return false
@@ -633,13 +844,17 @@ func (v *View) anyReady(st *Style) bool {
 	for _, p := range v.pending {
 		if p >= 0 {
 			im := &v.d.imgs[p]
-			if _, ok := st.Images.Get(im.url, im.px); ok {
+			// one whose own image failed is ready once its fallback is
+			if _, ok := st.Images.Get(imgSource(st.Images, im), im.px); ok {
 				return true
 			}
 		} else {
 			f := &v.d.frags[^p]
 			if _, ok := st.Images.Get(f.url, f.size); ok {
 				return true
+			}
+			if f.alt && !f.broken && imgFailed(st.Images, f.url, f.size) {
+				return true // it failed since: its broken icon
 			}
 		}
 	}
@@ -652,6 +867,8 @@ func (v *View) anyReady(st *Style) bool {
 // place in the stack (a gallery tile's outline, video pill and overflow
 // scrim over it).
 func (v *View) record(st *Style) {
+	v.setClip() // giant.go: a tall View near the screen only
+	v.materialize(st)
 	v.ops.Reset()
 	v.pending = v.pending[:0]
 	v.live = v.live[:0]
@@ -687,19 +904,22 @@ func (v *View) paintBelow(ops *op.Ops, st *Style, comp int16) {
 	hp := v.hovPaint
 	static := comp == 0 && hp == 0 // the recording: it tracks pending and animated images
 	for i := range v.d.boxes {
-		if b := &v.d.boxes[i]; b.layer == 0 && b.comp == comp && b.hov == hp {
+		if b := &v.d.boxes[i]; b.layer == 0 && b.comp == comp && b.hov == hp && v.rectInClip(b.r) {
 			v.drawBox(ops, b, css)
 			if hp != 0 && b.target >= 0 && b.target == v.hover && b.hover.A > 0 { // a hover layer's hovered button
-				fillRadii(ops, b.r, b.radii(), b.hover)
+				fillRadii(ops, b.r, b.radii(), v.overUnder(b.hover, b.seeHover))
 			}
 		}
+	}
+	if static {
+		v.paintCharts(ops, st)
 	}
 	if css && hp == 0 {
 		v.partBackgrounds(func(r image.Rectangle, c color.NRGBA) { fillRadii(ops, r, [4]int{}, c) }, comp)
 	}
 	for i := range v.d.imgs {
 		im := &v.d.imgs[i]
-		if im.comp != comp || im.hov != hp {
+		if im.comp != comp || im.hov != hp || !v.rectInClip(im.r) {
 			continue
 		}
 		if static && v.liveImg(st, im) { // a recording would freeze it
@@ -716,13 +936,20 @@ func (v *View) paintAbove(ops *op.Ops, st *Style, comp int16, fg *color.NRGBA) {
 	hp := v.hovPaint
 	static := comp == 0 && hp == 0
 	for i := range v.d.boxes { // over images, under text (gallery scrims, video pills)
-		if b := &v.d.boxes[i]; b.layer == 2 && b.comp == comp && b.hov == hp {
+		if b := &v.d.boxes[i]; b.layer == 2 && b.comp == comp && b.hov == hp && v.rectInClip(b.r) {
 			v.drawBox(ops, b, css)
 		}
 	}
-	if static {
+	if hp == 0 {
 		for i := range v.d.overlayIcons {
 			o := &v.d.overlayIcons[i]
+			if o.comp != comp || !v.rectInClip(o.r) {
+				continue
+			}
+			if o.art {
+				paintArtAt(ops, o.name, o.r, o.alpha)
+				continue
+			}
 			paintIconAt(ops, o.name, o.r, o.col)
 		}
 	}
@@ -731,6 +958,9 @@ func (v *View) paintAbove(ops *op.Ops, st *Style, comp int16, fg *color.NRGBA) {
 		f := &v.d.frags[i]
 		if f.comp != comp || f.hov != hp || f.ell && static {
 			continue // a clamp's "…" is recorded on its own (paintEllipses)
+		}
+		if !v.inClip(f.top, f.bot) {
+			continue // far from the screen (giant.go)
 		}
 		switch f.kind {
 		case fImage:
@@ -755,7 +985,14 @@ func (v *View) paintAbove(ops *op.Ops, st *Style, comp int16, fg *color.NRGBA) {
 			}
 			if !ok {
 				if static {
-					v.pending = append(v.pending, ^int32(i))
+					v.pending = append(v.pending, ^int32(i)) // drawn once it loads (a retry)
+				}
+				// a message emoji that failed: Chromium's broken <img>
+				// (brokenimage.go)
+				// once shown it stays until the image loads (a retry that's
+				// busy decoding isn't Failed, and drew a blank gap)
+				if f.broken = f.alt && (f.broken || imgFailed(st.Images, f.url, f.size)); f.broken {
+					paintBrokenEmoji(ops, int(f.x+0.5), f.y, f.size, v.laidPx)
 				}
 				continue
 			}
@@ -784,7 +1021,7 @@ func (v *View) paintAbove(ops *op.Ops, st *Style, comp int16, fg *color.NRGBA) {
 		}
 	}
 	for i := range v.d.boxes {
-		if b := &v.d.boxes[i]; b.layer == 1 && b.comp == comp && b.hov == hp {
+		if b := &v.d.boxes[i]; b.layer == 1 && b.comp == comp && b.hov == hp && v.rectInClip(b.r) {
 			v.drawBox(ops, b, css)
 		}
 	}
@@ -859,6 +1096,21 @@ func (v *View) staticText(t int16) bool {
 	return false
 }
 
+// hoverOverShown reports whether b's hover fill takes its fill's place
+// now: a pill's whose target is hovered, or a data_table row's when its
+// target or one inside it (target..tgTo) is. A box without a target (a
+// hidden channel's chip, a URL-less message or canvas slug) never shows
+// it.
+func (v *View) hoverOverShown(b *box) bool {
+	if !b.hoverOver || b.hov != 0 || b.comp != 0 || b.hover.A == 0 || b.target < 0 || v.hover < 0 {
+		return false
+	}
+	if b.target != v.hover && !(b.tgTo > b.target && v.hover > b.target && v.hover <= b.tgTo) {
+		return false
+	}
+	return v.pillHoverFill(b)
+}
+
 // pillHoverFill reports that b's own hover fill shows: no rule gives the
 // pill a background of its own (its component's WrapInline paints that).
 func (v *View) pillHoverFill(b *box) bool {
@@ -909,21 +1161,66 @@ func (v *View) targetBounds(t int16) image.Rectangle {
 }
 
 // drawBox draws b, with its CSS part's fill when it has one.
+// SetUnder is the opaque fill the View is drawn over this frame, when it
+// isn't its palette's panel (a hovered or flashing message row; the zero
+// color: the panel). The palette's see-through fills (a mention's, code's,
+// a pre block's) composite over it, as Slack's rgba fills blend over the
+// row's own background: the jump highlight's yellow shows through them.
+func (v *View) SetUnder(c color.NRGBA) {
+	if c.A != 255 {
+		c = color.NRGBA{}
+	}
+	if c != v.under {
+		v.under = c
+		v.recorded = false // the fills are in the recording
+	}
+}
+
+// overUnder is fill over the View's under: see, the rgba a see-through
+// fill of the palette is flattened from (box.see), composited over it
+// (sRGB) instead of over the panel. An opaque fill (see zero) stays,
+// whatever its color.
+func (v *View) overUnder(fill, see color.NRGBA) color.NRGBA {
+	if v.under.A != 255 || see.A == 0 {
+		return fill
+	}
+	return Over(see, v.under)
+}
+
+// drawnFill is box b's fill as drawBox paints it (outside a hovered
+// component pill): its CSS part's background in its place (css), else its
+// own, composited over the View's under when it's see-through.
+func (v *View) drawnFill(b *box, css bool) color.NRGBA {
+	if !css || b.part == 0 {
+		return v.overUnder(b.fill, b.see)
+	}
+	if f := v.boxFill(b); f != b.fill {
+		return f // the part's own background, color or opacity, not the palette's fill
+	}
+	return v.overUnder(b.fill, b.see)
+}
+
 func (v *View) drawBox(ops *op.Ops, b *box, css bool) {
 	if b.hoverOver && b.comp != 0 && b.target >= 0 && b.target == v.hover && b.hover.A > 0 && v.pillHoverFill(b) {
 		// a component pill, drawn each frame: hovered, its hover fill in
 		// place of its fill
 		bb := *b
-		bb.fill = b.hover
+		bb.fill = v.overUnder(b.hover, b.seeHover)
 		drawBox(ops, &bb)
 		return
 	}
 	if !css || b.part == 0 {
+		if f := v.drawnFill(b, false); f != b.fill {
+			bb := *b
+			bb.fill = f
+			drawBox(ops, &bb)
+			return
+		}
 		drawBox(ops, b)
 		return
 	}
 	bb := *b
-	bb.fill = v.boxFill(b)
+	bb.fill = v.drawnFill(b, true)
 	if ps := v.css.get(b.part); ps != nil {
 		bb.stroke = mulAlpha(bb.stroke, ps.alpha)
 	}
@@ -998,12 +1295,21 @@ func (v *View) insetLine(ops *op.Ops, t int16, thick int) {
 }
 
 func (v *View) paintSelection(gtx layout.Context, st *Style) {
+	v.paintSelectionComp(gtx, st, -1)
+}
+
+// paintSelectionComp is paintSelection for the frags of component comp
+// (c.i+1), or every frag for -1.
+func (v *View) paintSelectionComp(gtx layout.Context, st *Style, comp int16) {
 	a, b := v.selRange()
 	col := st.Palette.Selection
 	fr := v.d.frags
 	for i := range fr {
 		f := &fr[i]
-		if f.line < 0 || f.p1 <= a || f.p0 >= b || f.p0 == f.p1 {
+		if comp >= 0 && f.comp != comp {
+			continue
+		}
+		if f.line < 0 || f.p1 <= a || f.p0 >= b || f.p0 == f.p1 || !v.inClip(f.top, f.bot) {
 			continue
 		}
 		x0, x1 := f.x, f.x+f.w
@@ -1041,35 +1347,7 @@ func (v *View) offsetAt(p f32.Point) int32 {
 		return 0
 	}
 	x, y := p.X, int(p.Y)
-	best := -1
-	bestD := 1 << 30
-	for i, ln := range lines {
-		if ln.f1 <= ln.f0 {
-			continue
-		}
-		var dy int
-		switch {
-		case y < ln.top:
-			dy = ln.top - y
-		case y >= ln.bot:
-			dy = y - ln.bot + 1
-		}
-		// Prefer lines whose horizontal span contains x (side-by-side fields).
-		f0, f1 := &v.d.frags[ln.f0], &v.d.frags[ln.f1-1]
-		dx := 0
-		if x < f0.x {
-			dx = int(f0.x - x)
-		} else if x > f1.x+f1.w {
-			dx = int(x - f1.x - f1.w)
-		}
-		d := dy*4 + dx/8
-		if dy == 0 {
-			d = dx / 8
-		}
-		if d < bestD {
-			bestD, best = d, i
-		}
-	}
+	best := v.lineAt(p)
 	if best < 0 {
 		return 0
 	}
@@ -1099,6 +1377,44 @@ func (v *View) offsetAt(p f32.Point) int32 {
 	return v.d.frags[ln.f1-1].p1
 }
 
+// lineAt is the line a point is on, or nearest to (-1 without lines).
+func (v *View) lineAt(p f32.Point) int {
+	lines := v.d.lines
+	x, y := p.X, int(p.Y)
+	best := -1
+	bestD := 1 << 62
+	for i, ln := range lines {
+		if ln.f1 <= ln.f0 {
+			continue
+		}
+		var dy int
+		switch {
+		case y < ln.top:
+			dy = ln.top - y
+		case y >= ln.bot:
+			dy = y - ln.bot + 1
+		}
+		// Prefer lines whose horizontal span contains x (side-by-side fields).
+		f0, f1 := &v.d.frags[ln.f0], &v.d.frags[ln.f1-1]
+		dx := 0
+		if x < f0.x {
+			dx = int(f0.x - x)
+		} else if x > f1.x+f1.w {
+			dx = int(x - f1.x - f1.w)
+		}
+		// the nearest line by its block offset, as Chromium's
+		// PositionForPoint takes it (InlineCursor::PositionForPoint
+		// InInlineFormattingContext); the horizontal distance only between
+		// lines as near (side-by-side fields on one row): a press right of
+		// a short line takes that line's end, never a longer neighbour's
+		d := dy<<16 + min(dx, 1<<16-1)
+		if d < bestD {
+			bestD, best = d, i
+		}
+	}
+	return best
+}
+
 func bytesForRunes(s string, r int) int {
 	b := 0
 	for i := 0; i < r && b < len(s); i++ {
@@ -1108,44 +1424,121 @@ func bytesForRunes(s string, r int) int {
 	return b
 }
 
+// noLinkingKind reports whether a target of kind k is one noLinking takes
+// the pointer from: a mention's, a link's, a date's.
+func noLinkingKind(k targetKind) bool {
+	switch k {
+	case tLink, tUser, tChannel, tUsergroup, tDate:
+		return true
+	}
+	return false
+}
+
 // targetAt returns the clickable target under p.
 func (v *View) targetAt(p f32.Point) int16 {
 	pt := image.Pt(int(p.X), int(p.Y))
 	for i := range v.d.frags {
 		f := &v.d.frags[i]
-		if f.target >= 0 && pt.In(fragRect(f)) {
+		if f.target >= 0 && fragHas(f, p) {
+			if v.inert(f.target) {
+				continue // noLinking: drawn, not a link (Options.NoLinking)
+			}
 			return f.target
 		}
 	}
 	// Later hits are on top (cards contain their images).
 	for i := len(v.d.hits) - 1; i >= 0; i-- {
-		if pt.In(v.d.hits[i].r) {
+		if pt.In(v.d.hits[i].r) && !v.inert(v.d.hits[i].t) { // a mention's pill too
 			return v.d.hits[i].t
 		}
 	}
 	return -1
 }
 
+// inert reports whether Options.NoLinking takes target t's pointer.
+func (v *View) inert(t int16) bool {
+	return v.opts.NoLinking && t >= 0 && int(t) < len(v.d.targets) && noLinkingKind(v.d.targets[t].kind)
+}
+
+// selectWord selects what a double click at off does (HandleDoubleClick):
+// an image's or emoji's frag whole, else the word, whitespace or
+// character there (wordRange, words.go).
 func (v *View) selectWord(off int32) {
-	pl := v.d.plain
-	off = min(max(off, 0), int32(len(pl)))
-	a, b := int(off), int(off)
-	isW := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '\'' }
-	for a > 0 {
-		r, sz := utf8.DecodeLastRune(pl[:a])
-		if !isW(r) {
-			break
+	off = min(max(off, 0), int32(len(v.d.plain)))
+	for i := range v.d.frags {
+		if f := &v.d.frags[i]; f.kind != fText && f.p0 >= 0 && f.p0 <= off && off < f.p1 {
+			v.selA, v.selB = f.p0, f.p1
+			return
 		}
-		a -= sz
 	}
-	for b < len(pl) {
-		r, sz := utf8.DecodeRune(pl[b:])
-		if !isW(r) {
-			break
-		}
-		b += sz
-	}
+	a, b := wordRange(v.d.plain, int(off))
 	v.selA, v.selB = int32(a), int32(b)
+}
+
+// wordAtPoint is what a double click at p selects: the image or emoji
+// under p whole, whichever half the press lands on (Blink's word around
+// an image takes the image; the right half's caret offset is after it),
+// else the word around p's offset (selectWord), the line's last word when
+// p is after the last word of a line that wraps (lineEndWord).
+func (v *View) wordAtPoint(p f32.Point) (int32, int32) {
+	for i := range v.d.frags {
+		if f := &v.d.frags[i]; f.kind != fText && f.p0 >= 0 && f.p1 > f.p0 && fragHas(f, p) {
+			return f.p0, f.p1
+		}
+	}
+	off := v.offsetAt(p)
+	if w, ok := v.lineEndWord(p, off); ok {
+		off = w
+	}
+	sa, sb := v.selA, v.selB
+	v.selectWord(off)
+	a, b := v.selA, v.selB
+	v.selA, v.selB = sa, sb
+	return a, b
+}
+
+// lineEndWord is the offset whose word a double click at p takes when p's
+// offset off is after the last word of a line that wraps (its paragraph
+// goes on on the next line): that word's last byte, as Blink's
+// ChooseWordSide picks kPreviousWordIfOnBoundary at the end of a line
+// that isn't its paragraph's ("If the caret is after the last word in a
+// soft-wrapped line ... select that last word", selection_adjuster.cc),
+// not the space the line wraps at nor the next line's first word.
+func (v *View) lineEndWord(p f32.Point, off int32) (int32, bool) {
+	li := v.lineAt(p)
+	if li < 0 || li+1 >= len(v.d.lines) {
+		return 0, false
+	}
+	textEnd := func(ln lineInfo) int32 {
+		for fi := ln.f1 - 1; fi >= ln.f0; fi-- {
+			if f := &v.d.frags[fi]; f.p0 >= 0 {
+				return f.p1
+			}
+		}
+		return -1
+	}
+	textStart := func(ln lineInfo) int32 {
+		for fi := ln.f0; fi < ln.f1; fi++ {
+			if f := &v.d.frags[fi]; f.p0 >= 0 {
+				return f.p0
+			}
+		}
+		return -1
+	}
+	ln, next := v.d.lines[li], v.d.lines[li+1]
+	start, end, nextStart := textStart(ln), textEnd(ln), textStart(next)
+	pl := v.d.plain
+	if start < 0 || end <= start || nextStart < end || int(nextStart) > len(pl) || bytes.IndexByte(pl[end:nextStart], '\n') >= 0 {
+		return 0, false // not a soft wrap: the line ends its paragraph
+	}
+	wordEnd := end
+	for wordEnd > start && (pl[wordEnd-1] == ' ' || pl[wordEnd-1] == '\t') {
+		wordEnd--
+	}
+	if wordEnd == start || off < wordEnd {
+		return 0, false
+	}
+	return wordEnd - 1, true
 }
 
 func (v *View) selectLine(off int32) {
@@ -1155,13 +1548,7 @@ func (v *View) selectLine(off int32) {
 		v.selA, v.selB = a, b
 		return
 	}
-	a, b := int(off), int(off)
-	for a > 0 && pl[a-1] != '\n' {
-		a--
-	}
-	for b < len(pl) && pl[b] != '\n' {
-		b++
-	}
+	a, b := paragraphRange(pl, int(off)) // with its break (words.go)
 	v.selA, v.selB = int32(a), int32(b)
 }
 
@@ -1172,6 +1559,17 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 			gtx.Execute(op.InvalidateCmd{})
 		}
 	}()
+	// the layout moved the view under a resting pointer (the probe's
+	// Leave, at the pointer's position then): Chromium's hover update
+	// after a layout, as a Move there would. First, before the view's own
+	// events: those are newer (a Move after the layout moved it, or the
+	// later Moves of several between frames, the probe hearing only the
+	// first), so they win. Not during a drag, whose Drag events carry the
+	// pointer.
+	if pos, ok := v.probe.Moved(gtx); ok && v.hovering && !v.dragging {
+		v.pointerAt(gtx, st, pos)
+	}
+	keepmove.Moves(gtx, v, v)
 	for {
 		ev, ok := gtx.Event(
 			pointer.Filter{Target: v, Kinds: pointer.Press | pointer.Release | pointer.Drag | pointer.Move | pointer.Enter | pointer.Leave | pointer.Cancel},
@@ -1205,31 +1603,9 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 		case pointer.Event:
 			switch e.Kind {
 			case pointer.Enter, pointer.Move:
-				v.hovering = true
-				v.hover = v.targetAt(e.Position)
-				v.ptr = e.Position
-				v.tipOrg.Learn(e.Position)
-				if b := v.copyButtonAt(e.Position) + 1; b != v.copyHot {
-					v.copyHot, v.copyTipAt = b, gtx.Now
-				}
-				if b := v.fileSecAt(e.Position) + 1; b != v.secHot {
-					v.secHot, v.copyTipAt = b, gtx.Now
-				}
-				if b := v.expandAt(st, e.Position) + 1; b != v.expHot {
-					v.expHot, v.copyTipAt = b, gtx.Now
-				}
-				if bar, btn, _ := v.barAt(e.Position); barKey(bar, btn) != v.barHot {
-					v.barHot, v.copyTipAt = barKey(bar, btn), gtx.Now
-				}
-				if f := v.emojiAt(e.Position); f != v.tipFrag {
-					v.tipFrag, v.tipAt = f, gtx.Now
-				}
+				v.pointerAt(gtx, st, e.Position)
 			case pointer.Leave:
-				v.hovering = false
-				v.tipFrag = -1
-				if !v.dragging {
-					v.hover = -1
-				}
+				v.left()
 			case pointer.Cancel:
 				v.dragging = false
 				v.press = -1
@@ -1244,9 +1620,10 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 						autoscrollVeto(gtx.Source, e)
 					}
 				}
-				if !ctxclick.Primary(e) || v.inSlot(e.Position) {
-					// element widgets take their own presses; a macOS
-					// Ctrl+click opens the owner's context menu instead
+				if !ctxclick.Primary(e) || v.inSlot(e.Position) && !v.onMediaBar(e.Position) {
+					// element widgets take their own presses (but an audio
+					// card's FileActions, over its player, are the doc's); a
+					// macOS Ctrl+click opens the owner's context menu instead
 					continue
 				}
 				if b := v.copyButtonAt(e.Position); b >= 0 { // a code block's copy button
@@ -1285,22 +1662,27 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 					continue
 				}
 				off := v.offsetAt(e.Position)
-				if e.Time-v.lastTap < 400*time.Millisecond {
-					v.tapCount++
-				} else {
+				// the press's count (the window's, Gio patch 48); taps take
+				// no multi-click selection in text that isn't editable
+				// (Blink's mouse_down_allows_multi_click_)
+				v.tapCount = v.clicks.press(gtx.Source, e)
+				if e.Source != pointer.Mouse {
 					v.tapCount = 1
 				}
-				v.lastTap = e.Time
+				v.gran = granChar
 				switch {
 				case v.tapCount == 2:
-					v.selectWord(off)
+					v.selA, v.selB = v.wordAtPoint(e.Position)
+					v.gran = granWord
 				case v.tapCount >= 3:
 					v.selectLine(off)
+					v.gran = granParagraph
 				case e.Modifiers.Contain(key.ModShift) && v.HasSelection():
 					v.selB = off
 				default:
 					v.selA, v.selB = off, off
 				}
+				v.granA, v.granB = v.selA, v.selB
 				v.dragging = true
 				gtx.Execute(key.FocusCmd{Tag: v})
 			case pointer.Drag:
@@ -1310,7 +1692,11 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 				if d := e.Position.Sub(v.pressPos); d.X*d.X+d.Y*d.Y > 9 {
 					v.moved = true
 				}
-				if v.moved && v.tapCount == 1 && !v.External {
+				switch {
+				case !v.moved || v.External:
+				case v.gran != granChar:
+					v.extendBy(v.offsetAt(e.Position))
+				case v.tapCount == 1:
 					v.selB = v.offsetAt(e.Position)
 				}
 			case pointer.Release:
@@ -1324,7 +1710,7 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 				if b := v.expPress; b != 0 {
 					v.expPress = 0
 					if v.expandAt(st, e.Position)+1 == b {
-						v.expand(b-1, h)
+						v.expand(st, b-1, h)
 					}
 					continue
 				}
@@ -1351,10 +1737,13 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 				if !wasDrag {
 					continue
 				}
-				if !v.moved && v.tapCount == 1 {
-					if !v.External {
+				if !v.moved {
+					if v.tapCount == 1 && !v.External {
 						v.selA, v.selB = 0, 0
 					}
+					// every click acts, the second of a double click too
+					// (Blink's click: a link's default handler doesn't look
+					// at the detail)
 					if t := v.targetAt(e.Position); t >= 0 && t == v.press && h != nil {
 						anchor := image.Pt(int(e.Position.X), int(e.Position.Y)).Add(v.Origin)
 						if !v.clickLink(gtx, t, anchor, e, h) {
@@ -1362,10 +1751,192 @@ func (v *View) events(gtx layout.Context, st *Style, h Handler) {
 						}
 					}
 				}
+				if pc, ok := h.(PlainClicker); ok && (v.press < 0 || v.menuOnlyAt(v.press)) && v.tapCount == 1 && !e.Modifiers.Contain(key.ModShift) && !v.inCarousel(v.pressPos) {
+					if d := e.Position.Sub(v.pressPos); d.X*d.X+d.Y*d.Y <= 16 {
+						pc.PlainClick()
+					}
+				}
 				v.press = -1
 			}
 		}
 	}
+}
+
+// pointerAt is the pointer over the view at p (an Enter or a Move, or
+// the layout moving the view under it): what it is on, and where.
+func (v *View) pointerAt(gtx layout.Context, st *Style, p f32.Point) {
+	v.hovering = true
+	v.hover = v.targetAt(p)
+	v.ptr = p
+	v.tipOrg.Learn(p)
+	if b := v.copyButtonAt(p) + 1; b != v.copyHot {
+		v.copyHot, v.copyTipAt = b, gtx.Now
+		v.copyGen = theme.TipGen()
+	}
+	if b := v.fileSecAt(p) + 1; b != v.secHot {
+		v.secHot, v.copyTipAt = b, gtx.Now
+		v.copyGen = theme.TipGen()
+	}
+	if b := v.expandAt(st, p) + 1; b != v.expHot {
+		v.expHot, v.copyTipAt = b, gtx.Now
+		v.copyGen = theme.TipGen()
+	}
+	if ci, h := v.chartAt(p); ci+1 != v.vizHot || h != v.vizIdx {
+		v.vizHot, v.vizIdx = ci+1, h
+	}
+	if bar, btn, _ := v.barAt(p); barKey(bar, btn) != v.barHot {
+		v.barHot, v.copyTipAt = barKey(bar, btn), gtx.Now
+		v.copyGen = theme.TipGen()
+	}
+	if b := v.removeAt() + 1; b != v.remHot {
+		v.remHot, v.copyTipAt = b, gtx.Now
+		v.copyGen = theme.TipGen()
+	}
+	if b := v.pendSpinAt(p) + 1; b != v.spinHot {
+		v.spinHot, v.copyTipAt = b, gtx.Now
+		v.copyGen = theme.TipGen()
+	}
+	if f := v.emojiAt(p); f != v.tipFrag {
+		v.tipFrag, v.tipAt = f, gtx.Now
+		v.tipGen = theme.TipGen()
+	}
+}
+
+// KeepMove: a move over the same link, emoji and box as the last changes
+// nothing (keepmove), nor does coming to or leaving plain text in a view
+// whose owner has a hover of its own (External). What it doesn't know draws
+// by where the pointer is (charts, preview cards' buttons, animations'
+// players) gets a frame.
+func (v *View) KeepMove(e pointer.Event) bool {
+	d, p := &v.d, e.Position
+	if v.dragging || v.dirty || len(d.fileSecs)+len(d.expands)+len(d.charts)+len(d.removes)+len(d.pendSpins)+len(d.pills)+len(d.plays) > 0 {
+		return false
+	}
+	in := true
+	switch e.Kind {
+	case pointer.Move, pointer.Enter:
+	case pointer.Leave:
+		in = false
+	default:
+		return false
+	}
+	if in != v.hovering && !v.External {
+		return false // Pointer: a search result's card shows the hover
+	}
+	// what is under the pointer now, and what the last frame drew under it
+	target, emoji, copyb, pop, bar := int16(-1), -1, 0, -1, barKey(-1, -1)
+	if in {
+		target, emoji, copyb, pop = v.targetAt(p), v.emojiAt(p), v.copyButtonAt(p)+1, v.popoverAt(p)
+	}
+	hover, tip, wasPop, hot := int16(-1), -1, -1, barKey(-1, -1)
+	if v.hovering {
+		hover, tip, wasPop, hot = v.hover, v.tipFrag, v.popoverAt(v.ptr), v.barHot
+		if in {
+			b, btn, _ := v.barAt(p)
+			bar = barKey(b, btn)
+		}
+	}
+	if target != hover || emoji != tip || copyb != v.copyHot || pop != wasPop || bar != hot {
+		return false
+	}
+	pt, was := image.Pt(int(p.X), int(p.Y)), image.Pt(int(v.ptr.X), int(v.ptr.Y))
+	for i := range d.codes {
+		if c := &d.codes[i]; c.block && (in && pt.In(c.r)) != (v.hovering && was.In(c.r)) {
+			return false
+		}
+	}
+	for i := range d.bars {
+		if r := d.bars[i].card; (in && pt.In(r)) != (v.hovering && was.In(r)) {
+			return false
+		}
+	}
+	return true
+}
+
+// left is the pointer leaving the view (a Leave, or the view missing a
+// frame: Probe.Missed).
+func (v *View) left() {
+	v.hovering = false
+	v.tipFrag = -1
+	v.vizHot, v.vizIdx = 0, -1
+	// the buttons under it are left too: a return waits their tooltip's
+	// delay again (mouseleave)
+	v.copyHot, v.secHot, v.expHot, v.barHot, v.remHot, v.spinHot = 0, 0, 0, 0, 0, 0
+	if !v.dragging {
+		v.hover = -1
+	}
+}
+
+// mounted tells the hover card controller this view is drawn, when the
+// open or pending card is one of its triggers' (Controller.Mounted). size
+// is the view's laid-out size.
+func (v *View) mounted(gtx layout.Context, size image.Point) {
+	c := hovercard.Default()
+	if c == nil {
+		return
+	}
+	for _, k := range [2]any{c.OpenKey(), c.PendingKey()} {
+		switch k := k.(type) {
+		case mentionKey:
+			if k.v == v {
+				c.Mounted(k)
+				v.keepSide(c, k)
+				v.follow(gtx, c, k, size)
+			}
+		case previewKey:
+			if k.v == v {
+				c.Mounted(k)
+				v.keepSide(c, k)
+			}
+		}
+	}
+}
+
+// follow tells an open canvas card where its mention is this frame
+// (Controller.Follow): Quip's positioners place the bubble again after
+// any change to the document, so it goes with its mention while the
+// pointer rests on it. The mention's window bounds come from the layout,
+// not the pointer: the view's area as the last frame put it (Gio patch
+// 53), whose frame asks for the next one when it moved the view (patch
+// 57: a block inserted above it, the canvas scrolling, the pane
+// resizing). The origin learned from pointer events is stale exactly
+// then: a collaborator's edit moves the mention under a pointer resting
+// on the card, and no pointer event reaches the view.
+func (v *View) follow(gtx layout.Context, c *hovercard.Controller, k mentionKey, size image.Point) {
+	if !c.Follows(k) || k.t < 0 || int(k.t) >= len(v.d.targets) {
+		return
+	}
+	func() {
+		defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+		defer clip.Rect{Max: size}.Push(gtx.Ops).Pop()
+		event.Op(gtx.Ops, &v.origin)
+	}()
+	if org, ok := areaOrigin(gtx, &v.origin); ok {
+		// the router's coordinates include Gio's own title bar; the
+		// card's are the frame's
+		c.Follow(k, v.targetBounds(k.t).Add(org.Sub(c.FrameOrigin())))
+	}
+}
+
+// keepSide keeps the side k's open card was placed on (its Popover's
+// state, which lasts while the trigger is mounted).
+func (v *View) keepSide(c *hovercard.Controller, k any) {
+	if o, ok := c.Placed(k); ok {
+		if v.side == nil {
+			v.side = map[any]bool{}
+		}
+		v.side[k] = o
+	}
+}
+
+// WindowOrigin is the view's window origin as the pointer last showed it
+// (its tooltips' TipOrigin; tests).
+func (v *View) WindowOrigin() (image.Point, bool) {
+	b := v.tipOrg.Bounds()
+	if b.Empty() {
+		return image.Point{}, false
+	}
+	return b.Min.Mul(-1), true
 }
 
 // mentionKey identifies one @mention of a View to the hover card.
@@ -1397,13 +1968,14 @@ func (v *View) isChannelCard(t int16) bool {
 // shows a tooltip (rich text's Link passes showTooltip for every valid
 // URL; mrkdwn's renderLink its showTooltips) in UrlHoverCardTrigger with
 // truncated_url_hover_card on (URLHoverCard). A canvas's links are
-// Quip's, not BaseMrkdwnLink.
+// Quip's, not BaseMrkdwnLink, and an email body's are the email's
+// (EmailIframe: no hover card, and an http(s) one asks first).
 func (v *View) isURLCard(t int16) bool {
 	if t < 0 || int(t) >= len(v.d.targets) || URLHoverCard == nil || v.opts.Canvas {
 		return false
 	}
 	tg := &v.d.targets[t]
-	return tg.kind == tLink && tg.urlCard && tg.url != "" && URLHoverCard(tg.url)
+	return tg.kind == tLink && tg.urlCard && !tg.emailLink && tg.url != "" && URLHoverCard(tg.url)
 }
 
 // URLHoverCard, set by the ui root, reports whether a message link to
@@ -1487,6 +2059,7 @@ func (v *View) hoverCard(st *Style, h Handler) {
 		return
 	}
 	r := v.targetBounds(t)
+	defer func() { c.ReportSide(k, v.side[k]) }() // its Popover's side
 	if urlCard {
 		c.ReportURL(k, v.d.targets[t].url, r, v.ptr) // UrlHoverCardTrigger: UrlHoverCard, position "top"
 		return
@@ -1506,7 +2079,9 @@ func (v *View) hoverCard(st *Style, h Handler) {
 	c.Report(k, v.d.targets[t].id, r, v.ptr)
 }
 
-// inSlot reports whether p is on an element run drawn by Options.Elements.
+// inSlot reports whether p is on an element run drawn by Options.Elements
+// or a video tile Options.Media draws: their widgets take their own
+// presses.
 func (v *View) inSlot(p f32.Point) bool {
 	pt := image.Pt(int(p.X), int(p.Y))
 	for i := range v.d.slots {
@@ -1514,7 +2089,7 @@ func (v *View) inSlot(p f32.Point) bool {
 			return true
 		}
 	}
-	return false
+	return v.inMedia(pt)
 }
 
 // targetText is the text a link target draws (its frags' plain text).
@@ -1566,18 +2141,52 @@ func (v *View) clickLink(gtx layout.Context, t int16, anchor image.Point, e poin
 	l.Rect = v.targetBounds(t).Add(v.Origin)
 	l.Text = text
 	l.Key = fmt.Sprintf("%p/%d/%s%s", v, t, tg.id, tg.url)
-	// the click count Slack's event carries (detail)
-	if t == v.clickT && e.Time-v.clickAt < 500*time.Millisecond {
+	// the click count Slack's event carries (detail): the window's (Gio
+	// patch 48, gio_patch48.go), on stock Gio this target's within the
+	// double-click time
+	if t == v.clickT && e.Time-v.clickAt <= doubleClickTime() {
 		v.clickN++
 	} else {
 		v.clickN = 1
 	}
 	v.clickT, v.clickAt = t, e.Time
-	return slackc.ClickLink(l, v.clickN, e.Modifiers, gtx.Metric.PxPerDp, func() { v.activateTarget(&tg, text, anchor, h) })
+	n := clicksOf(e)
+	if n <= 0 {
+		n = v.clickN
+	}
+	return slackc.ClickLink(l, n, e.Modifiers, gtx.Metric.PxPerDp, func() { v.activateTarget(&tg, text, anchor, h) })
 }
 
 func (v *View) activate(t int16, anchor image.Point, h Handler) {
 	v.activateTarget(&v.d.targets[t], v.targetText(t), anchor, h)
+}
+
+// menuOnlyAt reports whether target t takes no click (a data_table row, a
+// snippet's or an email card's menu-only area): a click there is the
+// view's plain click (a search card opens its result).
+func (v *View) menuOnlyAt(t int16) bool {
+	return t >= 0 && int(t) < len(v.d.targets) && v.d.targets[t].menuOnly
+}
+
+// actionRect is r (view coordinates) for a handler: in window coordinates
+// (true) when the view knows its window origin, which the pointer's last
+// move over it taught it, else plus Origin (false: the owner maps it, as
+// messages' rows do with their origin).
+func (v *View) actionRect(r image.Rectangle) (image.Rectangle, bool) {
+	if org, ok := v.WindowOrigin(); ok {
+		return r.Add(org), true
+	}
+	return r.Add(v.Origin), false
+}
+
+// targetRect is tg's (first) hit box, in the View's coordinates.
+func (v *View) targetRect(tg *target) (image.Rectangle, bool) {
+	for _, h := range v.d.hits {
+		if h.t >= 0 && int(h.t) < len(v.d.targets) && &v.d.targets[h.t] == tg {
+			return h.r, true
+		}
+	}
+	return image.Rectangle{}, false
 }
 
 // activateTarget is a click on tg (text: what it draws).
@@ -1587,7 +2196,23 @@ func (v *View) activateTarget(tg *target, text string, anchor image.Point, h Han
 	}
 	switch tg.kind {
 	case tLink, tCard:
+		if tg.kind == tLink && tg.slug && tg.msgCh != "" && tg.id != "" {
+			if mh, ok := h.(MessageMentionHandler); ok {
+				mh.OpenMessageMention(tg.msgCh, tg.id, tg.msgThread, tg.url)
+				break
+			}
+		}
 		if tg.url == "" {
+			break
+		}
+		// an email body's links (laid out as mrkdwn links, then marked)
+		// go through EmailIframe's onMessage, not BaseMrkdwnLink
+		if eh, ok := h.(EmailLinkHandler); ok && tg.emailLink {
+			eh.OpenEmailLink(tg.url)
+			break
+		}
+		if mh, ok := h.(MrkdwnLinkHandler); ok && tg.kind == tLink && tg.mrkdwn {
+			mh.OpenMrkdwnLink(tg.url, text)
 			break
 		}
 		if lh, ok := h.(LinkTextHandler); ok && tg.kind == tLink {
@@ -1617,6 +2242,10 @@ func (v *View) activateTarget(tg *target, text string, anchor image.Point, h Han
 		if rm, ok := h.(AttachmentRemover); ok && tg.id != "" {
 			rm.RemoveAttachment(tg.id)
 		}
+	case tRemoveFile:
+		if rm, ok := h.(FileRemover); ok && tg.file != nil {
+			rm.RemoveFile(tg.file, tg.id == "delete")
+		}
 	case tBot:
 		if bo, ok := h.(BotOpener); ok && tg.id != "" {
 			bo.OpenBot(tg.id, anchor)
@@ -1629,16 +2258,57 @@ func (v *View) activateTarget(tg *target, text string, anchor image.Point, h Han
 		if wh, ok := h.(WorkObjectHandler); ok && tg.att != nil {
 			wh.WorkObject(v.woEvent(tg, anchor))
 		}
+	case tWorkflowCard: // a share_shortcut card (shortcut.go)
+		if wh, ok := h.(WorkflowCardHandler); ok {
+			if c, ok := tg.key.(*richtext.ShortcutCard); ok {
+				r := image.Rectangle{Min: anchor, Max: anchor}
+				if tg.id == "more" { // the menu opens from the ⋮ button itself (uJed: LeftBottom)
+					if hr, ok := v.targetRect(tg); ok {
+						r = hr
+					}
+				}
+				wh.WorkflowCard(tg.id, c, r)
+			}
+		}
+	case tDataTable: // a data_table's buttons (datatable.go)
+		v.dataTableClick(tg, h)
+	case tContact: // a contact card: its member's profile (contact.go)
+		h.OpenUser(tg.id, anchor)
+	case tSharePrompt: // a share_prompt's Send to {agentName} (shareprompt.go)
+		if sh, ok := h.(SharePromptHandler); ok && tg.prompt != nil {
+			sh.SharePromptSend(tg.prompt)
+		}
+	case tEvent: // an event card's RSVP option or Copy to Your Calendar (event.go)
+		if eh, ok := h.(EventHandler); ok && tg.event != nil {
+			r, _ := v.targetRect(tg)
+			wr, win := v.actionRect(r)
+			eh.EventAction(tg.id, tg.event, v.opts.Channel, v.opts.TS, wr, win)
+		}
+	case tTimeline: // a timeline section's (Sources) (timeline.go)
+		if th, ok := h.(TimelineHandler); ok && tg.timeline != nil {
+			r, _ := v.targetRect(tg)
+			th.TimelineSources(tg.timeline, r.Add(v.Origin))
+		}
 	case tSnippet: // a snippet's Show more / Show less (snippet.go)
 		if fh, ok := h.(FileActionHandler); ok && tg.file != nil {
 			fh.FileAction(tg.act, tg.file, image.Rectangle{Min: anchor, Max: anchor})
 		}
 	case tCollapse:
-		if tg.img != nil && v.collapsed != nil {
-			v.collapsed[tg.img] = !v.collapsed[tg.img]
+		var k any = tg.img
+		if tg.key != nil {
+			k = tg.key
+		}
+		if (tg.img != nil || tg.key != nil) && v.collapsed != nil {
+			v.collapsed[k] = !v.collapsed[k]
 			v.dirty = true
 			v.redraw = true
 		}
+	case tExpandable: // a key of the expandables store (expander.go)
+		xp().SetExpanded(tg.id, tg.on)
+		v.dirty = true
+		v.redraw = true
+	case tAllowPreviews: // the sender joins allowed_unfurl_senders (expander.go)
+		xp().AllowPreviewsFrom(tg.id)
 	case tExpand:
 		if tg.id != "" {
 			setKitExpanded(tg.id, !kitIsExpanded(tg.id))
@@ -1656,6 +2326,18 @@ func (v *View) activateTarget(tg *target, text string, anchor image.Point, h Han
 // as a browser aligns inline content (firstBaseline); -1 before layout or
 // when the first line holds nothing.
 func (v *View) FirstBaseline() int { return v.d.firstBaseline() }
+
+// FirstTextTop is the top of the first text the view laid out, in its
+// own coordinates (-1 for none): where its first line that says
+// something starts.
+func (v *View) FirstTextTop() int {
+	for i := range v.d.frags {
+		if f := &v.d.frags[i]; f.kind == fText {
+			return f.top
+		}
+	}
+	return -1
+}
 
 // ElementSlots are the boxes Options.Elements drew its element runs in
 // (actions blocks, accessories), view-local, as of the last layout.

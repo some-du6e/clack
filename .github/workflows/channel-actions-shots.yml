@@ -6,28 +6,6 @@ name: channel-actions-shots
 # a canvas tab's leading emoji as its icon (tab_emoji_icon_test.go).
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run channel-actions-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/backend.go"
-      - "internal/ui/slick_shell.go"
-      - "internal/ui/section_menu.go"
-      - "internal/ui/share_section_test.go"
-      - "internal/ui/channel_menu_move_test.go"
-      - "internal/ui/mute_backend_test.go"
-      - "internal/ui/popups/share_section.go"
-      - "internal/ui/popups/actions_menus.go"
-      - "internal/core/section_menu.go"
-      - "internal/ui/pins_tab*.go"
-      - "internal/ui/channel_tabs_more*.go"
-      - "internal/ui/tab_emoji_icon*.go"
-      - "internal/ui/popups/menu*.go"
-      - "internal/ui/views/channel_pins.go"
-      - "internal/ui/views/folder_tab*.go"
-      - "internal/ui/views/file_picker*.go"
-      - "internal/ui/drop_folder.go"
-      - "internal/ui/folders_*.go"
-      - ".github/workflows/channel-actions-shots.yml"
   workflow_dispatch:
 
 env:
@@ -45,6 +23,7 @@ concurrency:
 jobs:
   channel-actions-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (7.4 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

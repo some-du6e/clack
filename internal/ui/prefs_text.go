@@ -36,6 +36,7 @@ type prefsTextView struct {
 	src string
 	st  *richview.Style // the style it was laid out with (Views track a style's gen, not which style)
 	v   *richview.View
+	emo uint64 // the emoji map it was converted with
 }
 
 // textStyle is the richview style drawing body text in col.
@@ -84,13 +85,14 @@ func (p *tautPage) mrkdwn(gtx layout.Context, key, s string, small bool, col col
 		t.views = map[string]*prefsTextView{}
 	}
 	tv := t.views[key]
-	if tv == nil || tv.src != s || tv.st != st {
-		var r richtext.Resolver
-		if c := p.a.Core(); c != nil {
-			r = c.S
-		}
+	var r richtext.Resolver = plainNames{}
+	var emo uint64
+	if c := p.a.Core(); c != nil {
+		r, emo = c.S, c.EmojiVersion()
+	}
+	if tv == nil || tv.src != s || tv.st != st || tv.emo != emo {
 		doc := richtext.Doc{Blocks: richtext.FromMrkdwn(r, s)}
-		tv = &prefsTextView{src: s, st: st, v: richview.New(doc, richview.Options{Compact: small})}
+		tv = &prefsTextView{src: s, st: st, emo: emo, v: richview.New(doc, richview.Options{Compact: small})}
 		t.views[key] = tv
 	}
 	return tv.v.Layout(gtx, st, prefsTextHandler{p.a})

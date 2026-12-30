@@ -17,6 +17,9 @@ func (v *ChannelView) RowRects() []RowRect { return v.s.rowRects() }
 func (v *ThreadView) RowRects() []RowRect { return v.s.rowRects() }
 
 func (s *listState) rowRects() []RowRect {
+	if s.held {
+		return nil // under the open hold's skeleton (open_hold.go): not on screen
+	}
 	var out []RowRect
 	for i := s.visible[0]; i < s.visible[1] && i < len(s.items); i++ {
 		if s.items[i].kind != itMsg || i >= len(s.heights) || s.heights[i] <= 0 {
@@ -37,4 +40,16 @@ func (v *ThreadView) ListRect() image.Rectangle { return v.s.listRect() }
 
 func (s *listState) listRect() image.Rectangle {
 	return image.Rectangle{Min: s.origin, Max: s.origin.Add(s.size)}
+}
+
+// ReplyBarState is the reply bar of root ts as the last frame drew it: the
+// repliers' avatars it showed and whether it drew the "Unread" mark
+// (renderUnreadThreadsIndicator). ok is false while no row of ts is laid
+// out.
+func (v *ChannelView) ReplyBarState(ts string) (avatars int, unread, ok bool) {
+	r := v.s.rows[ts]
+	if r == nil {
+		return 0, false, false
+	}
+	return r.replyN, r.unreadMark, true
 }

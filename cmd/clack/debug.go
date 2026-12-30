@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"runtime/debug"
+	"runtime/metrics"
 	"runtime/pprof"
 	"strconv"
 	"strings"
@@ -71,13 +72,32 @@ func startProfiler() {
 	}()
 }
 
+// writeMem prints the heap figures from runtime/metrics, which stops
+// nothing: runtime.ReadMemStats stops the world, which waits for the
+// plugin JS thread to leave wasm (internal/jsrt/diag.go), and polling it
+// made seconds-long pauses on Karim's Mac (2026-12-18's freeze reports).
 func writeMem(w http.ResponseWriter) {
-	var m runtime.MemStats
-	runtime.ReadMemStats(&m)
+	s := []metrics.Sample{
+		{Name: "/memory/classes/heap/objects:bytes"},
+		{Name: "/memory/classes/heap/unused:bytes"},
+		{Name: "/memory/classes/heap/free:bytes"},
+		{Name: "/memory/classes/heap/released:bytes"},
+		{Name: "/memory/classes/heap/stacks:bytes"},
+		{Name: "/memory/classes/total:bytes"},
+		{Name: "/gc/cycles/total:gc-cycles"},
+		{Name: "/gc/heap/objects:objects"},
+	}
+	metrics.Read(s)
+	v := func(i int) uint64 {
+		if s[i].Value.Kind() != metrics.KindUint64 {
+			return 0
+		}
+		return s[i].Value.Uint64()
+	}
 	mb := func(b uint64) string { return fmt.Sprintf("%.1f MB", float64(b)/(1<<20)) }
-	fmt.Fprintf(w, "heap_alloc %s\nheap_inuse %s\nheap_idle %s\nheap_released %s\nheap_sys %s\nstack_inuse %s\nsys %s\nnum_gc %d\nheap_objects %d\ngoroutines %d\n",
-		mb(m.HeapAlloc), mb(m.HeapInuse), mb(m.HeapIdle), mb(m.HeapReleased), mb(m.HeapSys), mb(m.StackInuse), mb(m.Sys),
-		m.NumGC, m.HeapObjects, runtime.NumGoroutine())
+	fmt.Fprintf(w, "heap_alloc %s\nheap_inuse %s\nheap_idle %s\nheap_released %s\nstack_inuse %s\nsys %s\nnum_gc %d\nheap_objects %d\ngoroutines %d\n",
+		mb(v(0)), mb(v(0)+v(1)), mb(v(2)+v(3)), mb(v(3)), mb(v(4)), mb(v(5)),
+		v(6), v(7), runtime.NumGoroutine())
 	if b, err := os.ReadFile("/proc/self/status"); err == nil {
 		for _, l := range strings.Split(string(b), "\n") {
 			if strings.HasPrefix(l, "Vm") || strings.HasPrefix(l, "Rss") {

@@ -247,5 +247,5 @@ func NewRemoveKnowledgeCanvasModal(h popups.Host, remove func(ctx context.Contex
 
 // modalPara is a confirmation's paragraph (15/22 content-pry).
 func modalPara(gtx layout.Context, th *theme.Theme, s string) layout.Dimensions {
-	return th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Color: th.C.Fg}, s)
+	return popups.TextBox(gtx, th, theme.TextStyle{Size: 15, LineHeight: 22, Weight: theme.Regular, Color: th.C.Fg}, s)
 }

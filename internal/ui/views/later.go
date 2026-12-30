@@ -21,6 +21,7 @@ import (
 	"context"
 	"image"
 	"image/color"
+	"log"
 	"runtime"
 	"slices"
 	"sort"
@@ -41,6 +42,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/expandable"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/theme"
@@ -192,9 +194,11 @@ type savedBase struct {
 	refetch map[string][]string
 }
 
-func newSavedBase(h Host) savedBase {
+// newSavedBase is a saved page's base; viewCtx is its previews' view
+// context (expander.go).
+func newSavedBase(h Host, viewCtx string) savedBase {
 	return savedBase{
-		base:  newBase(h),
+		base:  newBaseIn(h, viewCtx),
 		convs: map[string]core.ConvRef{},
 		rows:  map[string]*laterRow{},
 		gone:  map[string]time.Time{},
@@ -422,7 +426,9 @@ func (s *savedBase) drainDone() {
 			if d.key != "" {
 				delete(s.gone, d.key)
 			}
-			s.h.Toast("Couldn’t update your saved items: " + friendlyErr(d.err))
+			// maybeEnqueueLaterTodoGenericErrorToast (BulkActionErrorToast)
+			log.Printf("views: saved items write: %v", d.err)
+			s.h.Toast(nsLater.T("Something went wrong. Please try again."))
 		} else if d.msg != "" {
 			s.h.Toast(d.msg)
 		}
@@ -651,7 +657,7 @@ func (s *savedBase) itemBody(gtx C, it *core.SavedItem) D {
 	name, av := s.authorOf(m)
 	return row(gtx, layout.Start,
 		layout.Rigid(func(gtx C) D {
-			return layout.Inset{Top: laterCtxH}.Layout(gtx, func(gtx C) D { return s.avatar(gtx, av, laterAvatar) })
+			return layout.Inset{Top: laterCtxH}.Layout(gtx, func(gtx C) D { return s.msgAvatar(gtx, m, av, laterAvatar) })
 		}),
 		hgap(laterAvGap),
 		layout.Flexed(1, func(gtx C) D {
@@ -677,7 +683,8 @@ func (s *savedBase) itemBody(gtx C, it *core.SavedItem) D {
 						}),
 					)
 				}),
-				layout.Rigid(func(gtx C) D { return s.msgBody(gtx, m, false, 3) }),
+				// .p-saved_item--message is cursor: pointer (handBody)
+				layout.Rigid(func(gtx C) D { return s.handBody(gtx, func(gtx C) D { return s.msgBody(gtx, m, false, 3) }) }),
 			)
 		}),
 	)
@@ -784,11 +791,11 @@ func (s *savedBase) savedEmpty(gtx C, title, body string, btn *widget.Clickable,
 			}),
 			vgap(24),
 			layout.Rigid(func(gtx C) D {
-				return s.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: s.p.Text, Align: text.Middle}, title)
+				return popups.TextBox(gtx, s.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: s.p.Text, Align: text.Middle}, title)
 			}),
 			vgap(8),
 			layout.Rigid(func(gtx C) D {
-				return s.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: s.p.Text, Align: text.Middle}, body)
+				return popups.TextBox(gtx, s.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: s.p.Text, Align: text.Middle}, body)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if btn == nil {
@@ -840,11 +847,16 @@ type Later struct {
 
 	addBtn, emptyAdd, cleanBtn, filterBtn, sortBtn widget.Clickable
 	selAll                                         widget.Clickable
-	fclicks                                        [todoFilters]widget.Clickable
-	sclicks                                        [len(todoSortLabels)]widget.Clickable
-	cclicks                                        [len(todoCleanLabels)]widget.Clickable
-	scrim                                          widget.Clickable
-	popTag                                         int
+
+	// the last immediate clear's toast and how many clears it counts
+	// (immediateClearToast)
+	clearToastAt time.Time
+	clearToastN  int
+	fclicks      [todoFilters]widget.Clickable
+	sclicks      [len(todoSortLabels)]widget.Clickable
+	cclicks      [len(todoCleanLabels)]widget.Clickable
+	scrim        widget.Clickable
+	popTag       int
 
 	kb *vkList // TodosPage's InteractiveList keyboard (todoKey)
 
@@ -858,7 +870,10 @@ type Later struct {
 
 // NewLater builds the To-dos page.
 func NewLater(h Host) *Later {
-	l := &Later{savedBase: newSavedBase(h)}
+	// the Later route's view (SavedForLaterPage) wraps its page in
+	// wS({id: SAVED_FOR_LATER_PAGE}), as TodosPage does
+	l := &Later{savedBase: newSavedBase(h, expandable.ViewSavedForLater)}
+	l.mediaPane = "later"
 	l.todos = true
 	l.feed.filter = core.SavedFilterTodos
 	l.feeds = []*savedFeed{&l.feed}
@@ -1484,7 +1499,9 @@ type Saved struct {
 
 // NewSaved builds the Saved page.
 func NewSaved(h Host) *Saved {
-	s := &Saved{savedBase: newSavedBase(h)}
+	// no view context: the Bookmarks route's view is BookmarksPage itself,
+	// under no MessageContainerContext provider (expandable's view contexts)
+	s := &Saved{savedBase: newSavedBase(h, "")}
 	s.feed.filter = core.SavedFilterSaved
 	s.feeds = []*savedFeed{&s.feed}
 	s.list.Axis = layout.Vertical
@@ -1973,8 +1990,12 @@ func (l *Later) todoKey(e key.Event, active string) bool {
 }
 
 // clearTodo is "Clear a saved item with a deferred, undoable toast"
-// (WHky): the row goes at once, "To-do cleared" offers Undo, and the
-// clear is sent once the toast is gone.
+// (PxoD clearSavedItemWithUndo): the row goes at once, "To-do cleared"
+// offers Undo, and the clear is sent once the toast is gone. Under
+// later_todos_immediate_clear (PxoD nz; build 8f19be21ed7e, the 2026-11-21
+// drift) it is clearSavedItemImmediately instead: saved.delete at once,
+// then LaterTodoToast's plain 3 s "To-do cleared", which a clear while it
+// shows counts onto ("{count} to-dos cleared", countOntoShowingToast).
 func (l *Later) clearTodo(it core.SavedItem) {
 	if it.Channel == "" || it.TS == "" {
 		return
@@ -1982,6 +2003,10 @@ func (l *Later) clearTodo(it core.SavedItem) {
 	k := laterKey(&it)
 	ch, ts := it.Channel, it.TS
 	l.remove(k)
+	if c := l.h.Core(); c != nil && c.Experiment(core.ExpLaterTodosImmediateClear) == "on" {
+		l.write(k, l.immediateClearToast(time.Now()), true, func(ctx context.Context, c *core.App) error { return c.ClearSaved(ctx, ch, ts) })
+		return
+	}
 	send := func() {
 		l.write(k, "", true, func(ctx context.Context, c *core.App) error { return c.Unsave(ctx, ch, ts) })
 	}
@@ -2008,3 +2033,23 @@ func (l *Later) clearTodo(it core.SavedItem) {
 
 // todoUndoFor is how long the Undo toast stays (App.ToastUndo).
 var todoUndoFor = 6 * time.Second
+
+// clearToastFor is LaterTodoToast's duration (3e3): a clear within it
+// counts onto the toast already showing.
+const clearToastFor = 3 * time.Second
+
+// immediateClearToast is the text of the toast an immediate clear at now
+// shows: "To-do cleared", or getClearCountLabel's "{count} to-dos cleared"
+// while the last one still shows.
+func (l *Later) immediateClearToast(now time.Time) string {
+	if now.Sub(l.clearToastAt) < clearToastFor {
+		l.clearToastN++
+	} else {
+		l.clearToastN = 1
+	}
+	l.clearToastAt = now
+	if l.clearToastN > 1 {
+		return nsLater.T("{count} to-dos cleared", "count", l.clearToastN)
+	}
+	return nsLater.T("To-do cleared")
+}

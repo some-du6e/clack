@@ -42,6 +42,7 @@ import (
 	"time"
 
 	"github.com/some-du6e/clack/internal/jsrt"
+	"github.com/some-du6e/clack/internal/pluginconf"
 	"github.com/some-du6e/clack/internal/taut"
 )
 
@@ -90,20 +91,44 @@ type Options struct {
 	LifecycleTimeout time.Duration
 	// NoAutoStart keeps New from starting enabled plugins (tests).
 	NoAutoStart bool
+	// DeferStart: New does everything but start the enabled plugins and
+	// the update check: Start does, later. The theme and the user CSS are
+	// installed by New either way (the UI's launch shows them from its
+	// first frame, internal/ui/backend.go).
+	DeferStart bool
+	// Dark is the window's mode at start (SetDark later): New applies the
+	// theme for it, once.
+	Dark bool
 	// NoUpdates turns off the URL-installed plugins' update checks.
 	NoUpdates bool
+	// SetAppIcon is Electron's app.dock.setIcon (macOS) and a window's
+	// setIcon (Windows, Linux) for main halves (CustomAppIcon): Clack's
+	// Dock or window icon becomes png, a PNG; nil puts Clack's own back.
+	// nil: main halves' calls change nothing.
+	SetAppIcon func(png []byte)
+	// UserDefault is Electron's systemPreferences.getUserDefault (macOS):
+	// key's value in the user's defaults as typ ("string", "boolean",
+	// "integer", "float", "double", "url", "array", "dictionary"), nil
+	// when unset or where there are none.
+	UserDefault func(key, typ string) any
 }
 
 // Slick is the plugin system. All methods are safe for concurrent use.
 type Slick struct {
 	startDone     chan struct{} // closed when the start-up StartEnabled returned (StartDone)
 	startDoneOnce sync.Once
+	startOnce     sync.Once // Start's
+	watchOnce     sync.Once // startWatch's
 	opts          Options
 	t             *taut.Taut
 	dir           string
+	// noteFilters counts the main halves' notifications.filter predicates
+	// (js 30_main.js tells it): with none, a toast asks no JS
+	noteFilters atomic.Int32
 
 	mu      sync.Mutex
 	cfg     *storedConfig
+	conf    *pluginStore // plugins.json, shared with Taut (fixed after New)
 	cfgErr  error
 	plugins map[string]*plugin
 	sources map[string]string // id → install URL
@@ -114,6 +139,7 @@ type Slick struct {
 	rt      *jsrt.Runtime   // the runtime the prelude is in (nil until a plugin needs JS)
 	panels  map[string]bool // api.settings.panel: the plugins with a panel (slick_panels)
 	route   [3]string       // team, channel, thread the UI shows
+	tabView [2]string       // a channel and its header tab's view (SetTabView)
 	dark    atomic.Bool
 	styled  string // the theme CSS last handed to the UI
 
@@ -124,15 +150,29 @@ type Slick struct {
 	switchMu  sync.Mutex  // switches.json (switches.go)
 	spellOff  atomic.Bool // a main half turned the session's spellchecker off
 
+	focused atomic.Bool // Clack's window has the focus (SetFocused)
+	// pickedMu guards picked: the files the user picked through each main
+	// half's dialog.openFile, which its nativeImage may read (imageFile)
+	pickedMu  sync.Mutex
+	picked    map[string]map[string]bool
+	resources struct {
+		once sync.Once
+		path string // the installed Slack's resources (slackResources)
+	}
+
 	changeMu sync.Mutex
 	changeCh map[chan struct{}]struct{}
+	// pluginsGen counts changes to the installed plugins (PluginsGen)
+	pluginsGen atomic.Uint64
+	// settingsGen counts what changed tells of (SettingsGen)
+	settingsGen atomic.Uint64
 
 	updating  sync.Mutex
 	stopTimer chan struct{}
 	closed    atomic.Bool
 }
 
-// New reads settings.json, user.css, themes and the installed plugins'
+// New reads plugins.json, settings.json, user.css, themes and the installed plugins'
 // metadata, registers with Taut, applies the theme, and (unless
 // NoAutoStart) starts the enabled plugins in the background.
 func New(o Options) (*Slick, error) {
@@ -159,12 +199,18 @@ func New(o Options) (*Slick, error) {
 		changeCh:  map[chan struct{}]struct{}{},
 		stopTimer: make(chan struct{}),
 	}
+	s.conf = openPluginStore(s.dir)
+	// cmd/clack migrated already; this is for a settings.json put there since
+	if err := s.conf.MigrateSlick(s.dir); err != nil {
+		log.Printf("slick: moving its plugins to %s: %v", pluginconf.FileName, err)
+	}
 	cfg, err := loadConfig(s.path("settings.json"))
 	if err != nil {
 		log.Printf("slick: settings.json: %v (changes won't be saved until it's fixed)", err)
 		s.cfgErr = err
 	}
 	s.cfg = cfg
+	s.dark.Store(o.Dark)
 	if b, err := os.ReadFile(s.path("user.css")); err == nil {
 		s.userCSS = string(b)
 	}
@@ -172,6 +218,9 @@ func New(o Options) (*Slick, error) {
 	readJSONFile(s.path("plugins", "prefs.json"), &s.prefs)
 	s.themes = bundledThemes(o.Dir)
 	s.loadInstalled()
+	// the theme and the user CSS first: Go only, and the UI's launch waits
+	// for them (Extend may wait for a JS runtime already starting)
+	s.applyStyles()
 	if err := s.t.Extend(taut.Extension{
 		Name:             "slick",
 		Install:          s.installHost,
@@ -180,24 +229,72 @@ func New(o Options) (*Slick, error) {
 		LocalStorage:     s.localStorage,
 		LocalStorageKeys: s.localStorageKeys,
 	}); err != nil {
+		s.conf.Close()
 		return nil, err
 	}
-	s.applyStyles()
-	if !o.NoAutoStart {
+	switch {
+	case o.NoAutoStart:
+		s.markStartDone()
+	case o.DeferStart: // Start, later
+	default:
+		s.Start()
+	}
+	return s, nil
+}
+
+// Start starts the plugins enabled at start and the update check in the
+// background (once). New calls it unless Options.NoAutoStart or
+// DeferStart; StartDone closes when they started.
+func (s *Slick) Start() {
+	s.startOnce.Do(func() {
+		if s.closed.Load() {
+			s.markStartDone()
+			return
+		}
 		go func() {
 			t0 := time.Now()
 			s.StartEnabled(context.Background())
 			applog.Mark("slick-started", "in "+time.Since(t0).Round(time.Millisecond).String())
 			s.markStartDone()
 		}()
-		if !o.NoUpdates {
+		if !s.opts.NoUpdates {
 			go s.autoUpdate()
 		}
+		s.mu.Lock()
+		has := len(s.plugins) > 0
+		s.mu.Unlock()
+		if has {
+			s.startWatch()
+		}
+	})
+}
+
+// startWatch follows edits of plugins.json made outside Clack, from the
+// first installed plugin on (nothing runs while there are none).
+func (s *Slick) startWatch() {
+	s.watchOnce.Do(func() {
+		s.conf.Watch(s.stopTimer, func() { s.ReloadConfig(context.Background()) })
+	})
+}
+
+// ReloadConfig reads plugins.json again and applies it: each plugin whose
+// switch or settings changed starts, stops, updates or restarts. While the
+// file can't be read the settings stay as they were.
+func (s *Slick) ReloadConfig(ctx context.Context) {
+	if err := s.conf.Refresh(); err == nil {
+		s.reconcileAll(ctx)
 	}
-	if o.NoAutoStart {
-		s.markStartDone()
-	}
-	return s, nil
+	s.changed()
+}
+
+// Config is plugins.json, which Slick shares with Taut.
+func (s *Slick) Config() *pluginconf.Store { return s.conf.Store }
+
+// Installed reports whether plugin id is installed.
+func (s *Slick) Installed(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.plugins[id] != nil
 }
 
 func (s *Slick) markStartDone() {
@@ -214,6 +311,9 @@ func (s *Slick) Close() error {
 	if !s.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	defer s.conf.Close()
+	defer s.closeSubscribers()
+	s.markStartDone() // never started (DeferStart): nothing waits for it
 	close(s.stopTimer)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*s.opts.LifecycleTimeout+time.Second)
 	defer cancel()
@@ -260,14 +360,16 @@ func (s *Slick) js() (*jsrt.Runtime, error) {
 	if s.rt != rt {
 		// a fresh runtime (the first, or after a crash): nothing is loaded in it
 		s.rt = rt
+		s.noteFilters.Store(0)
 		for _, p := range s.plugins {
 			p.inJS, p.mainInJS = false, false
 		}
 		team, ch, th := s.route[0], s.route[1], s.route[2]
+		tab := s.tabViewLocked(ch)
 		s.mu.Unlock()
 		s.setPage(rt)
 		if team != "" {
-			s.post(rt, "setRoute", team, ch, th)
+			s.post(rt, "setRoute", team, ch, th, tab)
 		}
 		return rt, nil
 	}
@@ -352,13 +454,17 @@ func (s *Slick) call(ctx context.Context, rt *jsrt.Runtime, fn string, out any, 
 }
 
 func (s *Slick) post(rt *jsrt.Runtime, fn string, args ...any) {
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if _, err := rt.Call(ctx, "__slick."+fn, args...); err != nil {
+	// queued now, on the caller's goroutine, in order with the user's
+	// later input (jsrt.InOrder): a click in the conversation the user
+	// just opened reads the new route, as a browser handles the
+	// navigation before the input after it
+	ctx, cancel := context.WithTimeout(jsrt.InOrder(context.Background()), 5*time.Second)
+	rt.CallThen(ctx, "__slick."+fn, func(_ json.RawMessage, err error) {
+		cancel()
+		if err != nil {
 			log.Printf("slick: %s: %v", fn, err)
 		}
-	}()
+	}, args...)
 }
 
 // SetRoute tells plugins which workspace, conversation and thread the
@@ -371,20 +477,69 @@ func (s *Slick) SetRoute(team, channel, thread string) {
 	changed := s.route != [3]string{team, channel, thread}
 	s.route = [3]string{team, channel, thread}
 	rt := s.rt
+	tab := s.tabViewLocked(channel)
 	s.mu.Unlock()
 	if changed && rt != nil {
-		s.post(rt, "setRoute", team, channel, thread)
+		s.post(rt, "setRoute", team, channel, thread, tab)
 	}
 	if moved {
 		go s.reconcileAll(context.Background()) // workspace restrictions
 	}
 }
 
+// SetTabView tells plugins which of channel's header tabs the window
+// shows: Slack's primary view for it as JSON (a Canvas or List view in the
+// channel's tab, inChannelTab; a Channel view with the tab's id,
+// toChannelTab: ChatTabs comes back to it), "" for the channel as a plain
+// navigation shows it. Cheap when no plugin runs.
+func (s *Slick) SetTabView(channel, view string) {
+	s.mu.Lock()
+	// what the channel's view becomes: a channel's first "" (a plain
+	// navigation, which SetRoute already told) posts nothing
+	changed := s.tabViewLocked(channel) != view
+	s.tabView = [2]string{channel, view}
+	route, rt := s.route, s.rt
+	s.mu.Unlock()
+	if changed && rt != nil && route[0] != "" && route[1] == channel {
+		s.post(rt, "setRoute", route[0], route[1], route[2], view)
+	}
+}
+
+// tabViewLocked is SetTabView's view when it's channel's (mu).
+func (s *Slick) tabViewLocked(channel string) string {
+	if s.tabView[0] == channel {
+		return s.tabView[1]
+	}
+	return ""
+}
+
 // SetDark tells Slick whether the UI is in dark mode (themes with a mode
-// apply only in that mode).
+// apply only in that mode). A change is nativeTheme's 'updated' for main
+// halves.
 func (s *Slick) SetDark(dark bool) {
 	if s.dark.Swap(dark) != dark {
 		s.applyStyles()
+		s.mainEvent("theme")
+	}
+}
+
+// SetFocused tells Slick whether Clack's window has the focus: taking it
+// is Electron's 'browser-window-focus' for main halves. Cheap when no
+// main half runs.
+func (s *Slick) SetFocused(on bool) {
+	if s.focused.Swap(on) != on && on {
+		s.mainEvent("focus")
+	}
+}
+
+// mainEvent posts one of the app's events to the main halves (S.mainEvent:
+// "theme", "focus"), when a runtime is up.
+func (s *Slick) mainEvent(what string) {
+	s.mu.Lock()
+	rt := s.rt
+	s.mu.Unlock()
+	if rt != nil {
+		s.post(rt, "mainEvent", what)
 	}
 }
 
@@ -396,13 +551,42 @@ func (s *Slick) Subscribe() (<-chan struct{}, func()) {
 	s.changeCh[c] = struct{}{}
 	s.changeMu.Unlock()
 	return c, func() {
+		// whoever takes c out closes it (changed sends under changeMu): its
+		// range loop ends whether stop or Close comes first
 		s.changeMu.Lock()
-		delete(s.changeCh, c)
+		if _, live := s.changeCh[c]; live {
+			delete(s.changeCh, c)
+			close(c)
+		}
 		s.changeMu.Unlock()
 	}
 }
 
+// PluginsGen counts the changes to the installed plugins' files: one
+// read from disk, installed, replaced or removed (not one started,
+// stopped or set up). A reader that keeps what it read of them (the
+// plugin library's install states) reads again when it moves.
+func (s *Slick) PluginsGen() uint64 { return s.pluginsGen.Load() }
+
+// closeSubscribers closes every Subscribe channel (their range loops
+// end) and keeps no more: Close's, the Slick is done. Their goroutines
+// kept it, and the App they repainted, reachable for good (ci-speed-3).
+func (s *Slick) closeSubscribers() {
+	s.changeMu.Lock()
+	defer s.changeMu.Unlock()
+	for c := range s.changeCh {
+		close(c)
+	}
+	clear(s.changeCh)
+}
+
+// SettingsGen moves whenever what Settings returns may have changed
+// (plugins, switches, options, errors): a reader that keeps what it made of
+// Settings makes it again when this moves.
+func (s *Slick) SettingsGen() uint64 { return s.settingsGen.Load() }
+
 func (s *Slick) changed() {
+	s.settingsGen.Add(1)
 	s.changeMu.Lock()
 	for c := range s.changeCh {
 		select {
@@ -491,9 +675,8 @@ func (s *Slick) localStorage(key string) (string, bool) {
 
 // ---- styles: theme and custom CSS (no JS) ----
 
-// applyStyles hands the selected theme's CSS and user.css to the UI. Both
-// stay while Slick is paused: Slick's installTheme and user CSS never read
-// the global switch, which only stops plugins. The theme always comes
+// applyStyles hands the selected theme's CSS and user.css to the UI.
+// The theme always comes
 // first and user.css after it, so custom CSS wins over the theme as in
 // Slick's bootstrap (installTheme, then setStyle(userCss, 'user')).
 func (s *Slick) applyStyles() {

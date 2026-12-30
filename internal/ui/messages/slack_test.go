@@ -2,6 +2,7 @@ package messages
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/slackc"
+	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
 func testSlackMsg() core.Message {
@@ -41,7 +43,29 @@ func roundTrip(t *testing.T, p slackc.Props) slackc.Props {
 	return out
 }
 
-func TestSlackMessageShape(t *testing.T) {
+// The Slack-shaped message that patched components read and hand back.
+func TestSlackMessageProps(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"shape", testSlackMessageShape},
+		{"idempotent", testSlackMessageIdempotent},
+		{"relay override", testSlackMessageRelayOverride},
+		{"blocks dropped and reordered", testDocBlocksDropAndReorder},
+		{"mrkdwn", testSpansMrkdwn},
+		{"current user", testReactionBarCurrentUser},
+		{"shared attachment ts", testSharedAttachmentTSIsSlacks},
+		{"author ids", testSlackPropsNameTheAuthor},
+		{"reply users count", testReplyUsersCount},
+		{"reaction override", testReactionOverride},
+		{"view dropping subtype", testSameViewComparesSubtype},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
+func testSlackMessageShape(t *testing.T) {
 	m := testSlackMsg()
 	p := roundTrip(t, slackMessage(&m))
 	for k, want := range map[string]string{"type": "message", "ts": m.TS, "channel": "C1", "bot_id": "B1", "subtype": "bot_message",
@@ -93,7 +117,7 @@ func TestSlackMessageShape(t *testing.T) {
 }
 
 // Our own msg coming back unchanged must not change what is drawn.
-func TestSlackMessageIdempotent(t *testing.T) {
+func testSlackMessageIdempotent(t *testing.T) {
 	m := testSlackMsg()
 	back := applySlackMessage(nil, &m, roundTrip(t, slackMessage(&m)))
 	if back.User != m.User || back.BotID != m.BotID || back.Name != m.Name || back.Avatar != m.Avatar || back.IsBot != m.IsBot || back.Subtype != m.Subtype {
@@ -105,7 +129,7 @@ func TestSlackMessageIdempotent(t *testing.T) {
 }
 
 // ShowRealUser: relay bot → the real user, attachment authors rewritten.
-func TestSlackMessageRelayOverride(t *testing.T) {
+func testSlackMessageRelayOverride(t *testing.T) {
 	m := testSlackMsg()
 	p := roundTrip(t, slackMessage(&m))
 	p["user"] = "U7"
@@ -128,7 +152,7 @@ func TestSlackMessageRelayOverride(t *testing.T) {
 }
 
 // ShowSendingBot hideMcpFooter: the last block dropped.
-func TestDocBlocksDropAndReorder(t *testing.T) {
+func testDocBlocksDropAndReorder(t *testing.T) {
 	m := testSlackMsg()
 	p := roundTrip(t, slackMessage(&m))
 	blocks := p.List("blocks")
@@ -148,7 +172,7 @@ func TestDocBlocksDropAndReorder(t *testing.T) {
 	}
 }
 
-func TestSpansMrkdwn(t *testing.T) {
+func testSpansMrkdwn(t *testing.T) {
 	got := spansMrkdwn([]richtext.Span{{Text: "a<b"}, {Kind: richtext.Link, URL: "https://x", Text: "x"}, {Kind: richtext.Channel, ID: "C1"},
 		{Kind: richtext.Break}, {Kind: richtext.Emoji, ID: "tada"}, {Text: "c", Style: richtext.Italic | richtext.Code}})
 	if want := "a&lt;b<https://x|x><#C1>\n:tada:_`c`_"; got != want {
@@ -157,7 +181,7 @@ func TestSpansMrkdwn(t *testing.T) {
 }
 
 // OwlMode sets ReactionBar's currentUser: "reacted" follows that user.
-func TestReactionBarCurrentUser(t *testing.T) {
+func testReactionBarCurrentUser(t *testing.T) {
 	e := testRowEntry("1700000000.000100")
 	r := newRow(&e)
 	r.rc = &rowCtx{h: nilHost{}, selfID: "U1"}
@@ -179,7 +203,7 @@ func TestReactionBarCurrentUser(t *testing.T) {
 // with ===. Slack's attachment carries the shared message's ts as a
 // string; Clack sent the whole seconds as a number, so the plugin never
 // fired on forwards ("forwarded copies carry a numeric ts").
-func TestSharedAttachmentTSIsSlacks(t *testing.T) {
+func testSharedAttachmentTSIsSlacks(t *testing.T) {
 	r := store.New("")
 	share := slack.Message{Type: "message", TS: "1794369300.000100", User: "U1",
 		Attachments: []slack.Attachment{{IsShare: true, ChannelID: "C0CFT52NEGM", TS: json.RawMessage(`"1794369255.504199"`),
@@ -192,5 +216,82 @@ func TestSharedAttachmentTSIsSlacks(t *testing.T) {
 	}
 	if att.StrOr("channel_id", "") != "C0CFT52NEGM" || !strings.Contains(att.StrOr("author_link", ""), "/services/B08G06U6SJG") {
 		t.Errorf("forwarded attachment %v: ShowRealUser needs channel_id and the /services/ author link", att)
+	}
+}
+
+// The props plugins read off a row's parts, and what they pass back to
+// <Original>. Synthetic data.
+
+// BetterBlock hides a blocked person's files and attachments by their ids.
+func testSlackPropsNameTheAuthor(t *testing.T) {
+	if got := slackFile(&richtext.File{ID: "F1", User: "UCARA0001"})["user"]; got != "UCARA0001" {
+		t.Errorf("file.user = %v", got)
+	}
+	a := slackAttachment(&richtext.Block{Att: &richtext.Attachment{AuthorID: "UCARA0001"}})
+	if got := a["author_id"]; got != "UCARA0001" {
+		t.Errorf("attachment.author_id = %v", got)
+	}
+}
+
+// reply_users_count is how many replied, which the list can cut short.
+func testReplyUsersCount(t *testing.T) {
+	m := core.Message{TS: "1700000000.000100", ReplyCount: 12, ReplyUsers: []string{"UA", "UB"}, ReplyUsersN: 9}
+	msg := slackMessage(&m)
+	if got := msg["reply_users_count"]; got != 9 {
+		t.Errorf("reply_users_count = %v, want 9", got)
+	}
+	msg["reply_users"], msg["reply_users_count"] = []any{"UA"}, 8
+	count, total, users, _ := replyBarData(&m, msg)
+	if count != 12 || total != 8 || !reflect.DeepEqual(users, []string{"UA"}) {
+		t.Errorf("reply bar: %d replies, %d repliers %v", count, total, users)
+	}
+}
+
+// A Reaction patch's count and users are what the pill and its tooltip
+// show (BetterBlock); props from before a new reaction cut nothing.
+func testReactionOverride(t *testing.T) {
+	r := &row{rc: &rowCtx{}, ts: "1700000000.000100"}
+	r.m = core.Message{TS: r.ts, Channel: "C1", Reactions: []core.Reaction{{Name: "tada", Count: 2, Users: []string{"UALICE", "UBOB"}}}}
+	r.growPills()
+	pl := r.pills[0]
+	p := pl.props()
+	p["count"], p["users"] = 1, []any{"UALICE"}
+	pl.override(p)
+	if n := pl.shownCount(); n != 1 {
+		t.Errorf("count %d, want 1", n)
+	}
+	rs, g := r.shownGroup(0)
+	if g.count != 1 || rs[0].Count != 1 || !reflect.DeepEqual(rs[0].Users, []string{"UALICE"}) {
+		t.Errorf("tooltip's group %d of %+v", g.count, rs[0])
+	}
+	gt := r.groupTip(coreHost{th: theme.New(false)}, 0, "USELF")
+	if tip := gt.text(); strings.Contains(tip, "UBOB") {
+		t.Errorf("the dropped reactor is named: %q", tip)
+	}
+	if len(r.m.Reactions[0].Users) != 2 {
+		t.Error("the message's reactions changed")
+	}
+
+	stale := pl.props()
+	r.m.Reactions = []core.Reaction{{Name: "tada", Count: 3, Users: []string{"UALICE", "UBOB", "UCARA"}}}
+	r.growPills()
+	pl.override(stale)
+	if n := pl.shownCount(); n != 3 {
+		t.Errorf("stale props: count %d, want 3", n)
+	}
+	pl.override(slackc.Props(nil))
+	if pl.cut != 0 || len(pl.hidden) != 0 {
+		t.Error("an unpatched draw kept the override")
+	}
+}
+
+// A plugin's view that only drops the subtype draws differently
+// (BringBackSlackbot on a custom response), so the row must take it.
+func testSameViewComparesSubtype(t *testing.T) {
+	src := core.Message{User: "USLACKBOT", Subtype: core.SubtypeSlackbotResponse, Text: "a synthetic custom response"}
+	view := src
+	view.Subtype = ""
+	if sameView(&src, &view) {
+		t.Error("a view without the source's subtype counts as the same")
 	}
 }

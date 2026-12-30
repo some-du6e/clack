@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
+	"log"
 	"net/url"
 	"slices"
 	"sort"
@@ -30,6 +31,7 @@ import (
 	"strings"
 	"time"
 
+	"gioui.org/font"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
@@ -41,6 +43,7 @@ import (
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/hovercard"
 	"github.com/some-du6e/clack/internal/ui/icons"
+	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
@@ -50,10 +53,25 @@ import (
 
 // srTok is a placed word or space run.
 type srTok struct {
-	s    string
-	hit  bool
-	x, y int // y is the line index
-	w    int
+	s       string
+	hit     bool
+	mention uint8 // a mention slug's (srSeg.Mention)
+	style   richtext.Style
+	x, y    int // y is the line index
+	w       int
+}
+
+// srStyleFont is a run's font: bold and italic (the extracts' BaseMrkdwn
+// has noCode, so inline code reads as text).
+func srStyleFont(st richtext.Style) font.Font {
+	w := theme.Regular
+	if st&richtext.Bold != 0 {
+		w = theme.Bold
+	}
+	if st&richtext.Italic != 0 {
+		return theme.ItalicFont(w)
+	}
+	return theme.Font(w)
 }
 
 // srSplitWords splits s into word runs, space runs and "\n" tokens,
@@ -85,7 +103,7 @@ func srSplitWords(s string, out []string) []string {
 	return out
 }
 
-// srWrap places segs (15px regular text) greedily in lines of width px.
+// srWrap places segs (15px text) greedily in lines of width px.
 // On the last allowed line it keeps reserve px free. It reports the line
 // count and whether text was cut off by maxLines (0 = unlimited).
 func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, reserve int) ([]srTok, int, bool) {
@@ -102,7 +120,11 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 	}
 	var words []string
 	for _, sg := range segs {
-		words = srSplitWords(sg.Text, words[:0])
+		if sg.Mention != srMentionNone {
+			words = append(words[:0], sg.Text) // a slug never breaks
+		} else {
+			words = srSplitWords(sg.Text, words[:0])
+		}
 		for _, wd := range words {
 			if wd == "\n" {
 				line++
@@ -116,7 +138,7 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 			if space && x == 0 {
 				continue
 			}
-			pw := textW(gtx, th, 15, theme.Regular, wd)
+			pw := th.MeasureFont(gtx, 15, srStyleFont(sg.Style), wd)
 			lim := limit()
 			if x+pw > lim {
 				if space {
@@ -132,7 +154,7 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 				}
 				if pw > lim {
 					// a word wider than the line: clip it (ellipsized)
-					toks = append(toks, srTok{s: wd, hit: sg.Hit, y: line, w: lim})
+					toks = append(toks, srTok{s: wd, hit: sg.Hit, mention: sg.Mention, style: sg.Style, y: line, w: lim})
 					x = lim
 					if maxLines > 0 && line == maxLines-1 {
 						return toks, maxLines, true
@@ -140,7 +162,7 @@ func srWrap(gtx layout.Context, th *theme.Theme, segs []srSeg, width, maxLines, 
 					continue
 				}
 			}
-			toks = append(toks, srTok{s: wd, hit: sg.Hit, x: x, y: line, w: pw})
+			toks = append(toks, srTok{s: wd, hit: sg.Hit, mention: sg.Mention, style: sg.Style, x: x, y: line, w: pw})
 			x += pw
 		}
 	}
@@ -169,18 +191,49 @@ func srEndX(toks []srTok, line int) int {
 }
 
 // srDrawToks draws placed tokens at the origin, lines lh px apart, with
-// the search highlight behind hits.
+// the search highlight behind hits (.c-mrkdwn__highlight: an 18px box, and
+// in the dark theme content-hgl-3 text) and mentions as Slack's mention slug
+// (c-member_slug--mention: the mention colours on a radius 3 background;
+// the viewer's own and broadcasts in the self-mention yellow).
 func srDrawToks(gtx layout.Context, th *theme.Theme, cl *Colors, toks []srTok, lh int, fg color.NRGBA) {
+	var pal *richview.Palette
 	for i := range toks {
 		t := toks[i]
 		y := t.y * lh
-		if t.hit {
-			fill(gtx, image.Rect(t.x, y+dp(gtx, 1), t.x+t.w, y+lh-dp(gtx, 1)), cl.MatchBg)
+		col := fg
+		if t.mention != srMentionNone {
+			if pal == nil {
+				p := richview.LightPalette()
+				if th != nil && th.Dark {
+					p = richview.DarkPalette()
+				}
+				pal = &p
+			}
+			bg, tc := pal.MentionBg, pal.MentionText
+			if t.mention == srMentionSelf {
+				bg, tc = pal.SelfMentionBg, pal.SelfMentionText
+			}
+			rrect(gtx, image.Rect(t.x, y+dp(gtx, 1), t.x+t.w, y+lh-dp(gtx, 1)), dp(gtx, 3), bg)
+			col = tc
+		} else if t.hit {
+			hh := dp(gtx, 18)
+			top := y + (lh-hh)/2
+			fill(gtx, image.Rect(t.x, top, t.x+t.w, top+hh), cl.MatchBg)
+			if th != nil && th.Dark {
+				col = tokContentHgl3.of(th)
+			}
 		}
 		at(gtx, image.Pt(t.x, y), func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(t.w+dp(gtx, 2), lh)}
 			return vcenter(gtx, lh, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, fg, t.s)
+				gtx.Constraints.Min = image.Point{}
+				f := srStyleFont(t.style)
+				d := th.Layout(gtx, theme.TextStyle{Size: 15, Weight: f.Weight, Italic: f.Style == font.Italic, Color: col, MaxLines: 1}, t.s)
+				if t.style&richtext.Strike != 0 {
+					sy := d.Size.Y - d.Baseline - dp(gtx, 4)
+					fill(gtx, image.Rect(0, sy, t.w, sy+border1(gtx)), col)
+				}
+				return d
 			})
 		})
 	}
@@ -257,9 +310,16 @@ type srCard struct {
 	name, avatar, when string
 	where              srWhere
 	flat, full         []srSeg
-	ovText             string // a plugin's text the tokens came from (overText)
+	raw                string       // what of the message live reads (srLiveRaw)
+	live               LiveText     // the names and emoji in the message (refreshCard)
+	ovText             string       // a plugin's text the tokens came from (overText)
+	ovDoc              richtext.Doc // ovText's document
+	rich               srCardRich   // the rich body, attachments and files (search_card_rich.go)
+	laid               srRichParts  // their last frame's layout
 	expanded           bool
 	click, more, chip  widget.Clickable
+	time               TimeLink // the result's time: its permalink's link (time_link.go)
+	hov                bool     // hovered, last frame: its background and hover bar
 	toks               []srTok
 	tokW               int
 	tokExp             bool
@@ -270,14 +330,12 @@ type srCard struct {
 	// (SearchResult: BaseAvatar showCard at 36px, MessageSender)
 	avHov, nameHov hovercard.Trigger
 
-	// the density card (srp_card_explore, search_card.go): the clamped
-	// body (dense; denseOwn without a plugin's text) wrapped at dW, the
+	// the density card (core.SearchCardExplore, search_card.go,
+	// search_card_rich.go): what renderBlocks needs (dense; denseOwn
+	// without a plugin's text), the
 	// count pills and their tooltips, the attachments count, the
 	// attachments pill (card coords, last frame) and the viewer's reply
 	dense, denseOwn       srDense
-	dToks                 []srTok
-	dLines, dW            int
-	dOver, dExp           bool
 	reacts, atts          widget.Clickable
 	tipReplies, tipReacts TipState
 	attN                  int
@@ -296,10 +354,14 @@ var srBarShadow = linearAlpha(rgba(0x000000, .08), rgb(0xffffff))
 
 // SearchView is the full search results page.
 type SearchView struct {
-	h      Host
-	q      srQuery
-	tab    int
-	sortBy string // score | timestamp | oldest
+	h     Host
+	typed string // the query the page opened with (the title's)
+	// the cards' rich style without the ui root's (srRichStyle)
+	richSt   *richview.Style
+	richDark bool
+	q        srQuery
+	tab      int
+	sortBy   string // score | timestamp | oldest
 	// sortState is the messages module's sortForcedToRecent and the
 	// window's disableSortOverride (srSortState)
 	sortState srSortState
@@ -321,8 +383,9 @@ type SearchView struct {
 	err     string
 	sess    core.SearchSession // one per query: every module call shares it
 	exact   bool               // More > Exact matches only (search_exact_matches_only)
-	// exclArch is More > Exclude archived (channel_type exclude_archived),
-	// shown with search_explore_freshness_signals on
+	// exclArch is channel_type exclude_archived. Nothing sets it since
+	// More lost Exclude archived (search_view_filters.go); kept for the
+	// saved filters' plumbing
 	exclArch bool
 	visible  []string // the filters the row shows as pills (srFSources first), last frame
 	// tabSort is the Files, Canvases, Channels and People tabs' Sort
@@ -351,21 +414,30 @@ type SearchView struct {
 	countQ  string
 
 	msgs  []core.Message
-	cards []srCard
-	convs map[string]core.ConvRef
-	total int
-	page  int
-	pages int
-	store srStoreRows // the page's rows as plugins present the store (search_store.go)
+	cards []*srCard // one per result of the page (search in channel shares them, search_channel.go)
+	// noStore: these results aren't the search store's (search in
+	// channel's own cards: Slack keeps them in searchInChannel's slice)
+	noStore bool
+	convs   map[string]core.ConvRef
+	total   int
+	page    int
+	pages   int
+	store   srStoreRows // the page's rows as plugins present the store (search_store.go)
 
 	fromSugg []core.FilterSuggestion // filter_suggestions.from (With people)
 
 	chans  []core.ChannelHit
 	people []core.User
 	files  []core.File
-	rows   []widget.Clickable // a result's body (file, channel, person)
-	btns   []widget.Clickable // a channel's Join / Joined / Leave
-	chanUI []srChanUI         // a channel's other controls (search_rows.go)
+	// a result's controls, kept by the result (its file, channel or
+	// member id) as Slack keys its result rows: a row or button held
+	// while more results load or a new search lands keeps its press and
+	// its result. By index, growth moved every Clickable (Gio routes a
+	// press by its handler's address) and a new search put another result
+	// under a held one.
+	rows   map[string]*widget.Clickable // a result's body (file, channel, person)
+	btns   map[string]*widget.Clickable // a channel's Join / Joined / Leave
+	chanUI map[string]*srChanUI         // a channel's other controls, by channel (search_rows.go)
 	listY  int
 
 	// numbered pagination (Slack's c-pagination)
@@ -395,7 +467,7 @@ func NewSearchView(h Host, query string) *SearchView {
 		}
 	}
 	srRecordQuery(query)
-	v := &SearchView{h: h, q: srParse(query), tab: tab, sortBy: DefaultSearchSort(h.Core()), menuCard: -1, sess: core.NewSearchSession()}
+	v := &SearchView{h: h, typed: query, q: srParse(query), tab: tab, sortBy: DefaultSearchSort(h.Core()), menuCard: -1, sess: core.NewSearchSession()}
 	for t := range v.tabSort {
 		v.tabSort[t] = srDefaultTabSort(h.Core(), t)
 	}
@@ -426,9 +498,31 @@ func (v *SearchView) Query() string { return v.q.String() }
 
 func (v *SearchView) setQuery(q srQuery) {
 	v.q = q
+	v.typed = srTypedLeft(v.typed, q)
 	srRecordQuery(q.String())
 	v.sess = core.NewSearchSession() // a new query is a new search session
 	v.search(1)
+}
+
+// srTypedLeft is the typed query less the modifiers q no longer has (a
+// pill's menu clearing a typed one, "Search without filters"): the title
+// shows what's left of what was typed, never the filters a pill adds
+// (Slack keeps those in the query filter).
+func srTypedLeft(typed string, q srQuery) string {
+	toks := srTokens(typed)
+	out := toks[:0:0]
+	for _, t := range toks {
+		if p := srParse(t); len(p.Mods) == 1 && !slices.ContainsFunc(q.Mods, func(m srMod) bool {
+			return m.Key == p.Mods[0].Key && m.Neg == p.Mods[0].Neg && strings.EqualFold(m.Val, p.Mods[0].Val)
+		}) {
+			continue
+		}
+		out = append(out, t)
+	}
+	if len(out) == len(toks) {
+		return typed
+	}
+	return strings.Join(out, " ")
 }
 
 func (v *SearchView) setTab(t int) {
@@ -619,19 +713,67 @@ func (v *SearchView) search(page int) {
 	}
 }
 
-func (v *SearchView) growRows(n int) {
-	for len(v.rows) < n {
-		v.rows = append(v.rows, widget.Clickable{})
+// growRows is a new page of results: the controls of results no longer
+// listed go, and no join or leave is in flight.
+func (v *SearchView) growRows(int) {
+	keep := make(map[string]bool, len(v.files)+len(v.chans)+len(v.people))
+	for _, f := range v.files {
+		keep[f.ID] = true
 	}
-	for len(v.btns) < n {
-		v.btns = append(v.btns, widget.Clickable{})
+	for _, c := range v.chans {
+		keep[c.ID] = true
 	}
-	for len(v.chanUI) < n {
-		v.chanUI = append(v.chanUI, srChanUI{})
+	for _, u := range v.people {
+		keep[u.ID] = true
 	}
-	for i := range v.chanUI {
-		v.chanUI[i].busy = false // a new page: no join or leave in flight
+	for k := range v.rows {
+		if !keep[k] {
+			delete(v.rows, k)
+		}
 	}
+	for k := range v.btns {
+		if !keep[k] {
+			delete(v.btns, k)
+		}
+	}
+	for k, ui := range v.chanUI {
+		if !keep[k] {
+			delete(v.chanUI, k)
+		} else {
+			ui.busy = false
+		}
+	}
+}
+
+// row is result id's body button, made on its first draw.
+func (v *SearchView) row(id string) *widget.Clickable { return srClick(&v.rows, id) }
+
+// btn is channel id's Join / Joined / Leave button.
+func (v *SearchView) btn(id string) *widget.Clickable { return srClick(&v.btns, id) }
+
+// chanUIOf is channel id's other controls.
+func (v *SearchView) chanUIOf(id string) *srChanUI {
+	ui := v.chanUI[id]
+	if ui == nil {
+		if v.chanUI == nil {
+			v.chanUI = map[string]*srChanUI{}
+		}
+		ui = &srChanUI{}
+		v.chanUI[id] = ui
+	}
+	return ui
+}
+
+func srClick(m *map[string]*widget.Clickable, id string) *widget.Clickable {
+	b := (*m)[id]
+	if b == nil {
+		if *m == nil {
+			*m = map[string]*widget.Clickable{}
+		}
+		b = new(widget.Clickable)
+		(*m)[id] = b
+	}
+	return b
 }
 
 func (v *SearchView) addMessages(res core.SearchResult, page int) {
@@ -651,19 +793,51 @@ func (v *SearchView) addMessages(res core.SearchResult, page int) {
 	for i := range res.Messages {
 		m := &res.Messages[i]
 		name, av := srAuthor(v.h, m)
-		body := srBody(m)
-		dense := srDenseOf(v.h, m, terms)
-		v.cards = append(v.cards, srCard{
+		runs := srBodyRuns(v.h, m)
+		dense := srDenseOf(m)
+		c := &srCard{
 			name: name, avatar: av, when: dayTime(tsTime(m.TS), now),
 			where: srWhereOf(v.h, v.convs, m),
-			flat:  srHighlight(srFlatten(body), terms),
-			full:  srHighlight(strings.TrimSpace(body), terms),
-			dense: dense, denseOwn: dense, dW: -1,
+			flat:  srRunSegs(runs, terms, true),
+			full:  srRunSegs(runs, terms, false),
+			dense: dense, denseOwn: dense,
 			attN: srAttachmentCount(m),
-		})
+			raw:  srLiveRaw(m),
+		}
+		c.live.Moved(v.h.Core(), c.raw)
+		v.cards = append(v.cards, c)
 	}
 	v.msgs = append(v.msgs, res.Messages...)
 	v.mirror()
+}
+
+// srLiveRaw is the part of m that names members, channels and emoji.
+func srLiveRaw(m *core.Message) string {
+	if len(m.Blocks) == 0 {
+		return m.Text
+	}
+	return m.Text + "\x00" + string(m.Blocks)
+}
+
+// refreshCard reads card i's sender and place again, and converts its
+// message again once a name or an emoji in it arrived: results name
+// people the store asks for only as their rows draw, so a card kept the
+// ids it was built with.
+func (v *SearchView) refreshCard(i int) {
+	c, m := v.cards[i], &v.msgs[i]
+	c.name, c.avatar = srAuthor(v.h, m)
+	c.where = srWhereOf(v.h, v.convs, m)
+	a := v.h.Core()
+	if !c.live.Moved(a, c.raw) || m.Subtype != "" && m.Subtype != "bot_message" {
+		return
+	}
+	d := richtext.FromMessage(a.S, &slack.Message{Type: "message", TS: m.TS, User: m.User, BotID: m.BotID, Text: m.Text, Blocks: m.Blocks})
+	d.Blocks = append(srBodyBlocks(d.Blocks), srRestBlocks(m.Doc.Blocks)...)
+	m.Doc = d
+	runs, terms := srBodyRuns(v.h, m), v.q.Highlights()
+	c.flat, c.full = srRunSegs(runs, terms, true), srRunSegs(runs, terms, false)
+	c.tokW, c.rich.key = -1, ""
+	c.ovText, c.ovDoc = "", richtext.Doc{} // overText parses a plugin's copy again
 }
 
 // ---- menus ----
@@ -895,7 +1069,7 @@ func (v *SearchView) sortMenu(gtx layout.Context) {
 				run(v.h, func(ctx context.Context) (struct{}, error) { return struct{}{}, c.SetPref(ctx, "search_sort", pref) },
 					func(_ struct{}, err error) {
 						if err != nil {
-							v.h.Toast("Couldn't save that preference: " + errText(err))
+							log.Printf("popups: users.prefs.set: %v", err) // setUserPrefByApi: optimistic, nothing on screen when it fails
 						}
 					})
 			}
@@ -1017,52 +1191,62 @@ func (v *SearchView) handle(gtx layout.Context) {
 	}
 	switch v.tab {
 	case srTabFiles, srTabCanvases:
-		for i := range v.files {
-			if v.rows[i].Clicked(gtx) {
+		for i := 0; i < len(v.files); i++ {
+			if v.row(v.files[i].ID).Clicked(gtx) {
 				v.openFile(v.files[i])
+				break
 			}
 		}
 	case srTabMessages, srTabDMs:
-		for i := range v.cards {
-			c := &v.cards[i]
-			if c.more.Clicked(gtx) {
-				c.expanded = !c.expanded
-			}
-			if c.reacts.Clicked(gtx) {
-				// onReactionsPillClick: the message, scrolled to its
-				// reactions
-				RecordRecentConversation(v.msgs[i].Channel)
-				v.h.Navigate(msgRoute(v.msgs[i]))
-			}
-			if c.atts.Clicked(gtx) {
-				v.srOpenAttachments(gtx, i)
-			}
-			if c.chip.Clicked(gtx) {
-				m := v.msgs[i]
-				ts := m.ThreadTS
-				if ts == "" {
-					ts = m.TS
-				}
-				RecordRecentConversation(m.Channel)
-				v.h.Navigate("c/" + m.Channel + "/t/" + ts)
-			}
-			// card body and "Open in home" both jump to the message
-			body, jump := c.click.Clicked(gtx), c.jump.Clicked(gtx)
-			if body || jump {
-				RecordRecentConversation(v.msgs[i].Channel)
-				v.h.Navigate(msgRoute(v.msgs[i]))
-			}
-			if c.fwd.Clicked(gtx) {
-				v.h.ShowOverlay(NewForwardModal(v.h, v.msgs[i]))
-			}
-			if c.kebab.Clicked(gtx) {
-				v.resultMenu(gtx, i)
-			}
-		}
+		v.cardEvents(gtx)
 	case srTabChannels:
 		v.handleChannels(gtx)
 	case srTabPeople:
 		v.handlePeople(gtx)
+	}
+}
+
+// cardEvents handles the message result cards' clicks (the results
+// page's, search in channel's).
+func (v *SearchView) cardEvents(gtx layout.Context) {
+	for i := range v.cards {
+		c := v.cards[i]
+		if c.rich.moreAtt.Clicked(gtx) { // the attachments' Show more expands the card too
+			c.expanded = true
+		}
+		if c.more.Clicked(gtx) {
+			c.expanded = !c.expanded
+		}
+		if c.reacts.Clicked(gtx) {
+			// onReactionsPillClick: the message, scrolled to its
+			// reactions
+			RecordRecentConversation(v.msgs[i].Channel)
+			openResult(v.h, v.msgs[i])
+		}
+		if c.atts.Clicked(gtx) {
+			v.srOpenAttachments(gtx, i)
+		}
+		if c.chip.Clicked(gtx) {
+			m := v.msgs[i]
+			ts := m.ThreadTS
+			if ts == "" {
+				ts = m.TS
+			}
+			RecordRecentConversation(m.Channel)
+			v.h.Navigate("c/" + m.Channel + "/t/" + ts)
+		}
+		// card body and "Open in home" both jump to the message
+		body, jump := c.click.Clicked(gtx), c.jump.Clicked(gtx)
+		if body || jump {
+			RecordRecentConversation(v.msgs[i].Channel)
+			openResult(v.h, v.msgs[i])
+		}
+		if c.fwd.Clicked(gtx) {
+			v.h.ShowOverlay(NewForwardModal(v.h, v.msgs[i]))
+		}
+		if c.kebab.Clicked(gtx) {
+			v.resultMenu(gtx, i)
+		}
 	}
 }
 
@@ -1261,11 +1445,12 @@ func (v *SearchView) Layout(gtx layout.Context) layout.Dimensions {
 	return layout.Dimensions{Size: sz}
 }
 
+// title is SearchTitle: "Search" without a query, else "Results for:"
+// and the query as Slack displays it (srTitleQuery: members as @name,
+// channels as #name, modifiers with theirs), the typed query, not the
+// filters the pills add (Slack keeps those in the query filter).
 func (v *SearchView) title(gtx layout.Context, th *theme.Theme, cl *Colors) layout.Dimensions {
-	q := v.q.Text()
-	if q == "" {
-		q = v.q.String()
-	}
+	q := srTitleQuery(v.h, v.typed)
 	h := dp(gtx, 26)
 	if q == "" {
 		return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
@@ -1412,6 +1597,7 @@ func (v *SearchView) results(gtx layout.Context, th *theme.Theme, cl *Colors, px
 			// min-height 84, margin-top 16) holding the outline medium
 			// "Search without filters"
 			call, d := record(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints.Min = image.Point{} // the list's Exact would stretch it
 				return Button(gtx, th, &v.relaxBtn, BtnOutline, BtnMedium, nsSearch.T("Search without filters"), "", 0)
 			})
 			t := op.Offset(image.Pt(px+(cw-d.Size.X)/2, y+dp(gtx, 16))).Push(gtx.Ops)
@@ -1608,6 +1794,7 @@ func srOpenFile(h Host, f core.File) {
 // card draws message result i, width w, at the origin: Slack's
 // MessageListItem{result: {messages}} around SearchResult{…message}.
 func (v *SearchView) card(gtx layout.Context, th *theme.Theme, cl *Colors, i, w int) layout.Dimensions {
+	v.refreshCard(i)
 	return slackc.Component(gtx, "MessageListItem", srCardArgs{v: v, th: th, cl: cl, i: i, w: w},
 		srCardArgs.listItemProps, srCardArgs.layoutListItem)
 }
@@ -1658,7 +1845,7 @@ func (a srCardArgs) layoutListItem(gtx layout.Context, p slackc.Props) layout.Di
 // Slack renders the card from it; the card's own text again when it's
 // gone. Parsed once per change.
 func (v *SearchView) overText(i int, over slackc.Props) {
-	c := &v.cards[i]
+	c := v.cards[i]
 	m := &v.msgs[i]
 	t, _ := over.Str("text")
 	if t == m.Text {
@@ -1668,7 +1855,8 @@ func (v *SearchView) overText(i int, over slackc.Props) {
 		return
 	}
 	c.ovText = t
-	body := srBody(m)
+	runs := srBodyRuns(v.h, m)
+	c.ovDoc = richtext.Doc{}
 	if t != "" {
 		mm := *m
 		mm.Text, mm.Doc = t, richtext.Doc{}
@@ -1679,18 +1867,18 @@ func (v *SearchView) overText(i int, over slackc.Props) {
 			}
 			mm.Doc = richtext.FromMessage(app.S, &slack.Message{Type: "message", TS: m.TS, User: m.User, Text: t, Blocks: raw})
 		}
-		body = srBody(&mm)
+		runs = srBodyRuns(v.h, &mm)
+		c.ovDoc = mm.Doc
 	}
 	terms := v.q.Highlights()
-	c.flat, c.full = srHighlight(srFlatten(body), terms), srHighlight(strings.TrimSpace(body), terms)
+	c.flat, c.full = srRunSegs(runs, terms, true), srRunSegs(runs, terms, false)
 	c.tokW = -1 // wrap again
 	// the density body shows the plugin's text whole (compactCardBlocks
 	// keeps it: it has no blocks of its own), its own text again after
 	c.dense = c.denseOwn
 	if t != "" {
-		c.dense.segs = c.full
+		c.dense.heur = false
 	}
-	c.dW = -1
 }
 
 func (a srCardArgs) resultProps() slackc.Props {
@@ -1701,7 +1889,7 @@ func (a srCardArgs) resultProps() slackc.Props {
 func (a srCardArgs) layoutResult(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	v := a.v
 	m := &v.msgs[a.i]
-	c := &v.cards[a.i]
+	c := v.cards[a.i]
 	name, av := c.name, c.avatar
 	src := p
 	if src == nil {
@@ -1718,7 +1906,7 @@ func (a srCardArgs) layoutResult(gtx layout.Context, p slackc.Props) layout.Dime
 // unpatched), whose avatar slot it lays out.
 func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors, i, w int, name, avURL string, rp slackc.Props) layout.Dimensions {
 	gtx.Constraints.Min = image.Point{}
-	c := &v.cards[i]
+	c := v.cards[i]
 	m := &v.msgs[i]
 	if srHiddenSender(v.h, m) {
 		return v.cardHidden(gtx, th, cl, i, w)
@@ -1732,8 +1920,12 @@ func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors,
 	}
 	lh := dp(gtx, 22)
 	explore := srExplore(v.h)
-	dense := explore && c.dense.on
-	if !dense && (c.tokW != bw || c.tokExp != c.expanded) {
+	var rich srRichParts
+	if explore { // the density card's rich body (search_card_rich.go)
+		rich = v.srRichMeasure(gtx, th, i, bw, lh)
+		c.laid = rich
+	}
+	if !explore && (c.tokW != bw || c.tokExp != c.expanded) {
 		c.tokW, c.tokExp = bw, c.expanded
 		if c.expanded {
 			c.toks, c.lines, c.over = srWrapFit(gtx, th, c.full, bw, 0, 0)
@@ -1751,8 +1943,8 @@ func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors,
 		v.srAskViewerReply(i)
 	}
 	h := bodyY + lines*lh
-	if dense {
-		h = bodyY + v.srDenseHeight(gtx, th, c, bw, lh)
+	if explore {
+		h = bodyY + rich.h
 	} else if c.expanded {
 		h += dp(gtx, 20) // "Show less"
 	}
@@ -1766,9 +1958,15 @@ func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors,
 	sz := image.Pt(w, h)
 	r := image.Rectangle{Max: sz}
 	rad := dp(gtx, 12)
+	// the rich body and attachments are drawn over the card's click
+	// target and take the pointer there (SearchResult's onMouseMove is on
+	// the card's root: the text keeps it hovered)
+	overRich := explore && (c.rich.body != nil && c.rich.body.Pointer() || c.rich.extra != nil && c.rich.extra.Pointer())
 	hovered := c.click.Hovered() || c.more.Hovered() || c.chip.Hovered() || c.bar.Hovered() ||
-		c.reacts.Hovered() || c.atts.Hovered() ||
-		c.fwd.Hovered() || c.jump.Hovered() || c.kebab.Hovered() || v.menuCard == i
+		c.reacts.Hovered() || c.atts.Hovered() || overRich ||
+		c.fwd.Hovered() || c.jump.Hovered() || c.kebab.Hovered() || v.menuCard == i ||
+		c.time.Hovered() // the time's link is the card's too (SearchResult's onMouseMove on its root); the bar, drawn after, sits above it
+	c.hov = hovered
 	bg := cl.Bg
 	if hovered {
 		bg = cl.BgHover
@@ -1787,7 +1985,7 @@ func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors,
 	}
 	at(gtx, image.Pt(padL, padT+dp(gtx, 2)), func(gtx layout.Context) layout.Dimensions {
 		d := srAvatar(gtx, v.h, m, avURL, 36, rp)
-		c.avHov.LayoutBot(gtx, m.User, srHoverBot(m), d.Size)
+		c.avHov.LayoutBotFn(gtx, m.User, func() string { return srHoverBot(v.h, m, true) }, d.Size)
 		return d
 	})
 	right := w - padR
@@ -1795,7 +1993,25 @@ func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors,
 		ww := textW(gtx, th, 13, theme.Regular, c.when)
 		at(gtx, image.Pt(right-ww, padT), func(gtx layout.Context) layout.Dimensions {
 			return vcenter(gtx, nameH, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 13, theme.Regular, cl.Fg3, c.when)
+				d := text(gtx, th, 13, theme.Regular, cl.Fg3, c.when)
+				// SearchMessage's renderTimestamp: Timestamp full (no
+				// tooltip) with the message's permalink as its link,
+				// whose onTimestampClick only prevents the navigation: the
+				// click is the card's (open the result); a right-click,
+				// the link's menu
+				lc := c.time.Layout(gtx, th, d.Size, d.Size.Y-d.Baseline, cl.Fg3, nil)
+				if lc.Clicked {
+					RecordRecentConversation(m.Channel)
+					openResult(v.h, *m)
+				}
+				if lc.Menu {
+					var at image.Point
+					if pp, ok := v.h.(interface{ PointerPos() image.Point }); ok {
+						at = pp.PointerPos()
+					}
+					v.h.ShowOverlay(TimeLinkMenu(v.h, at, m.Channel, m.TS, m.ThreadTS))
+				}
+				return d
 			})
 		})
 		right -= ww + dp(gtx, 12)
@@ -1805,12 +2021,12 @@ func (v *SearchView) cardNative(gtx layout.Context, th *theme.Theme, cl *Colors,
 		d := vcenter(gtx, nameH, func(gtx layout.Context) layout.Dimensions {
 			return text(gtx, th, 15, theme.Black, cl.Fg, name)
 		})
-		c.nameHov.LayoutBot(gtx, m.User, srHoverBot(m), d.Size)
+		c.nameHov.LayoutBotFn(gtx, m.User, func() string { return srHoverBot(v.h, m, true) }, d.Size)
 		return d
 	})
 	srDrawWhere(gtx, v.h, c.where, tx+d.Size.X+dp(gtx, 4), padT, right, nameH, bg)
-	if dense {
-		y := bodyY + v.srDenseBody(gtx, th, cl, c, tx, bodyY, bw, lh, bg)
+	if explore {
+		y := bodyY + v.srRichDraw(gtx, th, cl, c, rich, tx, bodyY, bw, lh, bg)
 		v.srDrawPills(gtx, th, cl, c, m, pills, tx, y, bw)
 		if hovered {
 			v.hoverBar(gtx, th, cl, c, w)
@@ -2002,7 +2218,7 @@ func srDrawRich(gtx layout.Context, th *theme.Theme, cl *Colors, toks []srRichTo
 
 // cardHidden is card i for a hidden sender's message (see above).
 func (v *SearchView) cardHidden(gtx layout.Context, th *theme.Theme, cl *Colors, i, w int) layout.Dimensions {
-	c := &v.cards[i]
+	c := v.cards[i]
 	m := &v.msgs[i]
 	padL, padR, padT, padB := dp(gtx, 16), dp(gtx, 32), dp(gtx, 15), dp(gtx, 12)
 	av := dp(gtx, 36)
@@ -2194,11 +2410,13 @@ func srResultItems(h Host, m core.Message) []MenuItem {
 	// the save and reminder rows are the message menu's (gap-w7,
 	// actions_todo.go): oMi4's save row and its aSBj click, ih0g's name
 	sa := SaveActionFor(h.Core(), &m)
-	return []MenuItem{
+	// the rows are MessageActionsMenu's, as on every message: their
+	// frecencyIds (withFrecency) and Connect to apps' own rows
+	return withFrecency([]MenuItem{
 		MenuItem{Action: "later", Label: sa.Label, Icon: sa.Icon, Hint: shortcut.Format("Mod+Shift+S"), Keys: KeySaveTodos, Do: func() {
 			RunSaveAction(h, m)
 		}}.In(nsSaved),
-		MenuItem{Action: "remind", Label: ReminderLabel(h.Core(), &m), Icon: "remind", Hint: nsMessage.T("M"), Keys: KeyRemind, Sub: rems[:len(rems)-1]}.In(nsMessage), // no Custom… here
+		MenuItem{Action: "remind_later", QA: "remind_me", Label: ReminderLabel(h.Core(), &m), Icon: "remind", Hint: nsMessage.T("M"), Keys: KeyRemind, Sub: rems[:len(rems)-1]}.In(nsMessage), // no Custom… here
 		follow,
 		Sep(),
 		MenuItem{Action: "copy_link", Label: "Copy link", Icon: "link", Hint: "L", Keys: KeyCopyLink, DoCtx: func(gtx layout.Context) {
@@ -2209,8 +2427,9 @@ func srResultItems(h Host, m core.Message) []MenuItem {
 			copyMessage(gtx, m)
 		}}.In(nsMessage),
 		Sep(),
-		MenuItem{Action: "connect_to_apps_actions_menu", Label: "Connect to apps", Sub: []MenuItem{{Label: "No apps", Disabled: true}}}.In(nsMessage),
-	}
+		MenuItem{Action: "connect_to_apps_actions_menu", Label: "Connect to apps", Sub: connectToApps(h, m),
+			SubLive: func() []MenuItem { return connectToApps(h, m) }}.In(nsMessage),
+	})
 }
 
 func (v *SearchView) replyChip(gtx layout.Context, th *theme.Theme, cl *Colors, c *widget.Clickable, n int) layout.Dimensions {
@@ -2239,11 +2458,12 @@ func (v *SearchView) replyChip(gtx layout.Context, th *theme.Theme, cl *Colors, 
 	})
 }
 
-// srHoverBot is the bot a result's sender opens AppHoverCard for when the
-// message has no user.
-func srHoverBot(m *core.Message) string {
-	if m.User != "" {
-		return ""
+// srHoverBot is the bot a result's sender opens AppHoverCard for with its
+// member: the message row's (core.App.SenderBot, Emf2's bot), with or
+// without a user.
+func srHoverBot(h Host, m *core.Message, ask bool) string {
+	if app := h.Core(); app != nil {
+		return app.SenderBot(m, ask)
 	}
 	if m.BotID != "" {
 		return m.BotID

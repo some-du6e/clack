@@ -15,6 +15,7 @@ import (
 	"gioui.org/f32"
 	"gioui.org/font/gofont"
 	"gioui.org/gpu"
+	"gioui.org/internal/clickrule"
 	"gioui.org/internal/debug"
 	"gioui.org/internal/ops"
 	"gioui.org/io/event"
@@ -105,6 +106,14 @@ type Window struct {
 	// after the client was handed its last frame or wake-up (Clack patch,
 	// CLACK_PATCHES.md §26).
 	invalidateMissed bool
+	// frameOwed: an Invalidate came whose frame isn't asked for yet; the
+	// driver's wake-up alone may be a Wake's, which wants none (Clack
+	// patch, CLACK_PATCHES.md §74). invMu protects it.
+	frameOwed bool
+	// drawn is the client's ops the GPU drew last, drawing the ones it is
+	// given now, same that they are those, unchanged (Clack patch 77)
+	drawn, drawing clientOps
+	same           bool
 
 	// coalesced tracks the most recent events waiting to be delivered
 	// to the client.
@@ -157,6 +166,7 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 				if err != nil {
 					return err
 				}
+				startupGPUContext.mark() // Clack patch (CLACK_PATCHES.md §56)
 				sync = true
 			}
 		}
@@ -188,6 +198,7 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 				return err
 			}
 			w.gpu = gpu
+			startupGPU.mark() // Clack patch (CLACK_PATCHES.md §56)
 		}
 		if w.gpu != nil {
 			if err := w.frame(frame, size); err != nil {
@@ -227,6 +238,9 @@ func (w *Window) validateAndProcess(size image.Point, sync bool, frame *op.Ops, 
 		if w.gpu != nil {
 			err = w.ctx.Present()
 			w.ctx.Unlock()
+			if err == nil {
+				startupPresented.mark() // Clack patch (CLACK_PATCHES.md §56)
+			}
 		}
 		return err
 	}
@@ -244,12 +258,30 @@ func (w *Window) frame(frame *op.Ops, viewport image.Point) error {
 	if err != nil {
 		return err
 	}
-	return w.gpu.Frame(frame, target, viewport)
+	if a, ok := w.gpu.(gpu.ClackAgain); ok && w.same { // Clack patch 77
+		a.ClackSameOps()
+	}
+	w.drawn = clientOps{}
+	if err := w.gpu.Frame(frame, target, viewport); err != nil {
+		return err
+	}
+	w.drawn = w.drawing
+	return nil
+}
+
+// clientOps are a frame's ops as the client gave them.
+type clientOps struct {
+	ops     *op.Ops
+	version uint32
+	end     ops.PC
 }
 
 func (w *Window) processFrame(frame *op.Ops, ack chan<- struct{}) {
 	w.coalesced.framePending = false
 	wrapper := &w.decorations.Ops
+	// Clack patch 77
+	w.drawing = clientOps{frame, ops.Version(&frame.Internal), ops.PCFor(&frame.Internal)}
+	w.same = w.queue.Replaying() && w.drawing == w.drawn && !w.fallbackDecorate()
 	off := op.Offset(w.lastFrame.off).Push(wrapper)
 	ops.AddCall(&wrapper.Internal, &frame.Internal, ops.PC{}, ops.PCFor(&frame.Internal))
 	off.Pop()
@@ -309,6 +341,7 @@ func (w *Window) updateState() {
 func (w *Window) Invalidate() {
 	w.invMu.Lock()
 	defer w.invMu.Unlock()
+	w.frameOwed = w.driver != nil // Clack patch 74
 	if w.mayInvalidate {
 		w.mayInvalidate = false
 		w.driver.Invalidate()
@@ -606,8 +639,7 @@ func (w *Window) collectSemanticDiffs(diffs *[]input.SemanticID, n input.Semanti
 func (c *callbacks) Invalidate() {
 	// a frame, but not one the window's frames asked for (Clack patch 35:
 	// setNextFrame, not askFrame): every Window.Invalidate comes here
-	c.w.setNextFrame(time.Time{})
-	c.w.updateAnimation()
+	c.w.askOwedFrame() // none for a Wake (Clack patch 74)
 	// Guarantee a wakeup, even when not animating.
 	c.w.processEvent(wakeupEvent{})
 }
@@ -652,12 +684,14 @@ func (w *Window) nextEvent() (event.Event, bool) {
 		e := *s.frame
 		s.frame = nil
 		s.framePending = true
+		w.frameCovers() // Clack patch 74
 		w.handOutWakeup()
 		return e.FrameEvent, true
 	case s.wakeup:
 		w.handOutWakeup()
 		return wakeupEvent{}, true
 	}
+	w.askOwedFrame() // Clack patch 74: of an Invalidate that came since the driver's
 	w.invMu.Lock()
 	defer w.invMu.Unlock()
 	if w.invalidateMissed && w.driver != nil {
@@ -688,6 +722,11 @@ func (w *Window) processEvent(e event.Event) bool {
 	case frameEvent:
 		if e2.Size == (image.Point{}) {
 			panic(errors.New("internal error: zero-sized Draw"))
+		}
+		if e2.Metric.PxPerDp != w.metric.PxPerDp {
+			// Clack patch 48: the window's scale for the gestures' tap
+			// rule, whose distances are dp (clickrule.Tap)
+			w.queue.Source().SetValue(clickrule.PxPerDp{}, e2.Metric.PxPerDp)
 		}
 		w.metric = e2.Metric
 		// Clack patch 35: what the window's own frames asked for (askFrame:
@@ -870,6 +909,7 @@ func (w *Window) init() {
 	w.decorations.height = decoHeight
 	w.imeState.compose = key.Range{Start: -1, End: -1}
 	w.semantic.ids = make(map[input.SemanticID]input.SemanticNode)
+	startupGioInit.mark() // Clack patch (CLACK_PATCHES.md §56)
 	newWindow(&callbacks{w}, options)
 	for _, acts := range w.initialActions {
 		w.Perform(acts)

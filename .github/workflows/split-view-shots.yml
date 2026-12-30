@@ -6,20 +6,6 @@ name: split-view-shots
 # sidebar's resizer on the DMs list and Activity (sidebar_wide.go).
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run split-view-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/split.go"
-      - "internal/ui/split_view_test.go"
-      - "internal/ui/sidebar_wide*.go"
-      - "internal/ui/views/dms.go"
-      - "internal/ui/views/activity_panel.go"
-      - "internal/ui/app.go"
-      - "internal/ui/channel.go"
-      - "internal/ui/secondary.go"
-      - "internal/ui/popups/split.go"
-      - "internal/ui/messages/thread.go"
-      - ".github/workflows/split-view-shots.yml"
   workflow_dispatch:
 
 env:
@@ -37,6 +23,7 @@ concurrency:
 jobs:
   split-view-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.2 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -93,7 +93,15 @@ func tkCheck(t *testing.T, ws []tkWant) {
 	}
 }
 
-func TestThemeTokensNoSheetsUnchanged(t *testing.T) {
+func TestThemeTokensCases(t *testing.T) {
+	t.Run("NoSheetsUnchanged", testThemeTokensNoSheetsUnchanged)
+	t.Run("Nord", testThemeTokensNord)
+	t.Run("CatppuccinMocha", testThemeTokensCatppuccinMocha)
+	t.Run("HotDogStand", testThemeTokensHotDogStand)
+	t.Run("PrimaryViewBackground", testThemeTokensPrimaryViewBackground)
+}
+
+func testThemeTokensNoSheetsUnchanged(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		def := theme.Flatten(theme.LightPalette)
 		if dark {
@@ -124,7 +132,7 @@ func TestThemeTokensNoSheetsUnchanged(t *testing.T) {
 	}
 }
 
-func TestThemeTokensNord(t *testing.T) {
+func testThemeTokensNord(t *testing.T) {
 	eng := css.NewEngine()
 	eng.Set("slick:theme", nordCSS)
 	th := tkThemed(eng, true)
@@ -172,7 +180,7 @@ func TestThemeTokensNord(t *testing.T) {
 	}
 }
 
-func TestThemeTokensCatppuccinMocha(t *testing.T) {
+func testThemeTokensCatppuccinMocha(t *testing.T) {
 	eng := css.NewEngine()
 	eng.Set("slick:theme", mochaCSS)
 	c := tkThemed(eng, true).C
@@ -189,7 +197,7 @@ func TestThemeTokensCatppuccinMocha(t *testing.T) {
 	})
 }
 
-func TestThemeTokensHotDogStand(t *testing.T) {
+func testThemeTokensHotDogStand(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		eng := css.NewEngine()
 		eng.Set("slick:theme", hotDogCSS)
@@ -237,7 +245,7 @@ func TestThemeTokensUserCSS(t *testing.T) {
 // (Material: `.p-view_contents--primary,.p-message_pane{background:
 // var(--slick-material-background)}`) recolours the pane everywhere the
 // pane token is read, over its --sk_primary_background.
-func TestThemeTokensPrimaryViewBackground(t *testing.T) {
+func testThemeTokensPrimaryViewBackground(t *testing.T) {
 	eng := css.NewEngine()
 	eng.Set("slick:theme", tkSlickRule("--sk_primary_background", "38,43,60", "--slick-material-background", "#1c1f2a", "--dt_color-content-hgl-1", "#899de7")+
 		".p-message_pane,.p-threads_view{background:var(--slick-material-background) !important;}\n"+

@@ -87,3 +87,65 @@ func TestReplayKeepsKeyLog(t *testing.T) {
 		t.Error("the key log kept logging after a frame that didn't read it, without Replay: the test shows nothing")
 	}
 }
+
+// Clack patch 77: a replayed frame with nothing waiting doesn't read its ops
+// (they are the last frame's: here an empty list stands in for them, and the
+// router keeps its areas, focus and pointer). One that a command waits for
+// reads them.
+func TestReplayReadsNoOps(t *testing.T) {
+	var r Router
+	tag := new(int)
+	var o op.Ops
+	cl := clip.Rect(image.Rect(0, 0, 50, 50)).Push(&o)
+	pointer.CursorPointer.Add(&o)
+	event.Op(&o, tag)
+	cl.Pop()
+	kinds := pointer.Enter | pointer.Leave | pointer.Press
+	ask := func() []event.Event {
+		return events(&r, -1, key.FocusFilter{Target: tag}, pointer.Filter{Target: tag, Kinds: kinds})
+	}
+	ask()
+	r.Frame(&o)
+	r.Source().Execute(key.FocusCmd{Tag: tag})
+	r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: f32.Pt(10, 10)})
+	ask()
+	r.Frame(&o)
+	ask()
+	r.Frame(&o)
+	r.WakeupTime()
+	for range 3 {
+		r.Source().Replay()
+		r.Frame(new(op.Ops))
+		if _, wake := r.WakeupTime(); wake {
+			t.Fatal("a replayed frame with nothing waiting asked for another")
+		}
+	}
+	if !r.Source().Focused(tag) {
+		t.Error("the focus went")
+	}
+	if c := r.Cursor(); c != pointer.CursorPointer {
+		t.Errorf("the cursor is %v, want the area's", c)
+	}
+	if evs := ask(); len(evs) != 0 {
+		t.Errorf("read %v after replayed frames, want nothing", evs)
+	}
+	r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Position: f32.Pt(10, 10), Buttons: pointer.ButtonPrimary})
+	pressed := false
+	for _, e := range ask() {
+		p, ok := e.(pointer.Event)
+		pressed = pressed || ok && p.Kind == pointer.Press
+	}
+	if !pressed {
+		t.Error("a press after replayed frames didn't reach the area")
+	}
+	// the press is delivered in a frame of its own; an event queued since
+	// waits, so the replay after it reads what it is given: no areas
+	r.Frame(&o)
+	r.Queue(pointer.Event{Kind: pointer.Release, Source: pointer.Mouse, Position: f32.Pt(10, 10)})
+	r.Queue(pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, Position: f32.Pt(10, 10), Buttons: pointer.ButtonPrimary})
+	r.Source().Replay()
+	r.Frame(new(op.Ops))
+	if _, _, ok := r.AreaBounds(tag); ok {
+		t.Error("a replayed frame an event waited for didn't read its ops: the test shows nothing")
+	}
+}

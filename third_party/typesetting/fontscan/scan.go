@@ -140,7 +140,8 @@ func ignoreFontFile(name string) bool {
 		strings.HasSuffix(name, ".scale") ||
 		strings.HasSuffix(name, ".alias") ||
 		strings.HasSuffix(name, ".pcf") || strings.HasSuffix(name, ".pcf.gz") || // Bitmap
-		strings.HasSuffix(name, ".pfb") /* Type1 */ {
+		strings.HasSuffix(name, ".pfb") /* Type1 */ ||
+		strings.HasPrefix(strings.ToLower(name), "lastresort.") /* macOS synthetic fallback boxes */ {
 		return true
 	}
 

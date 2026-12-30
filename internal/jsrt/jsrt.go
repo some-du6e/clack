@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 )
@@ -41,6 +42,11 @@ type Options struct {
 	// Storage returns the backing store for a namespace: "localStorage" or
 	// "sessionStorage". nil (or a nil KV) means an in-memory map.
 	Storage func(namespace string) KV
+	// MasterKey returns the 32-byte key that encrypts CryptoKey material, so
+	// JS and Storage only hold ciphertext. It is called until it
+	// succeeds once, on the JS goroutine, and must return the same key every time
+	// for stored CryptoKeys to stay usable. nil = a random key per runtime.
+	MasterKey func() ([]byte, error)
 	// Log receives console output. level is "log", "info", "warn", "error"
 	// or "debug". nil means log.Printf.
 	Log func(level, msg string)
@@ -50,6 +56,14 @@ type Options struct {
 	// Timeout bounds one JS task (a Do, a timer callback, an event). A task
 	// running longer is interrupted with an uncatchable error. Default 5 s.
 	Timeout time.Duration
+	// OnReconcilerRecover is called, on the JS thread, after an interrupt
+	// cut React off mid-work and it was replaced: every Root (and portal)
+	// rendered so far is gone from JS and delivers nothing more until it is
+	// rendered again. Unmount it and render a new one, or render it again.
+	// Wait that long first: 0 the first time, longer while mounting is
+	// interrupted again (a component that always hangs). Roots JS made
+	// (OnCommit) are rendered again without Go's help. It must not block.
+	OnReconcilerRecover func(wait time.Duration)
 	// MemoryLimit for the JS heap in bytes. Default 512 MiB.
 	MemoryLimit int
 	// OpenURL opens a link (window.open, <a href> clicks, location.assign).
@@ -62,6 +76,14 @@ type Options struct {
 	// the input's accept attribute). Return nil files (and nil error) when
 	// the user cancels. Called on its own goroutine. nil = inputs do nothing.
 	PickFiles func(accept string, multiple bool) ([]PickedFile, error)
+	// Media plays the <audio> and <video> elements' sources (media.go).
+	// nil = play() rejects with NotSupportedError, as a browser without a
+	// media pipeline does.
+	Media MediaHost
+	// Audio decodes and encodes audio for Web Audio's decodeAudioData and
+	// MediaRecorder (audio.go). nil = decodeAudioData rejects and
+	// MediaRecorder supports no type, as a browser without the codecs.
+	Audio AudioHost
 	// Language is navigator.language (default "en-US"); Platform is
 	// navigator.platform (default from GOOS: "MacIntel", "Win32", "Linux x86_64").
 	Language, Platform string
@@ -185,30 +207,168 @@ func (r *Runtime) ExposeJSON(name string, fn JSONFunc) {
 
 // ExposeAsync exposes fn as a JS function returning a Promise; fn runs on
 // its own goroutine.
-func (r *Runtime) ExposeAsync(name string, fn AsyncFunc) {
+func (r *Runtime) ExposeAsync(name string, fn AsyncFunc) { r.ExposeAsyncSeq(name, fn, nil) }
+
+// ExposeAsyncSeq is ExposeAsync with the calls seq picks (it sees their
+// args, on the JS thread) run in the order JS made them: fn runs for them
+// one call after another on one goroutine, where a goroutine each could
+// run two in reverse. For calls that never wait long (a slow one holds
+// the ones after it): a notification's native, which Slack runs in its one
+// JS thread in the order the notifications' patches call it.
+func (r *Runtime) ExposeAsyncSeq(name string, fn AsyncFunc, seq func(args []json.RawMessage) bool) {
 	r.Expose(name, func(js *Ctx, _ Value, args []Value) (any, error) {
 		raw := make([]json.RawMessage, len(args))
 		for i, a := range args {
 			raw[i] = a.jsonOrNull()
 		}
 		p, resolve, reject := js.NewPromise()
-		go func() {
-			v, err := fn(r.ctx, raw)
+		r.heldAwait() // a send's chain awaiting Go (awaitUserChain)
+		fctx := r.ctx
+		if l := r.chainLane(); l.root != 0 {
+			fctx = context.WithValue(fctx, laneKey{}, l) // what it calls goes on with the chain (laneOf)
+		}
+		run := func() {
+			v, err := fn(fctx, raw)
 			if err != nil {
 				reject(err)
 				return
 			}
 			resolve(v)
-		}()
+		}
+		if seq != nil && seq(raw) {
+			r.runSeq(run)
+		} else {
+			go run()
+		}
 		return p, nil
 	})
+}
+
+// runSeq runs f after every f queued before it, on a goroutine of its own
+// (ExposeAsyncSeq).
+func (r *Runtime) runSeq(f func()) {
+	r.seqMu.Lock()
+	r.seq = append(r.seq, f)
+	start := !r.seqOn
+	r.seqOn = true
+	r.seqMu.Unlock()
+	if !start {
+		return
+	}
+	go func() {
+		for {
+			r.seqMu.Lock()
+			if len(r.seq) == 0 {
+				r.seqOn, r.seq = false, nil
+				r.seqMu.Unlock()
+				return
+			}
+			f := r.seq[0]
+			r.seq[0] = nil
+			r.seq = r.seq[1:]
+			r.seqMu.Unlock()
+			f()
+		}
+	}()
+}
+
+// CallThen is Call without the wait: the call is queued before CallThen
+// returns, on the caller's goroutine (a user-blocking one ahead of what
+// the caller queues after it: the composer's re-render after Enter, a
+// send's check first; an in-order one ahead of the user's later input),
+// and done hears its result on another goroutine.
+func (r *Runtime) CallThen(ctx context.Context, path string, done func(json.RawMessage, error), args ...any) {
+	if r.closed.Load() {
+		go done(nil, ErrClosed)
+		return
+	}
+	type res struct {
+		v   json.RawMessage
+		err error
+	}
+	ch := make(chan res, 1)
+	t := callTask(ctx, path)
+	t.f = func() {
+		defer func() {
+			if p := recover(); p != nil {
+				ch <- res{nil, fmt.Errorf("jsrt: panic in Call: %v", p)}
+				r.afterPanic(p)
+			}
+		}()
+		js := r.js
+		fn, this, err := js.resolvePath(path)
+		if err != nil {
+			ch <- res{nil, err}
+			return
+		}
+		v, err := fn.CallThis(this, args...)
+		if err != nil {
+			ch <- res{nil, err}
+			return
+		}
+		if !v.IsPromise() {
+			b, err := v.JSON()
+			ch <- res{b, err}
+			return
+		}
+		v.Then(func(v Value, err error) {
+			if err != nil {
+				ch <- res{nil, err}
+				return
+			}
+			b, err := v.JSON()
+			ch <- res{b, err}
+		})
+	}
+	r.enqueue(t)
+	go func() {
+		select {
+		case x := <-ch:
+			done(x.v, x.err)
+		case <-ctx.Done():
+			select {
+			case x := <-ch: // it answered as the deadline passed
+				done(x.v, x.err)
+			default:
+				done(nil, ctx.Err())
+			}
+		case <-r.done:
+			select {
+			case x := <-ch:
+				done(x.v, x.err)
+			default:
+				done(nil, ErrClosed)
+			}
+		}
+	}()
+}
+
+// callTask is a Call's task, on the lane ctx names: the user's
+// (UserBlocking), in order with the user's later work (InOrder), or the
+// queue.
+func callTask(ctx context.Context, path string) task {
+	urgent := IsUserBlocking(ctx)
+	t := task{kind: "Call", what: path, urgent: urgent, ordered: !urgent && IsInOrder(ctx)}
+	if !urgent {
+		return t
+	}
+	l, ok := laneOf(ctx)
+	if ok {
+		// the chain an async Go function's call goes on with: its root
+		// and its start
+		t.root, t.chainSeq = l.root, l.seq
+	}
+	t.send = IsUserChain(ctx) || ok && l.send
+	t.hold = t.send && !IsNoChain(ctx) && (IsUserChain(ctx) || ok && l.hold)
+	return t
 }
 
 // Call calls the global function at path ("a.b.c" from globalThis; `this`
 // is the object holding the last segment) with args converted by
 // Ctx.Value, waits for a returned Promise to settle (or ctx to end), and
 // returns the result as JSON (undefined → null). Any goroutine except the
-// JS thread itself.
+// JS thread itself. With a UserBlocking ctx it runs ahead of the tasks
+// already queued; with an InOrder one, ahead of the user's later work.
 func (r *Runtime) Call(ctx context.Context, path string, args ...any) (json.RawMessage, error) {
 	type res struct {
 		v   json.RawMessage
@@ -216,7 +376,7 @@ func (r *Runtime) Call(ctx context.Context, path string, args ...any) (json.RawM
 	}
 	ch := make(chan res, 1)
 	onJS := r.onJSThread()
-	err := r.do(task{kind: "Call", what: path}, func(js *Ctx) error {
+	err := r.doCtx(ctx, callTask(ctx, path), func(js *Ctx) error {
 		fn, this, err := js.resolvePath(path)
 		if err != nil {
 			return err
@@ -245,6 +405,11 @@ func (r *Runtime) Call(ctx context.Context, path string, args ...any) (json.RawM
 	})
 	if err != nil {
 		return nil, err
+	}
+	select {
+	case x := <-ch: // an answer that is in wins over a deadline that passed with it
+		return x.v, x.err
+	default:
 	}
 	select {
 	case x := <-ch:

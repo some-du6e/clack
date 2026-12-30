@@ -41,6 +41,7 @@ func releasesURL(version string) string {
 type Release struct {
 	Tag        string  `json:"tag_name"`
 	Name       string  `json:"name"`
+	Body       string  `json:"body"`
 	URL        string  `json:"html_url"` // the release page (the banner's button)
 	Draft      bool    `json:"draft"`
 	Prerelease bool    `json:"prerelease"`

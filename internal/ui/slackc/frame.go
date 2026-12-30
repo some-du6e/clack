@@ -9,8 +9,6 @@ import (
 	"time"
 
 	"gioui.org/layout"
-
-	"github.com/some-du6e/clack/internal/ui/slackc/css"
 )
 
 // slackc's patched path keeps per-frame state for one UI goroutine at a
@@ -58,10 +56,11 @@ func (w *SubWindow) FrameBg(gtx layout.Context, classes string, fg, bg color.NRG
 	curClock, curPane = &w.c, ""
 	w.c.layers.begin(gtx)
 	subBg = bg
-	st := css.Initial(fg)
+	st := slackInitial(fg)
 	root := &docEl{tag: "div", class: strings.Fields(classes)}
 	stack = append(make([]stackEntry, 0, 8), stackEntry{el: root, style: &st, key: mix(hstr(fnvOff, classes) ^ uint64(fg.R)<<16 ^ uint64(fg.G)<<8 ^ uint64(fg.B))})
 	windowSize, subFrame = gtx.Constraints.Max, true
+	MarkOrigin(gtx, &w.c.orgTag)
 	return func() {
 		RouteEscape(gtx) // the window's Escape its layers get (layers.go)
 		stack, windowSize, subFrame, subBg, curClock, curPane = saved, savedSize, false, savedBg, savedClock, savedPane
@@ -132,6 +131,7 @@ type frameClock struct {
 	swept  time.Time // its last sweep (now then)
 	closed atomic.Bool
 	layers layerStack // its overlay layers (layers.go)
+	orgTag byte       // marks the frame's origin (WindowPos)
 	wake   func()     // asks for a frame (nil: the main window's invalidate)
 }
 
@@ -141,6 +141,18 @@ var (
 	// the main window's but while a SubWindow's frame runs
 	curClock = &mainClock
 )
+
+// awaiting counts the draws of patched components whose first tree JS
+// hasn't delivered yet, drawn natively meanwhile (frame lock).
+var awaiting uint64
+
+// Awaiting is that count so far: a caller that lays something out compares
+// it before and after to learn whether any of it still lacks its plugins'
+// output (the message list's open hold). UI goroutine.
+func Awaiting() uint64 { return awaiting }
+
+// FrameSeq counts the main window's frames (Frame). UI goroutine.
+func FrameSeq() uint64 { return mainClock.frame }
 
 // begin starts the clock's next frame, at t. First its roots that the
 // frames so far left undrawn unmount: the sweep runs after the last

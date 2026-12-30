@@ -175,7 +175,7 @@ func (s *HuddleScheduleModal) Pick(u core.User) {
 	}
 	s.picked = append(s.picked, u)
 	s.pickEd.SetText("")
-	s.query, s.results = "", nil
+	s.search("") // invalidate any outstanding invitee lookup
 	s.errMsg = ""
 }
 
@@ -300,18 +300,18 @@ func (s *HuddleScheduleModal) search(q string) {
 	s.query = q
 	s.gen++
 	gen := s.gen
+	s.results = nil // Enter must never accept a match for the previous query
 	if strings.TrimSpace(q) == "" {
-		s.results = nil
 		return
 	}
+	a := s.h.Core()
 	run(s.h, func(ctx context.Context) ([]core.User, error) {
-		a := s.h.Core()
 		if a == nil {
 			return nil, context.Canceled
 		}
 		return a.SearchUsers(ctx, q, 20)
 	}, func(us []core.User, err error) {
-		if gen != s.gen || err != nil {
+		if gen != s.gen || err != nil || s.Dismissed() || s.h.Core() != a {
 			return
 		}
 		out := us[:0:0]
@@ -552,11 +552,15 @@ func (s *HuddleScheduleModal) descField(gtx layout.Context, th *theme.Theme, cl 
 		gtx.Constraints = layout.Constraints{Min: image.Pt(tw, 0), Max: image.Pt(tw, dp(gtx, 160))}
 		if s.descEd.Len() == 0 {
 			call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
-				return text(gtx, th, 15, theme.Regular, cl.Placeholder, hsDescPrompt)
+				return TextareaHint(gtx, &s.descEd, func(gtx layout.Context) layout.Dimensions {
+					return text(gtx, th, 15, theme.Regular, cl.Placeholder, hsDescPrompt)
+				})
 			})
 			call.Add(gtx.Ops)
 		}
-		return th.Editor(gtx, &s.descEd, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		return Textarea(gtx, &s.descEd, func(gtx layout.Context) layout.Dimensions {
+			return th.Editor(gtx, &s.descEd, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+		})
 	})
 	hh := maxInt(cd.Size.Y+2*padY, dp(gtx, 88))
 	at(gtx, image.Pt(0, y), func(gtx layout.Context) layout.Dimensions {

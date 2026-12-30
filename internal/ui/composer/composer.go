@@ -4,11 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"image"
+	"log"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+	"weak"
 
 	"gioui.org/font"
+	"gioui.org/io/key"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/paint"
@@ -37,6 +42,9 @@ type Composer struct {
 	// unsendBy is when the message just sent stops being unsendable
 	// (Slack's messageEligibleForUnsending, expiryTs = send + 15 s).
 	unsendBy time.Time
+	// jobs counts this composer's send jobs still running (jobsDone;
+	// TestSlashRoutingLikeSlack waits for them before it cleans up)
+	jobs     atomic.Int32
 	onDone   func()
 	done     bool
 	ed       *Editor
@@ -64,6 +72,11 @@ type Composer struct {
 	// parent sets it each frame (Gio has no global transform query); menus
 	// and the emoji picker are anchored with it.
 	Origin image.Point
+	// boxSize is the composer's size in its last frame (the audio
+	// popover's overlay covers it).
+	boxSize image.Point
+	// clipPop is the open audio recorder popover (clips.go).
+	clipPop *audioPopover
 
 	// OnEditLast is called when Up is pressed in an empty composer (Slack
 	// edits your last message). The ui root wires it to the message list.
@@ -77,6 +90,11 @@ type Composer struct {
 	// (client-threads-view onDownArrowInEmptyInput, focusItemBelowInput);
 	// ThreadFooter's default and the channel's do nothing.
 	OnDownWhenEmpty func()
+	// OnPageKeyEmpty is MessagePane's document keydown (AEjl): with the
+	// channel's input focused and empty, PageUp, PageDown, Home and End
+	// (the key's name) go to the message list. A reply box's and the edit
+	// composer's stay theirs.
+	OnPageKeyEmpty func(name string)
 	// OnFocus runs on the UI goroutine when the box takes the keyboard
 	// focus: the thread pane's onFooterInputFocus, which lets the thread
 	// go from threadsManuallyMarkedUnread (the ui root wires it).
@@ -91,6 +109,11 @@ type Composer struct {
 	// (messages.ChannelView.JumpToOwnSend, ThreadView.JumpToOwnSend).
 	OnSend func(cid string, files bool)
 
+	// EditInThread marks an edit composer opened in a thread pane or the
+	// Threads view, set by whoever opens it: saveMessageEdit (IHC0) runs
+	// the processor with inThread from the view context, so such an edit
+	// resolves no broadcast keywords and one in the channel does.
+	EditInThread bool
 	// InThreadsView marks the Threads view's inline reply composer:
 	// .p-threads_view .p-threads_footer__input_container has margin 0 20px,
 	// so none of the flexpane's 12px over the box.
@@ -104,6 +127,10 @@ type Composer struct {
 	// every file the message keeps, in order (saveMessageEditWithFiles:
 	// chat.update's file_ids).
 	SaveEdit func(ctx context.Context, ch, ts, text string, blocks json.RawMessage, fileIDs []string) error
+	// SaveEditThen is SaveEdit queuing its JS work before it returns (UI
+	// goroutine) and telling done the outcome on another goroutine; the
+	// composer prefers it.
+	SaveEditThen func(ctx context.Context, ch, ts, text string, blocks json.RawMessage, fileIDs []string, done func(error))
 
 	// editFiles0 is an edit's initialFileIds (the message's files)
 	editFiles0 []string
@@ -117,6 +144,10 @@ type Composer struct {
 	lastTyping time.Time
 	typingOn   bool // typing reported since the composer was last empty
 	lastVer    uint64
+	userEdits  uint64 // the text changes the user made (Edits)
+	atomVer    uint64 // editor version syncAtoms last scanned
+	atomEmo    uint64 // and the custom emoji set's
+	atomWait   bool   // an atom there still shows its id or shortcode
 	emojiVer   uint64 // custom emoji set version the doc was last scanned at
 	// charsOverLimit at limitVer (overLimit: counted once per change)
 	limitVer  uint64
@@ -135,6 +166,17 @@ type Composer struct {
 	attVer  uint64
 	touched bool
 	srvGen  uint64
+	closed  bool // Close ran
+	// the drafts button's count (draftsCount, draft_button.go) and what
+	// it was counted for
+	dmN   int
+	dmKey dmCountKey
+	dmOK  bool
+	// hasMoreThanTwoCharacters at moreVer (the hint bar's, counted once
+	// per change)
+	moreVer uint64
+	more    bool
+	moreOK  bool
 
 	setBroadcastFn func(bool) // bound once: the plugin buttons' broadcast.set
 
@@ -145,10 +187,12 @@ type Composer struct {
 	paneP, inputP slackc.Props
 	sendJS        slackc.JSFunc // a patched prepareAndSendMessage (send checks)
 	pane          string        // the slackc pane LayoutIn drew it in ("" outside one)
-	pending       *outgoing     // the message sendJS is deciding on
+	pending       []*outgoing   // the messages sendJS is deciding on, oldest first (sendViaJS)
 	top           int           // context bar height above the box
 	ctxShowing    bool          // onIsContextBarShowing
+	barDrawn      bool          // a context bar was drawn over the box
 	sbar          scheduledBar  // the scheduled-send context bar (schedule_bar.go)
+	xbar          connectBar    // the Slack Connect context bar (connect_bar.go)
 	cmdPick       core.Command  // the command last picked from the / list
 	fbar          floatBar      // the floating formatting bar (floatbar.go)
 	drewInput     bool          // the editor was laid out (no roadblock)
@@ -259,7 +303,54 @@ func New(h Host, channelID, threadTS string) *Composer {
 		c.ed.SetDoc(d)
 	}
 	c.lastVer = c.ed.Version()
+	liveComposers.Store(c.key(), weak.Make(c))
+	if _, dirty := draftKeyBusy(c.key()); dirty {
+		c.syncDraftSoon() // the text an earlier composer couldn't save
+	}
 	return c
+}
+
+// liveComposers is the open composer of each draft key (the last one
+// opened), for a pick that finds the slot open (SelectStashedDraft). It
+// holds them weakly: a composer its view dropped without Close (a session
+// ended, signed out) goes with its App (TestFinishedSessionIsCollected).
+var liveComposers sync.Map // draftKey → weak.Pointer[Composer]
+
+func liveComposer(key string) *Composer {
+	if v, ok := liveComposers.Load(key); ok {
+		if c := v.(weak.Pointer[Composer]).Value(); c != nil && !c.closed {
+			return c
+		}
+	}
+	return nil
+}
+
+// forgetLive drops a finished session's composers from liveComposers
+// (ForgetCore), so no pick finds one. Their timers are left to run out:
+// ForgetCore runs off the UI goroutine (a sign-out's), which owns them,
+// and what one queues after the session's Release is dropped (laterFor);
+// the retry's and the hint's hold their composer weakly.
+func forgetLive(a *core.App) {
+	liveComposers.Range(func(k, v any) bool {
+		if c := v.(weak.Pointer[Composer]).Value(); c == nil || c.api.a == a {
+			liveComposers.CompareAndDelete(k, v)
+		}
+		return true
+	})
+}
+
+// stopTimers stops what would wake the composer later (Close): its sync's
+// pause and retry, the hint bar's grace.
+func (c *Composer) stopTimers() {
+	if c.dsync.timer != nil {
+		c.dsync.timer.Stop()
+	}
+	if c.dsync.retry != nil {
+		c.dsync.retry.Stop()
+	}
+	if c.ui.hint.graceTimer != nil {
+		c.ui.hint.graceTimer.Stop()
+	}
 }
 
 // NewEdit returns an inline editor for m (one of the viewer's messages).
@@ -283,8 +374,8 @@ func NewEdit(h Host, m core.Message, onDone func()) *Composer {
 	return c
 }
 
-// editDraftFiles is the message's files as restorable chips (an id and a
-// thumbnail: nothing to upload again).
+// editDraftFiles is the message's files as restorable chips (an id, a
+// thumbnail and the message's file object: nothing to upload again).
 func editDraftFiles(m *core.Message) []core.DraftFile {
 	var out []core.DraftFile
 	for _, b := range m.Doc.Blocks {
@@ -292,7 +383,7 @@ func editDraftFiles(m *core.Message) []core.DraftFile {
 		if b.Kind != richtext.FileBlock || f == nil || f.ID == "" {
 			continue
 		}
-		df := core.DraftFile{ID: f.ID, Name: f.Name, Title: f.Title, Mimetype: f.Mime, PrettyType: f.PrettyType, Size: f.Size}
+		df := core.DraftFile{ID: f.ID, Name: f.Name, Title: f.Title, Mimetype: f.Mime, PrettyType: f.PrettyType, Size: f.Size, File: f}
 		if f.Thumb != nil && (f.IsImage || f.IsVideo) {
 			df.Thumb = f.Thumb.URL
 		}
@@ -346,9 +437,11 @@ func (c *Composer) noDraft() bool { return c.edit != nil || c.field != nil }
 
 func (c *Composer) init() {
 	c.ed = NewEditor()
+	c.ed.TautKind = c.ui.tautKind
 	c.ed.Snippets = !c.noDraft()      // MessageInput's enableSnippetCreation; not the edit composer
 	c.ed.CmdKCoachmark = !c.noDraft() // MessageInput's onCmdKWhenSelected; the edit composer (cjbg) has none
 	c.bindSlugs()
+	c.bindLinkEditing() // link_menu.go, link_popover.go
 	if c.api.a != nil {
 		warmEmoji()
 		c.ed.emoji = c.lookupEmoji
@@ -357,6 +450,11 @@ func (c *Composer) init() {
 	c.ac = newAutocomplete(c.h, c.ch)
 	bindAutocomplete(c.ed, c.ac, c.h.Invalidate)
 	c.ed.Intercept = c.floatBarKey(c.ed.Intercept) // the floating bar's Escape first
+	// Escape is the input's own while it has something to do with it,
+	// handled (defaultPrevented) before the view's keydown, which marks the
+	// thread read or closes the pane: the floating bar hides, the
+	// autocomplete closes, an edit is cancelled (stopEditingMessage)
+	c.ed.OwnsEscape = func() bool { return c.edit != nil || c.fbar.shown || c.PopupOpen() }
 	accept := c.ac.OnAccept
 	c.ac.OnAccept = func(it acItem, start, end int) {
 		if it.Kind == acCommand && it.Command != nil {
@@ -397,6 +495,33 @@ func (c *Composer) Editing() bool { return c.edit != nil }
 // InsertText inserts plain text at the caret.
 func (c *Composer) InsertText(s string) { c.ed.InsertText(s); c.Focus() }
 
+// TypeText types s at the caret as the keyboard does (autoformat, emoji,
+// the autocomplete's trigger) and asks for the focus: a key the window
+// redirected to this input, Slack's shouldInputStealKeyEvent (the
+// message input's document keydown, the thread pane's onKeyDown), whose
+// character the browser types into the input it focused.
+func (c *Composer) TypeText(s string) {
+	lo, hi := c.ed.sel()
+	c.ed.typeAt(lo, hi, s)
+	c.Focus()
+}
+
+// StealKeys is TypeText for shortcuts the window redirected here in the
+// frame at (Mod+B, Mod+I, Mod+V: enableShortcuts): they go to the editor
+// once it has the focus, a paste reading the clipboard then. An editor
+// that doesn't get the focus at its next draw, or within a second, drops
+// them: a Mod+V parked in an undrawn input pasted whatever the clipboard
+// held when the input next had the focus.
+func (c *Composer) StealKeys(at time.Time, ks []key.Event) {
+	c.ed.stolen = stolenKeys{keys: append(c.ed.stolen.keys, ks...), at: at}
+	c.Focus()
+}
+
+// DrawnAt reports whether the composer's editor was last drawn (a live
+// draw, not a measure pass) in the frame of time at: the window steals
+// keys only into an input on screen (ui type_steal.go).
+func (c *Composer) DrawnAt(at time.Time) bool { return DrawnAt(c.ed, at) }
+
 // InsertEmoji inserts an emoji atom at the caret.
 func (c *Composer) InsertEmoji(name string) {
 	lo, hi := c.ed.Selection()
@@ -409,8 +534,17 @@ func (c *Composer) InsertEmoji(name string) {
 
 // Close stores the draft and releases background work.
 func (c *Composer) Close() {
+	if c.dsync.timer != nil && c.dsync.timer.Stop() {
+		c.syncDraftNow() // a save the pause was waiting on goes now
+	}
+	c.stopTimers()
+	c.closed = true
+	if !c.noDraft() {
+		liveComposers.CompareAndDelete(c.key(), weak.Make(c))
+	}
 	c.saveDraft()
 	c.ac.Close()
+	c.closeClip() // a recording in progress goes with it (clips.go)
 }
 
 func (c *Composer) emojiAtom(name string) *Atom {
@@ -437,10 +571,32 @@ func (c *Composer) syncEmojiSet() {
 	}
 	if v := c.api.emojiVersion(); v != c.emojiVer {
 		c.emojiVer = v
+		pre := c.ed.Version()
 		if c.ed.ConvertEmoji() {
+			c.ownCommit(pre) // the set landing, not the user's edit
 			c.h.Invalidate()
 		}
 	}
+}
+
+// syncAtoms names the mentions and emoji of a restored draft or an edit
+// that were made before the store knew them: "@U0…" gets its name, an
+// emoji without an image its image, as Slack's blots read the store. It is
+// a change of how the text draws, not of the text: no draft save.
+func (c *Composer) syncAtoms() {
+	if c.api.a == nil {
+		return
+	}
+	v, emo := c.ed.Version(), c.api.emojiVersion()
+	if v == c.atomVer && emo == c.atomEmo && !c.atomWait {
+		return
+	}
+	var changed bool
+	changed, c.atomWait = c.ed.refreshAtoms(c.api.resolver())
+	if changed {
+		c.h.Invalidate()
+	}
+	c.atomVer, c.atomEmo = v, emo
 }
 
 // prepareSend is the document submit serializes: a copy with every
@@ -481,7 +637,7 @@ func (c *Composer) LayoutIn(gtx layout.Context, pane string) layout.Dimensions {
 // they're given (margins included) and size their height to the content;
 // edit composers draw just the box.
 func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
-	runRestores()
+	runRestoresIn(c, false)
 	c.drawnAt = gtx.Now
 	// the pane its roots are keyed in (vanish.go remounts those): LayoutIn's,
 	// or the list's an edit composer or a Block Kit field is drawn inside
@@ -514,6 +670,7 @@ func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
 	syncShowFormatting(c.api)
 	c.ed.upMode, c.ed.upBrowse = UpArrowShortcut(), c.edit == nil && c.api.a != nil && c.api.upToBrowse()
 	c.syncEmojiSet()
+	c.syncAtoms()
 	c.handleEditor(gtx)
 	c.restoreDroppedFocus(gtx)
 	c.handleActions(gtx)
@@ -522,6 +679,7 @@ func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
 	// (the context bar, the roadblock, MessageInput), or MessageInput for
 	// an edit. Unpatched each is a direct call.
 	c.cs = c.chromeState(gtx)
+	c.barDrawn = false
 	c.ui.prime(&c.cs)
 	// The chrome's buttons no live draw laid out are reset once per frame,
 	// after the boundary (chrome.endFrame); a measure pass doesn't count.
@@ -535,6 +693,7 @@ func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
 	if live {
 		c.ui.endFrame()
 	}
+	c.boxSize = dims.Size
 
 	// Autocomplete after the editor laid out, anchored at the trigger,
 	// with what plugins changed on TextyAutocomplete.
@@ -685,10 +844,16 @@ func (c *Composer) chromeState(gtx layout.Context) chromeState {
 		ViewContext:    c.viewContext(),
 		Count:          c.ed.Doc().Len(),
 		OverLimit:      c.overLimit(),
+		TooManyFiles:   c.tooManyFiles(),
 		Pending:        c.att.Len() > 0,
 	}
 	if isHeading(st.Block) && c.api.a != nil {
 		st.HeadingFormats = c.api.a.Experiment("rich_text_headers_and_dividers") == "on"
+	}
+	st.Online, st.OnlineUntil = recentlyOnline(c.h)
+	st.MoreThanTwo = c.moreThanTwo()
+	if n := c.draftsCount(); n > 0 {
+		st.Drafts, st.DraftsBusy = n, c.att.uploading()
 	}
 	if d := c.ed.Doc(); d.Len() == 0 && (len(d.Lines) == 0 || d.Lines[0].Kind == Para) {
 		st.InputEmpty = true // checkIfTextyIsEmptyOfTextOrFormats
@@ -723,6 +888,16 @@ func (c *Composer) chromeState(gtx layout.Context) chromeState {
 		}
 	default:
 		st.Mode = modeChannel
+	}
+	if st.Mode != modeField && c.api.a != nil {
+		// the + button's N: its tooltip drops the double click tip (and a
+		// Slack Connect conversation's list prefs load as Slack's do when
+		// the button renders)
+		st.UploadBlocked = c.api.a.SlackConnectFileSharingBlocked(c.ch)
+	}
+	st.PlusOpen = c.att.plusOpen
+	if st.Mode == modeChannel && c.api.a != nil && !c.InThreadsView {
+		st.EmojiBadge = c.api.a.EmojiPackInputBadge() // MessagePaneInput: enableEmojiButtonBadge
 	}
 	if cv, ok := c.api.conv(c.ch); ok {
 		st.ChannelName = cv.Name
@@ -800,6 +975,10 @@ func (c *Composer) handleEditor(gtx layout.Context) {
 			if c.edit == nil && c.OnDownWhenEmpty != nil {
 				c.OnDownWhenEmpty()
 			}
+		case EvPageUpEmpty, EvPageDownEmpty, EvHomeEmpty, EvEndEmpty:
+			if c.edit == nil && c.ts == "" && c.OnPageKeyEmpty != nil {
+				c.OnPageKeyEmpty(map[EditorEventKind]string{EvPageUpEmpty: "PageUp", EvPageDownEmpty: "PageDown", EvHomeEmpty: "Home", EvEndEmpty: "End"}[ev.Kind])
+			}
 		case EvUndoEmpty:
 			if !c.tryUnsend() {
 				c.ed.Undo()
@@ -813,7 +992,11 @@ func (c *Composer) handleEditor(gtx layout.Context) {
 		case EvPasted:
 			if c.field == nil { // Texty there has no onFilesSelected
 				// a paste whose files attach inserts no text (filePaste)
-				c.ed.filesRead = c.att.PasteClipboardImage()
+				if s := c.ed.clipSnap; s != nil {
+					c.ed.filesRead = c.att.pasteFromSnap(s) // the paste's one read (Windows)
+				} else {
+					c.ed.filesRead = c.att.PasteClipboardImage()
+				}
 			}
 		case EvPasteLimit:
 			c.pasteLimitDialog(c.ed.RefusedPaste())
@@ -843,10 +1026,44 @@ func (c *Composer) handleEditor(gtx layout.Context) {
 				c.OnFocus()
 			}
 			c.focused = true
+			if ComposerFocus != nil {
+				ComposerFocus(c.ui.tautKind(), true)
+			}
 		case EvBlur:
 			c.focused = false
+			if ComposerFocus != nil {
+				ComposerFocus(c.ui.tautKind(), false)
+			}
 		}
 	}
+}
+
+// ownCommit takes in a change the composer made to the text itself, not
+// the user: a pasted link's slug landing (applySlugs), shortcodes
+// converting once the custom emoji set is in (syncEmojiSet). pre is the
+// editor's version before it. The draft follows the text, but the change
+// moves lastVer the way restore and clearForSend do, so it counts as no
+// edit of the user's (Edits: the ui root reveals a scrolled-away reply
+// box only for theirs) and starts no typing. A user edit still waiting for
+// changed() keeps it there: the two count as the user's.
+func (c *Composer) ownCommit(pre uint64) {
+	v := c.ed.Version()
+	if pre != c.lastVer || v == pre {
+		return
+	}
+	c.lastVer = v
+	if c.field != nil {
+		if c.field.OnChange != nil {
+			c.field.OnChange()
+		}
+		return
+	}
+	if c.edit != nil {
+		return
+	}
+	c.saveDraft()
+	c.syncDraftSoon()
+	c.liveDraftSoon()
 }
 
 func (c *Composer) changed() {
@@ -855,6 +1072,12 @@ func (c *Composer) changed() {
 		return
 	}
 	c.lastVer = v
+	if c.api.a != nil {
+		// ConditionalFetchManager.pauseRefetch: a keypress anywhere holds
+		// the members' refetches back for 2 s (core/member_fresh.go)
+		c.api.a.MemberRefetchTyping()
+	}
+	c.userEdits++
 	if c.field != nil {
 		if c.field.OnChange != nil {
 			c.field.OnChange()
@@ -873,8 +1096,7 @@ func (c *Composer) changed() {
 	} else if time.Since(c.lastTyping) > 3*time.Second {
 		c.lastTyping = time.Now()
 		c.typingOn = true
-		api, ch, ts := c.api, c.ch, c.ts
-		go sendTyping(api, ch, ts)
+		startTyping(c.api, c.ch, c.ts) // queued now, ahead of an Enter after it
 	}
 }
 
@@ -903,12 +1125,17 @@ func (c *Composer) handleActions(gtx layout.Context) {
 			c.toggleShowFormatting()
 			c.ed.Focus(gtx)
 		case caAttach:
-			c.att.Menu(a.Anchor, c.plusMenu())
+			c.plusClick(a)
 		case caEmoji:
+			if c.api.a != nil {
+				c.api.a.ClearEmojiPackInputBadge() // removeEmojiCollectionInputBadge
+			}
 			c.openEmojiPicker(a.Anchor) // gifs.go: picked GIFs go into the draft
 		case caMention:
 			c.mentionTrigger()
 			c.ed.Focus(gtx)
+		case caAudio:
+			c.openAudioRecorder(a.Anchor) // clips.go
 		case caShortcut:
 			// maybeTriggerSlashCommandsAutocomplete: only into an empty
 			// input without a block format (the button is disabled
@@ -932,9 +1159,42 @@ func (c *Composer) handleActions(gtx layout.Context) {
 		case caDivider:
 			c.ed.InsertDivider()
 			c.ed.Focus(gtx)
+		case caDrafts:
+			c.draftsMenu(a.Anchor)
 		}
 		c.h.Invalidate()
 	}
+}
+
+// plusClick is a click on the + (ShortcutsMenuTrigger's MenuTrigger:
+// BasePopoverTrigger's onTrigger toggles the menu, so a click while it's
+// open closes it, with no onPopoverClose). The menu's scrim stays down
+// for its first 250 ms (attachments.Menu), so the second click of a
+// double click lands on the button: it closes the menu the first opened,
+// and as the double click's second click it is also the button's
+// onDoubleClick (plusDoubleClick).
+func (c *Composer) plusClick(a chromeAction) {
+	if !c.att.closePlusMenu() {
+		c.att.Menu(a.Anchor, c.plusMenu())
+	}
+	if a.Clicks == 2 {
+		c.plusDoubleClick()
+	}
+}
+
+// plusDoubleClick is ShortcutsMenuTriggerButton's onDoubleClick (R):
+// x(false) drops the button's open state (the toggle already closed the
+// menu) and E({action: DOUBLE_CLICK}) clicks the hidden file input, the
+// one Upload from your computer clicks (onUploadFromComputerClick),
+// unless N (core.SlackConnectFileSharingBlocked) or M
+// (core.RestrictedExternalHuddle). Its j() only resets
+// forceFileMenuOpen, which Clack's composers never set.
+func (c *Composer) plusDoubleClick() {
+	c.att.plusOpen = false // x(false)
+	if app := c.api.a; app != nil && (app.SlackConnectFileSharingBlocked(c.ch) || app.RestrictedExternalHuddle(c.ch)) {
+		return
+	}
+	uploadFromComputer(c.att)
 }
 
 // plusMenu is the + menu's composer side: the conversation and the
@@ -942,6 +1202,12 @@ func (c *Composer) handleActions(gtx layout.Context) {
 // Ctrl+Shift+Enter opens with the message).
 func (c *Composer) plusMenu() plusMenu {
 	pm := plusMenu{ch: c.ch}
+	if app := c.api.a; app != nil {
+		// the formatter's slackConnectFileSharingBlocked (rscm O) and
+		// isRestrictedExternalHuddle (uu7O f)
+		pm.blocked = app.SlackConnectFileSharingBlocked(c.ch)
+		pm.restricted = app.RestrictedExternalHuddle(c.ch)
+	}
 	if c.edit == nil {
 		// useComposerIAFormatter: no Text snippet (nor Workflow) when
 		// isMessageEdited && isEditMessageShortcutsButton
@@ -979,40 +1245,112 @@ func (c *Composer) mentionTrigger() {
 	c.ed.Replace(start, hi, s)
 }
 
-// openLink is openTextyLinkFormBasedOnSelection (boot-shared NTqE): the
-// dialog's Text is editable unless the range holds an embed (emoji,
-// mention: "\uE000" in getContentsForRange's text) or, for a new link,
-// a line break; then ComposerLinkModal draws the range's rich text and
-// Save links it in place (saveLink's retain branch: didTextChange false).
+// openLink is openTextyLinkFormBasedOnSelection (boot-shared +BPJ, build
+// 83aff18a1847), Ctrl+Shift+U and the link button. The selection is
+// trimmed of leading and trailing punctuation, blanks and embeds
+// (getTrimLength); left with nothing but the caret in a link (its format
+// at the caret has one), the edit-link popover opens over that link (the
+// link op there, adjustSelectionToCoverLink) and the selection stays.
+// Otherwise the link dialog opens over the trimmed range: its text, the
+// URL the whole selection is linked to (getFormat(range).link), the Text
+// editable unless the range holds an embed or a line break.
 func (c *Composer) openLink() {
 	sl, sh := c.ed.Selection()
-	lo, hi, url := c.ed.LinkAt()
+	if sl > sh {
+		sl, sh = sh, sl
+	}
 	d := c.ed.Doc()
-	raw := d.String(lo, hi)
-	txt := raw
-	editing := sl == sh && url != "" // the caret in a link: the edit path
-	editable := !strings.ContainsRune(raw, ObjRune) && (editing || !strings.ContainsRune(raw, '\n'))
-	if strings.ContainsRune(txt, ObjRune) {
-		txt = d.Slice(lo, hi).Text()
+	selLink := d.rangeLink(sl, sh)
+	lo, hi := sl, sh
+	h := []rune(d.String(lo, hi))
+	if f := linkTrimLength(h, false); f > 0 {
+		h, lo = h[f:], lo+f
+		hi = lo + len(h)
 	}
-	if lo != hi {
-		c.ed.SetSelection(lo, hi)
+	if y := linkTrimLength(h, true); y > 0 {
+		h = h[:len(h)-y]
+		hi = lo + len(h)
 	}
-	save := func(text, url string) {
-		c.ed.SetLink(text, url)
-		c.Focus()
-	}
-	if editable || lo == hi {
-		openLinkDialog(c.h, txt, url, save, c.Focus)
+	if lo == hi && selLink != "" {
+		// the <a> the leaf at the caret is in (getLeaf, closest("a"))
+		leaf := lo - 1
+		if leaf < 0 || leaf < d.Len() && d.Runes[leaf] == '\n' {
+			leaf = lo
+		}
+		if leaf < 0 || leaf >= d.Len() || d.Attrs[leaf].Link == "" {
+			return
+		}
+		alo, ahi := d.linkElemRange(leaf)
+		glo, ghi := d.coverLink(lo, d.formatLinkAt(lo) != "")
+		t := d.String(glo, ghi)
+		c.ed.SetSelection(sl, sh)
+		c.openEditLinkPopover(alo, ahi, t, selLink, sl, sh, glo, ghi, !containsObj(t))
 		return
 	}
-	var r richtext.Resolver
-	if c.api.a != nil && c.api.a.S != nil {
-		r = c.api.resolver()
+	t := string(h)
+	c.openLinkForm(linkForm{lo: lo, hi: hi, text: t, url: selLink,
+		editable: !strings.ContainsRune(t, '\n') && !containsObj(t)})
+}
+
+// rangeLink is getFormat(range).link where it is one URL: every text rune
+// in [lo, hi) linked to it (Quill keeps a format only if every leaf has
+// it, and an embed has none); the caret's format when the range is empty.
+func (d *Doc) rangeLink(lo, hi int) string {
+	if lo == hi {
+		return d.formatLinkAt(lo)
 	}
-	// the text handed back is the range's own runes, so SetLink links
-	// them where they are
-	openLinkDialogRich(c.h, raw, url, linkPreview(r, d.Slice(lo, hi)), save, c.Focus)
+	url := ""
+	for i := lo; i < hi && i < d.Len(); i++ {
+		if d.Runes[i] == '\n' {
+			continue
+		}
+		a := d.Attrs[i]
+		if a.Atom != nil || a.Link == "" || url != "" && a.Link != url {
+			return ""
+		}
+		url = a.Link
+	}
+	return url
+}
+
+// openLinkForm is openTextyLinkFormModal: ComposerLinkModal over f's
+// range, applied when it's submitted (saveLink, insertPlainText,
+// removeLink); the editor focused again either way (onClose).
+func (c *Composer) openLinkForm(f linkForm) {
+	d := c.ed.Doc()
+	r := c.ed.liveRange(f.lo, f.hi)
+	ver, ok := c.ed.Version(), true
+	f.alive = func() bool {
+		if v := c.ed.Version(); v != ver {
+			ver = v
+			_, _, ok = c.ed.resolve(r)
+		}
+		return ok
+	}
+	if !f.editable && f.preview == nil && f.hi > f.lo {
+		// initialBlocks: the range's rich text, drawn for the Text field
+		var r richtext.Resolver
+		if c.api.a != nil && c.api.a.S != nil {
+			r = c.api.resolver()
+		}
+		f.preview = linkPreview(r, d.Slice(f.lo, f.hi))
+	}
+	openLinkDialog(c.h, f, func(res linkResult) {
+		lo, hi, ok := c.ed.resolve(r) // the range as it is now
+		if !ok {
+			c.Focus()
+			return
+		}
+		switch res.kind {
+		case linkSaved:
+			c.ed.saveLink(lo, hi, res.text, res.url, res.didTextChange, f.editingSlug)
+		case linkPlain:
+			c.ed.insertPlainLinkText(lo, hi, res.text)
+		case linkRemoved:
+			c.ed.removeFormLink(lo, hi, f.editingSlug)
+		}
+		c.Focus()
+	}, c.Focus)
 }
 
 func (c *Composer) paragraphMenu(anchor image.Rectangle) {
@@ -1040,7 +1378,7 @@ func (c *Composer) paragraphMenu(anchor image.Rectangle) {
 }
 
 func (c *Composer) scheduleMenu(anchor image.Rectangle) {
-	if c.overLimit() > 0 || c.ed.Empty() && c.att.Len() == 0 && c.att.gifCount() == 0 {
+	if c.overLimit() > 0 || c.tooManyFiles() || c.ed.Empty() && c.att.Len() == 0 && c.att.gifCount() == 0 {
 		return
 	}
 	// ScheduleSendMenu (schedule_menu.go): the rows for now, the Custom
@@ -1102,7 +1440,10 @@ func (c *Composer) schedule(t time.Time) {
 	if c.edit != nil || c.ed.Empty() || !t.After(time.Now()) {
 		return // the menu's times are ahead; the dialog only takes 5 min to 120 days out
 	}
-	doc := c.prepareSend(c.ed.Doc())
+	// a refused or failed schedule puts back what was typed (orig), as a
+	// send's restore does, not the processed document's chips
+	orig := c.ed.Doc().Clone()
+	doc := c.prepareMessage(c.ed.Doc()) // prepareAndSendMessage with dateScheduled: the processor too
 	text, blocks := doc.Mrkdwn(), doc.RichTextBlocks()
 	api, ch, ts := c.api, c.ch, c.ts
 	broadcast := c.broadcast && ts != ""
@@ -1117,12 +1458,12 @@ func (c *Composer) schedule(t time.Time) {
 			j := &sendJob{api: api, ch: ch, ts: ts, confirm: c.confirmBroadcast}
 			enabled := api.broadcastEnabled(ctx, ch)
 			if !j.confirmed(ctx, broadcastAsk{Channel: ch, Used: used, Scheduled: true}, enabled) {
-				c.restore(doc)
+				c.restore(orig)
 				return
 			}
 			if msg, no := j.prohibited(ctx, ch, ts, used, enabled); no {
 				api.localEphemeral(ch, ts, msg)
-				c.restore(doc)
+				c.restore(orig)
 				return
 			}
 		}
@@ -1132,7 +1473,7 @@ func (c *Composer) schedule(t time.Time) {
 			// scheduleSendMessage's failure: a local ephemeral
 			// (scheduleSendError); the message stays a draft
 			api.localEphemeral(ch, ts, scheduleFailedText)
-			c.restore(doc)
+			c.restore(orig)
 		}
 		// success says nothing: Slack's context bar shows the schedule
 	}()
@@ -1187,8 +1528,22 @@ func (c *Composer) deleteEmptiedEdit() {
 	popups.ConfirmDelete(c.h, *c.edit)
 }
 
+// moreThanTwo is MessagePaneInput's hasMoreThanTwoCharacters: the
+// message is past 2 characters as getMessageLengthForDelta counts them
+// (slackLength), counted once per document change.
+func (c *Composer) moreThanTwo() bool {
+	if v := c.ed.Version(); !c.moreOK || v != c.moreVer {
+		c.moreVer, c.more, c.moreOK = v, slackLength(c.ed.Doc()) > 2, true
+	}
+	return c.more
+}
+
 // overLimit is how far the message is past the 12,000-character limit
 // (charlimit.go), counted once per document change.
+// tooManyFiles is isComposerDraftSendable's tooManyFiles: the draft holds
+// more than 10 files (a clip attaches past the limit), and can't be sent.
+func (c *Composer) tooManyFiles() bool { return c.att.Len() > attMaxFiles }
+
 func (c *Composer) overLimit() int {
 	if v := c.ed.Version(); !c.limitOK || v != c.limitVer {
 		c.limitVer, c.limitOver, c.limitOK = v, charsOverLimit(c.ed.Doc()), true
@@ -1203,10 +1558,11 @@ func (c *Composer) submit() {
 		return
 	}
 	d := c.ed.Doc()
-	if c.overLimit() > 0 {
+	if c.overLimit() > 0 || c.tooManyFiles() {
 		// isSendingDisabled (isOverMaxLength): Enter does nothing and the
 		// send button is disabled; an edit can't be saved (cjbg maybeSave
-		// returns while textyExceedsMaxLength)
+		// returns while textyExceedsMaxLength); so with more than 10
+		// files (isComposerDraftSendable's tooManyFiles)
 		return
 	}
 	if d.Empty() && c.att.Len() == 0 && (c.edit != nil || c.att.gifCount() == 0) {
@@ -1221,20 +1577,40 @@ func (c *Composer) submit() {
 		c.deleteEmptiedEdit()
 		return
 	}
+	// prepareMessage: prepareSend's document through the message
+	// processor prepareAndSendMessage and saveMessageEdit both run (rNCs,
+	// slash_mentions.go): a typed @name, #channel or keyword naming
+	// exactly one is its mention from here on, in a message, an edit and
+	// a command alike
 	if c.edit != nil && c.editFilesChanged() {
-		c.saveEditWithFiles(c.prepareSend(d))
+		c.saveEditWithFiles(c.prepareMessage(d))
 		return
 	}
-	doc := c.prepareSend(d)
+	doc, store := c.prepareMessageStore(d)
 	text := doc.Mrkdwn()
 	blocks := doc.RichTextBlocks()
-	api, ch, ts := c.api, c.ch, c.ts
+	api, ts := c.api, c.ts
 
 	if c.edit != nil {
 		m := c.edit
+		blocks := withKeptBlocks(blocks, m.Blocks) // saveMessageEdit keeps the message's other blocks (edit_blocks.go)
+		if then := c.SaveEditThen; then != nil {
+			// the edit's thunks and transforms are the user's: queued now,
+			// on the UI goroutine (taut.UserAction, DispatchThen), so a
+			// plugin click after Enter comes after them
+			then(taut.UserAction(context.Background()), m.Channel, m.TS, text, blocks, nil, func(err error) {
+				if err != nil {
+					c.later(func() { popups.EditMessageError(c.h, err) }) // saveMessageEdit: EditMessageErrorDialog
+				}
+			})
+			c.finishEdit()
+			return
+		}
 		save := c.SaveEdit
 		go func() {
-			ctx := context.Background()
+			// the edit's thunks and transforms are the user's, ahead of the
+			// queued renders, after the user's earlier input
+			ctx := taut.UserAction(context.Background())
 			var err error
 			if save != nil {
 				err = save(ctx, m.Channel, m.TS, text, blocks, nil)
@@ -1243,56 +1619,40 @@ func (c *Composer) submit() {
 				err = api.edit(ctx, m.Channel, m.TS, text, blocks)
 			}
 			if err != nil {
-				c.later(func() { c.h.Toast("Couldn't save your edit: " + err.Error()) })
+				c.later(func() { popups.EditMessageError(c.h, err) }) // saveMessageEdit: EditMessageErrorDialog
 			}
 		}()
 		c.finishEdit()
 		return
 	}
 
-	// Slash commands (only when the message starts with a known command
-	// or any /word; Slack sends unknown /words as commands too).
+	// handleSlashCommand's parseEditLastMessageCommand, ahead of every
+	// command: "/s/old/new" edits the viewer's last message here and is
+	// neither sent nor run (edit_last.go). The draft goes now; a failure
+	// puts it back (sendDraftMessage's restoreDraftOnFailure).
+	if cmd, ok := editLastFromDoc(doc); ok {
+		c.cmdPick = core.Command{}
+		c.clearAfterSend()
+		c.editLast(cmd, d)
+		return
+	}
+
+	o := &outgoing{doc: doc, orig: d.Clone(), text: text, blocks: blocks, broadcast: c.broadcast && ts != "", store: &store, processed: true}
 	if c.att.Len() == 0 {
-		plain := strings.TrimSpace(d.Text()) // as typed: markup mode must not eat a command's * or _
-		if strings.HasPrefix(plain, "/") && !strings.HasPrefix(plain, "//") {
-			cmd, rest, _ := strings.Cut(plain, " ")
-			if hs, ok := c.h.(slashHuddler); ok && strings.EqualFold(cmd, "/huddle") && ts == "" {
-				// /huddle starts or joins the huddle here (Slack's
-				// startHuddle), like the header button
-				c.clearAfterSend()
-				hs.SlashHuddle(ch)
-				return
+		// A slash command (the slash test on the processed delta, s4/N)
+		// goes through prepareAndSendMessage like a message: the broadcast
+		// warning, plugins' patches, then handleSlashCommand in the job
+		// (slash_send.go). MessagePaneInput passes slashCommandAppId, the
+		// app of the command picked from the list (the thread composer,
+		// InputContainer, passes none).
+		if q, _ := qFromDoc(doc); looksLikeSlashCommand(q) {
+			o.command = true
+			if p := c.cmdPick; p.AppID != "" && ts == "" && strings.TrimPrefix(jsToLower(p.Name), "/") == strings.TrimPrefix(parseSlashArgs(q).Cmd, "/") {
+				o.appID = p.AppID
 			}
-			// slashCommandAppId: the app of the command picked from the
-			// list, while the message still runs it
-			app := ""
-			if p := c.cmdPick; p.AppID != "" && strings.EqualFold(strings.TrimPrefix(p.Name, "/"), strings.TrimPrefix(cmd, "/")) {
-				app = p.AppID
-			}
-			c.cmdPick = core.Command{}
-			// executeCommand sends the arguments as blocks, so a mention
-			// goes out as its member, not as the name the chip shows
-			// (Text, the plain words, would let the server match "@karim"
-			// to someone else)
-			blocks := commandArgs(d).CommandBlocks()
-			c.clearAfterSend()
-			go func() {
-				// handleSlashCommand: the reply or the failure is
-				// Slackbot's ephemeral; the app's modal arrives as
-				// view_opened for the command's client_token
-				res, err := runCommand(context.Background(), api, core.CommandOpts{Channel: ch, Command: cmd, Text: strings.TrimSpace(rest), Blocks: blocks, ThreadTS: ts, AppID: app})
-				if err == nil && res.KeepInput {
-					c.restore(doc)
-				}
-				if inv := res.Invite; inv != nil && inv.AddPeople != "" { // the local /invite's invite modal
-					if o, ok := c.h.(inviteOpener); ok {
-						o.OpenInviteToChannel(inv.AddPeople, inv.AddUsers)
-					}
-				}
-			}()
-			return
 		}
 	}
+	c.cmdPick = core.Command{}
 
 	// prepareAndSendMessage's alt text speed bump
 	// (maybeOpenEditFileDialogForImages, editfile.go): images without alt
@@ -1306,15 +1666,14 @@ func (c *Composer) submit() {
 		return
 	}
 
-	o := &outgoing{doc: doc, text: text, blocks: blocks, broadcast: c.broadcast && ts != ""}
-	if c.att.Len() == 0 {
+	if c.att.Len() == 0 && !o.command {
 		// prepareAndSendMessage: the draft's GIFs as EwsX attachments.
 		// With files they wait in the draft: Clack shares files with
 		// files.share, which takes no attachments.
 		o.gifs = c.att.takeGifs()
 		o.attachments = gifAttachments(o.gifs, gifPickerOn(c.api.a))
 	}
-	c.clearAfterSend()
+	after := c.clearForSend()
 	switch {
 	case c.sendJS.ID != 0:
 		c.sendViaJS(o)
@@ -1323,11 +1682,25 @@ func (c *Composer) submit() {
 	default:
 		c.send(o)
 	}
+	after()
 }
 
 // outgoing is a message on its way out of the composer.
 type outgoing struct {
-	doc       *Doc
+	doc *Doc
+	// store is what the processor read for doc (prepareMessageStore): the
+	// job's searches reuse it (nil: the job takes the composer's).
+	// processed: doc is the processor's output already, so the job doesn't
+	// run it a second time over the same delta (Slack's rNCs runs once)
+	store     *slugStore
+	processed bool
+	// orig is the composer's document as it was (InputContainer's
+	// contents): what a failed send puts back (nil: doc)
+	orig *Doc
+	// command: the message is a slash command (no GIFs go with it); appID
+	// is its slashCommandAppId
+	command   bool
+	appID     string
 	text      string
 	blocks    json.RawMessage
 	broadcast bool
@@ -1338,6 +1711,9 @@ type outgoing struct {
 	// delta is the delta a plugin handed back to the composer's
 	// prepareAndSendMessage (bChannel's "/bchannel …"); nil: doc's
 	delta map[string]any
+	// viaJS is its id while a plugin's prepareAndSendMessage decides on
+	// it (sendViaJS)
+	viaJS int64
 }
 
 // send posts the message (with any attached files) through Slack's
@@ -1347,10 +1723,59 @@ type outgoing struct {
 // gone and the placeholder message shows them while their uploads
 // finish); a failed send puts them back.
 func (c *Composer) send(o *outgoing) {
+	if t := currentTaut(); t.ThunkPatched(thPrepareAndSend) {
+		// a plugin's prepareAndSendMessage: its JS call queued now, on the
+		// UI goroutine (taut.DispatchThen), in order with the clicks after
+		// Enter; from the send's goroutine a click in the same frame could
+		// go first
+		job, finish := c.newSendJob(o)
+		taut.DispatchThen(taut.SendLane(context.Background(), t), t, thPrepareAndSend, job.patchArgs(job.args()), job.native,
+			func(_ any, err error) { finish(err) })
+		return
+	}
+	c.goSend(c.startSend(o))
+}
+
+// goSend runs a send job's run on its own goroutine, counted in c.jobs.
+func (c *Composer) goSend(run func()) {
+	c.jobs.Add(1)
+	go func() {
+		defer c.jobs.Add(-1)
+		run()
+	}()
+}
+
+// jobsDone reports whether every send job this composer started has
+// finished (its outcome handed to the UI goroutine's queue).
+func (c *Composer) jobsDone() bool { return c.jobs.Load() == 0 }
+
+// startSend is send's part on the UI goroutine (the attached files leave
+// the composer, the job is built); it returns the rest, to run on any
+// goroutine but the UI's.
+func (c *Composer) startSend(o *outgoing) (run func()) {
+	job, finish := c.newSendJob(o)
+	return func() {
+		// its send transforms and thunks are the user's: ahead of the JS
+		// work queued before them, held together when the native goes back
+		// into JS (taut.SendLane)
+		finish(job.run(taut.SendLane(context.Background(), currentTaut())))
+	}
+}
+
+// newSendJob is startSend's part on the UI goroutine: the attached files
+// leave the composer and the job is built. finish takes the send's
+// outcome, on any goroutine.
+func (c *Composer) newSendJob(o *outgoing) (job *sendJob, finish func(error)) {
 	batch := c.att.takeForSend()
 	hasFiles := !batch.empty()
-	job := &sendJob{api: c.api, ch: c.ch, ts: c.ts, o: o, prepared: batch.prepared, pending: batch.pending, raw: batch.raw,
-		files: hasFiles, draftID: c.draftID(), view: c.viewContext(), warn: c.ts == "", confirm: c.confirmBroadcast}
+	job = &sendJob{api: c.api, ch: c.ch, ts: c.ts, o: o, prepared: batch.prepared, pending: batch.pending, raw: batch.raw,
+		files: hasFiles, draftID: c.draftID(), view: c.viewContext(), warn: c.ts == "", confirm: c.confirmBroadcast,
+		ui: c.commandUI()}
+	if o.store != nil {
+		job.store = *o.store
+	} else {
+		job.store = c.slugStore()
+	}
 	job.sent = func(cid string, files bool) {
 		c.later(func() {
 			if c.OnSend != nil {
@@ -1358,13 +1783,12 @@ func (c *Composer) send(o *outgoing) {
 			}
 		})
 	}
-	go func() {
-		err := job.run(context.Background())
+	return job, func(err error) {
 		if hasFiles && err != nil {
 			c.later(func() {
 				// the placeholder is gone and nothing was posted: the
-				// message (restore, below) and its files go back into the
-				// draft, and Slack's FileUploadErrorDialog says so (a
+				// message (restoreSend, below) and its files go back into
+				// the draft, and Slack's FileUploadErrorDialog says so (a
 				// dismissed warning or Slackbot's answer needs no dialog)
 				c.att.putBack(batch.chips)
 				if !isQuietSendStop(err) {
@@ -1372,18 +1796,26 @@ func (c *Composer) send(o *outgoing) {
 				}
 			})
 		} else if err != nil && !isQuietSendStop(err) { // Slackbot already said why, or the warning was dismissed
-			c.later(func() { c.h.Toast("Message not sent: " + err.Error()) })
+			// the failed copy stays in the list with its Retry and Delete
+			// (core's Failed send), Slack's only word on it: no toast
+			log.Printf("composer: send: %v", err)
 		}
 		if err != nil {
-			c.restore(o.doc)
-			c.later(func() { c.att.putBackGifs(o.gifs) })
+			c.restoreSend(o)
 			return
 		}
+		// Mod+Z's unsend window opens for a message the job posted
+		// (prepareAndSendMessage's updateMessageEligibleForUnsending, past
+		// handleSlashCommand): a command, the reminder modal or a huddle
+		// returns nil without posting, and Mod+Z then undoes as before
+		posted := job.posted.Load()
 		c.later(func() {
-			c.unsendBy = time.Now().Add(unsendWindow)
+			if posted {
+				c.unsendBy = time.Now().Add(unsendWindow)
+			}
 			c.att.dropPreviews(batch.chips...) // sent: no viewer shows them any more
 		})
-	}()
+	}
 }
 
 // unsendWindow is how long Mod+Z can unsend a message (15e3 ms).
@@ -1483,26 +1915,70 @@ type sendJob struct {
 	// sent is called as the message goes out (Composer.OnSend), off the
 	// UI goroutine; nil for none.
 	sent func(cid string, files bool)
+	// store is what the message processor's searches read (the
+	// composer's, snapshotted on the UI goroutine); ui what a command
+	// needs from the composer (nil: nothing)
+	store slugStore
+	ui    *commandUI
+	// posted is set once deliver's post or files share went through: what
+	// arms the unsend window (a command never gets there)
+	posted atomic.Bool
+	// handed is the processed delta args handed out, as JSON: the one the
+	// processor already ran over (processed)
+	handed []byte
 }
 
 func (j *sendJob) run(ctx context.Context) error {
-	delta := j.o.delta
-	if delta == nil {
-		delta = j.o.doc.Delta()
-	}
-	args := prepareSendArgs{ChannelID: j.ch, ReplyToTs: j.ts, Delta: delta, Text: j.o.text, Blocks: j.o.blocks,
-		ShouldBroadcast: j.o.broadcast, Broadcast: j.o.broadcast, DraftID: j.draftID, ViewContext: j.view,
-		IncludeBroadcastKeywordWarning: j.warn}
+	args := j.args()
 	if t := currentTaut(); t.ThunkPatched(thPrepareAndSend) {
-		for _, p := range j.prepared {
-			args.FileIDs = append(args.FileIDs, p.ID)
-		}
-		_, err := taut.Dispatch(ctx, t, thPrepareAndSend, args, func(ctx context.Context, a prepareSendArgs) (any, error) {
-			return nil, j.prepareAndSend(ctx, a) // broadcast.go
-		})
+		_, err := taut.Dispatch(ctx, t, thPrepareAndSend, j.patchArgs(args), j.native)
 		return err
 	}
 	return j.prepareAndSend(ctx, args)
+}
+
+// checkThenRun is run behind the plugins' send checks c, in one JS call
+// with the prepareAndSendMessage patches (taut.CheckThenDispatch), queued
+// before it returns (UI goroutine), ahead of the composer's re-render:
+// Slack's prepareAndSendMessage awaits its checks and dispatches
+// sendMessage in one task, and the pending copy shows in the frame after
+// they ran. The checks' answer went through Go to dispatch the thunk, and
+// a render the loop started between the two held the send. done hears,
+// on another goroutine, whether the checks let the message go, and the
+// send's error.
+func (j *sendJob) checkThenRun(ctx context.Context, t *taut.Taut, c taut.ComposerContext, done func(sent bool, err error)) {
+	taut.CheckThenDispatch(ctx, t, c, thPrepareAndSend, j.patchArgs(j.args()), j.native, func(sent bool, _ any, err error) {
+		done(sent, err)
+	})
+}
+
+// args are prepareAndSendMessage's options for the job.
+func (j *sendJob) args() prepareSendArgs {
+	delta := j.o.delta
+	if delta == nil {
+		delta = j.o.doc.Delta()
+		if j.o.processed {
+			j.handed, _ = json.Marshal(delta)
+		}
+	}
+	return prepareSendArgs{ChannelID: j.ch, ReplyToTs: j.ts, Delta: delta, Text: j.o.text, Blocks: j.o.blocks,
+		ShouldBroadcast: j.o.broadcast, Broadcast: j.o.broadcast, DraftID: j.draftID, ViewContext: j.view,
+		IncludeBroadcastKeywordWarning: j.warn, SlashCommandAppID: j.o.appID}
+}
+
+// patchArgs are args as the plugins' patches see them: with the files'
+// ids.
+func (j *sendJob) patchArgs(args prepareSendArgs) prepareSendArgs {
+	for _, p := range j.prepared {
+		args.FileIDs = append(args.FileIDs, p.ID)
+	}
+	return args
+}
+
+// native is prepareAndSendMessage's native core, where the patches call
+// the original.
+func (j *sendJob) native(ctx context.Context, a prepareSendArgs) (any, error) {
+	return nil, j.prepareAndSend(ctx, a) // broadcast.go
 }
 
 // deliver is prepareAndSendMessage's native: share the files with the
@@ -1518,9 +1994,13 @@ func (j *sendJob) deliver(ctx context.Context, ch, ts, text string, blocks json.
 			// (no jumpToTimestamp there), then the uploads and files.share
 			j.sent("", true)
 		}
-		return sendFiles(ctx, j.api, ch, ts, comment, blocks, broadcast, j.prepared, j.pending, j.raw)
+		err := sendFiles(ctx, j.api, ch, ts, comment, blocks, broadcast, j.prepared, j.pending, j.raw)
+		j.posted.Store(err == nil)
+		return err
 	}
-	return postMessage(ctx, j.api, ch, ts, text, blocks, broadcast, j.sent, j.o.attachments)
+	err := postMessage(ctx, j.api, ch, ts, text, blocks, broadcast, j.sent, j.o.attachments)
+	j.posted.Store(err == nil)
+	return err
 }
 
 // checkThenSend runs the SendChecks hook (composer.addSendCheck) and
@@ -1531,14 +2011,48 @@ func (c *Composer) checkThenSend(o *outgoing) {
 		c.send(o)
 		return
 	}
-	check(SendCheck{ChannelID: c.ch, ThreadTS: c.ts, Blocks: o.blocks, Text: o.text}, func(ok bool) {
-		c.later(func() {
-			if ok {
-				c.send(o)
-			} else {
-				c.restore(o.doc)
+	// A message without files goes out from the checks' answer: its UI
+	// goroutine part is done now, and the rest starts as the answer comes,
+	// so the pending copy shows in the frame after it, as Slack's
+	// prepareAndSendMessage dispatches sendMessage when its checks resolve.
+	// It waited for the next composer frame first: with any plugin's send
+	// check an own message showed three frames after Enter (msg-latency).
+	// Files stay in the composer until the checks pass (a check may ask
+	// the user first).
+	m := SendCheck{ChannelID: c.ch, ThreadTS: c.ts, Blocks: o.blocks, Text: o.text}
+	if c.att.Len() == 0 && checkThenSendInJS() {
+		// the checks and the plugins' prepareAndSendMessage in one JS
+		// call (checkThenRun)
+		job, finish := c.newSendJob(o)
+		t := currentTaut()
+		job.checkThenRun(taut.SendLane(context.Background(), t), t, checkContext(m), func(sent bool, err error) {
+			if !sent {
+				c.restoreSend(o) // held back (done(false)): the message goes back
+				return
 			}
+			finish(err)
 		})
+		return
+	}
+	var run func()
+	if c.att.Len() == 0 {
+		run = c.startSend(o)
+	}
+	check(m, func(ok bool) {
+		switch {
+		case run != nil && ok:
+			c.goSend(run) // never on the caller's goroutine: a check may answer on the UI's
+		case run != nil:
+			c.restoreSend(o) // held back (done(false)): the message goes back
+		default:
+			c.later(func() {
+				if ok {
+					c.send(o)
+				} else {
+					c.restoreSend(o)
+				}
+			})
+		}
 	})
 }
 
@@ -1546,26 +2060,55 @@ func (c *Composer) checkThenSend(o *outgoing) {
 // checks wrap it on MessagePaneInput / InputContainer). It calls back
 // into prepareAndSend to really send; a thrown error or rejected promise
 // puts the message back.
+//
+// Each message waits in c.pending until the plugin's call comes back with
+// it: the opts carry the message's own id (sendViaJSKey), which a plugin
+// that passes them on keeps, and a call without one takes the oldest. One
+// slot for all of them gave a second send's call the first message, and
+// lost the first (SlimMessageBox's Hidden thread replies behind a JS
+// backlog). The call runs on the user-blocking lane like a send's checks
+// (taut's Bridge.Call).
 func (c *Composer) sendViaJS(o *outgoing) {
-	c.pending = o
+	sendViaJSN++
+	o.viaJS = sendViaJSN
+	c.pending = append(c.pending, o)
 	opts := slackc.Props{
 		"delta":           o.doc.Delta(),
 		"channelId":       c.ch,
 		"shouldBroadcast": o.broadcast,
 		"blocks":          o.blocks,
 		"text":            o.text,
+		sendViaJSKey:      float64(o.viaJS),
 	}
 	if c.ts != "" {
 		opts["replyToTs"] = c.ts
 	}
 	c.sendJS.CallResult(func(_ any, err error) {
-		if c.pending == o {
-			c.pending = nil // a plugin sent it itself, or held it back
-		}
-		if err != nil {
-			c.restore(o.doc)
+		// still pending: the plugin sent it itself, or held it back; a
+		// message its call already passed on (prepareAndSend) is on its
+		// way, and an error after that leaves it there
+		if c.takePending(o.viaJS) != nil && err != nil {
+			c.restoreSend(o)
 		}
 	}, opts)
+}
+
+// sendViaJSKey is the opts key carrying a sendViaJS message's id.
+const sendViaJSKey = "clackSendId"
+
+// sendViaJSN numbers sendViaJS's messages (UI goroutine).
+var sendViaJSN int64
+
+// takePending removes and returns the pending message with id, or with
+// id 0 the oldest (UI goroutine).
+func (c *Composer) takePending(id int64) *outgoing {
+	for i, o := range c.pending {
+		if id == 0 || o.viaJS == id {
+			c.pending = append(c.pending[:i:i], c.pending[i+1:]...)
+			return o
+		}
+	}
+	return nil
 }
 
 // prepareAndSend is the prepareAndSendMessage({delta, channelId,
@@ -1574,8 +2117,11 @@ func (c *Composer) sendViaJS(o *outgoing) {
 // plugin's shouldBroadcast override (SlimMessageBox) and delta (bChannel
 // turns the message into its /bchannel command; sendJob runs it as one).
 func (c *Composer) prepareAndSend(opts slackc.Props) {
-	o := c.pending
-	c.pending = nil
+	var id int64
+	if v, ok := opts[sendViaJSKey].(float64); ok {
+		id = int64(v)
+	}
+	o := c.takePending(id) // its own (a plugin passed the opts on), else the oldest
 	if o == nil {
 		return
 	}
@@ -1588,35 +2134,100 @@ func (c *Composer) prepareAndSend(opts slackc.Props) {
 	c.checkThenSend(o)
 }
 
-func (c *Composer) clearAfterSend() {
+func (c *Composer) clearAfterSend() { c.clearForSend()() }
+
+// clearForSend is clearAfterSend for a message about to go out: the
+// composer clears now, and what that tells the plugins and Slack (the
+// server draft's deletion, the plugins' live draft, the typing's end) goes
+// when after is called, once the send's own JS call is queued. Slack's
+// MessagePaneInput.sendMessage clears the draft and the input first and
+// then dispatches prepareAndSendMessage, all in one task, so its plugins
+// see an empty draft in the send's checks and patches and the re-render
+// the clear causes comes after the send. Clack queues the clear's JS work
+// after the send's call to keep that re-render behind it: queued before,
+// the drafts' store update re-rendered the patched components ahead of
+// the send and the pending copy missed its frame.
+func (c *Composer) clearForSend() (after func()) {
 	c.ed.SetDoc(NewDoc())
 	c.lastVer = c.ed.Version()
-	c.deleteServerDraft("message_sent")
-	c.clearLiveDraft()
 	c.broadcast = false
 	c.lastTyping = time.Time{}
-	c.typingStopped()
 	clearDraft(c.ch, c.ts)
 	c.h.Invalidate()
+	return func() {
+		c.deleteServerDraft("message_sent")
+		c.clearLiveDraft()
+		c.typingStopped()
+	}
 }
 
 // restore puts an unsent message back if the user hasn't typed since.
-func (c *Composer) restore(d *Doc) {
+func (c *Composer) restore(d *Doc) { c.restoreWith(d, nil) }
+
+// restoreSend puts an unsent message back with its GIFs, if the user
+// hasn't typed since: the GIFs went back into a composer the user had
+// typed a new message in, and went out with it.
+func (c *Composer) restoreSend(o *outgoing) {
+	d := o.doc
+	if o.orig != nil {
+		d = o.orig // P.setContents(O): the input as it was
+	}
+	c.restoreWith(d, func() { c.att.putBackGifs(o.gifs) })
+}
+
+// restoreWith is restore, running also (UI goroutine) once the message
+// is back.
+func (c *Composer) restoreWith(d *Doc, also func()) {
 	c.later(func() {
 		if c.ed.Empty() {
 			c.ed.SetDoc(d)
 			c.lastVer = c.ed.Version()
+			if also != nil {
+				also()
+			}
 			c.saveDraft()
 		}
 	})
 }
 
 // later runs f on the UI goroutine at the next composer Layout.
-func (c *Composer) later(f func()) {
+func (c *Composer) later(f func()) { laterFor(c.api.a, c.h, f) }
+
+// laterFor runs f on the UI goroutine at the next Layout of a composer or
+// a TextyInput (runRestores), for session a's UI (nil: whichever), waking
+// h. Once a is finished (core.App.Released) f is dropped: a draft op's
+// answer or a timer after a sign-out would wait in restoreQ for a Layout
+// that may never come (the sign-in screen has no composer), and keep the
+// session reachable until then (ForgetCore drops what it queued before).
+func laterFor(a *core.App, h interface{ Invalidate() }, f func()) {
+	if a != nil && a.Released() {
+		return
+	}
 	restoreQ.Lock()
-	restoreQ.fns = append(restoreQ.fns, f)
+	restoreQ.fns = append(restoreQ.fns, laterFn{a: a, f: f})
+	restoreQ.Unlock()
+	h.Invalidate()
+}
+
+// laterHere is later for work that has to run in this composer's own
+// Layout: a command's navigation. The host routes a navigation by the
+// view container being laid out (a conversation opened from the split
+// view's box stays in the split view), as Slack's navigate goes by the
+// container its dispatcher is in (aYa+: sourceContainer,
+// shouldNavigateInContext); run in another box's Layout, it would go
+// wherever that box is. Once c closed, or hereMax after (a box no longer
+// drawn), any Layout runs it.
+func (c *Composer) laterHere(f func()) {
+	if a := c.api.a; a != nil && a.Released() {
+		return
+	}
+	restoreQ.Lock()
+	restoreQ.fns = append(restoreQ.fns, laterFn{a: c.api.a, f: f, here: c, at: time.Now()})
 	restoreQ.Unlock()
 	c.h.Invalidate()
+	// a box no longer drawn: past hereMax any Layout runs it, so wake the
+	// UI then too (an idle app would wait for the next unrelated frame)
+	time.AfterFunc(hereMax+10*time.Millisecond, c.h.Invalidate)
 }
 
 // editFilesChanged is prepareAndSaveEditMessage's C: the edit's files
@@ -1646,7 +2257,7 @@ func (c *Composer) editFilesChanged() bool {
 // the message as it was (Slack restores the edit).
 func (c *Composer) saveEditWithFiles(doc *Doc) {
 	m := c.edit
-	text, blocks := doc.Mrkdwn(), doc.RichTextBlocks()
+	text, blocks := doc.Mrkdwn(), withKeptBlocks(doc.RichTextBlocks(), m.Blocks)
 	files := c.att.takeForEdit()
 	save, api := c.SaveEdit, c.api
 	go func() {
@@ -1662,7 +2273,7 @@ func (c *Composer) saveEditWithFiles(doc *Doc) {
 			}
 		}
 		if err != nil {
-			c.later(func() { c.h.Toast("Couldn't save your edit: " + err.Error()) })
+			c.later(func() { popups.EditMessageError(c.h, err) }) // saveMessageEdit: EditMessageErrorDialog
 		}
 	}()
 	c.finishEdit()
@@ -1700,7 +2311,7 @@ func (a *attachments) takeForEdit() []editFile {
 			c.pf.Title = c.title
 			out = append(out, editFile{pf: c.pf})
 		default:
-			out = append(out, editFile{raw: &core.UploadFile{Name: c.name, Title: c.title, Data: c.data}})
+			out = append(out, editFile{raw: &core.UploadFile{Name: c.name, Title: c.title, Data: c.data, Subtype: c.subtype(), Type: c.mime()}})
 		}
 	}
 	a.chips, a.total = nil, 0
@@ -1767,20 +2378,63 @@ func (c *Composer) finishEdit() {
 }
 
 // restoreQ runs editor mutations from background goroutines on the UI
-// goroutine (the next Layout of any composer).
+// goroutine (the next Layout of any composer). An entry keeps what its
+// func holds, a composer and through it its session, until then: in
+// TestFinishedSessionIsCollected a heap dump found a finished session
+// held by a draft sync its composer queued after the process's last
+// composer Layout. A finished session's entries are dropped (forgetLater)
+// or never queued (laterFor).
 var restoreQ struct {
 	sync.Mutex
-	fns []func()
+	fns []laterFn
 }
 
-func runRestores() {
+// laterFn is a restoreQ entry: f, for session a's UI (nil: whichever);
+// here, when set, the composer whose own Layout runs it (laterHere),
+// queued at at.
+type laterFn struct {
+	a    *core.App
+	f    func()
+	here *Composer
+	at   time.Time
+}
+
+// hereMax is how long a laterHere entry waits for its composer's Layout.
+const hereMax = 2 * time.Second
+
+// runRestores runs restoreQ's entries any Layout may run.
+func runRestores() { runRestoresIn(nil, false) }
+
+// runRestoresIn runs restoreQ: the entries any Layout may run, and c's
+// own (laterHere) when c is set; all runs every one (tests). The rest
+// stay queued, in order.
+func runRestoresIn(c *Composer, all bool) {
 	restoreQ.Lock()
 	fns := restoreQ.fns
 	restoreQ.fns = nil
-	restoreQ.Unlock()
-	for _, f := range fns {
-		f()
+	var run, keep []laterFn
+	for _, l := range fns {
+		if l.here != nil && l.here != c && !all && !l.here.closed && time.Since(l.at) < hereMax {
+			keep = append(keep, l)
+		} else {
+			run = append(run, l)
+		}
 	}
+	restoreQ.fns = keep
+	restoreQ.Unlock()
+	for _, l := range run {
+		if l.a == nil || !l.a.Released() { // a finished session's has nothing to update
+			l.f()
+		}
+	}
+}
+
+// forgetLater drops what a finished session queued for the UI
+// (ForgetCore).
+func forgetLater(a *core.App) {
+	restoreQ.Lock()
+	restoreQ.fns = slices.DeleteFunc(restoreQ.fns, func(l laterFn) bool { return l.a == a }) // zeroes the tail
+	restoreQ.Unlock()
 }
 
 // ---- drafts (memory only: message contents never touch disk) ----
@@ -1895,6 +2549,16 @@ func (c *Composer) DrawnLive(gtx layout.Context) bool { return DrawnLive(gtx, c.
 // up: Escape is the popup's then, not the thread pane's.
 func (c *Composer) PopupOpen() bool { return c.ac != nil && c.ac.Open() }
 
+// DismissPopup closes the autocomplete as Escape does, until its token
+// changes: the ui root's thread reply box scrolled out of its list's
+// view, which the list drawn deferred and unclipped would float over.
+func (c *Composer) DismissPopup() {
+	if c.ac != nil && c.ac.Open() {
+		c.ac.Dismiss()
+		c.h.Invalidate()
+	}
+}
+
 // TypingLine is the typing indicator's text under the composer as last
 // laid out ("" none; tests).
 func (c *Composer) TypingLine() string { return c.ui.cur.Typing }
@@ -1902,11 +2566,24 @@ func (c *Composer) TypingLine() string { return c.ui.cur.Typing }
 // DocText is the composer's text as plain characters (tests).
 func (c *Composer) DocText() string { return c.ed.Doc().Text() }
 
+// Edits counts the changes the user made to the text: typing, a paste, a
+// picker's insert, an undo (the editor's EvChange), not a draft put in,
+// the box emptied after a send, or the composer's own changes (ownCommit:
+// a slug landing, shortcodes converting). The ui root reveals a thread's reply
+// box scrolled out of view when it moves, as Chromium scrolls a focused
+// editor's caret into view after an edit.
+func (c *Composer) Edits() uint64 { return c.userEdits }
+
 // SendRect and ScheduleRect are the send split button's two halves in
 // window coordinates as of the last frame, empty when not drawn (tests
 // click them like a user).
 func (c *Composer) SendRect() image.Rectangle     { return c.winRect(crSend) }
 func (c *Composer) ScheduleRect() image.Rectangle { return c.winRect(crSchedule) }
+
+// QuoteRect is the formatting bar's Blockquote button in window
+// coordinates as of the last frame, empty when not drawn (folded into the
+// bar's ⋯, or the bar hidden); tests click it like a user.
+func (c *Composer) QuoteRect() image.Rectangle { return c.winRect(crQuote) }
 
 // BoxRect is the input box (its border included) in window coordinates
 // as of the last frame, empty before it was drawn (tests measure the space

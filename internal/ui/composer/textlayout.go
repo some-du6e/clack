@@ -3,6 +3,7 @@ package composer
 import (
 	"image"
 	"image/color"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
@@ -169,10 +170,11 @@ type tlMetrics struct {
 	lh, preLH              int
 	h1LH, headLH           int // heading line heights (h2 and h3 share headLH)
 	headMargin             int // heading bottom margin
-	dividerBox             int // the divider line box height
+	h1Top, headTop         int // heading top margins (1em of each)
+	dividerMargin          int // above and below the divider rule
 	dividerThick           int // the divider rule thickness
 	emoji                  int
-	emojiGap               int
+	nativeGap              int // after a standard emoji (EditorStyle.NativeEmojiGap, 1x only)
 	listIndent             int
 	Dp24, Dp3              int
 	markerGap              int
@@ -204,48 +206,61 @@ func tlMakeMetrics(m unit.Metric, st *EditorStyle) tlMetrics {
 	if lh <= 0 {
 		lh = ts * 22 / 15
 	}
+	preLine := st.PreLine
+	if preLine <= 0 {
+		preLine = lh * 18 / 22 // .ql-code-block: 12px/1.50001
+	}
 	es := st.EmojiSize
 	if es <= 0 {
 		es = unit.Dp(float32(lh))
 	}
 	px1 := max(m.Dp(1), 1)
+	gap := 0
+	if st.NativeEmojiGap > 0 && m.PxPerDp <= 1 {
+		gap = m.Dp(st.NativeEmojiGap)
+	}
 	return tlMetrics{
 		ppem:     fixed.I(m.Sp(ts)),
 		codePpem: fixed.I(m.Sp(ts * 0.8)),
 		// Headings scale off the base text size: h1 18/15, h2 and h3 15/15.
-		h1Ppem:       fixed.I(m.Sp(ts * 18 / 15)),
-		h2Ppem:       fixed.I(m.Sp(ts)),
-		h3Ppem:       fixed.I(m.Sp(ts)),
-		lh:           max(m.Sp(lh), 1),
-		preLH:        max(m.Sp(lh*18/22), 1),
-		h1LH:         max(m.Sp(ts*24/15), 1),
-		headLH:       max(m.Sp(ts*22/15), 1),
-		headMargin:   max(m.Sp(ts*4/15), 1),
-		dividerBox:   max(m.Sp(ts*12/15), 1),
-		dividerThick: px1,
-		emoji:        m.Dp(es),
-		emojiGap:     px1,
-		listIndent:   m.Dp(28),
-		Dp24:         m.Dp(24),
-		Dp3:          m.Dp(3),
-		markerGap:    m.Dp(15),
-		numberGap:    m.Dp(7),
-		bulletR:      max(m.Dp(3), 2),
-		quoteBar:     m.Dp(4),
-		quoteLeft:    m.Dp(16),
-		quoteMargin:  m.Dp(4),
-		quoteListPad: m.Dp(11),
-		prePad:       m.Dp(8),
-		preMargin:    m.Dp(4),
-		preRadius:    m.Dp(4),
-		border:       px1,
-		codePadX:     m.Dp(3),
-		codeRadius:   m.Dp(3),
-		pillPadX:     m.Dp(2),
-		pillRadius:   m.Dp(3),
-		newlineW:     m.Dp(4),
-		caretW:       px1,
-		deco:         px1,
+		h1Ppem: fixed.I(m.Sp(ts * 18 / 15)),
+		h2Ppem: fixed.I(m.Sp(ts)),
+		h3Ppem: fixed.I(m.Sp(ts)),
+		lh:     max(m.Sp(lh), 1),
+		preLH:  max(m.Sp(preLine), 1),
+		// .c-texty_input--supports_opaque_blocks .ql-editor: h1 18px/1.25,
+		// h2 and h3 15px/1.5, each margin 1em 0 4px; hr margin 8px 0 around
+		// a 1px border
+		h1LH:          max(m.Sp(ts*22.5/15), 1),
+		headLH:        max(m.Sp(ts*22.5/15), 1),
+		headMargin:    max(m.Sp(ts*4/15), 1),
+		h1Top:         max(m.Sp(ts*18/15), 1),
+		headTop:       max(m.Sp(ts), 1),
+		dividerMargin: m.Dp(8),
+		dividerThick:  px1,
+		emoji:         m.Dp(es),
+		nativeGap:     gap,
+		listIndent:    m.Dp(28),
+		Dp24:          m.Dp(24),
+		Dp3:           m.Dp(3),
+		markerGap:     m.Dp(15),
+		numberGap:     m.Dp(7),
+		bulletR:       max(m.Dp(3), 2),
+		quoteBar:      m.Dp(4),
+		quoteLeft:     m.Dp(16),
+		quoteMargin:   m.Dp(4),
+		quoteListPad:  m.Dp(11),
+		prePad:        m.Dp(8),
+		preMargin:     m.Dp(4),
+		preRadius:     m.Dp(4),
+		border:        px1,
+		codePadX:      m.Dp(3),
+		codeRadius:    m.Dp(3),
+		pillPadX:      m.Dp(2),
+		pillRadius:    m.Dp(3),
+		newlineW:      m.Dp(4),
+		caretW:        px1,
+		deco:          px1,
 	}
 }
 
@@ -314,7 +329,11 @@ type tlPara struct {
 	top, bot   int
 	raw        []tlRawEmoji // unicode emoji left as text (code, other editors)
 	asc, desc  int          // primary font metrics
-	num        int          // Ordered: item number
+	// casc, cdesc are the caret's: the primary font's ascent and descent
+	// each rounded, as Blink's FontMetrics has them (the line's asc and
+	// desc are rounded up); caretInfo
+	casc, cdesc int
+	num         int // Ordered: item number
 	// boxTop/boxBot is the code block box; set on the last line of a
 	// code block group. groupTop is the box's top on every code line.
 	boxTop, boxBot int
@@ -350,9 +369,11 @@ type tlEmoji struct {
 // tlKey is everything the geometry depends on.
 type tlKey struct {
 	version uint64
+	atomGen uint64
 	width   int
 	metric  unit.Metric
 	ts, lh  unit.Sp
+	preLH   unit.Sp // EditorStyle.PreLine
 	es      unit.Dp
 	images  bool
 	loc     system.Locale
@@ -397,6 +418,9 @@ type tlLayout struct {
 	h1Asc, h1Desc     int
 	h2Asc, h2Desc     int
 	h3Asc, h3Desc     int
+	// the caret's ascent and descent per font (tlPara.casc): lato, mono,
+	// h1, h2, h3
+	caretM [5][2]int
 
 	paintOK        bool
 	paintGen       uint64
@@ -442,6 +466,16 @@ func (l *tlLayout) build(d *Doc, st *EditorStyle, sh *text.Shaper, k tlKey) {
 	}
 	if l.h3Asc+l.h3Desc == 0 {
 		l.h3Asc, l.h3Desc = m.h3Ppem.Ceil(), m.h3Ppem.Ceil()/4
+	}
+	for i, f := range [5]struct {
+		asc, desc fixed.Int26_6
+		ca, cd    int
+	}{{lato.ascent, lato.descent, l.latoAsc, l.latoDesc}, {mono.ascent, mono.descent, l.monoAsc, l.monoDesc},
+		{h1.ascent, h1.descent, l.h1Asc, l.h1Desc}, {h2.ascent, h2.descent, l.h2Asc, l.h2Desc}, {h3.ascent, h3.descent, l.h3Asc, l.h3Desc}} {
+		l.caretM[i] = [2]int{f.asc.Round(), f.desc.Round()}
+		if f.asc+f.desc == 0 {
+			l.caretM[i] = [2]int{f.ca, f.cd} // the fallback above
+		}
 	}
 	l.paras = l.paras[:0]
 	l.lines = l.lines[:0]
@@ -495,18 +529,24 @@ func (l *tlLayout) buildPara(d *Doc, p *tlPara, pi int, k tlKey) {
 	if p.kind == CodeBlock {
 		right = m.border + m.prePad
 	}
+	cm := l.caretM[0]
 	switch p.kind {
 	case CodeBlock:
 		p.asc, p.desc = l.monoAsc, l.monoDesc
+		cm = l.caretM[1]
 	case Header1:
 		p.asc, p.desc = l.h1Asc, l.h1Desc
+		cm = l.caretM[2]
 	case Header2:
 		p.asc, p.desc = l.h2Asc, l.h2Desc
+		cm = l.caretM[3]
 	case Header3:
 		p.asc, p.desc = l.h3Asc, l.h3Desc
+		cm = l.caretM[4]
 	default:
 		p.asc, p.desc = l.latoAsc, l.latoDesc
 	}
+	p.casc, p.cdesc = cm[0], cm[1]
 	n := p.end - p.start
 	p.px = make([]fixed.Int26_6, n+1)
 	p.stop = make([]bool, n+1)
@@ -646,7 +686,14 @@ func (l *tlLayout) atomItem(a Attr, q int, k tlKey) tlItem {
 			if at.Uni != "" {
 				it.shape = l.cache.get(l.sh, tlShapeKey{s: at.Uni, font: lato, ppem: m.ppem, loc: k.loc})
 			}
-			it.w = fixed.I(m.emoji + 2*m.emojiGap)
+			// .c-texty_input .ql-editor img.emoji: its size, no margin
+			// (Quill's guards around the embed are zero-width): emoji touch.
+			// A canvas's standard emoji is a native glyph span, with a
+			// margin-right on a 1x Mac (NativeEmojiGap)
+			it.w = fixed.I(m.emoji)
+			if at.Uni != "" {
+				it.w = fixed.I(m.emoji + m.nativeGap)
+			}
 			return it
 		}
 		label := at.Text
@@ -735,6 +782,20 @@ func (l *tlLayout) vertical() {
 		if p.quoted && rtIsList(p.kind) && (i == 0 || !l.sameQuotedList(i-1, i)) {
 			y += max(0, m.quoteMargin-pending)
 		}
+		// heading and divider margins collapse with the margin above;
+		// .ql-editor>:first-child has none
+		if isHeading(p.kind) && i > 0 {
+			top := m.headTop
+			if p.kind == Header1 {
+				top = m.h1Top
+			}
+			y += max(0, top-pending)
+		}
+		divTop := 0
+		if p.kind == Divider && i > 0 {
+			divTop = m.dividerMargin
+			y -= min(pending, divTop) // divTop is inside its line box
+		}
 		pending = 0
 		p.top = y
 		if p.kind == CodeBlock {
@@ -751,7 +812,7 @@ func (l *tlLayout) vertical() {
 			case Header2, Header3:
 				h = m.headLH
 			case Divider:
-				h = m.dividerBox
+				h = divTop + m.dividerThick + m.dividerMargin
 			}
 			for _, it := range p.items {
 				if it.box > 0 && it.r0 >= ln.a && it.r0 < ln.b {
@@ -764,7 +825,7 @@ func (l *tlLayout) vertical() {
 			y += h
 			for _, it := range p.items {
 				if it.box > 0 && it.r0 >= ln.a && it.r0 < ln.b {
-					x := l.vx(li, it.r0) + m.emojiGap
+					x := l.vx(li, it.r0)
 					ey := ln.top + (ln.h-it.box)/2
 					l.emojis = append(l.emojis, tlEmoji{
 						rect:  image.Rect(x, ey, x+it.box, ey+it.box),
@@ -797,6 +858,9 @@ func (l *tlLayout) vertical() {
 		if isHeading(p.kind) {
 			y += m.headMargin // 4px bottom margin below the heading
 			pending = m.headMargin
+		}
+		if p.kind == Divider {
+			pending = m.dividerMargin
 		}
 		p.bot = y
 		if p.kind == CodeBlock && !nextCode {
@@ -881,7 +945,10 @@ func (l *tlLayout) lineOf(pos int) int {
 	return p.l0
 }
 
-// caretInfo returns the caret x, baseline and font extent at pos.
+// caretInfo returns the caret x, baseline and font extent at pos: the
+// caret Blink draws is the font's height on the baseline, its ascent and
+// descent each rounded (ComputeLocalCaretRectAtTextOffset,
+// core/layout/inline/caret_rect.cc; platform/fonts/font_metrics.cc).
 func (l *tlLayout) caretInfo(pos int) (x, base, asc, desc, li int) {
 	if len(l.lines) == 0 {
 		return 0, 0, 0, 0, 0
@@ -889,7 +956,24 @@ func (l *tlLayout) caretInfo(pos int) (x, base, asc, desc, li int) {
 	li = l.lineOf(pos)
 	ln := &l.lines[li]
 	p := &l.paras[ln.para]
-	return l.vx(li, pos), ln.base, p.asc, p.desc, li
+	return l.vx(li, pos), ln.base, p.casc, p.cdesc, li
+}
+
+// caretLeft is the left edge of a caret at pos on line li, w px wide
+// before snapping (Blink's BarCaretWidth: the device scale): Blink centres
+// the bar caret on the caret's x (caret_left -= caret_width / 2), rounds
+// it and keeps it inside the line (ClampAndRound,
+// core/layout/inline/caret_rect.cc), so at a line's start it starts there.
+// The x is the pen's, unrounded.
+func (l *tlLayout) caretLeft(li, pos int, w float64) int {
+	if li < 0 || li >= len(l.lines) {
+		return 0
+	}
+	ln := &l.lines[li]
+	p := &l.paras[ln.para]
+	q := min(max(pos, p.start), p.end)
+	x := float64(p.left) + float64(p.px[q-p.start]-p.px[ln.a-p.start])/64
+	return max(int(math.Floor(x-w/2+.5)), p.left)
 }
 
 // lineAtY returns the visual line at content y (nearest if between lines).
@@ -1040,7 +1124,7 @@ func (l *tlLayout) paintBG(gtx layout.Context, c tlColors) {
 			fillRRect(gtx, image.Rect(0, top, m.quoteBar, bot), m.quoteBar/2, c.quoteBar)
 		}
 		if p.kind == Divider {
-			y := p.top + (p.bot-p.top-m.dividerThick)/2
+			y := p.bot - m.dividerMargin - m.dividerThick
 			fillRect(gtx, image.Rect(0, y, l.width, y+m.dividerThick), c.quoteBar)
 		}
 		for li := p.l0; li < p.l1; li++ {

@@ -1,9 +1,11 @@
 package taut
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"hash/fnv"
+	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 
@@ -38,7 +41,7 @@ var wholeSlices = []string{
 	"dndV2", "drafts", "slashCommand", "experiments", "huddleEvents", "allCalls", "peers",
 	"messageEditWindow", "searchResults", "huddlesCanvas", "alert", "unreadCounts",
 	"mutedChannels", "starredChannels", "huddles", "messagesMeta", "threadSub", "userGroupMembership",
-	"clientHuddles", "appActions",
+	"clientHuddles", "appActions", "viewUiState",
 }
 
 type change struct {
@@ -71,6 +74,7 @@ type mirror struct {
 	typing     map[string]typingRec
 	membership map[string]map[string]membershipRec
 	editing    map[string]map[string]any
+	viewUI     map[string]viewUIRec  // Channel views' uiState by channel (SetViewHighlight)
 	drafts     map[string]core.Draft // server drafts by id (drafts.go)
 	local      map[string]localDraft // the composers' live drafts by client_draft_id (drafts.go)
 	search     json.RawMessage
@@ -81,11 +85,14 @@ type mirror struct {
 	actLoading bool
 	toasts     []any
 	watched    map[string]map[string]uint64 // slice → key → fingerprint JS last saw
+	swept      []sweepItem                  // sweep's list, kept between sweeps (start's goroutine only)
 
 	pending []change
 	flush   *time.Timer
 	cancel  context.CancelFunc
 	started bool
+	// groupsGen is the store's UsergroupGen JS was last told about
+	groupsGen atomic.Uint64
 
 	// What JS holds of the id-keyed slices whose changes come by the
 	// thousand on a busy workspace (members, presence): the ids it read
@@ -140,6 +147,19 @@ func (t *Taut) AfterMirrorEvent(f func(ev core.Event)) (restore func()) {
 	return func() { t.mirror.handled.Store(nil) }
 }
 
+// sweepEvery is how often the mirror compares what it sent JS with the
+// store (sweep): a change no event announces reaches JS within it.
+var sweepEvery atomic.Int64
+
+func init() { sweepEvery.Store(int64(750 * time.Millisecond)) }
+
+// SetSweepEvery (tests) makes the mirrors started from now sweep every d:
+// a long one leaves JS only what marks tell it.
+func SetSweepEvery(d time.Duration) (restore func()) {
+	prev := sweepEvery.Swap(int64(d))
+	return func() { sweepEvery.Store(prev) }
+}
+
 // jsTracked are the slices whose changes go to JS only for ids it holds.
 var jsTracked = map[string]bool{"members": true, "presence": true}
 
@@ -149,7 +169,7 @@ const jsReadMax = 50000
 func newMirror(t *Taut) *mirror {
 	return &mirror{
 		t: t, typing: map[string]typingRec{}, membership: map[string]map[string]membershipRec{},
-		editing: map[string]map[string]any{}, drafts: map[string]core.Draft{}, local: map[string]localDraft{}, calls: map[string]json.RawMessage{},
+		editing: map[string]map[string]any{}, viewUI: map[string]viewUIRec{}, drafts: map[string]core.Draft{}, local: map[string]localDraft{}, calls: map[string]json.RawMessage{},
 		watched: map[string]map[string]uint64{},
 		jsRead:  map[string]map[string]struct{}{}, jsListed: map[string]bool{}, jsFull: map[string]bool{},
 	}
@@ -204,15 +224,23 @@ func (m *mirror) start() {
 	m.cancel = cancel
 	m.mu.Unlock()
 
+	m.groupsGen.Store(m.t.app.S.UsergroupGen())
 	evs, stop := m.t.app.Subscribe()
 	// what core emitted before this is in the store, which JS reads afresh
 	// (a new runtime holds nothing): handled
 	m.t.ui.views.noteSeen(m.t.app.EmitSeq())
 	raws, stopRaw := m.t.app.SubscribeRaw()
+	// a message a fetch by id brings that the store held no copy of has no
+	// change of its own to announce: marked as it lands, on the fetching
+	// goroutine before its caller draws it, as the hub marks what a
+	// window's load changed (MessagesChanged); the plugins' view of it
+	// waited for the sweep
+	unhook := m.t.app.SetFetchedHook(func(ch string, tss []string) { m.t.MessagesChanged(ch, tss) })
 	go func() {
 		defer stop()
 		defer stopRaw()
-		tick := time.NewTicker(750 * time.Millisecond)
+		defer unhook()
+		tick := time.NewTicker(time.Duration(sweepEvery.Load()))
 		defer tick.Stop()
 		for {
 			select {
@@ -243,7 +271,10 @@ func (m *mirror) start() {
 				} else {
 					m.t.ui.views.noteSeen(ev.EmitSeq)
 				}
-			case ev := <-raws:
+			case ev, ok := <-raws:
+				if !ok { // the App was released (core.App.Release)
+					return
+				}
 				m.t.onRaw(ev)
 				m.noteRaw(ev)
 			case <-tick.C:
@@ -314,6 +345,7 @@ func (m *mirror) invalidateMsg(ch, ts string) {
 	}
 	m.t.ui.views.msgPending(ch, ts, 1)
 	m.t.ui.views.msgStale(ch, ts)
+	m.t.ui.views.traceMsg(ch, ts, "event: pending, first mark")
 	m.mu.Lock()
 	m.pending = append(m.pending, change{Slice: "messages", Keys: []string{ch}, ts: ts})
 	if w := m.watched["messages"]; w != nil {
@@ -380,6 +412,7 @@ func (m *mirror) send() {
 		for _, c := range batch {
 			if c.ts != "" && !whole[c.Keys[0]] {
 				marked = m.t.ui.views.msgStale(c.Keys[0], c.ts) || marked
+				m.t.ui.views.traceMsg(c.Keys[0], c.ts, "send: posted, second mark")
 			}
 		}
 		if f := m.t.opts.UI.Invalidate; marked && f != nil {
@@ -453,6 +486,30 @@ func (m *mirror) postInvalidate(rt *runtime, out []change) {
 	})
 }
 
+// watching reports whether JS holds key of slice as it read it last with
+// no change told since (watch): an invalidation forgets it until JS reads
+// again, and that read takes whatever changed meanwhile.
+func (m *mirror) watching(slice, key string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.watched[slice][key]
+	return ok
+}
+
+// historyKeysOf is the channelHistory keys JS read of channel ch: its
+// own and its threads' (ch-threadTs).
+func (m *mirror) historyKeysOf(ch string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var keys []string
+	for k := range m.watched["channelHistory"] {
+		if k == ch || strings.HasPrefix(k, ch+"-") {
+			keys = append(keys, k)
+		}
+	}
+	return keys
+}
+
 // watch records what JS just read, so sweep can tell when it changes
 // without an event (a history page core loaded on the UI's request).
 func (m *mirror) watch(slice, key string, fp uint64) {
@@ -472,7 +529,24 @@ func (m *mirror) watch(slice, key string, fp uint64) {
 	m.mu.Unlock()
 }
 
+// checkGroups invalidates the user group slices once the store's groups
+// moved: the list loads after boot and changes with subteam_* events, and
+// most of those name no id the other slices follow.
+func (m *mirror) checkGroups() {
+	if gen := m.t.app.S.UsergroupGen(); m.groupsGen.Swap(gen) != gen {
+		m.invalidate("userGroups")
+		m.invalidate("userGroupMembership")
+	}
+}
+
+// sweepItem is a watched key as a sweep found it.
+type sweepItem struct {
+	slice, key string
+	fp         uint64
+}
+
 func (m *mirror) sweep() {
+	m.checkGroups()
 	m.mu.Lock()
 	now := time.Now()
 	typingGone := false
@@ -482,17 +556,17 @@ func (m *mirror) sweep() {
 			typingGone = true
 		}
 	}
-	type item struct {
-		slice, key string
-		fp         uint64
-	}
-	var items []item
+	items := m.swept[:0]
 	for s, w := range m.watched {
 		for k, fp := range w {
-			items = append(items, item{s, k, fp})
+			items = append(items, sweepItem{s, k, fp})
 		}
 	}
 	m.mu.Unlock()
+	defer func() { // the array for the next sweep, holding no key meanwhile
+		clear(items)
+		m.swept = items
+	}()
 	if typingGone {
 		m.invalidate("typing")
 	}
@@ -505,13 +579,19 @@ func (m *mirror) sweep() {
 			fp = m.memberFP(it.key)
 		case "channels":
 			fp = m.channelFP(it.key)
+		case "channelHistory":
+			fp = m.historyFP(it.key)
 		default:
 			continue
 		}
 		if fp != it.fp {
 			m.invalidate(it.slice, it.key)
 			if it.slice == "messages" {
-				m.invalidate("channelHistory")
+				// the channel's history and its threads', not every one
+				// JS read (each a rebuild in Go)
+				if keys := m.historyKeysOf(it.key); len(keys) > 0 {
+					m.invalidate("channelHistory", keys...)
+				}
 				m.invalidate("reactions")
 			}
 		}
@@ -522,6 +602,7 @@ func (m *mirror) sweep() {
 
 func (m *mirror) onEvent(ev core.Event) {
 	m.noteConv(ev)
+	m.checkGroups()
 	switch ev.Type {
 	case "message", "update", "delete", "sent":
 		ts := ev.TS
@@ -541,8 +622,10 @@ func (m *mirror) onEvent(ev core.Event) {
 		if ev.Type == "message" && ev.Msg != nil && ev.Msg.User != "" {
 			m.stopTyping(ev.Channel, ev.Msg.ThreadTS, ev.Msg.User)
 		}
-	case "evicted":
-		// core trimmed the conversation to Slack's message cache budget
+	case "evicted", "history_changed":
+		// history_changed: Slack rewrote the conversation's history
+		// (core/history_changed.go), and core let go of what it cached
+		// before the change; evicted: core trimmed the conversation to Slack's message cache budget
 		// (core/evict.go): the JS side drops what it cached of it, as
 		// Slack's store drops the evicted messages, and so do the UI's
 		// patched views of them (the pass never trims what's on screen)
@@ -561,15 +644,24 @@ func (m *mirror) onEvent(ev core.Event) {
 		m.invalidate("presence", ev.Users...)
 	case "names":
 		// members (and names) core fetched for lookups that missed: the
-		// ones the JS side read as absent are there now
-		var ids []string
+		// ones the JS side read as absent are there now; and the bots
+		// bots.info answered for (resolveLoop), which state.bots read as
+		// a bare id until now (a relayed post's sender: ShowSendingBot's
+		// badge needs the bot's name or icons)
+		var ids, bots []string
 		for _, id := range ev.Users {
-			if strings.HasPrefix(id, "U") || strings.HasPrefix(id, "W") {
+			switch {
+			case strings.HasPrefix(id, "U") || strings.HasPrefix(id, "W"):
 				ids = append(ids, id)
+			case strings.HasPrefix(id, "B"):
+				bots = append(bots, id)
 			}
 		}
 		if len(ids) > 0 {
 			m.invalidate("members", ids...)
+		}
+		if len(bots) > 0 {
+			m.invalidate("bots", bots...)
 		}
 	case "typing":
 		m.startTyping(ev.Channel, ev.ThreadTS, ev.UserID)
@@ -582,6 +674,12 @@ func (m *mirror) onEvent(ev core.Event) {
 		m.invalidate("unreadCounts")
 	case "presence":
 		m.invalidate("presence", ev.Users...)
+		// the viewer's member carries manual_presence
+		if self := m.t.app.S.SelfID(); slices.Contains(ev.Users, self) {
+			m.invalidate("members", self)
+		}
+	case "team":
+		m.invalidate("teams")
 	case "user":
 		id := ev.UserID
 		if id == "" && ev.User != nil {
@@ -676,6 +774,10 @@ func (m *mirror) noteConv(ev core.Event) {
 		if ev.Channel != "" && ts != "" {
 			m.t.ui.views.bumpConv(ev.Channel, ts)
 		}
+		if ev.Type == "delete" {
+			// and the message slugs linking to it (core.RefsChanged)
+			m.t.ui.views.bumpChange(core.RefsChanged(ev))
+		}
 	}
 	// the rest name a message with nothing in it a conversion reads: a
 	// mark (each read of the open channel's newest message, then Slack's
@@ -739,6 +841,36 @@ func (t *Taut) SetEditing(windowID, ch, ts string, open bool) {
 	t.mirror.invalidate("messageEditWindow")
 }
 
+// viewUIRec is a Channel view's uiState: the message its navigation
+// highlights and starts at ("" for none).
+type viewUIRec struct{ highlight, start string }
+
+// SetViewHighlight is a navigation to channel ch's view as Slack's
+// viewUiState keeps it (client-boot z9hu: an id-keyed store, a navigation
+// adding its view's uiState under the view's id, the channel's for a
+// Channel view: jhdg toMessage's {[channel]: {highlightTs}, ts}). ts is
+// the message a jump highlights (a permalink, a search result), "" for a
+// navigation with no message to start at, which drops the highlight.
+// Slick's HideResolved keeps a highlighted ticket shown.
+func (t *Taut) SetViewHighlight(ch, ts string) {
+	if ch == "" {
+		return
+	}
+	m := t.mirror
+	m.mu.Lock()
+	old, had := m.viewUI[ch]
+	next := viewUIRec{highlight: ts, start: ts}
+	changed := (had || ts != "") && old != next
+	if changed {
+		m.viewUI[ch] = next
+	}
+	m.mu.Unlock()
+	if changed && t.Started() {
+		m.invalidate("viewUiState")
+		t.retellHistory(ch) // a jump waits for the list's history as the patches see it now
+	}
+}
+
 // SetSearchResults shows a search response (Slack's search.modules /
 // search.messages JSON) to plugins under searchResults[instance].
 func (t *Taut) SetSearchResults(instance string, response json.RawMessage) {
@@ -796,7 +928,7 @@ func (m *mirror) keys(slice string) []string {
 		m.mu.Unlock()
 		return a.S.UserIDs()
 	case "messages":
-		return a.S.MessageChannels()
+		return m.messageChannels()
 	case "channelHistory":
 		var out []string
 		for _, ch := range a.S.MessageChannels() {
@@ -807,14 +939,20 @@ func (m *mirror) keys(slice string) []string {
 		}
 		return out
 	case "reactions":
-		// Slack's reactions slice: _rxn_key → the message's reactions
+		// Slack's reactions slice: _rxn_key → the message's reactions;
+		// the store's messages read in place, as bucket would list them
+		// (the timeline's copy first), not each channel's converted
 		var out []string
-		for _, ch := range a.S.MessageChannels() {
-			for ts, msg := range m.bucket(ch) {
-				if mm, ok := msg.(map[string]any); ok && mm["reactions"] != nil {
-					out = append(out, "message-"+ts+"-"+ch)
+		for _, ch := range m.messageChannels() {
+			seen := map[string]bool{}
+			a.S.VisitMessages(ch, func(string) {}, func(sm *slack.Message) {
+				if !seen[sm.TS] {
+					seen[sm.TS] = true
+					if len(sm.Reactions) > 0 {
+						out = append(out, "message-"+sm.TS+"-"+ch)
+					}
 				}
-			}
+			})
 		}
 		sort.Strings(out)
 		return out
@@ -872,7 +1010,7 @@ func (m *mirror) get(slice, key string) any {
 		m.watch("members", key, m.memberFP(key))
 		return m.member(u)
 	case "messages":
-		b := m.bucket(key)
+		b := m.bucketJSON(key)
 		m.watch("messages", key, m.messagesFP(key))
 		if b == nil {
 			return nil
@@ -884,39 +1022,56 @@ func (m *mirror) get(slice, key string) any {
 		if !ok || i < 0 {
 			return nil
 		}
-		msg, _ := m.bucket(rest[i+1:])[rest[:i]].(map[string]any)
-		if msg == nil || msg["reactions"] == nil {
+		// the one message, not its channel's bucket, with bucket's
+		// precedence: the timeline, windows, threads, then the messages
+		// fetched by id (Activity, Saved, the Threads view), which
+		// keys("reactions") lists too and Find leaves out
+		sm, ok := a.S.FindHeld(rest[i+1:], rest[:i])
+		if !ok || len(sm.Reactions) == 0 {
 			return nil
 		}
-		return msg["reactions"]
+		return messageJSON(rest[i+1:], &sm)["reactions"]
 	case "bots":
 		bi, ok := a.S.Bot(key)
 		if !ok {
 			return nil
 		}
-		bot := map[string]any{"id": key, "name": bi.Name, "deleted": false}
+		bot := map[string]any{"id": key, "name": bi.Name, "deleted": bi.Deleted}
+		if bi.UserID != "" {
+			bot["user_id"] = bi.UserID
+		}
+		if bi.AppID != "" {
+			bot["app_id"] = bi.AppID
+		}
+		if bi.TeamID != "" {
+			bot["team_id"] = bi.TeamID
+		}
+		if bi.Workflow {
+			bot["is_workflow_bot"] = true
+		}
 		if bi.Icon != "" {
 			bot["icons"] = map[string]any{"image_36": bi.Icon, "image_48": bi.Icon, "image_72": bi.Icon}
 		}
 		return pruneEmpty(bot, false)
 	case "membershipCounts":
+		// users/counts' answer only, as Slack's store holds it: nothing
+		// until it answers (conversations.info's num_members would make
+		// the count change once it does, and a plugin keyed on it start
+		// over: OnlineCount listing a channel's people twice)
 		n, ok := a.MemberCountCached(key)
-		guests, apps := 0, 0
-		if ok {
-			guests, apps = a.GuestCountCached(key), a.AppCountCached(key)
-		}
 		if !ok {
-			c, have := a.S.Conv(key)
-			if !have || c.NumMembers == 0 {
-				return nil
-			}
-			n = c.NumMembers
+			return nil
 		}
+		guests, apps := a.GuestCountCached(key), a.AppCountCached(key)
 		team := a.C.Creds.EnterpriseID
 		if team == "" {
 			team = a.C.Creds.Team
 		}
-		return map[string]any{"counts": map[string]any{"member_count": n, "current_team_member_count": n, "restricted_member_count": guests, "app_count": apps, "member_count_by_team": map[string]int{team: n}}}
+		byTeam := map[string]int{team: n}
+		if mc, ok := a.MemberCountsCached(key); ok && len(mc.ByTeam) > 0 {
+			byTeam = mc.ByTeam
+		}
+		return map[string]any{"counts": map[string]any{"member_count": n, "current_team_member_count": n, "restricted_member_count": guests, "app_count": apps, "member_count_by_team": byTeam}}
 	case "membership":
 		out := map[string]membershipRec{}
 		if c, ok := a.S.Conv(key); ok {
@@ -976,12 +1131,27 @@ func (m *mirror) get(slice, key string) any {
 		defer a.S.RUnlock()
 		for _, g := range a.S.Groups {
 			if g.ID == key {
-				return map[string]any{"id": g.ID, "handle": g.Handle, "name": g.Name, "description": g.Description, "user_count": g.UserCount,
-					"date_delete": g.DateDelete, "is_usergroup": true, "is_subteam": true, "_name_lc": strings.ToLower(g.Name), "isNonExistent": false}
+				e := toMap(g)
+				e["is_usergroup"], e["is_subteam"], e["isNonExistent"] = true, true, false
+				e["_name_lc"] = strings.ToLower(g.Name)
+				// the members and default channels, once fetched
+				// (BetterMentions takes users when it lists user_count)
+				if ids, ok := a.S.GroupUsersLocked(g.ID); ok {
+					e["users"] = append([]string{}, ids...)
+				}
+				if ids, ok := a.S.GroupChannelsLocked(g.ID); ok {
+					e["prefs"] = map[string]any{"channels": append([]string{}, ids...)}
+				}
+				return e
 			}
 		}
 		return nil
 	case "channelHistory":
+		// watched like messages: a history core loads with no event (a
+		// channel's first load, a page) changes what JS read, and Slack's
+		// reducer makes the slice the load's. A copy read before the load
+		// listed nothing, so HideResolved, filtering it, hid nothing
+		m.watch("channelHistory", key, m.historyFP(key))
 		return m.history(key)
 	case "teams":
 		return m.team(key)
@@ -1067,6 +1237,21 @@ func (m *mirror) get(slice, key string) any {
 			out[k] = v
 		}
 		return out
+	case "viewUiState":
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		out := make(map[string]any, len(m.viewUI))
+		for ch, v := range m.viewUI {
+			ui := map[string]any{ch: map[string]any{}}
+			if v.highlight != "" {
+				ui[ch] = map[string]any{"highlightTs": v.highlight}
+			}
+			if v.start != "" {
+				ui["ts"] = v.start
+			}
+			out[ch] = ui
+		}
+		return out
 	case "searchResults":
 		m.mu.Lock()
 		defer m.mu.Unlock()
@@ -1088,7 +1273,13 @@ func (m *mirror) get(slice, key string) any {
 			}
 		}
 		return map[string]any{"totalUnreads": total, "totalUnreadsInChannels": total, "totalUnreadChannelConversations": chans}
-	case "huddles", "messagesMeta", "threadSub", "userGroupMembership":
+	case "userGroupMembership":
+		out := map[string]any{}
+		for _, id := range a.S.MyUsergroupIDs() {
+			out[id] = map[string]bool{"isMember": true}
+		}
+		return out
+	case "huddles", "messagesMeta", "threadSub":
 		return map[string]any{}
 	}
 	return nil
@@ -1236,20 +1427,38 @@ func (m *mirror) member(u *slack.User) map[string]any {
 	}
 	if u.ID == m.t.app.S.SelfID() {
 		e["is_self"] = true
-		mp := "active"
+		// what the viewer chose, not their presence: an idle viewer is
+		// away without having set themselves away (OfficeHours)
 		m.t.app.S.RLock()
-		if m.t.app.S.Presence[u.ID] == "away" {
-			mp = "away"
+		mp := m.t.app.S.Self.ManualPresence
+		if mp == "" {
+			mp = u.ManualPresence
+		}
+		if mp == "" && m.t.app.S.Presence[u.ID] == "away" {
+			mp = "away" // nothing has said yet
 		}
 		m.t.app.S.RUnlock()
+		if mp == "" {
+			mp = "active"
+		}
 		e["manual_presence"] = mp
 	}
 	return e
 }
 
-// messageJSON is a stored message as Slack's store keeps it.
+// messageJSON is a stored message as Slack's store keeps it. Its text
+// and blocks go as the store holds them, the text the store's string and
+// the blocks Slack's own JSON, not through toMap's encode and decode: a
+// message of 908,000 characters made 6 MB of garbage each time a plugin
+// read its channel.
 func messageJSON(ch string, sm *slack.Message) map[string]any {
-	e := toMap(sm)
+	small := *sm
+	small.Text, small.Blocks = "", nil
+	e := toMap(&small)
+	e["text"] = sm.Text
+	if len(sm.Blocks) > 0 {
+		e["blocks"] = sm.Blocks
+	}
 	// attachments exactly as Slack sent them (the typed ones drop fields
 	// and add zero values); blocks, metadata and bot_profile are already
 	// Slack's own JSON
@@ -1264,6 +1473,19 @@ func messageJSON(ch string, sm *slack.Message) map[string]any {
 	}
 	if files, ok := e["files"]; ok {
 		e["files"] = pruneEmpty(files, true)
+		// a file's initial_comment is Slack's own object (an old
+		// file_share's comment), not pruned: empty fields in it stay
+		if fs, ok := e["files"].([]any); ok && len(fs) == len(sm.Files) {
+			for i := range sm.Files {
+				f, ok := fs[i].(map[string]any)
+				if raw := sm.Files[i].InitialComment; ok && len(raw) > 0 {
+					var v any
+					if json.Unmarshal(raw, &v) == nil {
+						f["initial_comment"] = v
+					}
+				}
+			}
+		}
 	}
 	if bp, ok := e["bot_profile"]; ok {
 		e["bot_profile"] = pruneEmpty(bp, false)
@@ -1318,18 +1540,54 @@ func pruneEmpty(v any, zeros bool) any {
 	return v
 }
 
-// bucket is messages[ch]: the cached timeline plus open threads' replies.
+// messageChannels are messages' keys: the conversations with a timeline,
+// a jump's window or a cached thread, and those with messages fetched by
+// id.
+func (m *mirror) messageChannels() []string {
+	a := m.t.app
+	out := a.S.MessageChannels()
+	seen := make(map[string]bool, len(out))
+	for _, ch := range out {
+		seen[ch] = true
+	}
+	for _, ch := range a.S.FetchedChannels() {
+		if !seen[ch] {
+			out = append(out, ch)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// bucket is messages[ch]: the cached timeline, a jump's windows, open
+// threads' replies, and the messages fetched by id. Slack keeps one
+// messages store: every channelHistory slice's messages are in it, and a
+// message fetched by id (fetchObjectWithId: Activity's and Saved's rows,
+// the Threads view) lands in it beside them, so a plugin patching the
+// slice (Censorship, ShowRealUser) reaches all of them there; built from
+// the timeline and threads alone, a jump's window and such messages never
+// got a view (store.WindowsIn, store.FetchedIn). A message several hold
+// is the timeline's, a window's, a thread's, then the fetched copy.
 func (m *mirror) bucket(ch string) map[string]any {
 	a := m.t.app
 	tl := a.S.Timeline(ch)
+	wins := a.S.WindowsIn(ch)
 	threads := a.S.ThreadsIn(ch)
-	if tl == nil && len(threads) == 0 {
+	fetched := a.S.FetchedIn(ch)
+	if tl == nil && len(wins) == 0 && len(threads) == 0 && len(fetched) == 0 {
 		return nil
 	}
 	out := map[string]any{}
 	if tl != nil {
 		for i := range tl.Msgs {
 			out[tl.Msgs[i].TS] = messageJSON(ch, &tl.Msgs[i])
+		}
+	}
+	for _, w := range wins {
+		for i := range w.Msgs {
+			if _, ok := out[w.Msgs[i].TS]; !ok {
+				out[w.Msgs[i].TS] = messageJSON(ch, &w.Msgs[i])
+			}
 		}
 	}
 	for _, msgs := range threads {
@@ -1339,7 +1597,167 @@ func (m *mirror) bucket(ch string) map[string]any {
 			}
 		}
 	}
+	for i := range fetched { // a window's or a thread's copy wins
+		if _, ok := out[fetched[i].TS]; !ok {
+			out[fetched[i].TS] = messageJSON(ch, &fetched[i])
+		}
+	}
 	return out
+}
+
+// bucketJSON is bucket as the JSON the host hands JS: the same messages
+// in the same order of precedence, each one's text and blocks written
+// into the output as they are rather than through encoding/json, which
+// copies a map's strings through its reflection and re-validates every
+// RawMessage (a 908,000-character message's text and blocks are 1.9 MB:
+// a channel of them made gigabytes of garbage a read). nil when the
+// channel holds no messages.
+func (m *mirror) bucketJSON(ch string) json.RawMessage {
+	a := m.t.app
+	tl := a.S.Timeline(ch)
+	wins := a.S.WindowsIn(ch)
+	threads := a.S.ThreadsIn(ch)
+	fetched := a.S.FetchedIn(ch)
+	if tl == nil && len(wins) == 0 && len(threads) == 0 && len(fetched) == 0 {
+		return nil
+	}
+	var all []*slack.Message
+	seen := map[string]bool{}
+	add := func(sm *slack.Message) {
+		if !seen[sm.TS] {
+			seen[sm.TS] = true
+			all = append(all, sm)
+		}
+	}
+	if tl != nil {
+		for i := range tl.Msgs {
+			add(&tl.Msgs[i])
+		}
+	}
+	for _, w := range wins {
+		for i := range w.Msgs {
+			add(&w.Msgs[i])
+		}
+	}
+	for _, msgs := range threads {
+		for i := range msgs {
+			add(&msgs[i])
+		}
+	}
+	for i := range fetched { // a window's or a thread's copy wins
+		add(&fetched[i])
+	}
+	// each message's JSON is encoding/json's of its map, keys sorted,
+	// with its text and blocks written in their places: marshalled with a
+	// sentinel for each, then the sentinel's bytes swapped for them
+	type part struct {
+		ts     string
+		small  []byte // the message, sentinels for its text and blocks
+		text   string
+		blocks json.RawMessage
+	}
+	parts := make([]part, 0, len(all))
+	n := 2
+	for _, sm := range all {
+		e := messageJSON(ch, sm)
+		text, _ := e["text"].(string)
+		blocks, _ := e["blocks"].(json.RawMessage)
+		e["text"] = bucketTextMark
+		if len(blocks) > 0 {
+			e["blocks"] = bucketBlocksMark
+		} else {
+			delete(e, "blocks")
+		}
+		small, err := json.Marshal(e)
+		if err != nil || len(small) < 2 {
+			continue
+		}
+		parts = append(parts, part{ts: sm.TS, small: small, text: text, blocks: blocks})
+		n += len(sm.TS) + len(small) + len(text) + len(text)/8 + len(blocks) + 32
+	}
+	// the messages in ts order, as encoding/json writes a map's keys (the
+	// order JS's Object.keys sees them)
+	sort.Slice(parts, func(i, j int) bool { return parts[i].ts < parts[j].ts })
+	out := make([]byte, 0, n)
+	out = append(out, '{')
+	for i, p := range parts {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = appendJSONString(out, p.ts)
+		out = append(out, ':')
+		rest := p.small
+		for len(rest) > 0 {
+			ti, bi := bytes.Index(rest, bucketTextMark), bytes.Index(rest, bucketBlocksMark)
+			switch {
+			case ti >= 0 && (bi < 0 || ti < bi):
+				out = append(out, rest[:ti]...)
+				out = appendJSONString(out, p.text)
+				rest = rest[ti+len(bucketTextMark):]
+			case bi >= 0:
+				out = append(out, rest[:bi]...)
+				out = append(out, p.blocks...) // the store's blocks: Slack's JSON, decoded once already
+				rest = rest[bi+len(bucketBlocksMark):]
+			default:
+				out = append(out, rest...)
+				rest = nil
+			}
+		}
+	}
+	out = append(out, '}')
+	return out
+}
+
+// bucketTextMark and bucketBlocksMark stand for a message's text and
+// blocks while bucketJSON marshals the rest of it (strings no message
+// holds: a NUL each side).
+var (
+	bucketTextMark   = json.RawMessage(`"\u0000clack-bucket-text\u0000"`)
+	bucketBlocksMark = json.RawMessage(`"\u0000clack-bucket-blocks\u0000"`)
+)
+
+// appendJSONString appends s as a JSON string: quote, backslash and
+// control characters escaped, invalid UTF-8 as U+FFFD (encoding/json's
+// rules, without its HTML escapes, which JSON.parse doesn't need).
+func appendJSONString(b []byte, s string) []byte {
+	const hex = "0123456789abcdef"
+	b = append(b, '"')
+	start := 0
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c < utf8.RuneSelf {
+			if c >= 0x20 && c != '"' && c != '\\' {
+				i++
+				continue
+			}
+			b = append(b, s[start:i]...)
+			switch c {
+			case '"', '\\':
+				b = append(b, '\\', c)
+			case '\n':
+				b = append(b, '\\', 'n')
+			case '\r':
+				b = append(b, '\\', 'r')
+			case '\t':
+				b = append(b, '\\', 't')
+			default:
+				b = append(b, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
+			}
+			i++
+			start = i
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b = append(b, s[start:i]...)
+			b = append(b, `\ufffd`...)
+			i += size
+			start = i
+			continue
+		}
+		i += size
+	}
+	return append(append(b, s[start:]...), '"')
 }
 
 // history is channelHistory[ch] or channelHistory[ch-threadTs].
@@ -1349,26 +1767,116 @@ func (m *mirror) history(key string) any {
 	var ts []string
 	reachedStart := false
 	if isThread {
-		msgs, ok := a.S.Thread(ch, thread)
+		// the thread's slices as its replies reads left them (store
+		// thread_slices.go: Slack's channelHistory[threadKey])
+		sls, rs, re, pre, ok := a.S.ThreadHistory(ch, thread)
 		if !ok {
 			return nil
 		}
-		for _, x := range msgs {
-			ts = append(ts, x.TS)
+		out := make([]any, 0, len(sls))
+		for _, x := range sls {
+			tss := x.TSs
+			if tss == nil {
+				tss = []string{}
+			}
+			sl := map[string]any{"timestamps": tss, "start": nil, "end": nil}
+			if x.Start != "" {
+				sl["start"] = x.Start
+			}
+			if x.End != "" {
+				sl["end"] = x.End
+			}
+			out = append(out, sl)
 		}
-		reachedStart = true
+		return map[string]any{"reachedStart": rs, "reachedEnd": re, "slices": out, "prevReachedEnd": pre}
 	} else {
 		tl := a.S.Timeline(ch)
-		if tl == nil {
+		wins := a.S.WindowsIn(ch)
+		if tl == nil && len(wins) == 0 {
 			return nil
+		}
+		// a jump's windows first, oldest first (each older than the
+		// timeline, which one joins once they meet), each a slice of its
+		// own: its range, the stretch it holds whole (createSlice's
+		// oldest and latest); the timeline's slice last
+		var slices []any
+		for _, w := range wins {
+			var wts []string
+			for i := range w.Msgs {
+				if x := &w.Msgs[i]; x.ThreadTS == "" || x.ThreadTS == x.TS || x.Subtype == "thread_broadcast" {
+					wts = append(wts, x.TS)
+				}
+			}
+			slices = append(slices, historySlice(wts, w.Start, w.End))
+		}
+		if len(wins) > 0 {
+			reachedStart = !wins[0].HasOlder
+		}
+		if tl == nil {
+			// only windows: the newest messages aren't loaded
+			return map[string]any{"reachedStart": reachedStart, "reachedEnd": false, "slices": slices, "prevReachedEnd": false}
 		}
 		for _, x := range tl.Msgs {
 			if x.ThreadTS == "" || x.ThreadTS == x.TS || x.Subtype == "thread_broadcast" {
 				ts = append(ts, x.TS)
 			}
 		}
-		reachedStart = !tl.HasMore
+		if len(wins) == 0 {
+			reachedStart = !tl.HasMore
+		}
+		slices = append(slices, historySlice(ts, "", ""))
+		return map[string]any{"reachedStart": reachedStart, "reachedEnd": true, "slices": slices, "prevReachedEnd": true}
 	}
+}
+
+// historyFP fingerprints channelHistory[key] as history lists it: its
+// slices' ranges and their messages' timestamps, the ones history lists
+// (a load, a page, a window or a new message changes it, an edit or a
+// reaction doesn't). A channel's in place (VisitHistory); a thread's from
+// its slices.
+func (m *mirror) historyFP(key string) uint64 {
+	a := m.t.app
+	h := fnv64a(fnvOffset64)
+	flag := func(b bool) {
+		if b {
+			h.str("+")
+		} else {
+			h.str("-")
+		}
+	}
+	ch, thread, isThread := strings.Cut(key, "-")
+	if isThread {
+		sls, rs, re, pre, ok := a.S.ThreadHistory(ch, thread)
+		if !ok {
+			return 0
+		}
+		flag(rs)
+		flag(re)
+		flag(pre)
+		for _, x := range sls {
+			h.str("|" + x.Start + ":" + x.End + "|")
+			for _, ts := range x.TSs {
+				h.str(ts)
+				h.str(",")
+			}
+		}
+		return uint64(h)
+	}
+	a.S.VisitHistory(ch, func(start, end string, older bool) {
+		h.str("|" + start + ":" + end + "|")
+		flag(older)
+	}, func(x *slack.Message) {
+		if x.ThreadTS == "" || x.ThreadTS == x.TS || x.Subtype == "thread_broadcast" {
+			h.str(x.TS)
+			h.str(",")
+		}
+	})
+	return uint64(h)
+}
+
+// historySlice is a channelHistory slice: its timestamps, and its start
+// and end (the range given, else its first and last timestamp).
+func historySlice(ts []string, start, end string) map[string]any {
 	if ts == nil {
 		ts = []string{}
 	}
@@ -1376,7 +1884,13 @@ func (m *mirror) history(key string) any {
 	if len(ts) > 0 {
 		slice["start"], slice["end"] = ts[0], ts[len(ts)-1]
 	}
-	return map[string]any{"reachedStart": reachedStart, "reachedEnd": true, "slices": []any{slice}, "prevReachedEnd": true}
+	if start != "" {
+		slice["start"] = start
+	}
+	if end != "" {
+		slice["end"] = end
+	}
+	return slice
 }
 
 func (m *mirror) teamIDs() []string {
@@ -1417,15 +1931,27 @@ func (m *mirror) userPrefs() map[string]any {
 	if p.DisplayRealNames {
 		realNames = 1
 	}
-	return map[string]any{
+	// Slack's userPrefs is users.prefs.get's whole map (plugins read
+	// msg_input_sticky_composer, huddles_mute_by_default, dnd_end_hour, …);
+	// the ones Clack parses go over it, with their defaults
+	out := map[string]any{}
+	for k, v := range m.t.app.S.RawPrefsCopy() {
+		out[k] = v
+	}
+	for k, v := range map[string]any{
 		"emoji_mode": p.EmojiMode, "preferred_skin_tone": p.SkinTone, "time24": p.Time24,
 		"display_real_names_override": realNames, "display_real_names": p.DisplayRealNames, "jumbomoji": p.Jumbomoji,
 		"convert_emoticons": p.ConvertEmoticons, "sidebar_behavior": p.SidebarBehavior, "channel_sort": p.ChannelSort,
 		"locale": p.Locale, "theme": p.Theme, "dark_mode": p.DarkMode, "sidebar_theme": p.SidebarTheme,
 		"messages_theme": p.MessagesTheme, "enter_is_special_in_tbt": p.EnterIsSpecial, "show_typing": p.ShowTyping,
 		"color_names_in_list": p.ColorNames, "muted_channels": muted, "global_desktop": p.GlobalDesktop,
-		"emoji_use": "{}",
+	} {
+		out[k] = v
 	}
+	if _, ok := out["emoji_use"]; !ok {
+		out["emoji_use"] = "{}"
+	}
+	return out
 }
 
 func (m *mirror) sections() map[string]any {
@@ -1576,6 +2102,69 @@ func (m *mirror) memberFP(id string) uint64 {
 	return uint64(h)
 }
 
+func (h *fnv64a) bytes(b []byte) {
+	for _, c := range b {
+		*h ^= fnv64a(c)
+		*h *= fnvPrime64
+	}
+}
+
+func (h *fnv64a) u64(v uint64) {
+	for i := 0; i < 8; i++ {
+		*h ^= fnv64a(byte(v >> (8 * i)))
+		*h *= fnvPrime64
+	}
+}
+
+func (h *fnv64a) bool(v bool) {
+	if v {
+		*h ^= 1
+	} else {
+		*h ^= 0
+	}
+	*h *= fnvPrime64
+}
+
+func (h *fnv64a) optBool(p *bool) {
+	if p == nil {
+		*h ^= 2
+	} else if *p {
+		*h ^= 1
+	} else {
+		*h ^= 0
+	}
+	*h *= fnvPrime64
+}
+
+func (h *fnv64a) sep() {
+	*h ^= 0xff
+	*h *= fnvPrime64
+}
+
+func (h *fnv64a) strSep(s string) {
+	h.str(s)
+	h.sep()
+}
+
+func (h *fnv64a) strs(xs []string) {
+	h.int(len(xs))
+	h.sep()
+	for _, s := range xs {
+		h.strSep(s)
+	}
+}
+
+func (h *fnv64a) purpose(p *slack.Purpose) {
+	if p == nil {
+		h.bool(false)
+		return
+	}
+	h.bool(true)
+	h.strSep(p.Value)
+	h.strSep(p.Creator)
+	h.u64(uint64(p.LastSet))
+}
+
 func (m *mirror) channelFP(id string) uint64 {
 	c, ok := m.t.app.S.Conv(id)
 	if !ok {
@@ -1583,10 +2172,50 @@ func (m *mirror) channelFP(id string) uint64 {
 			return 0
 		}
 	}
-	h := fnv.New64a()
-	b, _ := json.Marshal(c)
-	h.Write(b)
-	return h.Sum64()
+	// Hash fields in place with zero allocations: sweep() runs every 750ms
+	// across every watched channel, and json.Marshal(c) here allocated GBs
+	// of idle garbage on large workspaces.
+	h := fnvOffset64
+	h.strSep(c.ID)
+	h.strSep(c.Name)
+	h.bool(c.IsChannel)
+	h.bool(c.IsGroup)
+	h.bool(c.IsIM)
+	h.bool(c.IsMPIM)
+	h.bool(c.IsPrivate)
+	h.bool(c.IsArchived)
+	h.bool(c.IsGeneral)
+	h.bool(c.IsMember)
+	h.bool(c.IsExtShared)
+	h.bool(c.IsOrgShared)
+	h.bool(c.IsFile)
+	h.bool(c.IsOrgMandatory)
+	h.bool(c.IsOrgDefault)
+	h.strSep(c.User)
+	h.u64(uint64(c.Created))
+	h.strSep(c.Creator)
+	h.int(c.NumMembers)
+	h.sep()
+	h.purpose(c.Topic)
+	h.purpose(c.Purpose)
+	h.strSep(c.LastRead)
+	h.bytes(c.Latest)
+	h.sep()
+	h.strs(c.Members)
+	h.bytes(c.Properties)
+	h.sep()
+	h.u64(math.Float64bits(c.Priority))
+	h.bool(c.IsOpen)
+	h.strSep(c.ContextTeamID)
+	h.bool(c.IsFrozen)
+	h.bool(c.IsPendingExtShared)
+	h.strs(c.InternalTeamIDs)
+	h.strs(c.ConnectedTeamIDs)
+	h.optBool(c.IsReadOnly)
+	h.optBool(c.IsThreadOnly)
+	h.bool(c.IsNonThreadable)
+	h.strSep(c.ConversationHostID)
+	return uint64(h)
 }
 
 // SlackMessage is message ts in ch as Slack's store keeps it (what thunks

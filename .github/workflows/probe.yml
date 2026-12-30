@@ -1,9 +1,6 @@
 name: core-probe
 # Builds the internal/core live probe (a developer tool; not shipped).
 on:
-  push:
-    branches: [backend]
-    paths: ['internal/**', 'go.mod', 'go.sum', '.github/workflows/probe.yml']
   workflow_dispatch:
 permissions:
   contents: read

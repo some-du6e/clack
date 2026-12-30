@@ -2,13 +2,17 @@ package messages
 
 import (
 	"encoding/json"
+	"gioui.org/f32"
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
 	"gioui.org/op/clip"
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"image"
 	"image/color"
+	"log"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +25,9 @@ import (
 	"gioui.org/widget"
 
 	"github.com/some-du6e/clack/internal/core"
+	"github.com/some-du6e/clack/internal/expandable"
 	"github.com/some-du6e/clack/internal/i18n"
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
@@ -59,15 +65,34 @@ import (
 // Unpatched, every boundary is one atomic load and the natives get nil
 // props.
 type row struct {
-	ts  string
-	rev uint32
-	bk  bkState      // live Block Kit elements (blockkit.go)
-	src core.Message // the message as core has it
-	m   core.Message // what the row draws: src, or src with a plugin's msg
+	// fileRemovesOpt's last answer and what it was for
+	frKey fileRemovesKey
+	frSet bool
+	frVal string
+	ts    string
+	rev   uint32
+	bk    bkState // live Block Kit elements (blockkit.go)
+	// media is the row's video players (MediaHost), for mediaKey's list,
+	// conversation and message
+	media    richview.Media
+	mediaKey string
+	// bkView is the row's drawing of its message's elements
+	// (blockkit.InView): its plans' toggles and height transitions are
+	// its own, apart from the same message elsewhere (a thread's root in
+	// the channel and in the pane)
+	bkView uint64
+	src    core.Message // the message as core has it
+	m      core.Message // what the row draws: src, or src with a plugin's msg
 
 	rv      *richview.View
 	handler richHandler
 	drawn   time.Time // last frame the row was laid out (sweepRows)
+	// hlDrawn: the jump highlight's strength the row last painted (0..1,
+	// highlightAlpha), for SenderView
+	hlDrawn float32
+	// under is the row's fill as last painted (paintRowFill), opaque: its
+	// see-through fills blend over it (seeFill, richview's SetUnder)
+	under color.NRGBA
 
 	// find in thread (thread_find.go): the query the body marks
 	// (findInThreadHighlightWords) and whether the row is the current
@@ -97,18 +122,32 @@ type row struct {
 	name      string
 	avatar    string
 	statusURL string
-	huddle    string // the huddle channel while the sender is in one (headphones by the name)
-	bot       bool
-	badge     string // the sender's app badge (core.SenderBadge: APP, AGENT, WORKFLOW…; "" for people)
+	// the custom status's Tooltip (BaseCustomStatus; status_tip.go): its
+	// text, expiration and the emoji's name for a status without text;
+	// the pointer over the icon (statusHov, statusPt in the icon's box,
+	// statusSize), drawn this frame (statusDrawn)
+	statusText, statusName string
+	statusExp              int64
+	statusTag              int
+	statusHov, statusDrawn bool
+	statusPt               f32.Point
+	statusSize             image.Point
+	huddle                 string // the huddle channel while the sender is in one (headphones by the name)
+	bot                    bool
+	extTeam                string           // an external sender's organization (core.SenderTeam), "" for none
+	teamBadge              popups.TeamBadge // its icon on the avatar, or before the name in Compact
+	badge                  string           // the sender's app badge (core.SenderBadge: APP, AGENT, WORKFLOW…; "" for people)
 
 	needChan bool   // body mentions channels not resolved yet
 	allRich  bool   // richRaw's blocks are all rich_text (Compact: the text runs on after the sender)
 	richRaw  []byte // the msg.blocks allRich was read from
 
 	nameBtn, avatarBtn widget.Clickable
+	askBot             func() string     // askedBotFn's
 	nameHov, avatarHov hovercard.Trigger // Slack's ProfileHoverTrigger on both
 	nameCtx, avatarCtx ctxTag            // right-click → the member context menu
 	threadBtn          widget.Clickable
+	barCancelAt        time.Time // the last cancelled reply bar press logged (logBarCancels)
 	broadcastBtn       widget.Clickable
 	newerBtn           widget.Clickable // ThreadBroadcastFooter's "View newer replies" (broadcast_footer.go)
 	newerRect          image.Rectangle  // its box (row-local), empty when not drawn
@@ -118,10 +157,25 @@ type row struct {
 	pinnedHov          hovercard.Trigger
 	addReact           widget.Clickable
 	groups             []reactGroup // getReactionGroups over m.Reactions (reaction_groups.go), one pill each
-	pills              []reactPill
-	reactExpand        widget.Clickable // ReactionBar's "N more" / "Show less"
-	reactExpanded      bool             // the bar's isExpanded (Slack keeps it per message)
-	expandTip          popups.TipState
+	// pills are the groups' pills in group order, each kept by its
+	// group's emoji (pillBy) as Slack keys its Reaction elements: a pill
+	// pressed while another group comes or goes stays that emoji's, at
+	// the same address, so its release is its own click
+	pills       []*reactPill
+	pillBy      map[string]*reactPill
+	reactExpand widget.Clickable // ReactionBar's "N more" / "Show less"
+	// ReactionBar's own state (getDerivedStateFromProps, reactionCollapse):
+	// collapsed, the viewer's reactions when it last derived, and what it
+	// derived from (a change re-renders it: the reactions, isExpanded, the
+	// bar's width)
+	rxInit      bool
+	rxCollapsed bool
+	rxSel       []string
+	rxSig       string
+	expandTip   popups.TipState
+	addTip      popups.TipState // ReactionAddButton's "Add reaction…"
+	tsTip       tsTipper        // the header's Timestamp tooltip (timestamp_tip.go)
+	compactTip  tsTipper        // the gutter's
 
 	// the broadcast's root preview (rootPreview), looked up once per list
 	// snapshot
@@ -134,9 +188,24 @@ type row struct {
 
 	// geometry of the last layout (row-local), for overlays
 	reactRects []image.Rectangle
-	addRect    image.Rectangle
-	height     int
+	// reactOff is !canReact (canAddReaction), as the bar last laid out:
+	// the pills are disabled (.c-reaction:disabled, pointer-events none)
+	reactOff bool
+	// laidPill is the pill whose Reaction slot the last laid-out bar
+	// child drew (-1 none): a plugin's ReactionBar children map to their
+	// pills through it, for the tooltip (layoutReactionBar)
+	laidPill int
+	// laidPills counts the pills the bar child drew
+	laidPills int
+	addRect   image.Rectangle
+	height    int
 
+	// selW is the text column's width: Slack's rich_text sections are
+	// blocks across it, so a press anywhere right of the text, past the
+	// end of a line, starts a selection there (Chromium hit-tests the
+	// block: LayoutBlockFlow PositionForPoint, then the nearest line's
+	// end). bodyRect is only as wide as the widest line.
+	selW int
 	// plugin state (patched path only)
 	rc *rowCtx // this frame's inputs, for the natives
 	// truncate: in a thread pane, long Block Kit sections cut at "Show
@@ -145,12 +214,18 @@ type row struct {
 
 	// plugin view of the message (taut patchMessageText…), see applyView;
 	// viewConv: the serial of the view's conversion it last compared
-	viewAt    time.Time
-	viewRev   uint32
-	viewed    bool
-	vmsg      *core.Message // the view itself (viewed): what the overrides lay over
-	viewWait  bool          // unviewed, a new revision (or a new row): its source until JS's copy of it is ready
-	viewReady bool          // the view it last read was ready (MessageViewState)
+	viewAt   time.Time
+	viewRev  uint32
+	viewed   bool
+	vmsg     *core.Message // the view itself (viewed): what the overrides lay over
+	viewWait bool          // unviewed, a new revision (or a new row): its source until JS's copy of it is ready
+	// heldTil: an edit's row the plugins left alone draws the view of
+	// the revision before (the text it drew) while JS answers for the
+	// edit under plugins that rewrite text (taut TextRewrites), until then
+	// at most (taut.EditHold)
+	heldTil   time.Time
+	viewReady bool // the view it last read was ready (MessageViewState)
+	viewAwait bool // … and JS still owes an answer for it (the open hold: open_hold.go)
 	viewConv  uint64
 	// need is the EmitSeq of the core event that wrote its message
 	// (entry.seq; a load's: core's EmitSeq as it came back): JS's copy is
@@ -258,6 +333,40 @@ type reactPill struct {
 	r   *row
 	i   int // the group, r.groups[i]
 	btn widget.Clickable
+	// where the pointer is on the pill, and the pill's size, for its
+	// ReactionTip when a plugin's bar child holds several pills and its
+	// box is no one pill's (pillPointer)
+	ptTag  int
+	pt     f32.Point
+	ptSize image.Point
+	// what a Reaction patch took out of the group (override): how much
+	// less its count shows, and the reactors it dropped
+	cut    int
+	hidden []string
+	// the native pill's parts as content laid them out last, in the
+	// pill's coordinates (reaction_menu.go): each emoji's <img> and the
+	// count's text; none when a plugin's children drew the pill
+	emojiAt []pillEmoji
+	countAt image.Rectangle
+	// the children a plugin's tree drew (a patched Reaction or
+	// ReactionBar): a right-click tag over each emoji and the count, and
+	// what the last context press there was on (reaction_menu.go)
+	emojiTags map[string]*ctxTag
+	countTag  ctxTag
+	ctxPart   pillPart
+}
+
+// pillPart is the part of a plugin-drawn pill a context press was on.
+type pillPart struct {
+	on    bool
+	count bool   // the count, else an emoji
+	url   string // the emoji's image
+}
+
+// pillEmoji is one emoji image in a reaction pill.
+type pillEmoji struct {
+	r   image.Rectangle
+	url string
 }
 
 // rowCtx carries per-frame inputs to a row layout.
@@ -294,6 +403,12 @@ type rowCtx struct {
 	// hiddenUser: the sender is someone the viewer hid (isUserHidden);
 	// unhidden: this message was shown anyway (hidden_msg.go)
 	hiddenUser, unhidden bool
+	// where the list is putting the row being laid out (listState.itemEdge):
+	// its top on screen, or its bottom with edgeBottom, in a list viewH
+	// tall; viewH 0 outside the list's layout of an item
+	edge       int
+	edgeBottom bool
+	viewH      int
 }
 
 // padX is the gutter's side padding: 20 in a channel, 16 in a thread
@@ -328,6 +443,10 @@ func (rc *rowCtx) denseChan() bool { return rc.dense && !rc.thread }
 func (rc *rowCtx) noAvatar() bool { return rc.dense }
 
 func newRow(e *entry) *row { return newListRow(e, false) }
+
+// editFocusFrames is how many frames a new inline editor asks for the
+// keyboard (its first Focus can land before its editor registered).
+const editFocusFrames = 3
 
 // newListRow is a row of a list; thread rows truncate long Block Kit
 // sections behind "Show more" like Slack's thread pane (a channel never
@@ -448,13 +567,127 @@ func (r *row) setDoc() {
 // rvOpts are the body's richview options.
 func (r *row) rvOpts() richview.Options {
 	own := r.rc != nil && r.rc.selfID != "" && r.m.User == r.rc.selfID && r.m.Subtype != "pinned_item" && !r.m.Pending
+	// the list's view context (MESSAGE_PANE, THREAD): its previews'
+	// expandables end with it (richview expander.go)
+	vc := expandable.ViewChannel
+	if r.truncate {
+		vc = expandable.ViewThread
+	}
 	o := richview.Options{Edited: displaysEdited(&r.m), Muted: r.m.System, Dim: r.dimPending(), Channel: r.m.Channel, TS: r.m.TS, Truncate: r.truncate, Own: own,
-		FindFocused: r.findFocused}
+		FindFocused: r.findFocused, CheckLists: true, Media: r.media, ViewContext: vc, Sender: r.m.User}
 	if o.Edited {
 		o.EditedTS = r.m.EditedTS // the "(edited)" label's tooltip: the edit's time
 		o.EditedBy = r.editedBy()
+	} else if r.m.Stopped { // insertMessageLabelIntoBlocks: "(stopped)" only without "(edited)"
+		o.Stopped, o.StoppedBy = true, r.stoppedBy()
+	}
+	if own && !r.m.Failed {
+		o.FileRemoves = r.fileRemovesOpt()
 	}
 	return o
+}
+
+// fileRemovesOpt is Options.FileRemoves for the row's message, rebuilt
+// only when the message, its x_files or the gates change: FileGallery
+// gives an x only under work_objects_rearrangement, never to a failed
+// send (its uploads aren't the viewer's to delete from here).
+func (r *row) fileRemovesOpt() string {
+	if r.rc.h == nil {
+		return ""
+	}
+	app := r.rc.h.Core()
+	if app == nil || app.Experiment(core.ExpWORearrangement) != "on" {
+		return ""
+	}
+	raw, set := app.TeamPref("disable_file_deleting")
+	deleting := !set || string(raw) != "true"
+	k := fileRemovesKey{blocks: len(r.m.Doc.Blocks), ts: r.m.TS, edited: r.m.EditedTS, xfiles: len(r.m.XFiles), deleting: deleting}
+	if len(r.m.Doc.Blocks) > 0 {
+		k.first = &r.m.Doc.Blocks[0]
+	}
+	if r.frKey != k || !r.frSet {
+		r.frKey, r.frSet = k, true
+		r.frVal = richview.FileRemovesOf(fileRemoves(&r.m, r.rc.selfID, deleting))
+	}
+	return r.frVal
+}
+
+// fileRemovesKey is what fileRemovesOpt's answer depends on.
+type fileRemovesKey struct {
+	first          *richtext.Block
+	blocks, xfiles int
+	ts, edited     string
+	deleting       bool
+}
+
+// fileRemoves is the gallery's removableFileIds (FileGallery's ep, build
+// 83aff18a boot-shared) for a message the viewer may delete
+// (canDeleteMessageHelper): each file shown that is in x_files
+// (getViewerRemovableFileIds) and each canvas or list shared in
+// (fileIsSharedNotUploaded) that isn't the message's last content
+// (isFileTheLastContent) is taken out of it (false); a file shared in
+// that the viewer owns is deleted (true: deletableFileIds,
+// DeleteFileDialog) unless the team turned file deleting off (deleting
+// false). nil when no file has an x.
+func fileRemoves(m *core.Message, self string, deleting bool) map[string]bool {
+	var files []*richtext.File
+	for i := range m.Doc.Blocks {
+		if b := &m.Doc.Blocks[i]; b.Kind == richtext.FileBlock && b.File != nil && b.File.ID != "" {
+			files = append(files, b.File)
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	x := map[string]bool{}
+	for _, id := range m.XFiles {
+		x[id] = true
+	}
+	last := func(id string) bool { // isFileTheLastContent
+		if strings.TrimSpace(m.Text) != "" || len(m.Blocks) > 0 && string(m.Blocks) != "null" && string(m.Blocks) != "[]" {
+			return false
+		}
+		for _, f := range files {
+			if f.ID != id {
+				return false
+			}
+		}
+		return true
+	}
+	out := map[string]bool{}
+	for _, f := range files {
+		shared := core.IsCanvasFile(f.Type, f.Mode, f.PrettyType) || core.IsListFile(f.Type, f.Mode, f.PrettyType)
+		switch {
+		case x[f.ID]:
+			out[f.ID] = false
+		case shared && !last(f.ID):
+			out[f.ID] = false
+		case !shared && deleting && f.User == self:
+			out[f.ID] = true
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// stoppedBy is the name in StoppedLabel's "(stopped by {name})" (J825):
+// under agents_streaming_stop_button_fe, when someone other than the
+// viewer stopped the stream; "" draws "(stopped)".
+func (r *row) stoppedBy() string {
+	id := r.m.StoppedBy
+	if id == "" || r.rc == nil || r.rc.h == nil || id == r.rc.selfID {
+		return ""
+	}
+	app := r.rc.h.Core()
+	if app == nil || app.Experiment("agents_streaming_stop_button_fe") != "on" {
+		return ""
+	}
+	if u, ok := app.User(id); ok && u.Name != "" {
+		return u.Name
+	}
+	return "" // the lookup asked for the member; "names" draws it again
 }
 
 // displaysEdited is Slack's shouldDisplayAsEdited (core.Message.DisplaysEdited):
@@ -497,11 +730,31 @@ func (r *row) dimPending() bool {
 
 func (r *row) growPills() {
 	r.groups = groupReactions(r.groups, r.m.Reactions)
-	if n := len(r.groups); len(r.pills) < n {
-		r.pills = append(r.pills, make([]reactPill, n-len(r.pills))...)
+	if r.pillBy == nil {
+		if len(r.groups) == 0 {
+			r.pills = r.pills[:0]
+			return // no reactions: no map (most rows)
+		}
+		r.pillBy = map[string]*reactPill{}
 	}
-	for i := range r.pills {
-		r.pills[i].r, r.pills[i].i = r, i
+	r.pills = r.pills[:0]
+	for i := range r.groups {
+		name := r.groups[i].name
+		pl := r.pillBy[name]
+		if pl == nil {
+			pl = &reactPill{}
+			r.pillBy[name] = pl
+		}
+		pl.r, pl.i = r, i
+		r.pills = append(r.pills, pl)
+	}
+	if len(r.pillBy) > len(r.pills) { // a group went: its pill goes with it
+		for name, pl := range r.pillBy {
+			if pl.i >= len(r.groups) || r.groups[pl.i].name != name {
+				pl.i = -1 // gone: a plugin's stale tree may still call its natives (group)
+				delete(r.pillBy, name)
+			}
+		}
 	}
 }
 
@@ -533,16 +786,21 @@ func (r *row) resolve(rc *rowCtx) {
 	// picture, badge); m.Name/m.Avatar only name user-less senders
 	// (core/sender.go).
 	r.name, r.avatar, r.statusURL, r.bot = m.Name, m.Avatar, "", m.IsBot || (m.BotID != "" && m.User == "")
+	r.statusText, r.statusName, r.statusExp = "", "", 0
 	r.huddle, r.miss = "", core.MemberKnown
 	if m.User != "" {
 		r.name, r.avatar = "", ""
 	}
 	coreName := ""
-	r.badge = ""
+	r.badge, r.extTeam = "", ""
 	if rc.h.Core() != nil {
-		r.badge = rc.h.Core().SenderBadge(m.User, m.BotID)
+		r.extTeam = rc.h.Core().SenderTeam(m.User, "", nil)
+		r.badge = rc.h.Core().SenderBadgeBP(m.User, m.BotID, m.BotProfile)
 	} else if r.bot {
 		r.badge = core.BadgeApp
+	}
+	if m.User != "" && rc.list != nil && rc.list.hb != nil {
+		rc.list.hb.noteSender(m.User) // the row holds what it resolved: a change to them moves usersRev (hub.readMember)
 	}
 	if m.User != "" && rc.h.Core() != nil {
 		if u, ok := rc.h.Core().User(m.User); ok {
@@ -565,6 +823,7 @@ func (r *row) resolve(rc *rowCtx) {
 				r.avatar = u.Avatar
 			}
 			r.statusURL = u.StatusEmojiURL
+			r.statusText, r.statusName, r.statusExp = statusTipOf(&u)
 			// qeNM: in_a_huddle with a channel and an unexpired state.
 			if u.Huddle && u.HuddleChannel != "" && u.HuddleExpires > 0 && time.Unix(u.HuddleExpires, 0).After(rc.now) {
 				r.huddle = u.HuddleChannel
@@ -593,8 +852,10 @@ func (r *row) resolve(rc *rowCtx) {
 			}
 		}
 	}
-	if r.name == "" && m.User == "" {
-		r.name = "Unknown"
+	if m.User == "" {
+		// a sender with no member: the bot's state, or BaseMissingMember's
+		// bar when nothing names it, never a word (missing_member.go)
+		r.miss = userlessMiss(rc.h.Core(), m)
 	}
 	// getMsgSenderEntity's huddle sender: the status line, no badge, no
 	// profile, no custom status (huddle_msg.go)
@@ -773,15 +1034,18 @@ func (r *row) replyProps() slackc.Props {
 // props hash the same each frame.
 var replyNoop = func(...any) {}
 
+// backgroundProps are MessageBackground's. None says whether the pointer is
+// over the row: Slack's Message passes hover={true} (the row may show a
+// hover) and its hovered class is MessageBackground's own state, which a
+// patch never sees. The native adds the class itself (msgClass's mods).
+// Sent as props, it rendered the row's plugins again for each row the
+// pointer crossed.
 func (r *row) backgroundProps() slackc.Props {
 	cls := "c-message_kit__background c-message_kit__message"
 	if r.rc.thread && !r.rc.parent {
 		cls += " c-message_kit__thread_message" // ThreadReplyGeneric's className
 	}
-	if r.rc.hovered {
-		cls += " c-message_kit__background--hovered"
-	}
-	return r.pane(slackc.Props{"$key": r.ts, "msg": r.message(), "className": cls, "hover": r.rc.hovered,
+	return r.pane(slackc.Props{"$key": r.ts, "msg": r.message(), "className": cls, "hover": true,
 		"highlight": r.rc.highlight > 0, "isEditing": r.edit != nil, "viewContext": r.viewContext(), "windowId": "main"})
 }
 
@@ -812,15 +1076,17 @@ func (r *row) avatarSlotProps() slackc.Props {
 
 func (r *row) baseAvatarProps() slackc.Props {
 	p := slackc.Props{"$key": r.ts, "msg": r.message(), "userId": r.m.User, "showCard": true, "isMpdm": false, "isAppOrBotJoiner": false,
-		"children": []any{slackc.Child("ConnectedBaseAvatar", r.avatarProps(), r.layoutAvatar)}}
+		"children": []any{slackc.ChildBox("ConnectedBaseAvatar", r.avatarProps(), r.layoutAvatar)}}
 	if r.m.BotID != "" {
 		p["botId"] = r.m.BotID
 	}
 	return r.pane(p)
 }
 
+// compactProps are the compact gutter time's. It is always rendered, as in
+// Slack, whose CSS hides it until the row is hovered (compactVisible).
 func (r *row) compactProps(cls string) slackc.Props {
-	return r.pane(slackc.Props{"$key": r.ts, "className": cls, "timestamp": r.m.TS, "clickable": true, "visible": r.compactVisible(), "msg": r.message()})
+	return r.pane(slackc.Props{"$key": r.ts, "className": cls, "timestamp": r.m.TS, "clickable": true, "visible": true, "msg": r.message()})
 }
 
 // compactVisible: the gutter's time shows on a grouped row while it's
@@ -882,13 +1148,33 @@ func (r *row) senderProps() slackc.Props {
 	return r.pane(slackc.Props{"$key": r.ts, "msg": r.message(), "isInteractive": true, "visible": true, "viewContext": r.viewContext()})
 }
 
+// baseSenderProps are the connected MessageSender's (JA+h) props for
+// BaseMessageSender, the ones plugins patching it read: the sender's name
+// (a user-less bot's username override first: xbeB), its member and bot,
+// the bot_profile, and memberIsHuman (false for an app's or a user-less
+// sender: the APP label's rule; a username or icons override is never a
+// person's).
 func (r *row) baseSenderProps() slackc.Props {
-	p := slackc.Props{"$key": r.ts, "className": "c-message__sender c-message_kit__sender", "isInteractive": true, "msg": r.message()}
+	p := slackc.Props{"$key": r.ts, "className": "c-message__sender c-message_kit__sender", "isInteractive": true, "msg": r.message(),
+		"name": r.m.Name, "memberIsHuman": r.badge == ""}
+	if r.extTeam != "" {
+		p["memberIsExternal"], p["memberTeamId"] = true, r.extTeam
+	}
 	if r.m.User != "" {
 		p["userId"] = r.m.User
 	}
-	if r.m.BotID != "" {
-		p["botId"] = r.m.BotID
+	if bot := r.senderBot(false); bot != "" {
+		p["botId"] = bot
+	}
+	if bp := r.m.BotProfile; bp != nil {
+		prof := slackc.Props{"id": bp.ID, "name": bp.Name}
+		if bp.AppID != "" {
+			prof["app_id"] = bp.AppID
+		}
+		if bp.UserID != "" {
+			prof["user_id"] = bp.UserID
+		}
+		p["botProfile"] = prof
 	}
 	return r.pane(p)
 }
@@ -948,13 +1234,25 @@ func (r *row) reactionBarProps() slackc.Props {
 	m := &r.m
 	kids := make([]any, 0, len(r.groups)+1)
 	for i := range r.groups {
-		pl := &r.pills[i]
+		pl := r.pills[i]
 		kids = append(kids, slackc.Child("Reaction", pl.props(), pl.layout))
 	}
-	kids = append(kids, slackc.Child("ReactionAddButton", r.addButtonProps(), r.layoutAddButton))
+	can := r.canReact()
+	if can { // addReactionButton "right" with canReact
+		kids = append(kids, slackc.Child("ReactionAddButton", r.addButtonProps(), r.layoutAddButton))
+	}
 	return r.pane(slackc.Props{"$key": r.ts, "reactionKey": reactionKey(m), "reactions": slackReactions(m.Reactions),
 		"currentUser": r.rc.selfID, "channelId": m.Channel, "className": "c-message_kit__reaction_bar c-reaction_bar",
-		"canReact": true, "children": kids})
+		"canReact": can, "children": kids})
+}
+
+// canReact is ReactionBar's canReact: canAddReaction for the message
+// (core.CanAddReaction).
+func (r *row) canReact() bool {
+	if r.rc == nil || r.rc.h == nil || r.rc.h.Core() == nil {
+		return true
+	}
+	return r.rc.h.Core().CanAddReaction(&r.src)
 }
 
 func (r *row) addButtonProps() slackc.Props {
@@ -963,19 +1261,37 @@ func (r *row) addButtonProps() slackc.Props {
 
 // props are Reaction's: ReactionBar hands each one its group's name,
 // count, users and reactions (getReactionGroups).
+// group is the pill's reaction group, nil once its group went: a plugin's
+// ReactionBar tree from before the change may still call the dropped
+// pill's natives, which then draw nothing.
+func (pl *reactPill) group() *reactGroup {
+	if pl.r == nil || pl.i < 0 || pl.i >= len(pl.r.groups) {
+		return nil
+	}
+	return &pl.r.groups[pl.i]
+}
+
 func (pl *reactPill) props() slackc.Props {
 	r := pl.r
-	g := &r.groups[pl.i]
+	g := pl.group()
+	if g == nil {
+		return slackc.Props{}
+	}
 	rs := make([]any, len(g.idx))
 	for k, i := range g.idx {
 		rs[k] = slackReaction(&r.m.Reactions[i])
 	}
 	p := slackc.Props{"name": g.name, "count": g.count, "users": strList(groupUsers(r.m.Reactions, g)), "reactions": rs}
 	p["$key"] = r.ts + ":" + g.name
-	p["currentUser"], p["reactionKey"], p["canReact"] = r.rc.selfID, reactionKey(&r.m), true
+	// handed back with a plugin's <Original {...props}>: what it changed is
+	// measured against what it was given, not against a newer group
+	p[reactSourceProp] = slackc.Props{"count": g.count, "users": p["users"]}
+	p["currentUser"], p["reactionKey"], p["canReact"] = r.rc.selfID, reactionKey(&r.m), !r.reactOff
 	// the pill button renders inside Reaction's React tree, so context a
 	// Reaction patch provides (WhoReacted's reactors) reaches the button
-	p["children"] = []any{slackc.Child("UnstyledButton", pl.buttonProps(), pl.layoutButton)}
+	// its native draws the pill's box (fill, ring) itself: a rule a
+	// plugin's className brings is painted once, round (slackc.ChildBox)
+	p["children"] = []any{slackc.ChildBox("UnstyledButton", pl.buttonProps(), pl.layoutButton)}
 	return pl.r.pane(p)
 }
 
@@ -983,7 +1299,10 @@ func (pl *reactPill) props() slackc.Props {
 // group's emoji (the first ten), "…" past ten, and the count.
 func (pl *reactPill) buttonProps() slackc.Props {
 	r := pl.r
-	g := &r.groups[pl.i]
+	g := pl.group()
+	if g == nil {
+		return slackc.Props{}
+	}
 	cls := "c-button-unstyled c-reaction"
 	self := pl.reacted()
 	if self {
@@ -1053,11 +1372,14 @@ func (r *row) layoutMessage(gtx layout.Context, p slackc.Props) layout.Dimension
 			r.resolve(rc)
 		}
 	}
+	// MessageBackground wraps every row (Message's first child, b5pm), so
+	// a tombstone and a canvas comment root get its fill too: the hover and
+	// the jump highlight
 	if r.m.Tombstone {
-		return r.tombstoneLayout(gtx, rc)
+		return r.withRowFill(gtx, rc, func(gtx layout.Context) layout.Dimensions { return r.tombstoneLayout(gtx, rc) })
 	}
 	if rc.parent && rc.thread && r.m.IsCommentRoot() { // ThreadRootCanvas (thread_comment.go)
-		return r.commentRootLayout(gtx, rc)
+		return r.withRowFill(gtx, rc, func(gtx layout.Context) layout.Dimensions { return r.commentRootLayout(gtx, rc) })
 	}
 	if r.m.System && (!rc.parent || huddleSubtype(r.m.Subtype)) && !r.hiddenSystem(rc) {
 		// ThreadRootGeneric draws a huddle root as a redesigned system
@@ -1099,56 +1421,18 @@ func (r *row) layoutBackground(gtx layout.Context, p slackc.Props) layout.Dimens
 		return layout.Dimensions{}
 	}
 
-	// Record content first; the background depends on the height.
-	rec := op.Record(gtx.Ops)
-	var opac paint.OpacityStack
-	dim := r.dimPending()
-	if dim {
-		opac = paint.PushOpacity(gtx.Ops, 0.5)
-	}
-	y := dp(gtx, padTop) - dp(gtx, 4)
-
-	// MessageLabels (boot-shared meLQ) draws one primary label: ephemeral,
-	// then a broadcast, then pinned, then Later (a saved message that
-	// isn't completed or archived, actions_rules.go laterLabelFor), then a
-	// custom response. Message (the channel row), ThreadRoot and
-	// ThreadReplyGeneric all wrap the row in it, so the thread pane shows
-	// pinned labels too; only ThreadReplyGeneric passes showBroadcast. A
-	// custom response gets no label line ("custom_response" ===
-	// primaryLabelType renders none), only the row's tint.
+	// The background first (the content's see-through fills blend over it:
+	// prepareUnder), then the content, recorded: the fill depends on its
+	// height. MessageLabels (boot-shared meLQ) draws one primary label:
+	// ephemeral, then a broadcast, then pinned, then Later (a saved message
+	// that isn't completed or archived, actions_rules.go laterLabelFor),
+	// then a custom response.
 	eph := ephemeral(rc, m)
 	broadcast := rc.thread && !rc.parent && m.Broadcast
-	var later bool
-	switch {
-	case eph:
-		y += r.labelLine(gtx, rc, cx, y, "eye", "Only visible to you")
-	case broadcast:
-		y += r.broadcastLabel(gtx, rc, y)
-	case m.Pinned:
-		y += r.labelRuns(gtx, rc, y, "pin", r.pinnedRuns(gtx, rc, nil)...)
-	default:
-		if ll, ok := laterLabelFor(rc.h.Core(), m, rc.now); ok {
-			later = true
-			y += r.laterLabelLine(gtx, rc, y, ll)
-		}
+	ll, later := laterLabel{}, false
+	if !eph && !broadcast && !m.Pinned {
+		ll, later = laterLabelFor(rc.h.Core(), m, rc.now)
 	}
-	r.col = image.Pt(cx, y)
-	g := at(gtx, 0, y, func(gtx layout.Context) layout.Dimensions {
-		return slackc.Component(gtx, "ProgressiveDisclosureSuccessCoachmarkWrapper", r, (*row).coachmarkProps, (*row).layoutCoachmark)
-	})
-	y += g.Size.Y
-	if dim {
-		opac.Pop()
-	}
-	content := rec.Stop()
-
-	h := y + dp(gtx, mt.padBottom) - dp(gtx, 8)
-	if rc.header && !rc.noAvatar() {
-		if mh := dp(gtx, padTop) + dp(gtx, mt.avatar) + dp(gtx, mt.padBottom); h < mh {
-			h = mh
-		}
-	}
-	size := image.Pt(w, h)
 	bg := c.Bg
 	bg.A = 0
 	switch {
@@ -1171,6 +1455,50 @@ func (r *row) layoutBackground(gtx layout.Context, p slackc.Props) layout.Dimens
 		bg = c.Hover
 	}
 	bg = st.Background(bg)
+	r.prepareUnder(bg)
+
+	rec := op.Record(gtx.Ops)
+	var opac paint.OpacityStack
+	dim := r.dimPending()
+	if dim {
+		opac = paint.PushOpacity(gtx.Ops, 0.5)
+	}
+	y := dp(gtx, padTop) - dp(gtx, 4)
+
+	// Message (the channel row), ThreadRoot and ThreadReplyGeneric all wrap
+	// the row in MessageLabels, so the thread pane shows pinned labels too;
+	// only ThreadReplyGeneric passes showBroadcast. A custom response gets
+	// no label line ("custom_response" === primaryLabelType renders none),
+	// only the row's tint.
+	switch {
+	case eph:
+		y += r.labelLine(gtx, rc, cx, y, "eye", "Only visible to you")
+	case broadcast:
+		y += r.broadcastLabel(gtx, rc, y)
+	case m.Pinned:
+		y += r.labelRuns(gtx, rc, y, "pin", r.pinnedRuns(gtx, rc, nil)...)
+	default:
+		if later {
+			y += r.laterLabelLine(gtx, rc, y, ll)
+		}
+	}
+	r.col = image.Pt(cx, y)
+	g := at(gtx, 0, y, func(gtx layout.Context) layout.Dimensions {
+		return slackc.Component(gtx, "ProgressiveDisclosureSuccessCoachmarkWrapper", r, (*row).coachmarkProps, (*row).layoutCoachmark)
+	})
+	y += g.Size.Y
+	if dim {
+		opac.Pop()
+	}
+	content := rec.Stop()
+
+	h := y + dp(gtx, mt.padBottom) - dp(gtx, 8)
+	if rc.header && !rc.noAvatar() {
+		if mh := dp(gtx, padTop) + dp(gtx, mt.avatar) + dp(gtx, mt.padBottom); h < mh {
+			h = mh
+		}
+	}
+	size := image.Pt(w, h)
 	r.height, r.bgDrawn = h, bg
 	if st.Active() {
 		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return r.paintBackground(gtx, content, size, bg) })
@@ -1179,19 +1507,96 @@ func (r *row) layoutBackground(gtx layout.Context, p slackc.Props) layout.Dimens
 }
 
 func (r *row) paintBackground(gtx layout.Context, content op.CallOp, size image.Point, bg color.NRGBA) layout.Dimensions {
-	fill(gtx.Ops, image.Rectangle{Max: size}, bg)
-	if hl := r.rc.highlight; hl > 0 {
-		c := r.rc.c.Highlight
-		c.A = uint8(float32(c.A) * hl)
-		fill(gtx.Ops, image.Rectangle{Max: size}, c)
-	}
-	if fl := r.rc.findFlash; fl > 0 {
-		c := r.rc.c.ActiveThread
-		c.A = uint8(float32(c.A) * fl)
-		fill(gtx.Ops, image.Rectangle{Max: size}, c)
-	}
+	r.paintRowFill(gtx, size, bg)
 	content.Add(gtx.Ops)
 	return layout.Dimensions{Size: size}
+}
+
+// paintRowFill is MessageBackground's fill over a row of size: its own
+// background bg (transparent for none), the jump highlight over it
+// (c-message_kit__background--highlight: CSS animates the row's background
+// to #f2c74433 and back, so each frame is the sRGB mix of the two, painted
+// solid: Gio's linear-light blend of a scaled alpha drifts from it
+// mid-fade, most on dark rows), then thread find's flash. Every row layout
+// paints it, whatever it draws on top (a message, a tombstone, a system
+// message, a huddle or canvas comment root).
+func (r *row) paintRowFill(gtx layout.Context, size image.Point, bg color.NRGBA) {
+	r.hlDrawn = r.rc.highlight
+	if bg.A > 0 || r.rc.highlight > 0 {
+		fill(gtx.Ops, image.Rectangle{Max: size}, r.fillOf(bg))
+	}
+	if fl := r.rc.findFlash; fl > 0 {
+		f := r.rc.c.ActiveThread
+		f.A = uint8(float32(f.A) * fl)
+		fill(gtx.Ops, image.Rectangle{Max: size}, f)
+	}
+}
+
+// fillOf is the opaque fill paintRowFill paints for the row's own
+// background bg: bg (the pane when transparent), mixed with the jump
+// highlight in sRGB.
+func (r *row) fillOf(bg color.NRGBA) color.NRGBA {
+	c := r.rc.c
+	under := c.Bg
+	switch {
+	case bg.A == 255:
+		under = bg
+	case bg.A > 0:
+		under = richview.Over(bg, c.Bg)
+	}
+	if hl := r.rc.highlight; hl > 0 {
+		return srgbMix(under, c.Highlight, hl)
+	}
+	return under
+}
+
+// prepareUnder notes the fill the row paints this frame under its content
+// (fillOf) before the content is laid out, so its see-through fills (code
+// and mentions in the body, reaction pills, badges) blend over it: Slack's
+// rgba fills show the row's background through them.
+func (r *row) prepareUnder(bg color.NRGBA) {
+	r.under = r.fillOf(bg)
+	if r.rv != nil {
+		u := r.under
+		if u == r.rc.c.Bg {
+			u = color.NRGBA{} // the pane: the palette's own blend
+		}
+		r.rv.SetUnder(u)
+	}
+}
+
+// withRowFill lays out f, a row layout that paints no background of its
+// own, over the row's fill (paintRowFill): the hover, then the highlight.
+func (r *row) withRowFill(gtx layout.Context, rc *rowCtx, f layout.Widget) layout.Dimensions {
+	var bg color.NRGBA
+	if rc.hovered {
+		bg = rc.c.Hover
+	}
+	r.prepareUnder(bg)
+	rec := op.Record(gtx.Ops)
+	d := f(gtx)
+	call := rec.Stop()
+	r.paintRowFill(gtx, d.Size, bg)
+	call.Add(gtx.Ops)
+	return d
+}
+
+// seeFill is fill x (one of c's, pre-blended over the pane) with raw, the
+// rgba it's blended from (c.raw; zero for an opaque one), over the row's
+// fill instead, when the row has one of its own (its hover, its jump
+// highlight): Slack's rgba reaction pills and badges show the row's
+// background through them.
+func (r *row) seeFill(c *colors, x, raw color.NRGBA) color.NRGBA {
+	if r.under.A != 255 || r.under == c.Bg || raw.A == 0 {
+		return x
+	}
+	return richview.Over(raw, r.under)
+}
+
+// srgbMix is a and b mixed in sRGB, t of b (opaque).
+func srgbMix(a, b color.NRGBA, t float32) color.NRGBA {
+	m := func(x, y uint8) uint8 { return uint8(float32(x)*(1-t) + float32(y)*t + 0.5) }
+	return color.NRGBA{R: m(a.R, b.R), G: m(a.G, b.G), B: m(a.B, b.B), A: 255}
 }
 
 // layoutGutter is the gutter memo (filter-matched by its source marker
@@ -1286,7 +1691,9 @@ func (r *row) layoutBaseMessageAvatar(gtx layout.Context, p slackc.Props) layout
 	if r.m.System {
 		return r.systemGlyph(gtx, r.rc, 0)
 	}
-	return slackc.Component(gtx, "ConnectedBaseAvatar", r, (*row).avatarProps, (*row).layoutAvatar)
+	// the avatar paints its own box (ComponentBox, ChildBox): painted by
+	// the "@" box too, a rule's background was a square behind it
+	return slackc.ComponentBox(gtx, "ConnectedBaseAvatar", r, (*row).avatarProps, (*row).layoutAvatar)
 }
 
 // layoutAvatar is the row's ConnectedBaseAvatar (className
@@ -1314,16 +1721,39 @@ func (r *row) layoutAvatar(gtx layout.Context, p slackc.Props) layout.Dimensions
 	// (CustomSlackbot's custom-response avatar) replaces it.
 	url = st.BackgroundImage(url)
 	r.avDrawn = url
+	if a := rc.h.Core(); a != nil {
+		r.avDrawn = a.AvatarAt(url, s) // the image for the device pixels drawAvatar draws (the 72px one while it loads)
+	}
 	// Clicked before Layout: Clickable.Layout consumes pending clicks.
-	if ctxclick.Clicked(gtx, &r.avatarBtn) && r.m.User != "" {
-		rc.h.OpenProfile(rc.origin(image.Point{}), r.m.User)
+	if ctxclick.Clicked(gtx, &r.avatarBtn) {
+		r.openSender(rc)
 	}
 	size := image.Pt(s, s)
 	gtx.Constraints = layout.Exact(size)
+	var d layout.Dimensions
 	if st.Active() {
-		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return r.avatarButton(gtx, url, size) })
+		d = st.WrapPicture(gtx, avatarRadiusDp(gtx, s), func(gtx layout.Context) layout.Dimensions { return r.avatarButton(gtx, url, size) })
+	} else {
+		d = r.avatarButton(gtx, url, size)
 	}
-	return r.avatarButton(gtx, url, size)
+	r.teamBadge.OnAvatar(gtx, rc.h, rc.th, r.avatarTeam(p), s, rc.c.Bg)
+	return d
+}
+
+// avatarTeam is the organization on the avatar's corner: the sender's, or
+// the member's a plugin's props name instead.
+func (r *row) avatarTeam(p slackc.Props) string {
+	a := r.rc.h.Core()
+	if a == nil || p.Has("showBadge") && !p.Bool("showBadge") {
+		return ""
+	}
+	if id := p.StrOr("userId", r.m.User); id != r.m.User {
+		return a.SenderTeam(id, "", nil)
+	}
+	if r.m.User == "" { // a bot alone: its team can arrive at any time
+		return a.SenderTeam("", r.m.BotID, r.m.BotProfile)
+	}
+	return r.extTeam
 }
 
 func (r *row) avatarButton(gtx layout.Context, url string, size image.Point) layout.Dimensions {
@@ -1338,7 +1768,7 @@ func (r *row) avatarButton(gtx layout.Context, url string, size image.Point) lay
 		return layout.Dimensions{Size: size}
 	})
 	contextArea(gtx, &r.avatarCtx, d.Size)
-	r.avatarHov.LayoutBot(gtx, r.hoverUser(), r.hoverBot(), d.Size)
+	r.avatarHov.LayoutBotFn(gtx, r.hoverUser(), r.askedBotFn(), d.Size)
 	return d
 }
 
@@ -1381,11 +1811,8 @@ func (r *row) layoutCompactTS(gtx layout.Context, p slackc.Props) layout.Dimensi
 	if rc.denseChan() {
 		box.X = dp(gtx, mt.denseTS)
 	}
-	visible := r.compactVisible()
-	if p.Has("visible") {
-		visible = p.Bool("visible")
-	}
-	if !visible {
+	if !r.compactVisible() || p.Has("visible") && !p.Bool("visible") {
+		r.compactTip.skip()
 		return layout.Dimensions{Size: box}
 	}
 	def := compactTSClass
@@ -1395,6 +1822,7 @@ func (r *row) layoutCompactTS(gtx layout.Context, p slackc.Props) layout.Dimensi
 	st := def.Enter(gtx, hoverState(rc.hovered), 0)
 	defer st.Leave()
 	if st.Hidden() {
+		r.compactTip.skip()
 		return layout.Dimensions{Size: box}
 	}
 	// getCompactGutter: renderTimestamp({meridiem: !(adjacent && light)}):
@@ -1420,6 +1848,7 @@ func (r *row) layoutCompactTS(gtx layout.Context, p slackc.Props) layout.Dimensi
 	dy := strutBaseline(gtx) - (d.Size.Y - d.Baseline)
 	t := op.Offset(image.Pt(box.X-sz.X, dy)).Push(gtx.Ops)
 	call.Add(gtx.Ops)
+	r.compactTip.layout(gtx, r, d, s.col)
 	t.Pop()
 	r.compactBL = dy + d.Size.Y - d.Baseline
 	return layout.Dimensions{Size: box}
@@ -1499,13 +1928,13 @@ func (r *row) layoutColumn(gtx layout.Context) layout.Dimensions {
 
 	// body (or the inline edit composer)
 	r.handler.h, r.handler.m = rc.h, m
-	r.handler.anchor = rc.origin
+	r.handler.anchor, r.handler.thread = rc.origin, rc.thread
 	var body layout.Dimensions
 	if r.edit != nil {
 		ed := r.edit
 		// The composer's first Focus can land before its editor registered
 		// for input; ask again on the next frames so Escape/typing work.
-		if r.editFrames < 3 {
+		if r.editFrames < editFocusFrames {
 			r.editFrames++
 			ed.Focus()
 		}
@@ -1521,12 +1950,14 @@ func (r *row) layoutColumn(gtx layout.Context) layout.Dimensions {
 			return slackc.Component(gtx, "BaseVisuallyHiddenMessageText", r, (*row).hiddenTextProps, (*row).layoutNothing)
 		})
 		y += hd.Size.Y
+		r.rv.SetWindow(r.bodyWindow(y))
 		body = at(gtx, 0, y, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(cw, 1<<20)}
 			return slackc.Component(gtx, "MessageText", r, (*row).textProps, (*row).layoutMessageText)
 		})
 	}
 	r.bodyRect = image.Rectangle{Min: image.Pt(0, y), Max: image.Pt(body.Size.X, y+body.Size.Y)}.Add(r.col)
+	r.selW = cw
 	if inline {
 		// the sender sits on the body's first line, baselines together
 		dy := y
@@ -1592,6 +2023,23 @@ func (r *row) layoutColumn(gtx layout.Context) layout.Dimensions {
 		y += r.channelCards(gtx, y, cw)
 	}
 	return layout.Dimensions{Size: image.Pt(cw, y)}
+}
+
+// bodyWindow is where the row's text, at column y, is on screen
+// (richview.Window): where the list is putting the row (rowCtx.edge) and
+// the text's place in it. A row the list fills in upward from the one
+// below knows its bottom only; the text's distance from it is last
+// frame's. A message taller than three screens then records only what's
+// within a screen of the screen (richview giant.go).
+func (r *row) bodyWindow(y int) richview.Window {
+	rc := r.rc
+	if rc == nil || rc.viewH <= 0 {
+		return richview.Window{}
+	}
+	if !rc.edgeBottom {
+		return richview.Window{Edge: rc.edge + r.col.Y + y, Height: rc.viewH}
+	}
+	return richview.Window{Edge: rc.edge - max(0, r.height-r.bodyRect.Max.Y), Bottom: true, Height: rc.viewH}
 }
 
 // textMargin: the body ends with Slack's 4px. MessageBlocks (iGDn) adds
@@ -1685,23 +2133,29 @@ func (r *row) tailOverride(gtx layout.Context, ov *slackc.Props, memo *fpMemo, p
 // (BetterBlock's) sets the count, the repliers and the last reply; a
 // count of 0 hides the bar.
 func (r *row) layoutThreadReplies(gtx layout.Context, p slackc.Props) layout.Dimensions {
-	m := &r.m
-	count, users, latest := m.ReplyCount, m.ReplyUsers, m.LatestReply
-	if msg := p.Map("msg"); msg != nil {
-		count, latest = msg.IntOr("reply_count", 0), msg.StrOr("latest_reply", "")
-		users = users[:0:0]
-		for _, u := range msg.List("reply_users") {
-			if s, ok := u.(string); ok {
-				users = append(users, s)
-			}
-		}
-	}
+	count, total, users, latest := replyBarData(&r.m, p.Map("msg"))
 	if !r.replyBarWanted(count) {
 		r.replyN, r.replyLink = 0, ""
 		return layout.Dimensions{}
 	}
-	h := r.threadBar(gtx, r.rc, 0, 0, gtx.Constraints.Max.X, count, users, latest)
+	h := r.threadBar(gtx, r.rc, 0, 0, gtx.Constraints.Max.X, count, total, users, latest)
 	return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, h+dp(gtx, 4))}
+}
+
+// replyBarData is what the reply bar draws of m: the reply count, how many
+// people replied, the repliers and the last reply's ts, from the plugin's
+// msg when it passed one (BetterBlock takes blocked repliers out of
+// reply_users and reply_users_count).
+func replyBarData(m *core.Message, msg slackc.Props) (count, total int, users []string, latest string) {
+	if msg == nil {
+		return m.ReplyCount, m.ReplyUsersN, m.ReplyUsers, m.LatestReply
+	}
+	for _, u := range msg.List("reply_users") {
+		if s, ok := u.(string); ok {
+			users = append(users, s)
+		}
+	}
+	return msg.IntOr("reply_count", 0), msg.IntOr("reply_users_count", 0), users, msg.StrOr("latest_reply", "")
 }
 
 // layoutReplyAvatar is one ReplyBarAvatar (a replier's 24px avatar); a
@@ -1828,6 +2282,7 @@ func (r *row) layoutBlocks(gtx layout.Context, p slackc.Props) layout.Dimensions
 		return layout.Dimensions{}
 	}
 	r.withElementsFor(rc.h, msg)
+	r.withMedia(rc)
 	if st.Active() {
 		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return r.rv.Layout(gtx, rc.st, &r.handler) })
 	}
@@ -1932,9 +2387,19 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 	if st.Hidden() {
 		return layout.Dimensions{}
 	}
+	lead := 0
+	if rc.dense { // renderTeamIcon: 16px, 3px down, 4px before the name
+		r.teamBadge.Reset()
+		if r.extTeam != "" && !r.custom && !r.hmName {
+			r.teamBadge.Icon(gtx, rc.h, rc.th, r.extTeam, image.Pt(0, dp(gtx, 3)))
+			lead = dp(gtx, popups.TeamBadgeSize+4)
+			gtx.Constraints.Max.X = max(gtx.Constraints.Max.X-lead, 0)
+			defer op.Offset(image.Pt(lead, 0)).Push(gtx.Ops).Pop()
+		}
+	}
 	span := r.custom || r.hmName // not interactive: a span, no button (custom_response.go, huddle_msg.go)
-	if ctxclick.Clicked(gtx, &r.nameBtn) && r.m.User != "" && !span {
-		rc.h.OpenProfile(rc.origin(image.Point{}), r.m.User)
+	if ctxclick.Clicked(gtx, &r.nameBtn) && !span {
+		r.openSender(rc)
 	}
 	var bs slackc.Styled
 	if span {
@@ -1982,7 +2447,7 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 		bw := sz.X + dp(gtx, 6)
 		bh := dp(gtx, 14)
 		top := baseline - dp(gtx, 11)
-		rrect(gtx.Ops, image.Rect(xx, top, xx+bw, top+bh), dp(gtx, 2), c.BadgeBg)
+		rrect(gtx.Ops, image.Rect(xx, top, xx+bw, top+bh), dp(gtx, 2), r.seeFill(c, c.BadgeBg, c.raw.BadgeBg))
 		at(gtx, xx+dp(gtx, 3), top+(bh-sz.Y)/2, func(gtx layout.Context) layout.Dimensions { return label(gtx, rc.th, s, badge) })
 		xx += bw
 	}
@@ -2008,6 +2473,7 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 			}
 			rrect(gtx.Ops, image.Rect(xx, top, xx+bs, top+bs), bs/2, bg)
 		}
+		r.statusArea(gtx, image.Rect(xx, top, xx+bs, top+bs))
 		is := dp(gtx, 16)
 		at(gtx, xx+(bs-is)/2, top+(bs-is)/2, func(gtx layout.Context) layout.Dimensions {
 			return icons.Get(icons.Slack("headphones"))(gtx, unit.Dp(16), c.Text)
@@ -2016,7 +2482,7 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 		if dense {
 			xx += dp(gtx, 3)
 		}
-	} else if r.statusURL != "" {
+	} else if r.statusURL != "" && (r.statusExp <= 0 || gtx.Now.Unix() < r.statusExp) { // useMemberCustomStatusExpired: an expired status is gone
 		s := dp(gtx, mt.statusEmoji)
 		xx += dp(gtx, 4)
 		top := baseline - s + dp(gtx, 3)
@@ -2024,12 +2490,17 @@ func (r *row) layoutBaseSender(gtx layout.Context, p slackc.Props) layout.Dimens
 			xx += statusBorder(gtx, c, image.Rect(xx, top, xx+s, top+s))
 		}
 		drawEmoji(gtx, rc.h, r.statusURL, image.Rect(xx, top, xx+s, top+s))
+		r.statusArea(gtx, image.Rect(xx, top, xx+s, top+s))
+		if r.statusExp > 0 {
+			// a frame when it expires, which takes it away
+			gtx.Execute(op.InvalidateCmd{At: time.Unix(r.statusExp, 0)})
+		}
 		xx += s
 		if dense {
 			xx += dp(gtx, 3)
 		}
 	}
-	return layout.Dimensions{Size: image.Pt(xx, nd.Size.Y), Baseline: nd.Baseline}
+	return layout.Dimensions{Size: image.Pt(lead+xx, nd.Size.Y), Baseline: nd.Baseline}
 }
 
 // nameButton is .c-message__sender_button: the name, underlined on hover.
@@ -2055,7 +2526,7 @@ func (r *row) nameButton(gtx layout.Context, bs slackc.Styled) layout.Dimensions
 		return d
 	})
 	contextArea(gtx, &r.nameCtx, d.Size)
-	r.nameHov.LayoutBot(gtx, r.hoverUser(), r.hoverBot(), d.Size)
+	r.nameHov.LayoutBotFn(gtx, r.hoverUser(), r.askedBotFn(), d.Size)
 	return d
 }
 
@@ -2068,11 +2539,40 @@ func (r *row) hoverUser() string {
 	return r.m.User
 }
 
-// hoverBot is the bot a sender with no user opens AppHoverCard for (Slack
-// passes the message's bot_id as ProfileHoverTrigger's serviceId).
+// hoverBot is the bot the sender's hover card asks for with the member:
+// MessageSender (JA+h) hands BaseMessageSender botId = Od's bot (Emf2
+// maybeGetBotAndMemberByIds: the message's bot_id, else its bot_profile's)
+// with or without a user, and ProfileHoverTrigger passes it as serviceId.
+// A bot user posting with its app's newer bot (Hack Club's #new-bots)
+// opens that bot's app card, not the stale one its profile names; a
+// human's card is the member's either way (useProfileHoverApp: no app for
+// a human).
 func (r *row) hoverBot() string {
-	if r.custom || r.m.User != "" {
+	return r.senderBot(r.nameHov.Hovered() || r.avatarHov.Hovered())
+}
+
+// askedBot is the sender's bot as its hover trigger reports it, while
+// the pointer is on the trigger (hovercard.LayoutBotFn): asking.
+func (r *row) askedBot() string { return r.senderBot(true) }
+
+// askedBotFn is askedBot as a func made once per row, not per frame.
+func (r *row) askedBotFn() func() string {
+	if r.askBot == nil {
+		r.askBot = r.askedBot
+	}
+	return r.askBot
+}
+
+// senderBot is hoverBot; ask (the sender's trigger or click in use) lets
+// core ask bots.info for a bot the pick waits on (core.App.SenderBot).
+func (r *row) senderBot(ask bool) string {
+	if r.custom {
 		return ""
+	}
+	if r.rc != nil && r.rc.h != nil {
+		if app := r.rc.h.Core(); app != nil {
+			return app.SenderBot(&r.m, ask) // Od's bot (core app_card.go)
+		}
 	}
 	if r.m.BotID != "" {
 		return r.m.BotID
@@ -2083,14 +2583,40 @@ func (r *row) hoverBot() string {
 	return ""
 }
 
+// SenderOpener is optional on a Host: BaseMessageSender's click with the
+// sender's member and its bot (the one its hover card asks for), which
+// opens the member's profile, or App details for that bot when the member
+// is an app's or there's no member.
+type SenderOpener interface {
+	OpenSender(anchor image.Point, userID, botID string)
+}
+
+// openSender is the sender's name and avatar click (BaseMessageSender
+// onClick: openProfile with memberId and serviceId, the same bot the
+// hover card opens).
+func (r *row) openSender(rc *rowCtx) {
+	user := r.m.User // a custom response's avatar opens its member too (its bot is none: hoverBot)
+	if so, ok := rc.h.(SenderOpener); ok {
+		if bot := r.senderBot(true); user != "" || bot != "" {
+			so.OpenSender(rc.origin(image.Point{}), user, bot)
+		}
+		return
+	}
+	if user != "" {
+		rc.h.OpenProfile(rc.origin(image.Point{}), user)
+	}
+}
+
 // layoutTimestamp is the header's Timestamp ("3:04 PM").
 func (r *row) layoutTimestamp(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	if p.Has("visible") && !p.Bool("visible") {
+		r.tsTip.skip()
 		return layout.Dimensions{}
 	}
 	st := tsClass.Enter(gtx, 0, 0)
 	defer st.Leave()
 	if st.Hidden() {
+		r.tsTip.skip()
 		return layout.Dimensions{}
 	}
 	tsS := textStyle{size: float32(st.FontSize(12)), col: st.Color(r.rc.c.Text2)}
@@ -2105,10 +2631,14 @@ func (r *row) layoutTimestamp(gtx layout.Context, p slackc.Props) layout.Dimensi
 			gtx.Execute(op.InvalidateCmd{At: now.Add(time.Minute - age%time.Minute)})
 		}
 	}
+	var d layout.Dimensions
 	if st.Active() {
-		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return decoLabel(gtx, r.rc.th, st, tsS, tsText) })
+		d = st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return decoLabel(gtx, r.rc.th, st, tsS, tsText) })
+	} else {
+		d = label(gtx, r.rc.th, tsS, tsText)
 	}
-	return label(gtx, r.rc.th, tsS, tsText)
+	r.tsTip.layout(gtx, r, d, tsS.col)
+	return d
 }
 
 // labelLine draws a small gray label with an icon above the name ("Pinned").
@@ -2423,6 +2953,11 @@ func (r *row) rootPreview(rc *rowCtx) string {
 	}
 	if doc != nil {
 		text := func(sp richtext.Span) (string, bool) {
+			if sp.Kind == richtext.MessageMention {
+				// the slug's label as it draws (its answer is a "names":
+				// the users revision moves)
+				return richview.SlugText(sp)
+			}
 			t, ok := richview.MentionText(sp)
 			if sp.Kind == richtext.User && sp.ID != "" {
 				r.rootIDs, r.rootNames = append(r.rootIDs, sp.ID), append(r.rootNames, t)
@@ -2461,9 +2996,12 @@ func (r *row) reactionBar(gtx layout.Context, pos, origin image.Point, w int) in
 // children a plugin passed (its own buttons beside Slack's).
 func (r *row) layoutReactionBar(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	r.reactAs = p.StrOr("currentUser", "")
+	r.reactOff = !r.canReact()
 	r.reactRects = r.reactRects[:0]
 	r.addRect = image.Rectangle{}
-	st := reactionBarClass.Enter(gtx, 0, 0)
+	// the className a plugin passes on (OwlMode's taut-owl-reactions, which
+	// its .c-reaction_bar.taut-owl-reactions .c-reaction rules need)
+	st := reactionBarClass.EnterClass(gtx, 0, 0, slackc.ExtraClass(p))
 	defer st.Leave()
 	if st.Hidden() {
 		return layout.Dimensions{}
@@ -2473,10 +3011,20 @@ func (r *row) layoutReactionBar(gtx layout.Context, p slackc.Props) layout.Dimen
 		// Reaction and add-button slots a plugin passed on, its own
 		// buttons) are flex items, each placed like a pill
 		items := slackc.Items(e)
+		// each pill's place, for its ReactionTip as on the native path:
+		// the child a Reaction slot was drawn in (a plugin may wrap it)
+		r.reactRects = append(r.reactRects, make([]image.Rectangle, len(r.groups))...)
 		lay := func(gtx layout.Context) layout.Dimensions {
 			return r.flowPills(gtx, len(items), func(gtx layout.Context, i int) layout.Dimensions {
+				r.laidPill, r.laidPills = -1, 0
 				return slackc.LayoutElement(gtx, items[i])
-			}, nil)
+			}, func(i int, rect image.Rectangle) {
+				// a child holding one pill is its box; several, and
+				// their tips go by the pointer (pillPointer)
+				if k := r.laidPill; k >= 0 && k < len(r.reactRects) && r.laidPills == 1 {
+					r.reactRects[k] = rect.Add(r.reactAt)
+				}
+			}, true)
 		}
 		if st.Active() {
 			return st.Wrap(gtx, lay)
@@ -2498,10 +3046,14 @@ func (r *row) reactionPills(gtx layout.Context) layout.Dimensions {
 	if more != 0 {
 		extra = 1
 	}
-	return r.flowPills(gtx, shown+extra+1, func(gtx layout.Context, i int) layout.Dimensions {
+	add := 1 // the add button, with canReact (ReactionBar's y)
+	if r.reactOff {
+		add = 0
+	}
+	return r.flowPills(gtx, shown+extra+add, func(gtx layout.Context, i int) layout.Dimensions {
 		switch {
 		case i < shown:
-			pl := &r.pills[i]
+			pl := r.pills[i]
 			return slackc.Component(gtx, "Reaction", pl, (*reactPill).props, (*reactPill).layout)
 		case i < shown+extra:
 			return r.expandButton(gtx, more, n-shown, sel)
@@ -2515,7 +3067,7 @@ func (r *row) reactionPills(gtx layout.Context) layout.Dimensions {
 		case i >= shown+extra:
 			r.addRect = rect.Add(r.reactAt)
 		}
-	})
+	}, false)
 }
 
 // ReactionBar's buttons after the pills (reactionCollapse).
@@ -2524,23 +3076,34 @@ const (
 	reactLess = 2 // ReactionCollapseButton: "Show less"
 )
 
-// reactionCollapse is ReactionBar's collapse (boot-shared Ltiy,
-// getDerivedStateFromProps and render), over the pills (getReactionGroups).
-// With more than five pills Slack estimates each one (8px per digit of
-// its count, 18 per emoji in it, 18) and, in the bar's width w, takes
+// reactionCollapse is ReactionBar's collapse (boot-shared, build
+// 2c4b2e38fc70: getDerivedStateFromProps and render), over the pills
+// (getReactionGroups). With five reactions or more and a width, Slack
+// estimates each pill (8px per digit of its count, 18 per emoji in it,
+// 18) and, in the bar's width w, takes
 // l = the pills that fit one line,
 // collapseLimit = those that fit within the first line's pills plus w-38,
-// and collapseTarget = the same less 64 more. Past collapseLimit the bar
-// shows collapseTarget pills and "{n} more" until it's expanded, then all
-// of them and "Show less". sel: one of the hidden reactions is the
-// viewer's ("N more" takes the reacted look). Slack also opens the bar
-// when the viewer's own new reaction lands among the hidden ones (a
-// vendor helper this audit couldn't read); Clack doesn't.
+// and collapseTarget = the same less 64 more. Its state's collapsed
+// starts as !isExpanded and is derived again on each render: while the
+// bar isn't collapsed (or nothing passes the limit) it's !isExpanded once
+// more, and while it is, a reaction of the viewer's among the hidden ones
+// that wasn't theirs at the last derive (lodash difference against
+// selectedReactionNames) opens it: your new reaction, hidden, shows. The
+// render collapses past six pills and the limit: collapseTarget pills and
+// "{n} more" while collapsed, else all of them and "Show less". sel: one
+// of the hidden reactions is the viewer's ("N more" takes the reacted
+// look). Clack derives again when what Slack's would re-render on
+// changes: the reactions, isExpanded, the width.
 func (r *row) reactionCollapse(gtx layout.Context, w int) (shown, more int, sel bool) {
 	gs := r.groups
 	n := len(gs)
-	if n <= 5 || w <= 0 {
-		return n, 0, false
+	if !r.rxInit { // the constructor's state
+		r.rxInit = true
+		r.rxCollapsed = !r.reactionsExpanded()
+		r.rxSel = r.ownReactions(0)
+	}
+	if len(r.m.Reactions) < 5 || w <= 0 {
+		return n, 0, false // getDerivedStateFromProps keeps its state; nothing collapses (fewer than 6 pills)
 	}
 	bar := float64(w) / float64(max(gtx.Metric.PxPerDp, 0.01))
 	est := func(i int) float64 {
@@ -2561,28 +3124,86 @@ func (r *row) reactionCollapse(gtx layout.Context, w int) (shown, more int, sel 
 		}
 		return n
 	}
-	l := fit(bar)
-	if l == 0 {
-		return n, 0, false // r[l-1] is undefined: Slack's limit is NaN and nothing collapses
+	limit, target := n, n // r[l-1] undefined: NaN, which sortedIndex puts past the end
+	if l := fit(bar); l > 0 {
+		first := 0.0
+		for i := 0; i < l; i++ {
+			first += est(i)
+		}
+		limit, target = fit(first+bar-38), fit(first+bar-38-64)
 	}
-	first := 0.0
-	for i := 0; i < l; i++ {
-		first += est(i)
+	if sig := r.reactionSig(w); sig != r.rxSig {
+		r.rxSig = sig
+		closed := !r.reactionsExpanded()
+		if !r.rxCollapsed || n <= limit {
+			r.rxCollapsed = closed
+		} else {
+			opened := false
+			for _, name := range r.ownReactions(target) {
+				opened = opened || !slices.Contains(r.rxSel, name)
+			}
+			r.rxCollapsed = !opened && closed
+		}
+		r.rxSel = r.ownReactions(0)
 	}
-	limit, target := fit(first+bar-38), fit(first+bar-38-64)
-	if n <= limit {
+	if n <= 5 || n <= limit {
 		return n, 0, false
 	}
-	if r.reactExpanded {
+	if !r.rxCollapsed {
 		return n, reactLess, false
 	}
 	for i := target; i < n; i++ {
-		if (&r.pills[i]).reacted() {
+		if r.pills[i].reacted() {
 			sel = true
 			break
 		}
 	}
 	return target, reactMore, sel
+}
+
+// reactionKey is the bar's reactionKey (KtEr J: makeReactionKey
+// "message-<ts>-<channel>"): its isExpanded lives in the expandables
+// store under it, the account's, so every view of the message (and the
+// next start) keeps a bar "N more" opened.
+func (r *row) reactionKey() string { return expandable.ReactionKey(r.m.TS, r.m.Channel) }
+
+// reactionsExpanded is the bar's isExpanded: !!getObjectById(reactionKey).
+func (r *row) reactionsExpanded() bool {
+	on, _ := richview.Expandable(r.reactionKey())
+	return on
+}
+
+// ownReactions is the names of the groups from index from on that hold
+// the viewer's reaction (selectedReactionNames: users includes
+// currentUser).
+func (r *row) ownReactions(from int) []string {
+	var out []string
+	for i := from; i < len(r.groups) && i < len(r.pills); i++ {
+		if r.pills[i].reacted() {
+			out = append(out, r.groups[i].name)
+		}
+	}
+	return out
+}
+
+// reactionSig is what ReactionBar re-renders on: its reactions (names,
+// counts, the viewer's), isExpanded and its width.
+func (r *row) reactionSig(w int) string {
+	var b strings.Builder
+	for i := range r.m.Reactions {
+		re := &r.m.Reactions[i]
+		b.WriteString(re.Name)
+		b.WriteByte(':')
+		b.WriteString(strconv.Itoa(re.Count))
+		if re.Self {
+			b.WriteByte('*')
+		}
+		b.WriteByte(',')
+	}
+	b.WriteString(strconv.FormatBool(r.reactionsExpanded()))
+	b.WriteByte('/')
+	b.WriteString(strconv.Itoa(w))
+	return b.String()
 }
 
 // expandButton is ReactionExpandButton ("{n} more", the tooltip "Show
@@ -2594,7 +3215,13 @@ func (r *row) expandButton(gtx layout.Context, kind, hidden int, sel bool) layou
 	rc := r.rc
 	c := rc.c
 	if r.reactExpand.Clicked(gtx) {
-		r.reactExpanded = kind == reactMore
+		// onExpand / onCollapse: setExpanded on the bar's reactionKey
+		richview.SetExpandable(r.reactionKey(), kind == reactMore)
+		// the bar's state as the click leaves it: "Show less" after your
+		// own hidden reaction opened it (isExpanded still false, so
+		// nothing re-derives) collapses it too, as Slack's remounted bar
+		// starts collapsed
+		r.rxCollapsed = kind != reactMore
 		rc.h.Invalidate()
 	}
 	txt := "Show less"
@@ -2614,12 +3241,12 @@ func (r *row) expandButton(gtx layout.Context, kind, hidden int, sel bool) layou
 		rad := ph / 2
 		switch {
 		case sel:
-			rrect(gtx.Ops, rr, rad, c.ReactSelfBg)
+			rrect(gtx.Ops, rr, rad, r.seeFill(c, c.ReactSelfBg, c.raw.ReactSelfBg))
 			border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactSelfBorder)
 		case r.reactExpand.Hovered():
 			border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactHoverBorder)
 		default:
-			rrect(gtx.Ops, rr, rad, c.ReactBg)
+			rrect(gtx.Ops, rr, rad, r.seeFill(c, c.ReactBg, c.raw.ReactBg))
 		}
 		at(gtx, dp(gtx, 8), (ph-dp(gtx, 16))/2, func(gtx layout.Context) layout.Dimensions { return label(gtx, rc.th, ts, txt) })
 		return layout.Dimensions{Size: size}
@@ -2632,10 +3259,10 @@ func (r *row) expandButton(gtx layout.Context, kind, hidden int, sel bool) layou
 }
 
 // flowPills places n items left to right in rows of pill height, wrapping
-// at the bar's width (the reaction bar's flex-wrap). placed, for the
-// native bar, gets each item's rect (kept for overlays).
-func (r *row) flowPills(gtx layout.Context, n int, item func(gtx layout.Context, i int) layout.Dimensions, placed func(i int, rect image.Rectangle)) layout.Dimensions {
-	native := placed != nil
+// at the bar's width (the reaction bar's flex-wrap). placed gets each
+// item's rect (kept for overlays: the pills' tooltips). skipEmpty: a
+// plugin's children, where a null child takes no place.
+func (r *row) flowPills(gtx layout.Context, n int, item func(gtx layout.Context, i int) layout.Dimensions, placed func(i int, rect image.Rectangle), skipEmpty bool) layout.Dimensions {
 	w := gtx.Constraints.Max.X
 	ph := dp(gtx, mt.reactH)
 	gap := dp(gtx, mt.reactGap)
@@ -2659,19 +3286,19 @@ func (r *row) flowPills(gtx layout.Context, n int, item func(gtx layout.Context,
 		rec := op.Record(gtx.Ops)
 		d := item(g, i)
 		call := rec.Stop()
-		if !native && d.Size.X == 0 && d.Size.Y == 0 {
+		if skipEmpty && d.Size.X == 0 && d.Size.Y == 0 {
 			continue // a plugin's null child takes no place in the row
 		}
 		rect := place(call, d.Size)
 		bottom = rect.Max.Y
-		if native {
+		if placed != nil {
 			placed(i, rect)
 		}
 	}
 	return layout.Dimensions{Size: image.Pt(w, bottom)}
 }
 
-// layoutAddButton is ReactionAddButton (.c-reaction_add): always drawn
+// layoutAddButton is ReactionAddButton (.c-reaction_add): drawn (with canReact)
 // after the pills, like Slack (34×24, rgba(29,28,29,.06), not only on hover).
 func (r *row) layoutAddButton(gtx layout.Context, _ slackc.Props) layout.Dimensions {
 	rc := r.rc
@@ -2689,11 +3316,25 @@ func (r *row) layoutAddButton(gtx layout.Context, _ slackc.Props) layout.Dimensi
 		return layout.Dimensions{Size: size}
 	}
 	gtx.Constraints = layout.Exact(size)
+	var d layout.Dimensions
 	if st.Active() {
-		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return r.addButton(gtx, st, size) })
+		// .c-reaction_add is a 9999px pill: a rule's box-shadow rings it
+		d = st.WrapRounded(gtx, unit.Dp(mt.reactH/2), func(gtx layout.Context) layout.Dimensions { return r.addButton(gtx, st, size) })
+	} else {
+		d = r.addButton(gtx, st, size)
 	}
-	return r.addButton(gtx, st, size)
+	// ReactionAddButton's Tooltip (BaseTooltip, top): "Add reaction…"
+	// after 300 ms, as the button's aria-label says
+	r.addTip.Delay = reactionAddTipDelay
+	popups.Tooltip(gtx, rc.th, &r.addTip, r.addReact.Hovered(), size, popups.Above, reactionAddTip, "")
+	return d
 }
+
+// ReactionAddButton's tip and its delay (boot-shared, CDN a09b625d90aa).
+const (
+	reactionAddTip      = "Add reaction…"
+	reactionAddTipDelay = 300 * time.Millisecond
+)
 
 func (r *row) addButton(gtx layout.Context, st slackc.Styled, size image.Point) layout.Dimensions {
 	c := r.rc.c
@@ -2703,10 +3344,12 @@ func (r *row) addButton(gtx layout.Context, st slackc.Styled, size image.Point) 
 		pointerCursor(gtx, rr)
 		col := c.Text
 		if r.addReact.Hovered() {
-			border(gtx.Ops, rr, ph/2, dp(gtx, 1), c.ReactHoverBorder)
+			if !st.Has("box-shadow") { // Slack's hover ring is a box-shadow a rule replaces
+				border(gtx.Ops, rr, ph/2, dp(gtx, 1), c.ReactHoverBorder)
+			}
 			col = rgb(0xecb22e)
-		} else {
-			rrect(gtx.Ops, rr, ph/2, st.Background(c.ReactBg))
+		} else if !st.Has("background-color") { // a rule's fill WrapRounded paints, once
+			rrect(gtx.Ops, rr, ph/2, r.seeFill(c, c.ReactBg, c.raw.ReactBg))
 		}
 		col = st.Color(col)
 		is := dp(gtx, 18)
@@ -2721,6 +3364,9 @@ func (r *row) addButton(gtx layout.Context, st slackc.Styled, size image.Point) 
 // group's reactions (the group's users include them; the viewer, unless
 // a plugin set ReactionBar's currentUser).
 func (pl *reactPill) reacted() bool {
+	if pl.group() == nil {
+		return false
+	}
 	r := pl.r
 	self := ""
 	if r.rc != nil {
@@ -2739,28 +3385,132 @@ func (pl *reactPill) reacted() bool {
 	return false
 }
 
+// reactSourceProp carries Reaction's count and users beside the props
+// themselves, for override.
+const reactSourceProp = "clackSource"
+
+// override reads what a Reaction patch passed to <Original> against what
+// it was given (BetterBlock takes blocked reactors out of users and
+// count). A tree from before a change hands back an older group with its
+// own source, so it cuts nothing from the new one.
+func (pl *reactPill) override(p slackc.Props) {
+	pl.cut, pl.hidden = 0, pl.hidden[:0]
+	src := p.Map(reactSourceProp)
+	if src == nil {
+		return
+	}
+	if n, ok := p.Num("count"); ok {
+		pl.cut = src.IntOr("count", 0) - int(n)
+	}
+	if !p.Has("users") {
+		return
+	}
+	kept := p.List("users")
+	for _, u := range src.List("users") {
+		if s, ok := u.(string); ok && !slices.Contains(kept, u) {
+			pl.hidden = append(pl.hidden, s)
+		}
+	}
+}
+
+// shownCount is the count the pill draws.
+func (pl *reactPill) shownCount() int { return max(pl.r.groups[pl.i].count-pl.cut, 0) }
+
+// shownGroup is pill k's group and the row's reactions as its tooltip
+// names them: without the reactors a Reaction patch dropped.
+func (r *row) shownGroup(k int) ([]core.Reaction, reactGroup) {
+	rs, g := r.m.Reactions, r.groups[k]
+	if k >= len(r.pills) || r.pills[k].cut == 0 && len(r.pills[k].hidden) == 0 {
+		return rs, g
+	}
+	pl := r.pills[k]
+	g.count = max(g.count-pl.cut, 0)
+	rs = slices.Clone(rs)
+	for _, i := range g.idx {
+		users := slices.DeleteFunc(slices.Clone(rs[i].Users), func(u string) bool { return slices.Contains(pl.hidden, u) })
+		rs[i].Count -= len(rs[i].Users) - len(users)
+		rs[i].Users = users
+	}
+	return rs, g
+}
+
 // layout is Reaction around the UnstyledButton pill.
 func (pl *reactPill) layout(gtx layout.Context, p slackc.Props) layout.Dimensions {
-	if e, ok := slackc.PropChildren(p); ok {
-		return slackc.LayoutElement(gtx, e) // the button JS rendered in Reaction's tree
+	if pl.group() == nil {
+		return layout.Dimensions{}
 	}
-	return slackc.Component(gtx, "UnstyledButton", pl, (*reactPill).buttonProps, (*reactPill).layoutButton)
+	// the bar child this slot is drawn in is this pill's: its group's
+	// index now (pl.i follows the pill through regrouping)
+	pl.r.laidPill = pl.i
+	pl.r.laidPills++
+	pl.override(p)
+	var d layout.Dimensions
+	if e, ok := slackc.PropChildren(p); ok {
+		d = slackc.LayoutElement(gtx, e) // the button JS rendered in Reaction's tree
+	} else {
+		// the pill draws its box itself: under an UnstyledButton patch a
+		// rule its className brings is painted once, round
+		// (slackc.ComponentBox)
+		d = slackc.ComponentBox(gtx, "UnstyledButton", pl, (*reactPill).buttonProps, (*reactPill).layoutButton)
+	}
+	pl.pillPointer(gtx, d.Size)
+	return d
 }
+
+// pillPointer follows the pointer over the pill (size, at the current
+// offset), letting it through: where it is on the pill places the
+// pill's ReactionTip when the bar child it was drawn in held others too.
+func (pl *reactPill) pillPointer(gtx layout.Context, size image.Point) {
+	keepmove.Moves(gtx, &pl.ptTag, (*pillKeep)(pl))
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &pl.ptTag, Kinds: pointer.Enter | pointer.Move})
+		if !ok {
+			break
+		}
+		if e, ok := ev.(pointer.Event); ok {
+			pl.pt = e.Position
+		}
+	}
+	pl.ptSize = size
+	a := clip.Rect{Max: size}.Push(gtx.Ops)
+	pass := pointer.PassOp{}.Push(gtx.Ops)
+	event.Op(gtx.Ops, &pl.ptTag)
+	pass.Pop()
+	a.Pop()
+}
+
+// pillKeep: a move over the pill changes only where on it the pointer is,
+// which places the tip the same (keepmove).
+type pillKeep reactPill
+
+func (*pillKeep) KeepMove(e pointer.Event) bool { return e.Kind == pointer.Move }
 
 // layoutButton is the pill: UnstyledButton data-qa="reactji", .c-reaction
 // (--reacted for the viewer's own). Its children are the emoji and the
 // count; a plugin may append to them (WhoReacted's avatars).
 func (pl *reactPill) layoutButton(gtx layout.Context, p slackc.Props) layout.Dimensions {
+	if pl.group() == nil {
+		return layout.Dimensions{}
+	}
 	r := pl.r
 	rc := r.rc
-	if pl.btn.Clicked(gtx) && rc.onReactGroup != nil {
+	// a macOS Ctrl+click is the pill's context click, not a toggle
+	if !r.reactOff && ctxclick.Clicked(gtx, &pl.btn) && rc.onReactGroup != nil {
 		rc.onReactGroup(r, r.groups[pl.i].name) // handleReactionClick (reaction_groups.go)
 	}
+	pl.emojiAt, pl.countAt = pl.emojiAt[:0], image.Rectangle{}
 	var mods uint64
 	if pl.reacted() {
 		mods = 1
 	}
-	st := reactionClass.Enter(gtx, btnState(gtx, &pl.btn), mods)
+	// the className the button was rendered with: a class a plugin adds
+	// to it (an UnstyledButton or Reaction patch) is the pill's, and its
+	// .<class> rules reach the pill as in Slack
+	var bs css.State
+	if !r.reactOff {
+		bs = btnState(gtx, &pl.btn)
+	}
+	st := reactionClass.EnterClass(gtx, bs, mods, slackc.ExtraClass(p))
 	defer st.Leave()
 	if st.Hidden() {
 		return layout.Dimensions{}
@@ -2770,7 +3520,9 @@ func (pl *reactPill) layoutButton(gtx layout.Context, p slackc.Props) layout.Dim
 	var cd layout.Dimensions
 	cy := 0
 	if e, ok := slackc.PropChildren(p); ok {
-		cd = slackc.LayoutElement(gtx, e)
+		// the children JS rendered (the emoji, the count, a plugin's
+		// own) as the button's: .c-reaction's centred inline-flex items
+		cd = reactionClass.LayoutChildren(gtx, mods, e)
 		cy = (ph - cd.Size.Y) / 2
 	} else {
 		cd = pl.content(gtx, st)
@@ -2779,7 +3531,9 @@ func (pl *reactPill) layoutButton(gtx layout.Context, p slackc.Props) layout.Dim
 	size := image.Pt(dp(gtx, 8)+cd.Size.X+dp(gtx, 8), ph)
 	gtx.Constraints = layout.Exact(size)
 	if st.Active() {
-		return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions { return pl.pill(gtx, st, content, size, cy) })
+		// .c-reaction is a 9999px pill: a rule's box-shadow (OwlMode's owl
+		// ring) and background follow its round ends
+		return st.WrapRounded(gtx, unit.Dp(mt.reactH/2), func(gtx layout.Context) layout.Dimensions { return pl.pill(gtx, st, content, size, cy) })
 	}
 	return pl.pill(gtx, st, content, size, cy)
 }
@@ -2787,23 +3541,54 @@ func (pl *reactPill) layoutButton(gtx layout.Context, p slackc.Props) layout.Dim
 func (pl *reactPill) pill(gtx layout.Context, st slackc.Styled, content op.CallOp, size image.Point, cy int) layout.Dimensions {
 	c := pl.r.rc.c
 	self := pl.reacted()
-	return pl.btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	off := pl.r.reactOff
+	btn := func(gtx layout.Context, w layout.Widget) layout.Dimensions {
+		if off {
+			// disabled={!canReact}: .c-reaction:disabled is
+			// pointer-events none, so no hover, cursor, tooltip or
+			// click; the pointer is the message's under it
+			return w(gtx)
+		}
+		return pl.btn.Layout(gtx, w)
+	}
+	return btn(gtx, func(gtx layout.Context) layout.Dimensions {
 		rr := image.Rectangle{Max: size}
-		pointerCursor(gtx, rr)
+		if !off {
+			pointerCursor(gtx, rr)
+		}
 		rad := size.Y / 2
-		hov := pl.btn.Hovered()
+		hov := !off && pl.btn.Hovered()
+		// Slack's reacted and hover rings are box-shadows
+		// (.c-reaction--reacted, .c-reaction:hover); a rule's box-shadow
+		// replaces them (OwlMode rings every pill in its colour)
+		ring := !st.Has("box-shadow")
+		// and its fills the element's background: a rule's (OwlMode's
+		// reacted and hover tints) WrapRounded paints, once, under the
+		// pill; filled here again, a translucent one showed twice as
+		// strong
+		fill := func(col color.NRGBA) {
+			if !st.Has("background-color") {
+				rrect(gtx.Ops, rr, rad, col)
+			}
+		}
 		switch {
 		case self && hov:
-			rrect(gtx.Ops, rr, rad, st.Background(c.ReactSelfHoverBg))
-			border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactSelfBorder)
+			fill(c.ReactSelfHoverBg)
+			if ring {
+				border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactSelfBorder)
+			}
 		case self:
-			rrect(gtx.Ops, rr, rad, st.Background(c.ReactSelfBg))
-			border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactSelfBorder)
+			fill(pl.r.seeFill(c, c.ReactSelfBg, c.raw.ReactSelfBg))
+			if ring {
+				border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactSelfBorder)
+			}
 		case hov:
-			rrect(gtx.Ops, rr, rad, st.Background(colorNone))
-			border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactHoverBorder)
+			fill(colorNone)
+			if ring {
+				border(gtx.Ops, rr, rad, dp(gtx, 1), c.ReactHoverBorder)
+			}
 		default:
-			rrect(gtx.Ops, rr, rad, st.Background(c.ReactBg))
+			fill(pl.r.seeFill(c, c.ReactBg, c.raw.ReactBg))
 		}
 		t := op.Offset(image.Pt(dp(gtx, 8), cy)).Push(gtx.Ops)
 		content.Add(gtx.Ops)
@@ -2820,19 +3605,24 @@ func (pl *reactPill) content(gtx layout.Context, st slackc.Styled) layout.Dimens
 	gap := dp(gtx, 4)
 	g := &pl.r.groups[pl.i]
 	x := 0
+	// the content sits 8px in from the pill's left (layoutButton)
+	in := image.Pt(dp(gtx, 8), 0)
 	for k, i := range g.idx {
 		if k == reactEmojiMax {
 			break
 		}
 		re := &pl.r.m.Reactions[i]
 		at(gtx, x, (ph-es)/2, func(gtx layout.Context) layout.Dimensions { return pl.emoji(gtx, re) })
+		pl.emojiAt = append(pl.emojiAt, pillEmoji{r: image.Rect(x, (ph-es)/2, x+es, (ph-es)/2+es).Add(in), url: pl.emojiURL(re)})
 		x += es + gap
 	}
 	if len(g.idx) > reactEmojiMax {
 		d := at(gtx, x, (ph-dp(gtx, 16))/2, func(gtx layout.Context) layout.Dimensions { return pl.truncation(gtx, st) })
 		x += d.Size.X + gap
 	}
-	d := at(gtx, x, (ph-dp(gtx, 16))/2, func(gtx layout.Context) layout.Dimensions { return pl.count(gtx, st) })
+	cy := (ph - dp(gtx, 16)) / 2
+	d := at(gtx, x, cy, func(gtx layout.Context) layout.Dimensions { return pl.count(gtx, st) })
+	pl.countAt = image.Rect(x, cy, x+d.Size.X, cy+d.Size.Y).Add(in)
 	return layout.Dimensions{Size: image.Pt(x+d.Size.X, ph)}
 }
 
@@ -2840,7 +3630,10 @@ func (pl *reactPill) content(gtx layout.Context, st slackc.Styled) layout.Dimens
 // "emoji" prop names (the group's first without props).
 func (pl *reactPill) layoutEmoji(gtx layout.Context, p slackc.Props) layout.Dimensions {
 	r := pl.r
-	g := &r.groups[pl.i]
+	g := pl.group()
+	if g == nil || len(g.idx) == 0 {
+		return layout.Dimensions{}
+	}
 	re := &r.m.Reactions[g.idx[0]]
 	if name := p.StrOr("emoji", ""); name != "" {
 		for _, i := range g.idx {
@@ -2850,13 +3643,51 @@ func (pl *reactPill) layoutEmoji(gtx layout.Context, p slackc.Props) layout.Dime
 			}
 		}
 	}
-	return pl.emoji(gtx, re)
+	if pl.emojiTags == nil {
+		pl.emojiTags = map[string]*ctxTag{}
+	}
+	tag := pl.emojiTags[re.Name]
+	if tag == nil {
+		tag = new(ctxTag)
+		pl.emojiTags[re.Name] = tag
+	}
+	pl.notePart(gtx, tag, pillPart{on: true, url: pl.emojiURL(re)})
+	d := pl.emoji(gtx, re)
+	contextArea(gtx, tag, d.Size)
+	return d
+}
+
+// notePart records a context press on a plugin-drawn pill's part (tag)
+// for the list's menu, which the press reaches too (contextArea passes it
+// on).
+func (pl *reactPill) notePart(gtx layout.Context, tag *ctxTag, part pillPart) {
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: tag, Kinds: pointer.Press})
+		if !ok {
+			return
+		}
+		if e, ok := ev.(pointer.Event); ok && ctxclick.Press(e) {
+			pl.ctxPart = part
+		}
+	}
 }
 
 // layoutTruncation is the pill's "…" after ten emoji
-// (c-reaction__truncation).
+// (span.c-reaction__truncation): its 16px line box, as content places
+// it, in the colour CSS gives the pill's text, like the count.
 func (pl *reactPill) layoutTruncation(gtx layout.Context, _ slackc.Props) layout.Dimensions {
-	return pl.truncation(gtx, slackc.Styled{})
+	if pl.group() == nil {
+		return layout.Dimensions{}
+	}
+	return pillLine(pl.truncation(gtx, slackc.CurrentScope().Child(reactionTruncClass, 0)), dp(gtx, 16))
+}
+
+// pillLine is a label's dims d as the box of its h-tall line, the label
+// at the top: content draws the pill's count and "…" in the middle 16px
+// of the pill, from their top, and the same parts handed back by a
+// patched ReactionBar are flex items that size, centred the same way.
+func pillLine(d layout.Dimensions, h int) layout.Dimensions {
+	return layout.Dimensions{Size: image.Pt(d.Size.X, h), Baseline: h - (d.Size.Y - d.Baseline)}
 }
 
 func (pl *reactPill) truncation(gtx layout.Context, st slackc.Styled) layout.Dimensions {
@@ -2867,6 +3698,16 @@ func (pl *reactPill) truncation(gtx layout.Context, st slackc.Styled) layout.Dim
 	}
 	cs.col = st.Color(cs.col)
 	return label(gtx, rc.th, cs, "\u2026")
+}
+
+// emojiURL is the image re's emoji draws: its custom emoji's, else the
+// standard emoji's on Slack's CDN.
+func (pl *reactPill) emojiURL(re *core.Reaction) string {
+	if re.URL != "" || pl.r.rc.h.Core() == nil {
+		return re.URL
+	}
+	u, _, _ := pl.r.rc.h.Core().Emoji(re.Name)
+	return u
 }
 
 // emoji draws re's emoji (its alt text while the image loads).
@@ -2889,9 +3730,18 @@ func (pl *reactPill) emoji(gtx layout.Context, re *core.Reaction) layout.Dimensi
 	return layout.Dimensions{Size: image.Pt(es, es)}
 }
 
-// layoutCount is the pill's count slot.
+// layoutCount is the pill's count slot (span.c-reaction__count): its
+// 16px line box, as content places it, in the colour CSS gives the pill's
+// text (OwlMode's reacted pill: content-pry), as the native count takes
+// it from the pill.
 func (pl *reactPill) layoutCount(gtx layout.Context, _ slackc.Props) layout.Dimensions {
-	return pl.count(gtx, slackc.Styled{})
+	if pl.group() == nil {
+		return layout.Dimensions{}
+	}
+	pl.notePart(gtx, &pl.countTag, pillPart{on: true, count: true})
+	d := pl.count(gtx, slackc.CurrentScope().Child(reactionCountClass, 0))
+	contextArea(gtx, &pl.countTag, d.Size)
+	return pillLine(d, dp(gtx, 16))
 }
 
 // ReactionDrawnHook, when set (tests: a reaction's frame,
@@ -2903,14 +3753,14 @@ var ReactionDrawnHook func(ch, ts, name string, count int, self, thread bool)
 func (pl *reactPill) count(gtx layout.Context, st slackc.Styled) layout.Dimensions {
 	rc := pl.r.rc
 	if h := ReactionDrawnHook; h != nil {
-		h(pl.r.m.Channel, pl.r.m.TS, pl.r.groups[pl.i].name, pl.r.groups[pl.i].count, pl.reacted(), rc.thread)
+		h(pl.r.m.Channel, pl.r.m.TS, pl.r.groups[pl.i].name, pl.shownCount(), pl.reacted(), rc.thread)
 	}
 	cs := textStyle{size: 12, col: rc.c.Text, lineH: 16}
 	if pl.reacted() {
 		cs.col, cs.weight = rc.c.ReactSelfText, theme.Bold
 	}
 	cs.col = st.Color(cs.col)
-	return label(gtx, rc.th, cs, reactionCount(pl.r.groups[pl.i].count))
+	return label(gtx, rc.th, cs, reactionCount(pl.shownCount()))
 }
 
 // failedLine is "Message failed to send. Retry · Delete" under a failed
@@ -2965,6 +3815,11 @@ func (r *row) systemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 	o.Compact = true
 	r.rv.SetOptions(o)
 	c := rc.c
+	var sysBg color.NRGBA // MessageBackground's own: the hover
+	if rc.hovered {
+		sysBg = c.Hover
+	}
+	r.prepareUnder(sysBg)
 	m := &r.m
 	w := gtx.Constraints.Max.X
 	padX := dp(gtx, rc.padX())
@@ -2982,6 +3837,7 @@ func (r *row) systemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 		return r.rv.Layout(gtx, rc.st, &r.handler)
 	})
 	r.bodyRect = image.Rectangle{Min: image.Pt(cx, y), Max: image.Pt(cx+body.Size.X, y+body.Size.Y)}
+	r.selW = cw
 	// <time class="timestamp__bfLC8">: 12px inline after the text
 	// (margin-inline-end 8px), on its baseline
 	ts := clock(tsTime(m.TS))
@@ -3010,23 +3866,34 @@ func (r *row) systemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 		y += dp(gtx, 4)
 		y += r.huddleJoinButton(gtx, rc, hm, image.Pt(cx, y))
 	}
-	if len(m.Reactions) > 0 {
-		y += dp(gtx, 4)
-		y += r.reactionBar(gtx, image.Pt(cx, y), image.Point{}, cw)
-		y += dp(gtx, 4)
-	} else {
-		r.reactRects = r.reactRects[:0]
-	}
 	if rc.hiddenUser {
 		// shown anyway (hiddenSystem): HiddenMessageBody's break and
 		// "Hide message" under the system message
 		y += r.systemHideLink(gtx, cx, y)
 	}
-	content := rec.Stop()
-	h := y + dp(gtx, 8)
-	if rc.hovered {
-		fill(gtx.Ops, image.Rect(0, 0, w, h), c.Hover)
+	// .container__OsSxI's padding-bottom 4px, then
+	// .c-message__body--automated:after's 4px block
+	y += dp(gtx, 4) + dp(gtx, 4)
+	if len(m.Reactions) > 0 {
+		// .c-message_kit__reaction_bar--system_message { margin-top: -4px },
+		// then the pills' and the bar's 4px bottom margins
+		y -= dp(gtx, 4)
+		y += r.reactionBar(gtx, image.Pt(cx, y), image.Point{}, cw)
+		y += dp(gtx, mt.reactGap) + dp(gtx, mt.reactBottom)
+	} else {
+		r.reactRects = r.reactRects[:0]
 	}
+	if !rc.thread && (m.ThreadTS == "" || m.ThreadTS == m.TS) && r.replyBarWanted(m.ReplyCount) {
+		d := at(gtx, cx, y, func(gtx layout.Context) layout.Dimensions {
+			gtx.Constraints = layout.Constraints{Max: image.Pt(cw, 1<<20)}
+			return slackc.Component(gtx, "ThreadReplies", r, (*row).repliesProps, (*row).layoutThreadReplies)
+		})
+		y += d.Size.Y
+	}
+	content := rec.Stop()
+	// the gutter's bottom padding and the column's negative margin cancel
+	h := y
+	r.paintRowFill(gtx, image.Pt(w, h), sysBg) // MessageBackground's: the hover, the jump highlight
 	content.Add(gtx.Ops)
 	r.height = h
 	return layout.Dimensions{Size: image.Pt(w, h)}
@@ -3087,6 +3954,11 @@ func (r *row) systemHideLink(gtx layout.Context, x, y int) int {
 // sender and time line over the text (it hides it only for "light").
 func (r *row) denseSystemLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions {
 	c := rc.c
+	var sysBg color.NRGBA // MessageBackground's own: the hover
+	if rc.hovered {
+		sysBg = c.Hover
+	}
+	r.prepareUnder(sysBg)
 	m := &r.m
 	w := gtx.Constraints.Max.X
 	padX := dp(gtx, rc.padX())
@@ -3123,6 +3995,7 @@ func (r *row) denseSystemLayout(gtx layout.Context, rc *rowCtx) layout.Dimension
 		return r.rv.Layout(gtx, rc.st, &r.handler)
 	})
 	r.bodyRect = image.Rectangle{Min: image.Pt(cx, y), Max: image.Pt(cx+body.Size.X, y+body.Size.Y)}
+	r.selW = cw
 	y += max(body.Size.Y, dp(gtx, 20)) + dp(gtx, 4) + dp(gtx, 4)
 	if len(m.Reactions) > 0 {
 		y += r.reactionBar(gtx, image.Pt(cx, y), image.Point{}, cw)
@@ -3135,9 +4008,7 @@ func (r *row) denseSystemLayout(gtx layout.Context, rc *rowCtx) layout.Dimension
 	}
 	content := rec.Stop()
 	h := y
-	if rc.hovered {
-		fill(gtx.Ops, image.Rect(0, 0, w, h), c.Hover)
-	}
+	r.paintRowFill(gtx, image.Pt(w, h), sysBg) // MessageBackground's: the hover, the jump highlight
 	content.Add(gtx.Ops)
 	r.height = h
 	return layout.Dimensions{Size: image.Pt(w, h)}
@@ -3175,10 +4046,11 @@ func (r *row) tombstoneLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions 
 	top := dp(gtx, mt.padTop)
 	av := dp(gtx, mt.avatar)
 	sq := image.Rect(padX, top, padX+av, top+av)
-	rrect(gtx.Ops, sq, dp(gtx, 8), c.BadgeBg)
+	sqFill := r.seeFill(c, c.TombBg, c.raw.TombBg)
+	rrect(gtx.Ops, sq, dp(gtx, 8), sqFill)
 	is := dp(gtx, 20)
 	at(gtx, padX+(av-is)/2, top+(av-is)/2, func(gtx layout.Context) layout.Dimensions {
-		return icons.Get("trash")(gtx, unit.Dp(20), c.Text2)
+		return icons.Get("trash")(gtx, unit.Dp(20), richview.Over(c.TombGlyph, sqFill))
 	})
 	r.handler.h, r.handler.m, r.handler.anchor = rc.h, m, rc.origin
 	// .c-message_kit__tombstone__right { margin: -4px 0 }; its
@@ -3195,6 +4067,7 @@ func (r *row) tombstoneLayout(gtx layout.Context, rc *rowCtx) layout.Dimensions 
 	ty := y + (box-body.Size.Y)/2
 	placeCall(gtx, call, cx, ty)
 	r.bodyRect = image.Rectangle{Min: image.Pt(cx, ty), Max: image.Pt(cx+body.Size.X, ty+body.Size.Y)}
+	r.selW = cw
 	y += box
 	r.reactRects = r.reactRects[:0]
 	r.addRect = image.Rectangle{}
@@ -3240,6 +4113,7 @@ func (r *row) denseTombstoneLayout(gtx layout.Context, rc *rowCtx) layout.Dimens
 	ty := y + (box-body.Size.Y)/2
 	placeCall(gtx, call, x, ty)
 	r.bodyRect = image.Rectangle{Min: image.Pt(x, ty), Max: image.Pt(x+body.Size.X, ty+body.Size.Y)}
+	r.selW = cw
 	y += box + dp(gtx, mt.bodyMarginBottom)
 	r.reactRects = r.reactRects[:0]
 	r.addRect = image.Rectangle{}
@@ -3270,7 +4144,7 @@ func (r *row) replyBarWanted(count int) bool {
 }
 
 // threadBar draws the reply summary; returns its height.
-func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, users []string, latest string) int {
+func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count, total int, users []string, latest string) int {
 	c := rc.c
 	m := &r.m
 	bh := dp(gtx, mt.threadH)
@@ -3280,11 +4154,18 @@ func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, user
 	}
 	bx := x - dp(gtx, 5)
 	if r.threadBtn.Clicked(gtx) {
+		// openThread (r0Yq.js:271-294): a split click (PQz7 shouldSplit)
+		// opens the split view and returns before setFocusInput; otherwise
+		// the thread opens with focusInput set, so its box focuses as it
+		// mounts (an open thread's box mounts nothing: no focus)
+		sc, ok := rc.h.(interface{ SplitClick() bool })
+		split := ok && sc.SplitClick()
 		rc.h.OpenThread(m.Channel, m.TS)
-		if f, ok := rc.h.(ThreadComposerFocuser); ok { // openThread's setFocusInput (reply_bar.go)
-			f.FocusThreadComposer(m.Channel, m.TS)
+		if !split {
+			popups.SetThreadFocusInput(rc.h, m.Channel, m.TS)
 		}
 	}
+	r.logBarCancels(m.Channel, m.TS)
 	bs := replyBarClass.Enter(gtx, btnState(gtx, &r.threadBtn), 0)
 	defer bs.Leave()
 	if bs.Hidden() {
@@ -3303,7 +4184,7 @@ func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, user
 			pad := dp(gtx, 5)
 			as := dp(gtx, mt.threadAvatar)
 			ax := pad
-			users, over := replyBarFaces(users, m.ReplyUsersN) // renderFaces (reply_bar.go)
+			users, over := replyBarFaces(users, total) // renderFaces (reply_bar.go)
 			if len(r.replyAvs) < len(users) {
 				r.replyAvs = append(r.replyAvs, make([]replyAv, len(users)-len(r.replyAvs))...)
 			}
@@ -3363,7 +4244,10 @@ func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, user
 				if hov && latest != "" {
 					desc = lastReply(tsTime(latest), rc.now, count)
 				} else if !hov && rc.list != nil && !rc.thread {
-					unread = rc.list.unreadThreadsFor(m.TS)
+					unread = app.UnreadThreadsFor(rc.list.ch, m.TS) // getUnreadThreadsCountForMessage (unread_threads.go)
+					if f, ok := rc.h.(SecondaryThreadFocuser); ok && f.SecondaryThreadFocused(rc.list.ch, m.TS) {
+						unread = 0 // MessageWrapper: the thread open in a focused secondary view counts none
+					}
 				}
 			case hov:
 				desc = threadsNS.T("View thread") // the threads I18n
@@ -3415,7 +4299,7 @@ func (r *row) threadBar(gtx layout.Context, rc *rowCtx, x, y, w, count int, user
 // "さんが :tada: でリアクションしました" after it. The viewer alone reads
 // "You (click to remove)" (showClickToRemove). The runs are marked with
 // tipSubOn/tipSubOff (i18n.go).
-func reactionTip(h Host, re *core.Reaction, selfID string) string {
+func reactionTip(h TipHost, re *core.Reaction, selfID string) string {
 	return reactionTipLine(h, re, selfID, false)
 }
 
@@ -3423,7 +4307,7 @@ func reactionTip(h Host, re *core.Reaction, selfID string) string {
 // ReactionTip's E (the group's count past 50 over several reactions):
 // only the first ten users, and "others" once the reaction's count passes
 // 10.
-func reactionTipLine(h Host, re *core.Reaction, selfID string, cut bool) string {
+func reactionTipLine(h TipHost, re *core.Reaction, selfID string, cut bool) string {
 	emoji := ":" + re.Name + ":"
 	users, over := re.Users, re.Count > 50
 	if cut {
@@ -3453,7 +4337,19 @@ func reactionTipLine(h Host, re *core.Reaction, selfID string, cut bool) string 
 			// member users/info didn't return; never the id
 			switch u, ok := app.User(id); {
 			case ok:
+				// getPrefCompliantMemberNameById (R6Qy I): "Name
+				// hidden" for someone hidden, else under
+				// display_real_names getMemberRealName (hWCs wg:
+				// profile.real_name || real_name), else the display
+				// name; the sender line's rule (core.User.RealName,
+				// trimmed, and none for a lone U+200B, where Slack
+				// prints the invisible name)
 				n = u.Name
+				if app.UserHidden(id) {
+					n = membersNS.T("Name hidden")
+				} else if uipref.Get().DisplayRealNames && u.RealName != "" {
+					n = u.RealName
+				}
 			case app.MissingMember(id) == core.MemberNonExistent:
 				n = tipMissingGone
 			default:
@@ -3680,4 +4576,19 @@ func statusBorder(gtx layout.Context, c *colors, r image.Rectangle) int {
 	b := image.Rect(r.Min.X, r.Min.Y-dp(gtx, 2), r.Max.X+2*in, r.Max.Y+dp(gtx, 2))
 	border(gtx.Ops, b, dp(gtx, 5), max(dp(gtx, 1), 1), c.HeaderBorder)
 	return in
+}
+
+// logBarCancels logs a reply bar press that ended without a click: the
+// release came off the bar, or Gio cancelled the press (a grab, the
+// window losing the pointer). Karim had to click the bar twice
+// (2026-12-19) and no test reproduced it; the log says which it was.
+func (r *row) logBarCancels(ch, ts string) {
+	for _, p := range r.threadBtn.History() {
+		if !p.Cancelled || !p.Start.After(r.barCancelAt) {
+			continue
+		}
+		r.barCancelAt = p.Start
+		log.Printf("ui: reply bar press on %s %s ended without a click after %v (hovered %v at the end)",
+			logtag.ID(ch), logtag.ID(ts), p.End.Sub(p.Start).Round(time.Millisecond), r.threadBtn.Hovered())
+	}
 }

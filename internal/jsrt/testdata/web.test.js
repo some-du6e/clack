@@ -886,7 +886,7 @@ test('crypto.subtle.digest', async () => {
   assert((await crypto.subtle.digest('SHA-384', abc)) instanceof ArrayBuffer);
   await assertThrows(() => crypto.subtle.digest('MD5', abc), 'NotSupportedError');
   await assertThrows(() => crypto.subtle.digest('SHA-256', 'str'), 'TypeError');
-  await assertThrows(() => crypto.subtle.importKey('raw', abc, 'AES-GCM', false, ['encrypt']), 'NotSupportedError');
+  await assertThrows(() => crypto.subtle.importKey('raw', abc, 'AES-GCM', false, ['encrypt']), 'DataError');
 });
 
 // ---- Storage ----
@@ -987,7 +987,6 @@ test('navigator basics', async () => {
   const sb = navigator.sendBeacon.bind(navigator);
   assertEq(sb('/relative'), true);
   assertEq(Object.prototype.toString.call(navigator), '[object Navigator]');
-  assertEq(typeof indexedDB, 'undefined');
   assertEq(typeof CompressionStream, 'function');
 });
 test('navigator.clipboard (no host clipboard in tests)', async () => {
@@ -1154,4 +1153,195 @@ test('pipeTo writes the chunk of a source that is already closed (Blob.stream())
   const parts = [];
   await new Blob([new Uint8Array([1, 2, 3])]).stream().pipeTo(new WritableStream({ write(c) { parts.push(...c); } }));
   assertEq(parts, [1, 2, 3]);
+});
+
+// ---- crypto.subtle keys ----
+test('crypto.subtle: AES-GCM round trip and tamper', async () => {
+  const usages = ['encrypt', 'decrypt'];
+  const key = await crypto.subtle.importKey('raw', new Uint8Array(32).fill(7), 'AES-GCM', false, usages);
+  assert(key instanceof CryptoKey);
+  assertEq([key.type, key.extractable, key.algorithm.name, key.algorithm.length], ['secret', false, 'AES-GCM', 256]);
+  const iv = new Uint8Array(12).fill(1);
+  const sealed = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode('synthetic'));
+  assert(sealed instanceof ArrayBuffer);
+  assertEq(sealed.byteLength, 9 + 16);
+  assertEq(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, sealed)), 'synthetic');
+  const bad = new Uint8Array(sealed);
+  bad[0] ^= 1;
+  await assertThrows(() => crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, bad), 'OperationError');
+  await assertThrows(() => crypto.subtle.exportKey('raw', key), 'InvalidAccessError');
+  // NIST GCM test case 14: a zero key, nonce and block
+  const zero = await crypto.subtle.importKey('raw', new Uint8Array(32), 'AES-GCM', false, usages);
+  assertEq(hex(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, zero, new Uint8Array(16))),
+    'cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919');
+});
+test('crypto.subtle: ECDSA P-256 generate, export, sign, verify', async () => {
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  assertEq(pair.privateKey.extractable, false);
+  const jwk = await crypto.subtle.exportKey('jwk', pair.publicKey);
+  assertEq([jwk.kty, jwk.crv, jwk.x.length, jwk.y.length, jwk.d], ['EC', 'P-256', 43, 43, undefined]);
+  await assertThrows(() => crypto.subtle.exportKey('jwk', pair.privateKey), 'InvalidAccessError');
+  const alg = { name: 'ECDSA', hash: 'SHA-256' };
+  const data = new TextEncoder().encode('synthetic request');
+  const sig = await crypto.subtle.sign(alg, pair.privateKey, data);
+  assertEq(sig.byteLength, 64); // IEEE P1363 r || s
+  assertEq(await crypto.subtle.verify(alg, pair.publicKey, sig, data), true);
+  assertEq(await crypto.subtle.verify(alg, pair.publicKey, sig, new Uint8Array(1)), false);
+});
+
+// ---- IndexedDB (its reopen across runtimes: TestIndexedDBPersists) ----
+const idbDone = (req) => new Promise((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
+const idbComplete = (tx) => new Promise((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
+test('indexedDB: upgrade, put, get, delete', async () => {
+  const open = indexedDB.open('idb-basic', 1);
+  let upgrades = 0;
+  open.onupgradeneeded = () => {
+    upgrades++;
+    assertEq(open.result.objectStoreNames.contains('keys'), false);
+    open.result.createObjectStore('keys');
+  };
+  const db = await idbDone(open);
+  assertEq([upgrades, db.version, db.objectStoreNames.contains('keys')], [1, 1, true]);
+  const tx = db.transaction('keys', 'readwrite');
+  const value = { a: [1, 'two', new Date(0)], b: new Uint8Array([1, 2]), c: undefined };
+  tx.objectStore('keys').put(value, 'k');
+  await idbComplete(tx);
+  const got = await idbDone(db.transaction('keys').objectStore('keys').get('k'));
+  assertEq([got.a[1], got.a[2].getTime(), bytesOf(got.b)], ['two', 0, [1, 2]]);
+  await assertThrows(() => db.transaction('keys').objectStore('keys').put(1, 'x'), 'ReadOnlyError');
+  await assertThrows(() => db.transaction('keys', 'readwrite').objectStore('keys').put(() => {}, 'x'), 'DataCloneError');
+  const del = db.transaction('keys', 'readwrite');
+  del.objectStore('keys').delete('k');
+  await idbComplete(del);
+  assertEq(await idbDone(db.transaction('keys').objectStore('keys').get('k')), undefined);
+  const aborted = db.transaction('keys', 'readwrite');
+  aborted.objectStore('keys').put(1, 'gone');
+  aborted.abort();
+  assertEq(await idbDone(db.transaction('keys').objectStore('keys').get('gone')), undefined);
+});
+
+// idbSeed opens a new database whose upgrade calls make(db, transaction).
+const idbSeed = async (name, make) => {
+  const open = indexedDB.open(name, 1);
+  open.onupgradeneeded = () => make(open.result, open.transaction);
+  return idbDone(open);
+};
+const idbWalk = (req, step = (c) => c.continue()) => new Promise((resolve, reject) => {
+  const seen = [];
+  req.onerror = () => reject(req.error);
+  req.onsuccess = () => {
+    const c = req.result;
+    if (!c) return resolve(seen);
+    seen.push([c.key, c.primaryKey]);
+    step(c);
+  };
+});
+test('indexedDB: key order and IDBKeyRange', async () => {
+  const ordered = [-Infinity, 1, new Date(0), '', 'a', new Uint8Array([0]).buffer, new Uint8Array([0, 1]).buffer, [], [1], [1, 2], ['a']];
+  for (let i = 1; i < ordered.length; i++) assertEq([indexedDB.cmp(ordered[i - 1], ordered[i]), indexedDB.cmp(ordered[i], ordered[i - 1])], [-1, 1]);
+  assertEq([IDBKeyRange.only(2).includes(2), IDBKeyRange.only(2).includes(3)], [true, false]);
+  assertEq([IDBKeyRange.lowerBound(2).includes(2), IDBKeyRange.lowerBound(2, true).includes(2)], [true, false]);
+  assertEq([IDBKeyRange.upperBound(2).includes(2), IDBKeyRange.upperBound(2, true).includes(2)], [true, false]);
+  const r = IDBKeyRange.bound('a', 'c', true);
+  assertEq([r.lower, r.upper, r.lowerOpen, r.upperOpen, r.includes('a'), r.includes('c')], ['a', 'c', true, false, false, true]);
+  for (const bad of [() => IDBKeyRange.bound(2, 1), () => IDBKeyRange.bound(1, 1, true), () => IDBKeyRange.only(NaN), () => IDBKeyRange.only({})]) {
+    await assertThrows(async () => bad(), 'DataError');
+  }
+});
+test('indexedDB: indexes, unique and multiEntry', async () => {
+  const db = await idbSeed('idb-index', (db) => {
+    const s = db.createObjectStore('items', { keyPath: 'id' });
+    s.createIndex('group', 'meta.group');
+    s.createIndex('code', 'code', { unique: true });
+    s.createIndex('tags', 'tags', { multiEntry: true });
+    s.put({ id: 1, meta: { group: 'b' }, code: 'x', tags: ['red', 'blue', 'red'] });
+    s.put({ id: 2, meta: { group: 'a' }, code: 'y', tags: ['red'] });
+    s.put({ id: 3, meta: { group: 'b' }, code: 'z' });
+  });
+  const store = () => db.transaction('items').objectStore('items');
+  assertEq([...store().indexNames], ['code', 'group', 'tags']);
+  const group = store().index('group');
+  assertEq([group.name, group.keyPath, group.unique, group.multiEntry], ['group', 'meta.group', false, false]);
+  assertEq((await idbDone(store().index('group').get('b'))).id, 1);
+  assertEq(await idbDone(store().index('group').getKey('b')), 1);
+  assertEq((await idbDone(store().index('group').getAll())).map((v) => v.id), [2, 1, 3]);
+  assertEq(await idbDone(store().index('group').getAllKeys('b', 1)), [1]);
+  assertEq(await idbDone(store().index('group').count(IDBKeyRange.lowerBound('b'))), 2);
+  assertEq([await idbDone(store().index('tags').count()), await idbDone(store().index('tags').getAllKeys('red'))], [3, [1, 2]]);
+  // a taken unique key fails the request and aborts its transaction
+  const tx = db.transaction('items', 'readwrite');
+  tx.objectStore('items').put({ id: 5, code: 'w' });
+  tx.objectStore('items').add({ id: 4, code: 'x' });
+  await assertThrows(() => idbComplete(tx), 'ConstraintError');
+  assertEq(await idbDone(store().count()), 3);
+  // rewriting a record keeps its own unique key, and moves its entries
+  const tx2 = db.transaction('items', 'readwrite');
+  tx2.objectStore('items').put({ id: 1, meta: { group: 'c' }, code: 'x', tags: ['green'] });
+  const moved = idbDone(tx2.objectStore('items').index('tags').getAllKeys('red'));
+  await idbComplete(tx2);
+  assertEq(await moved, [2]);
+  assertEq(await idbDone(store().index('group').getKey('c')), 1);
+  db.close();
+  // definitions persist; deleteIndex, and a unique index over duplicates
+  const again = await idbDone(indexedDB.open('idb-index'));
+  assertEq([...again.transaction('items').objectStore('items').indexNames], ['code', 'group', 'tags']);
+  const up = indexedDB.open('idb-index', 2);
+  up.onupgradeneeded = () => {
+    const s = up.transaction.objectStore('items');
+    s.deleteIndex('code');
+    s.put({ id: 6, code: 'y' });
+    s.createIndex('code2', 'code', { unique: true });
+  };
+  await assertThrows(() => idbDone(up), 'AbortError');
+  const kept = (await idbDone(indexedDB.open('idb-index'))).transaction('items').objectStore('items');
+  assertEq([...kept.indexNames], ['code', 'group', 'tags']);
+  assertEq(await idbDone(kept.count()), 3);
+});
+test('indexedDB: cursors', async () => {
+  const db = await idbSeed('idb-cursor', (db) => {
+    const s = db.createObjectStore('s');
+    s.createIndex('g', 'g');
+    [['a', 'x'], ['b', 'y'], ['c', 'x'], ['d', 'y'], ['e', 'z']].forEach(([k, g]) => s.put({ g }, k));
+  });
+  const store = () => db.transaction('s').objectStore('s');
+  const keys = async (req, step) => (await idbWalk(req, step)).map(([k]) => k);
+  const pairs = async (req) => (await idbWalk(req)).map(([k, pk]) => k + pk);
+  assertEq(await keys(store().openCursor()), ['a', 'b', 'c', 'd', 'e']);
+  assertEq(await keys(store().openKeyCursor(IDBKeyRange.bound('b', 'd'), 'prev')), ['d', 'c', 'b']);
+  assertEq(await pairs(store().index('g').openCursor()), ['xa', 'xc', 'yb', 'yd', 'ze']);
+  assertEq(await pairs(store().index('g').openCursor(null, 'prev')), ['ze', 'yd', 'yb', 'xc', 'xa']);
+  assertEq(await pairs(store().index('g').openCursor(null, 'nextunique')), ['xa', 'yb', 'ze']);
+  assertEq(await pairs(store().index('g').openKeyCursor(null, 'prevunique')), ['ze', 'yb', 'xa']);
+  assertEq(await keys(store().openCursor(), (c) => c.continue(c.key === 'a' ? 'd' : undefined)), ['a', 'd', 'e']);
+  assertEq(await keys(store().openCursor(), (c) => c.advance(2)), ['a', 'c', 'e']);
+  assertEq(await keys(store().openCursor(null, 'prev'), (c) => c.advance(3)), ['e', 'b']);
+  assertEq(await idbDone(store().openCursor('nope')), null);
+  // update and delete while iterating
+  const tx = db.transaction('s', 'readwrite');
+  const seen = await idbWalk(tx.objectStore('s').openCursor(), (c) => {
+    if (c.value.g === 'x') c.delete();
+    else c.update({ g: c.value.g.toUpperCase() });
+    c.continue();
+    assert(c.request.readyState === 'pending');
+  });
+  assertEq(seen.length, 5);
+  await idbComplete(tx);
+  assertEq(await idbDone(store().getAllKeys()), ['b', 'd', 'e']);
+  assertEq(await idbDone(store().index('g').getAllKeys('Y')), ['b', 'd']);
+  const ro = store().openCursor();
+  const c = await idbDone(ro);
+  await assertThrows(async () => c.delete(), 'ReadOnlyError');
+  await assertThrows(async () => c.advance(0), 'TypeError');
+  await assertThrows(async () => c.continue('a'), 'DataError');
+  await assertThrows(async () => store().openCursor(null, 'sideways'), 'TypeError');
+});
+
+test('AbortSignal.any takes the first reason', async () => {
+  const a = new AbortController(), b = new AbortController();
+  const any = AbortSignal.any([a.signal, b.signal]);
+  let fired = 0;
+  any.addEventListener('abort', () => fired++);
+  b.abort('second');
+  a.abort('first');
+  assertEq([any.aborted, any.reason, fired], [true, 'second', 1]);
 });

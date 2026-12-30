@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gioui.org/f32"
+	"gioui.org/internal/clickrule"
 	f32internal "gioui.org/internal/f32"
 	"gioui.org/internal/ops"
 	"gioui.org/io/clipboard"
@@ -49,22 +50,43 @@ type Router struct {
 	// InvalidateCmd summary.
 	wakeup     bool
 	wakeupTime time.Time
+	// Clack patch 57: the areas the frame being laid out read through
+	// FollowArea, and where they were (clack_follow.go)
+	follow map[event.Tag]followedArea
 	// Changes queued for next call to Frame.
 	commands []Command
 	// transfers is the pending transfer.DataEvent.Open functions.
 	transfers []io.ReadCloser
 	// Clack patch 15: per-window values for gestures (Source.Value).
 	values map[any]any
+	// Clack patch 64: the handler typed text goes to while no handler has
+	// the focus (Source.SetUnfocusedText, clack_unfocused.go)
+	unfocusedText event.Tag
+	// Clack patch 48: the window's run of clicks (clack_clicks.go)
+	clicks clickrule.Run
 	// Clack patch 35: the frame in progress is the last one's ops again
 	// (Source.Replay): Frame keeps the handlers' filters
 	replay bool
 	// deferring is set if command execution and event delivery is deferred
 	// to the next frame.
 	deferring bool
+	// replayed counts the events a command's immediate execution queued
+	// again, deferredReplayed the ones Frame queued again after a deferred
+	// command (Clack patches 61 and 64, tests).
+	replayed, deferredReplayed int
+	// processingSystem is set while processEvent handles a SystemEvent:
+	// its replay queues it as one again (Clack patch 66)
+	processingSystem bool
 	// scratchFilters is for garbage-free construction of ephemeral filters.
 	scratchFilters []taggedFilter
 	// Clack patch 28: the key presses for Source.KeyPresses.
 	keyLog keyLog
+	// Clack patch 72: the part of the frame being laid out, nil outside one
+	// (Source.BeginPart)
+	part *Part
+	// Clack patch 72: the frame the layout in progress asks for, and the one
+	// the last layout did (Source.WakeDue)
+	waking, woke wakeUp
 }
 
 // Source implements the interface between a Router and user interface widgets.
@@ -144,6 +166,9 @@ type handler struct {
 	nextFilter filter
 	// processedFilter is the filters that have exhausted available events.
 	processedFilter filter
+	// keep and nextKeep say which moves change nothing for the handler, as
+	// filter and nextFilter say which events it takes (Clack patch 70)
+	keep, nextKeep MoveKeeper
 }
 
 // filter is the union of a set of [io/event.Filters].
@@ -165,6 +190,27 @@ type stateChange struct {
 	event  event.Event
 	state  inputState
 	events []taggedEvent
+	// replay is what made the change (Clack patch 66): its trigger, then
+	// every event merged into it that no handler asked for (a release of
+	// a press-only handler's press, a move) and the scrolls ScrollFocus
+	// delivered, in order. A command's replay redoes all of it; the
+	// triggers alone dropped what the others did to the state (a pointer
+	// left down).
+	replay []replayItem
+	// kept: its events are moves that can wait for the next frame
+	// (Clack patch 70)
+	kept bool
+}
+
+// replayItem is an event to queue again, or events the window's
+// ScrollFocus or ClickFocus delivered to put back as they were (Clack
+// patch 66). The
+// window's call isn't made again: a replay runs mid-layout, or in Frame
+// before the key queue's frame, where its focus may have no handler yet
+// and the focus order is last frame's.
+type replayItem struct {
+	event  event.Event
+	tagged []taggedEvent
 }
 
 // inputState represent a immutable snapshot of the state required
@@ -294,6 +340,14 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 	}
 	q.key.filter = append(q.key.filter, q.key.scratchFilter...)
 	q.key.nextFilter = append(q.key.nextFilter, q.key.scratchFilter...)
+	if p := q.part; p != nil { // Clack patch 72
+		for _, tf := range q.scratchFilters {
+			f := taggedFilter{tag: tf.tag}
+			f.filter.Merge(tf.filter)
+			p.filters = append(p.filters, f)
+		}
+		p.keys = append(p.keys, q.key.scratchFilter...)
+	}
 	// Deliver reset event, if any.
 	for _, f := range filters {
 		switch f := f.(type) {
@@ -303,6 +357,7 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 			}
 			h := q.stateFor(f.Target)
 			if reset, ok := h.key.ResetEvent(); ok {
+				q.partActed()
 				return reset, true
 			}
 		case pointer.Filter:
@@ -311,6 +366,7 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 			}
 			h := q.stateFor(f.Target)
 			if reset, ok := h.pointer.ResetEvent(); ok && h.filter.pointer.Matches(reset) {
+				q.partActed()
 				return reset, true
 			}
 		}
@@ -338,6 +394,7 @@ func (q *Router) Event(filters ...event.Filter) (event.Event, bool) {
 				// Fast forward state to last matched.
 				q.collapseState(i)
 				q.notePointerRead(evt) // Clack patch 49
+				q.partActed()
 				return evt.event, true
 			}
 		}
@@ -356,9 +413,14 @@ func (q *Router) collapseState(idx int) {
 	}
 	first := &q.changes[0]
 	first.state = q.changes[idx].state
-	for _, ch := range q.changes[1 : idx+1] {
-		first.events = append(first.events, ch.events...)
+	kept := true // Clack patch 70
+	for i, ch := range q.changes[:idx+1] {
+		kept = kept && (ch.kept || len(ch.events) == 0)
+		if i > 0 {
+			first.events = append(first.events, ch.events...)
+		}
 	}
+	first.kept = kept && len(first.events) > 0
 	n := len(q.changes)
 	q.changes = append(q.changes[:1], q.changes[idx+1:]...)
 	clear(q.changes[len(q.changes):n]) // Clack patch 18: the moved entries' old slots
@@ -368,6 +430,7 @@ func (q *Router) collapseState(idx int) {
 // handlers from the frame argument. Remaining events are discarded,
 // unless they were deferred by a command.
 func (q *Router) Frame(frame *op.Ops) {
+	clackFrames.Add(1) // Clack patch 76
 	// Clack patch 35: a replayed frame (Source.Replay) is the last frame's
 	// ops again, with no layout: nothing asked for events or read the key
 	// log in it, so the handlers keep their filters (below) and the key log
@@ -375,24 +438,37 @@ func (q *Router) Frame(frame *op.Ops) {
 	// while a Source reads it every frame, and a replayed frame reads none)
 	replay := q.replay
 	q.replay = false
+	if replay && q.idleReplay() { // Clack patch 77
+		q.woke, q.waking = q.waking, wakeUp{}
+		return
+	}
 	if !replay {
 		q.frameKeyLog() // Clack patch 28
 	}
-	var remaining []event.Event
+	var remaining []replayItem
 	if n := len(q.changes); n > 0 {
 		if q.deferring {
-			// Collect events for replay.
+			// Collect events for replay: every one, and the window's
+			// calls, not only the triggers (Clack patch 66).
 			for _, ch := range q.changes[1:] {
-				remaining = append(remaining, ch.event)
+				remaining = append(remaining, ch.replay...)
 			}
 			first := stateChange{state: q.changes[0].state}
 			clear(q.changes) // Clack patch 18: the replaced states' tags and events go
 			q.changes = append(q.changes[:0], first)
 		} else {
 			// Collapse state.
-			state := q.changes[n-1].state
+			first := stateChange{state: q.changes[n-1].state}
+			if replay && q.onlyKept() {
+				// Clack patch 70: nothing read events in this frame, so the
+				// moves waiting for one wait on
+				for _, ch := range q.changes {
+					first.events = append(first.events, ch.events...)
+				}
+				first.kept = len(first.events) > 0
+			}
 			clear(q.changes) // Clack patch 18
-			q.changes = append(q.changes[:0], stateChange{state: state})
+			q.changes = append(q.changes[:0], first)
 		}
 	}
 	for _, rc := range q.transfers {
@@ -407,7 +483,9 @@ func (q *Router) Frame(frame *op.Ops) {
 	for _, h := range q.handlers {
 		if !replay {
 			h.filter, h.nextFilter = h.nextFilter, h.filter
+			h.keep = h.nextKeep // Clack patch 70
 		}
+		h.nextKeep = nil
 		h.nextFilter.Reset()
 		h.processedFilter.Reset()
 		h.pointer.Reset()
@@ -431,8 +509,9 @@ func (q *Router) Frame(frame *op.Ops) {
 			h.active = false
 		}
 	}
+	q.followFrame() // Clack patch 57
 	q.executeCommands()
-	q.requeue(remaining...) // Clack patch 28: Queue, not logged again
+	q.replayItems(remaining, true)
 	st := q.lastState()
 	pst, evts := q.pointer.queue.Frame(q.handlers, st.pointerState)
 	st.pointerState = pst
@@ -441,6 +520,7 @@ func (q *Router) Frame(frame *op.Ops) {
 
 	// Collapse state and events.
 	q.collapseState(len(q.changes) - 1)
+	q.woke, q.waking = q.waking, wakeUp{} // Clack patch 72
 }
 
 // Queue events to be routed.
@@ -449,6 +529,9 @@ func (q *Router) Queue(events ...event.Event) {
 		se, system := e.(SystemEvent)
 		if system {
 			e = se.Event
+		}
+		if pe, ok := e.(pointer.Event); ok && !q.keyLog.replay {
+			e = q.countClick(pe) // Clack patch 48: the window's click count
 		}
 		q.noteKey(e) // Clack patch 28
 		noteInput(e) // Clack patch 33
@@ -492,11 +575,18 @@ func (f *filter) Reset() {
 }
 
 func (q *Router) processEvent(e event.Event, system bool) {
+	q.processingSystem = system // Clack patch 66
+	defer func() { q.processingSystem = false }()
 	state := q.lastState()
 	switch e := e.(type) {
 	case pointer.Event:
 		pstate, evts := q.pointer.queue.Push(q.handlers, state.pointerState, e)
 		state.pointerState = pstate
+		if q.keepsMove(e, evts) { // Clack patch 70
+			q.keepMove(e, state, evts)
+			break
+		}
+		q.overtakeKept(e, state, evts)
 		q.changeState(e, state, evts)
 	case key.Event:
 		var evts []taggedEvent
@@ -524,9 +614,19 @@ func (q *Router) processEvent(e event.Event, system bool) {
 		var evts []taggedEvent
 		if f := state.focus; f != nil {
 			evts = append(evts, taggedEvent{tag: f, event: e})
+		} else if t := q.unfocusedTextFor(); t != nil {
+			evts = append(evts, taggedEvent{tag: t, event: e}) // Clack patch 64: an IME's marked text
 		}
 		q.changeState(e, state, evts)
-	case key.EditEvent, key.FocusEvent, key.SelectionEvent:
+	case key.EditEvent:
+		var evts []taggedEvent
+		if f := state.focus; f != nil {
+			evts = append(evts, taggedEvent{tag: f, event: e})
+		} else if t := q.unfocusedTextFor(); t != nil {
+			evts = append(evts, taggedEvent{tag: t, event: e}) // Clack patch 64
+		}
+		q.changeState(e, state, evts)
+	case key.FocusEvent, key.SelectionEvent:
 		var evts []taggedEvent
 		if f := state.focus; f != nil {
 			evts = append(evts, taggedEvent{tag: f, event: e})
@@ -542,6 +642,28 @@ func (q *Router) processEvent(e event.Event, system bool) {
 }
 
 func (q *Router) execute(c Command) {
+	// Clack patch 61: an InvalidateCmd changes no input state and sends no
+	// events; it only asks for a frame. It records its wakeup at once,
+	// deferring or not, and never takes the immediate path below, which
+	// replays every event still queued (a widget ticking in the middle of
+	// layout replayed the input of everything laid out after it). A
+	// clipboard.WriteCmd likewise only hands the window its content
+	// (patch 66). The commands that change the input state (FocusCmd,
+	// SelectionCmd, SnippetCmd, SoftKeyboardCmd, pointer.GrabCmd,
+	// clipboard.ReadCmd, transfer.OfferCmd, ResetPointers) keep the
+	// immediate path, whose replay (patch 66) redoes everything queued.
+	switch c := c.(type) {
+	case op.InvalidateCmd:
+		if q.part != nil { // Clack patch 72
+			q.part.asked(c.At)
+		}
+		q.executeCommand(c)
+		return
+	case clipboard.WriteCmd:
+		q.executeCommand(c)
+		return
+	}
+	q.partActed()
 	// The command can be executed immediately if event delivery is not frozen, and
 	// no event receiver has completed their event handling.
 	if !q.deferring {
@@ -553,19 +675,20 @@ func (q *Router) execute(c Command) {
 		}
 		immediate = immediate || immediateCmd(c) // Clack patch 49: ResetPointers
 		if immediate {
-			// Hold on to the remaining events for state replay.
-			var evts []event.Event
-			for _, ch := range q.changes {
-				if ch.event != nil {
-					evts = append(evts, ch.event)
-				}
+			// Hold on to the remaining events for state replay: all of
+			// them, and the window's calls (Clack patch 66). The first
+			// change is the state delivered so far, which the command
+			// changed; what came after it is redone on top.
+			var items []replayItem
+			for _, ch := range q.changes[min(1, len(q.changes)):] {
+				items = append(items, ch.replay...)
 			}
 			if len(q.changes) > 1 {
 				clear(q.changes[1:]) // Clack patch 18
 				q.changes = q.changes[:1]
 			}
 			q.changeState(nil, ch.state, ch.events)
-			q.requeue(evts...) // Clack patch 28: Queue, not logged again
+			q.replayItems(items, false)
 			return
 		}
 	}
@@ -620,6 +743,7 @@ func (q *Router) executeCommand(c Command) stateChange {
 	case resetPointersCmd: // Clack patch 49 (clack_reset.go)
 		state.pointerState, evts = q.pointer.queue.resetPointers(q.handlers, state.pointerState)
 	case op.InvalidateCmd:
+		q.waking.ask(req.At) // Clack patch 72
 		if !q.wakeup || req.At.Before(q.wakeupTime) {
 			q.wakeup = true
 			q.wakeupTime = req.At
@@ -651,12 +775,59 @@ func (q *Router) changeState(e event.Event, state inputState, evts []taggedEvent
 	if e != nil && len(evts) > 0 {
 		// An event triggered events bound for user receivers. Add a state change to be
 		// able to redo the change in case of a command execution.
-		q.changes = append(q.changes, stateChange{event: e, state: state, events: evts})
+		q.changes = append(q.changes, stateChange{event: e, state: state, events: evts, replay: []replayItem{q.replayItemFor(e)}})
 	} else {
 		// Otherwise, merge with previous change.
 		prev := &q.changes[len(q.changes)-1]
 		prev.state = state
 		prev.events = append(prev.events, evts...)
+		prev.kept = prev.kept && len(evts) == 0 // Clack patch 70
+		// Clack patch 66: an event merged into a change that is still
+		// queued is redone with it (the first change's state is already
+		// delivered, and never replayed)
+		if e != nil && len(q.changes) > 1 {
+			prev.replay = append(prev.replay, q.replayItemFor(e))
+		}
+	}
+}
+
+// replayItemFor is e to queue again: a SystemEvent again when it came as
+// one, so a replay doesn't hand a key reserved for focus moves to a
+// catch-all filter (Clack patch 66).
+func (q *Router) replayItemFor(e event.Event) replayItem {
+	if q.processingSystem {
+		return replayItem{event: SystemEvent{Event: e}}
+	}
+	return replayItem{event: e}
+}
+
+// noteTagged records events the window delivered without an event of
+// its own (ScrollFocus's scroll, ClickFocus's press and release) into the
+// queued change they merged into, for a replay to put back as they were
+// (Clack patch 66). MoveFocus needs nothing: the window moves the focus
+// only when nothing is queued.
+func (q *Router) noteTagged(evts []taggedEvent) {
+	if n := len(q.changes); n > 1 && len(evts) > 0 {
+		q.changes[n-1].replay = append(q.changes[n-1].replay, replayItem{tagged: evts})
+	}
+}
+
+// replayItems queues the events again and puts the window's scrolls back,
+// in order (Clack patch 66); deferred is Frame's replay of a deferred
+// command's frame.
+func (q *Router) replayItems(items []replayItem, deferred bool) {
+	for _, it := range items {
+		if it.tagged != nil {
+			q.changeState(nil, q.lastState(), it.tagged)
+			q.noteTagged(it.tagged)
+			continue
+		}
+		if deferred {
+			q.deferredReplayed++
+		} else {
+			q.replayed++
+		}
+		q.requeue(it.event) // Clack patch 28: Queue, not logged again
 	}
 }
 
@@ -719,11 +890,13 @@ func (q *Router) ScrollFocus(dist image.Point) {
 	}
 	kh := &q.handlers[focus].key
 	area := q.key.queue.AreaFor(kh)
-	q.changeState(nil, q.lastState(), q.pointer.queue.Deliver(q.handlers, area, pointer.Event{
+	evts := q.pointer.queue.Deliver(q.handlers, area, pointer.Event{
 		Kind:   pointer.Scroll,
 		Source: pointer.Touch,
 		Scroll: f32internal.FPt(dist),
-	}))
+	})
+	q.changeState(nil, q.lastState(), evts)
+	q.noteTagged(evts) // Clack patch 66
 }
 
 func maxPoint(p1, p2 image.Point) image.Point {
@@ -767,9 +940,13 @@ func (q *Router) ClickFocus() {
 	area := q.key.queue.AreaFor(kh)
 	e.Kind = pointer.Press
 	state := q.lastState()
-	q.changeState(nil, state, q.pointer.queue.Deliver(q.handlers, area, e))
+	evts := q.pointer.queue.Deliver(q.handlers, area, e)
+	q.changeState(nil, state, evts)
+	q.noteTagged(evts) // Clack patch 66
 	e.Kind = pointer.Release
-	q.changeState(nil, state, q.pointer.queue.Deliver(q.handlers, area, e))
+	evts = q.pointer.queue.Deliver(q.handlers, area, e)
+	q.changeState(nil, state, evts)
+	q.noteTagged(evts)
 }
 
 // TextInputState returns the input state from the most recent
@@ -801,7 +978,7 @@ func (q *Router) ClipboardRequested() bool {
 
 // Cursor returns the last cursor set.
 func (q *Router) Cursor() pointer.Cursor {
-	return q.state().cursor
+	return q.keptCursor() // Clack patch 70
 }
 
 // SemanticAt returns the first semantic description under pos, if any.
@@ -942,8 +1119,9 @@ func (q *Router) collect() {
 func (q *Router) WakeupTime() (time.Time, bool) {
 	t, w := q.wakeupTime, q.wakeup
 	q.wakeup = false
-	// Pending events always trigger wakeups.
-	if len(q.changes) > 1 || len(q.changes) == 1 && len(q.changes[0].events) > 0 {
+	// Pending events always trigger wakeups, but for moves that can wait
+	// (Clack patch 70).
+	if (len(q.changes) > 1 || len(q.changes) == 1 && len(q.changes[0].events) > 0) && !q.onlyKept() {
 		t, w = time.Time{}, true
 	}
 	return t, w

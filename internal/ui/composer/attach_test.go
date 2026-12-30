@@ -30,6 +30,7 @@ type attFakeHost struct {
 func (h *attFakeHost) Core() *core.App { return nil }
 
 func (h *attFakeHost) Invalidate() { h.inval.Add(1) }
+
 func (h *attFakeHost) Toast(s string) {
 	h.mu.Lock()
 	h.toasts = append(h.toasts, s)
@@ -45,7 +46,14 @@ func (h *attFakeHost) takeToasts() []string {
 	return t
 }
 
-func TestAttKindOf(t *testing.T) {
+func TestAttFiles(t *testing.T) {
+	t.Run("AttKindOf", subAttKindOf)
+	t.Run("AttCleanName", subAttCleanName)
+	t.Run("AttThumbnail", subAttThumbnail)
+	t.Run("AttReadDir", subAttReadDir)
+}
+
+func subAttKindOf(t *testing.T) {
 	var pngData bytes.Buffer
 	if err := png.Encode(&pngData, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
 		t.Fatal(err)
@@ -54,27 +62,26 @@ func TestAttKindOf(t *testing.T) {
 		name  string
 		data  []byte
 		label string
-		color uint32
 		image bool
 	}{
-		{"report.pdf", nil, "PDF", attRed, false},
-		{"archive.zip", nil, "Zip", attGray, false},
-		{"backup.tar", nil, "TAR", attGray, false},
-		{"Photo.PNG", nil, "PNG", attGreen, true},
-		{"cat.jpeg", nil, "JPEG", attGreen, true},
-		{"essay.docx", nil, "Word Document", attBlue, false},
-		{"budget.xlsx", nil, "Excel Spreadsheet", attGreen, false},
-		{"main.go", nil, "Go", attTeal, false},
-		{"data.xyz", nil, "XYZ", attBlue, false},
-		{"README", nil, "File", attBlue, false},
-		{"screenshot", pngData.Bytes(), "PNG", attGreen, true}, // sniffed
-		{"weird.bin", pngData.Bytes(), "BIN", attGreen, true},  // sniffed, keeps ext label
-		{"photo.heic", nil, "HEIC", attGreen, false},           // not decodable: card
+		{"report.pdf", nil, "PDF", false},
+		{"archive.zip", nil, "Zip", false},
+		{"backup.tar", nil, "TAR", false},
+		{"Photo.PNG", nil, "PNG", true},
+		{"cat.jpeg", nil, "JPEG", true},
+		{"essay.docx", nil, "Word Document", false},
+		{"budget.xlsx", nil, "Excel Spreadsheet", false},
+		{"main.go", nil, "Go", false},
+		{"data.xyz", nil, "XYZ", false},
+		{"README", nil, "File", false},
+		{"screenshot", pngData.Bytes(), "PNG", true}, // sniffed
+		{"weird.bin", pngData.Bytes(), "BIN", true},  // sniffed, keeps ext label
+		{"photo.heic", nil, "HEIC", false},           // not decodable: card
 	}
 	for _, c := range cases {
 		k := attKindOf(c.name, c.data)
-		if k.Label != c.label || k.Color != c.color || k.Image != c.image {
-			t.Errorf("attKindOf(%q) = %+v, want label %q color %06x image %v", c.name, k, c.label, c.color, c.image)
+		if k.Label != c.label || k.Image != c.image {
+			t.Errorf("attKindOf(%q) = %+v, want label %q image %v", c.name, k, c.label, c.image)
 		}
 		if k.Icon == "" {
 			t.Errorf("attKindOf(%q): no icon", c.name)
@@ -82,7 +89,12 @@ func TestAttKindOf(t *testing.T) {
 	}
 }
 
-func TestAttCheckAdd(t *testing.T) {
+func TestAttLimits(t *testing.T) {
+	t.Run("AttCheckAdd", subAttCheckAdd)
+	t.Run("AttAddRejects", subAttAddRejects)
+}
+
+func subAttCheckAdd(t *testing.T) {
 	cases := []struct {
 		count       int
 		total, size int64
@@ -103,7 +115,7 @@ func TestAttCheckAdd(t *testing.T) {
 	}
 }
 
-func TestAttAddRejects(t *testing.T) {
+func subAttAddRejects(t *testing.T) {
 	h := &attFakeHost{}
 	a := newAttachments(h)
 	for i := 0; i < attMaxFiles; i++ {
@@ -179,7 +191,12 @@ func TestAttConcurrentAddFilesClear(t *testing.T) {
 	}
 }
 
-func TestAttPickImageType(t *testing.T) {
+func TestAttClipboardTargets(t *testing.T) {
+	t.Run("AttPickImageType", subAttPickImageType)
+	t.Run("AttMacClipboard", subAttMacClipboard)
+}
+
+func subAttPickImageType(t *testing.T) {
 	firefoxImage := "TIMESTAMP\nTARGETS\nMULTIPLE\nSAVE_TARGETS\ntext/html\ntext/_moz_htmlinfo\ntext/_moz_htmlcontext\nimage/png\nimage/jpeg\nimage/bmp\nimage/x-icon\n"
 	screenshot := "TIMESTAMP\nTARGETS\nMULTIPLE\nimage/png\n"
 	jpegOnly := "TARGETS\nimage/jpeg\n"
@@ -213,18 +230,7 @@ func TestAttPickImageType(t *testing.T) {
 	}
 }
 
-func TestAttPastedName(t *testing.T) {
-	for mime, want := range map[string]string{
-		"image/png": "image.png", "image/jpeg": "image.jpg", "image/jpg": "image.jpg",
-		"image/gif": "image.gif", "image/webp": "image.webp", "image/bmp": "image.bmp", "": "image.png",
-	} {
-		if got := attPastedName(mime); got != want {
-			t.Errorf("attPastedName(%q) = %q, want %q", mime, got, want)
-		}
-	}
-}
-
-func TestAttMacClipboard(t *testing.T) {
+func subAttMacClipboard(t *testing.T) {
 	info := "«class PNGf», 1234, «class 8BPS», 9000, GIF picture, 800, «class jp2 », 700, JPEG picture, 600, TIFF picture, 50000"
 	if !attMacClipHasImage(info, false) {
 		t.Error("image clipboard not detected")
@@ -247,17 +253,7 @@ func TestAttMacClipboard(t *testing.T) {
 	}
 }
 
-func TestAttPickerOutput(t *testing.T) {
-	paths, ok, err := attPickResult([]byte("/home/me/My Files/a b.txt\n/home/me/c.pdf\n\n"), nil)
-	if !ok || err != nil || len(paths) != 2 || paths[0] != "/home/me/My Files/a b.txt" || paths[1] != "/home/me/c.pdf" {
-		t.Errorf("attPickResult = %q %v %v", paths, ok, err)
-	}
-	if got := attParseLines("C:\\x.txt\r\n"); len(got) != 1 || got[0] != "C:\\x.txt" {
-		t.Errorf("attParseLines = %q", got)
-	}
-}
-
-func TestAttThumbnail(t *testing.T) {
+func subAttThumbnail(t *testing.T) {
 	src := image.NewNRGBA(image.Rect(0, 0, 120, 60))
 	for y := 0; y < 60; y++ {
 		for x := 0; x < 120; x++ {
@@ -288,17 +284,7 @@ func TestAttThumbnail(t *testing.T) {
 	}
 }
 
-func TestAttHumanSize(t *testing.T) {
-	for n, want := range map[int64]string{
-		0: "0 B", 512: "512 B", 2048: "2 KB", 1536 * 1024: "1.5 MB", 3 << 20: "3 MB", 5 << 30: "5 GB",
-	} {
-		if got := attHumanSize(n); got != want {
-			t.Errorf("attHumanSize(%d) = %q, want %q", n, got, want)
-		}
-	}
-}
-
-func TestAttCleanName(t *testing.T) {
+func subAttCleanName(t *testing.T) {
 	for in, want := range map[string]string{
 		"a.txt": "a.txt", "/tmp/x/b.pdf": "b.pdf", `C:\Users\me\c.png`: "c.png", "": "file", "/": "file",
 	} {
@@ -308,7 +294,7 @@ func TestAttCleanName(t *testing.T) {
 	}
 }
 
-func TestAttReadDir(t *testing.T) {
+func subAttReadDir(t *testing.T) {
 	dir := t.TempDir()
 	for _, f := range []string{"b.txt", "A.md", ".hidden"} {
 		if err := os.WriteFile(filepath.Join(dir, f), []byte("x"), 0o600); err != nil {

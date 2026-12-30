@@ -205,9 +205,14 @@ func (a *App) layoutSidebarFilter(gtx layout.Context, sz image.Point) layout.Dim
 	pad := max(1, gtx.Dp(1)) + gtx.Dp(4)
 	is := gtx.Dp(16)
 	// SidebarTextFilterInput passes FilterInput svgIcon "quick-switch" at
-	// size small (FilterInputBase draws SvgIcon name at 16)
+	// size small (FilterInputBase draws SvgIcon name at 16): muted
+	// content-inv-sec at rest, content-inv-pry when focused or non-empty.
+	icoCol := c.SidebarText
+	if focused || f.text != "" {
+		icoCol = c.SidebarTextUnread
+	}
 	at(gtx, image.Pt(pad, (sz.Y-is)/2), image.Pt(is, is), func(gtx layout.Context) layout.Dimensions {
-		return icons.Get("quick-switch")(gtx, 16, c.SidebarTextUnread)
+		return icons.Get("quick-switch")(gtx, 16, icoCol)
 	})
 	tx := pad + is + gtx.Dp(4)
 	slot := gtx.Dp(20)
@@ -266,9 +271,10 @@ func (a *App) sidebarFilterFocused() {
 // sbFilterSections are the model's sections as the filter reads them:
 // every conversation each holds before its own filter.
 func sbFilterSections(m *model) []core.FilterSection {
-	out := make([]core.FilterSection, 0, len(m.Sections))
-	for i := range m.Sections {
-		s := &m.Sections[i]
+	secs := sbEffectiveSections(m, "", nil)
+	out := make([]core.FilterSection, 0, len(secs))
+	for i := range secs {
+		s := &secs[i]
 		rows := s.All
 		if len(rows) == 0 {
 			rows = s.Rows
@@ -284,10 +290,11 @@ func sbFilterSections(m *model) []core.FilterSection {
 // (shouldShowAddMoreLinks false); nothing matching is the one
 // TextFilterNoResultsRow.
 func (s *sidebarState) rebuildFiltered(m *model, rows []sbRow) []sbRow {
+	secs := sbEffectiveSections(m, s.selFor, s.draftChans)
 	res := core.FilterSidebar(sbFilterSections(m), s.fq, s.fm2, s.fm3, m.FilterNames)
-	byID := make(map[string]*sbSection, len(m.Sections))
-	for i := range m.Sections {
-		byID[m.Sections[i].ID] = &m.Sections[i]
+	byID := make(map[string]*sbSection, len(secs))
+	for i := range secs {
+		byID[secs[i].ID] = &secs[i]
 	}
 	n := 0
 	for _, fs := range res {

@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"encoding/json"
 	"image"
 	"image/color"
 	"strings"
@@ -10,12 +11,14 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op/clip"
 	"gioui.org/op/paint"
+	"gioui.org/text"
 	"gioui.org/unit"
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/richtext"
 
+	"github.com/some-du6e/clack/internal/ui/composer"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/huddleui"
 	"github.com/some-du6e/clack/internal/ui/icons"
@@ -47,17 +50,24 @@ func (a *App) layoutChannel(gtx layout.Context, ch string) layout.Dimensions {
 		return a.layoutChannelHeader(gtx, ch, conv)
 	})
 	dm := a.appDM(ch) // app DMs: Home / Messages / About (blockkit)
+	// Draw the 1dp tab-bar divider before the tabs so the 2dp active tab
+	// underline (.c-tabs__tab--active box-shadow: inset 0 -2px 0 0) sits
+	// flush on top of it instead of being clipped down to 1dp.
+	theme.Fill(gtx, image.Rect(0, hh+th-gtx.Dp(1), sz.X, hh+th), c.Border)
 	atExact(gtx, image.Pt(0, hh), image.Pt(sz.X, th), func(gtx layout.Context) layout.Dimensions {
 		if dm != nil {
 			return dm.LayoutTabs(gtx)
 		}
 		return a.layoutChannelTabs(gtx, ch)
 	})
-	theme.Fill(gtx, image.Rect(0, hh+th-gtx.Dp(1), sz.X, hh+th), c.Border)
 
 	body := image.Rect(0, hh+th, sz.X, sz.Y)
 	if a.chBodyW > 0 && a.chBodyW < sz.X {
 		body.Max.X = a.chBodyW
+	}
+	if dm != nil && dm.Tab() == "tasks" { // an agent's Tasks tab (agent_tasks_tab.go)
+		atExact(gtx, body.Min, body.Size(), a.agentTasksTab(ch).Layout)
+		return layout.Dimensions{Size: sz}
 	}
 	if dm != nil && dm.Tab() != "messages" {
 		atExact(gtx, body.Min, body.Size(), dm.LayoutBody)
@@ -160,6 +170,24 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 	hdrBtns, hudBtn, narrow := a.headerFit(gtx, sz.X, conv, hdrBtns, !appDM && a.huddles().SupportsHuddles(ch))
 	for _, k := range hdrBtns {
 		k := k
+		if k == "search" {
+			// ViewHeaderSearch, a boundary a plugin may widen (HideResolved's
+			// toggle before it): measured, then right-aligned
+			call, d := measured(gtx, func(gtx layout.Context) layout.Dimensions {
+				gtx.Constraints = layout.Constraints{Max: image.Pt(max(right-x, 0), btn)} // the room left, as the other boundaries
+				acts := clsHdrActions.Enter(gtx, 0, 0)
+				defer acts.Leave()
+				return slackc.Component(gtx, "ViewHeaderSearch", hdrSearch{a: a, ch: ch, conv: conv, btn: btn}, hdrSearch.props, hdrSearch.layout)
+			})
+			right -= d.Size.X
+			place(gtx, call, image.Pt(right, y+(btn-d.Size.Y)/2))
+			if hdrSearchTap != nil {
+				o := image.Pt(right, y+(btn-d.Size.Y)/2)
+				hdrSearchTap(ch, image.Rectangle{Min: o, Max: o.Add(d.Size)}, hdrSearchDrawn)
+			}
+			right -= gtx.Dp(6)
+			continue
+		}
 		right -= btn
 		if k == "kebab" {
 			kebabX = right
@@ -169,7 +197,19 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 			if k == "bell" {
 				name = a.headerBellIcon(ch, conv)
 			}
-			return iconButton(gtx, a.clicks.get("hdr."+k), name, 28, 20, c.FgMuted, c.BgHover, 8)
+			d := iconButton(gtx, a.clicks.get("hdr."+k), name, 28, 20, c.FgMuted, c.BgHover, 8)
+			if k == "bell" {
+				// NotificationsButton's Tooltip, below the button
+				dm := conv != nil && (conv.Kind == "im" || conv.Kind == "app")
+				muted := conv != nil && conv.Muted
+				hov := a.clicks.get("hdr.bell").Hovered()
+				var lines []popups.TipLine
+				if hov {
+					lines = popups.NotifyButtonTip(a, ch, dm, muted)
+				}
+				popups.TooltipLines(gtx, a.th, &a.hdrX().bellTip, hov, d.Size, popups.Below, lines)
+			}
+			return d
 		})
 		right -= gtx.Dp(6)
 	}
@@ -190,20 +230,18 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 	}
 
 	if hudBtn {
-		// Huddle split button (94×28 in en-US: 74 + 20); Slack 2026's
-		// --polish variant has no outline, only hover fills. The start
-		// button is width auto with its label unclipped
-		// (.p-huddle_channel_header_button__start_button: width auto;
-		// __label: 13px/18px bold), so it fits the locale's label: ja-JP's
-		// ハドルミーティング widens it, es-ES's Junta narrows it. While a
-		// huddle is on, huddleui draws Slack's live button: mint with
-		// faces, headphones and a bare count, or solid jade with the leave
-		// headphones when you're in it.
+		// Huddle split button, 48×28: the start button (4px, the 20px
+		// headphones, 4px) and the 20px caret; Slack 2026's --polish variant
+		// has no outline, only hover fills. Slack puts the word "Huddle"
+		// after the headphones only for people new to huddles
+		// (isSelfUserNewToHuddles: first_login at most 5 days ago), at any
+		// width. Clack doesn't fetch first_login, so it draws what every
+		// older account sees. While a huddle is on, huddleui draws Slack's
+		// live button: mint with faces, headphones and a bare count, or
+		// solid jade with the leave headphones when you're in it.
 		hud := a.huddles()
 		hud.Seed()
-		label := i18n.T("huddles", "Huddle")
-		lw := a.th.Measure(gtx, 13, theme.Bold, label)
-		sw := gtx.Dp(74) - a.th.Measure(gtx, 13, theme.Bold, "Huddle") + lw // the start button
+		sw := gtx.Dp(28) // the start button
 		hw := sw + gtx.Dp(20)
 		live := hud.HeaderLive(ch)
 		if live {
@@ -211,6 +249,7 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 		}
 		right -= hw
 		hudAt := image.Pt(right, y)
+		hdrHuddleRect = image.Rectangle{Min: hudAt, Max: hudAt.Add(image.Pt(hw, btn))}
 		hudOrg := a.hudOrigin[ch]
 		if hudOrg == nil {
 			if a.hudOrigin == nil {
@@ -236,13 +275,8 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 							theme.RRect(gtx, image.Rectangle{Max: s}, gtx.Dp(8), c.BgHover)
 						}
 					}, func(gtx layout.Context) layout.Dimensions {
-						at(gtx, image.Pt(gtx.Dp(8), (btn-gtx.Dp(18))/2), image.Pt(gtx.Dp(18), gtx.Dp(18)), func(gtx layout.Context) layout.Dimensions {
-							return icons.Get("huddle")(gtx, 18, c.FgMuted)
-						})
-						at(gtx, image.Pt(gtx.Dp(30), 0), image.Pt(lw+gtx.Dp(2), btn), func(gtx layout.Context) layout.Dimensions {
-							return vcenter(gtx, btn, func(gtx layout.Context) layout.Dimensions {
-								return a.th.Label(gtx, 13, theme.Bold, c.FgMuted, label)
-							})
+						at(gtx, image.Pt(gtx.Dp(4), (btn-gtx.Dp(20))/2), image.Pt(gtx.Dp(20), gtx.Dp(20)), func(gtx layout.Context) layout.Dimensions {
+							return icons.Get("huddle")(gtx, 20, c.FgMuted)
 						})
 						return layout.Dimensions{Size: image.Pt(sw, btn)}
 					})
@@ -250,8 +284,8 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 				hud.StartTip(gtx, a.th, ch, a.clicks.get("hdr.huddle").Hovered(), image.Pt(sw, btn))
 				at(gtx, image.Pt(sw, 0), image.Pt(gtx.Dp(20), btn), func(gtx layout.Context) layout.Dimensions {
 					return clickArea(gtx, a.clicks.get("hdr.huddlemore"), nil, func(gtx layout.Context) layout.Dimensions {
-						at(gtx, image.Pt(gtx.Dp(1), (btn-gtx.Dp(14))/2), image.Pt(gtx.Dp(14), gtx.Dp(14)), func(gtx layout.Context) layout.Dimensions {
-							return icons.Get("chevron-down")(gtx, 14, c.FgMuted)
+						at(gtx, image.Pt(0, (btn-gtx.Dp(20))/2), image.Pt(gtx.Dp(20), gtx.Dp(20)), func(gtx layout.Context) layout.Dimensions {
+							return icons.Get("chevron-down")(gtx, 20, c.FgMuted) // Slack's caret-down glyph
 						})
 						return layout.Dimensions{Size: image.Pt(gtx.Dp(20), btn)}
 					})
@@ -299,10 +333,16 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 	if conv != nil && conv.Kind != "im" && !appDM && conv.NumMembers > 0 {
 		call, d := measured(gtx, func(gtx layout.Context) layout.Dimensions {
 			gtx.Constraints = layout.Constraints{Max: image.Pt(max(right-x, 0), btn)}
+			hook := clsAutoclogHook.Enter(gtx, 0, 0) // AutoClog's div.p-autoclog__hook
+			defer hook.Leave()
 			return slackc.Component(gtx, "BaseAvatarStack", hdrStack{a: a, ch: ch, conv: conv, btn: btn}, hdrStack.props, hdrStack.layout)
 		})
 		right -= d.Size.X
 		place(gtx, call, image.Pt(right, y+(btn-d.Size.Y)/2))
+		if hdrStackTap != nil {
+			o := image.Pt(right, y+(btn-d.Size.Y)/2)
+			hdrStackTap(ch, image.Rectangle{Min: o, Max: o.Add(d.Size)}, hdrStackDrawn)
+		}
 		if clicked(a.clicks.get("hdr.members")) {
 			a.OpenDetails(ch)
 		}
@@ -324,13 +364,15 @@ func (a *App) layoutChannelHeader(gtx layout.Context, ch string, conv *convInfo)
 		return layout.Dimensions{Size: sz}
 	}
 
-	// title: icon + name 18px/900 + chevron, clickable → details.
+	// title: icon + name 18px/900, clickable → details.
+	// Slack's InlineChannelIcon (client-boot IVwK → jbvY) draws bold
+	// channel-filled for public channel headers and lock-filled for private.
 	name := a.convTitle(conv, ch)
-	icon := "hash"
+	icon := "hash-filled"
 	if conv != nil {
 		switch conv.Kind {
 		case "private":
-			icon = "lock"
+			icon = "lock-filled"
 		case "im", "app":
 			icon = ""
 		}
@@ -440,10 +482,8 @@ func (a *App) headerBellIcon(ch string, conv *convInfo) string {
 }
 
 // canSetTopic is canUserSetTopicForChannelWithReasonById (boot-shared
-// xjwB, core.CanSetTopic): permission data from permissions/info
-// (SET_CHANNEL_TOPIC) and, under
-// channel_topic_purpose_setting_restrict_to_channel_managers, only that
-// grant outside 1:1 DMs. A preview or a code channel never offers it.
+// iJOl, core.CanSetTopic): outside 1:1 DMs only permissions/info's
+// SET_CHANNEL_TOPIC grant. A preview or a code channel never offers it.
 func (a *App) canSetTopic(ch string, conv *convInfo) bool {
 	if conv == nil || conv.Archived || conv.Preview || conv.Code != nil {
 		return false
@@ -493,12 +533,13 @@ func (a *App) layoutHeaderTopic(gtx layout.Context, ch string, conv *convInfo, r
 					if showCard { // the line becomes the card (layoutTopicCard)
 						return layout.Dimensions{Size: image.Pt(tw, h)}
 					}
-					if len(conv.TopicSpans) == 0 {
+					spans := a.topicSpans(conv)
+					if len(spans) == 0 {
 						return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-							return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: c.FgMuted, MaxLines: 1}, oneLine(conv.Topic))
+							return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Regular, Color: c.FgMuted, MaxLines: 1, Wrap: text.WrapGraphemes}, oneLine(conv.Topic))
 						})
 					}
-					return a.inlineSpans(gtx, conv.TopicSpans, 13, c.FgMuted, h)
+					return a.inlineSpansEmoji(gtx, spans, 13, topicEmojiSize(gtx), c.FgMuted, h)
 				}
 				if !editable { // a read-only topic is still the hover card's button
 					return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -537,6 +578,10 @@ func (a *App) layoutHeaderTopic(gtx layout.Context, ch string, conv *convInfo, r
 	}
 }
 
+// hdrHuddleRect is the last header Huddle button, in the pane's
+// coordinates (tests).
+var hdrHuddleRect image.Rectangle
+
 // hdrTopicRect is the last header topic box, in the pane's coordinates
 // (tests hover it); hdrTopicTruncated whether that topic was --truncated
 // and hdrTopicCardShown whether its hover card was drawn.
@@ -546,20 +591,28 @@ var (
 	hdrTopicCardShown bool
 )
 
+// topicEmojiSize is the header topic's emoji box: ModelInfoTopic formats
+// the topic with emojiSize SMALL, .c-emoji__small's 16px.
+func topicEmojiSize(gtx layout.Context) int { return gtx.Dp(16) }
+
 // headerTopicWidth is the topic line's natural width.
 func (a *App) headerTopicWidth(gtx layout.Context, conv *convInfo) int {
-	if len(conv.TopicSpans) == 0 {
+	spans := a.topicSpans(conv)
+	if len(spans) == 0 {
 		return a.th.Measure(gtx, 13, theme.Regular, oneLine(conv.Topic))
 	}
 	w := 0
-	es := gtx.Sp(13 * 18 / 13)
-	for _, s := range conv.TopicSpans {
+	es := topicEmojiSize(gtx)
+	for _, s := range spans {
 		if s.Kind == richtext.Break {
 			break
 		}
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			w += es + gtx.Dp(1)
-			continue
+		if s.Kind == richtext.Emoji {
+			u := a.spanEmojiURL(&s)
+			if u != "" {
+				w += es
+				continue
+			}
 		}
 		wt := theme.Bold
 		if s.Style&richtext.Bold == 0 {
@@ -579,11 +632,14 @@ func (a *App) openTopicDialog(ch string, conv *convInfo) {
 	if conv.Kind == "channel" || conv.Kind == "private" {
 		name = "#" + conv.Name
 	}
-	a.ShowOverlay(popups.NewTopicDialog(a, ch, conv.Kind, name, conv.Topic))
+	a.ShowOverlay(popups.NewTopicDialog(a, ch, conv.Kind, name, conv.Topic, func(text, ph string) popups.TopicInput {
+		return composer.NewTextyInput(a, text, ph, 250) // useChannelTopicInput's maxLength
+	}))
 }
 
 // inlineSpans draws rich spans on one line (topic, previews): text, links
 // and mentions as labels, emoji as images; ellipsized at the max width.
+// Emoji take no margin (Slack's .c-emoji is its size), so tiles touch.
 func (a *App) inlineSpans(gtx layout.Context, spans []richtext.Span, size unit.Sp, col color.NRGBA, h int) layout.Dimensions {
 	return a.inlineSpansEmoji(gtx, spans, size, gtx.Sp(size*18/13), col, h)
 }
@@ -597,18 +653,21 @@ func (a *App) inlineSpansEmoji(gtx layout.Context, spans []richtext.Span, size u
 		if s.Kind == richtext.Break {
 			break
 		}
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			if x+es > maxW {
-				break
-			}
-			at(gtx, image.Pt(x, (h-es)/2), image.Pt(es, es), func(gtx layout.Context) layout.Dimensions {
-				if img, ok := a.images.Get(s.URL, es); ok {
-					return theme.Image(gtx, img, image.Pt(es, es), 0)
+		if s.Kind == richtext.Emoji {
+			u := a.spanEmojiURL(&s)
+			if u != "" {
+				if x+es > maxW {
+					break
 				}
-				return layout.Dimensions{Size: image.Pt(es, es)}
-			})
-			x += es + gtx.Dp(1)
-			continue
+				at(gtx, image.Pt(x, (h-es)/2), image.Pt(es, es), func(gtx layout.Context) layout.Dimensions {
+					if img, ok := a.images.Get(u, es); ok {
+						return theme.Image(gtx, img, image.Pt(es, es), 0)
+					}
+					return layout.Dimensions{Size: image.Pt(es, es)}
+				})
+				x += es
+				continue
+			}
 		}
 		txt := strings.ReplaceAll(s.Text, "\n", " ")
 		if i := strings.IndexByte(txt, '\n'); i >= 0 {
@@ -636,7 +695,7 @@ func (a *App) inlineSpansEmoji(gtx layout.Context, spans []richtext.Span, size u
 		}
 		at(gtx, image.Pt(x, 0), image.Pt(tw+ell, h), func(gtx layout.Context) layout.Dimensions {
 			return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-				return a.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Italic: s.Style&richtext.Italic != 0, Color: fg, MaxLines: 1}, txt)
+				return a.th.Layout(gtx, theme.TextStyle{Size: size, Weight: w, Italic: s.Style&richtext.Italic != 0, Color: fg, MaxLines: 1, Wrap: text.WrapGraphemes}, txt)
 			})
 		})
 		x += tw
@@ -700,9 +759,36 @@ func withListViewName(t chTab) chTab {
 // with its :emoji: resolved (tabLabelSpans).
 func tabSpans(t core.Tab, label string, emoji func(name string) (url, text string, ok bool)) []richtext.Span {
 	if len(t.TitleSpans) > 0 {
-		return tabTitleSpans(t.TitleSpans)
+		return tabTitleSpansEmoji(t.TitleSpans, emoji)
 	}
 	return tabLabelSpans(label, emoji)
+}
+
+// resolveEmoji gives the emoji in sp that have no image yet (a title
+// converted before the store could name them: richtext.TitleBlocks keeps
+// them as Emoji spans without a URL) the store's image, as Slack's Emoji
+// component reads the emoji store on every render; sp is copied only when
+// one changes.
+func resolveEmoji(sp []richtext.Span, emoji func(name string) (url, text string, ok bool)) []richtext.Span {
+	if emoji == nil {
+		return sp
+	}
+	var out []richtext.Span
+	for i, s := range sp {
+		if !s.KeptEmoji() {
+			continue
+		}
+		if u, _, ok := emoji(s.ID); ok && u != "" {
+			if out == nil {
+				out = append([]richtext.Span(nil), sp...)
+			}
+			out[i].URL = u
+		}
+	}
+	if out == nil {
+		return sp
+	}
+	return out
 }
 
 // tabTitleSpans is a canvas title's spans in the tab bar: bold, and every
@@ -711,7 +797,13 @@ func tabSpans(t core.Tab, label string, emoji func(name string) (url, text strin
 // the member slugs draw an unlinked c-member_slug, which
 // .p-quip_title__blocks_simple gives color: inherit and no background.
 // Emoji stay images; the rest stops at the first line break.
-func tabTitleSpans(in []richtext.Span) []richtext.Span {
+func tabTitleSpans(in []richtext.Span) []richtext.Span { return tabTitleSpansEmoji(in, nil) }
+
+// tabTitleSpansEmoji is tabTitleSpans with the title's emoji that had no
+// image when it was converted resolved through emoji (resolveEmoji); one
+// the store still can't name reads as its ":name:".
+func tabTitleSpansEmoji(in []richtext.Span, emoji func(name string) (url, text string, ok bool)) []richtext.Span {
+	in = resolveEmoji(in, emoji)
 	out := make([]richtext.Span, 0, len(in))
 	for _, s := range in {
 		if s.Kind == richtext.Break {
@@ -790,7 +882,7 @@ func tabLabelSpans(label string, emoji func(name string) (url, text string, ok b
 }
 
 // spansWidth is inlineSpans' width for spans at size (emoji at 18/13 of
-// the text size plus a 1px gap).
+// the text size, with no gap).
 func (a *App) spansWidth(gtx layout.Context, spans []richtext.Span, size unit.Sp) int {
 	return a.spansWidthEmoji(gtx, spans, size, gtx.Sp(size*18/13))
 }
@@ -799,9 +891,12 @@ func (a *App) spansWidth(gtx layout.Context, spans []richtext.Span, size unit.Sp
 func (a *App) spansWidthEmoji(gtx layout.Context, spans []richtext.Span, size unit.Sp, es int) int {
 	w := 0
 	for _, s := range spans {
-		if s.Kind == richtext.Emoji && s.URL != "" {
-			w += es + gtx.Dp(1)
-			continue
+		if s.Kind == richtext.Emoji {
+			u := a.spanEmojiURL(&s)
+			if u != "" {
+				w += es
+				continue
+			}
 		}
 		wt := theme.Regular
 		if s.Style&richtext.Bold != 0 {
@@ -817,7 +912,43 @@ func (a *App) channelTabs(ch string) []chTab {
 	if a.data != nil {
 		tabs = append(tabs, a.data.tabs(ch)...)
 	}
+	if a.shouldShowAddCanvasTab(ch, tabs) {
+		add := chTab{key: "tab:channel_canvas", label: "Add canvas", icon: "add-channel-canvas", typ: "channel_canvas"}
+		tabs = append(tabs[:1], append([]chTab{add}, tabs[1:]...)...)
+	}
 	return tabs
+}
+
+// shouldShowAddCanvasTab mirrors Slack's makeChannelTabsSelector
+// (client-boot): a regular non-preview, non-archived, non-code channel
+// without an existing canvas tab shows the default "Add canvas" tab right
+// after Messages unless properties.tabs/tabz explicitly disabled
+// channel_canvas (or hide_add_canvas_tab_after_tab_creation is treatment
+// and another tab already exists).
+func (a *App) shouldShowAddCanvasTab(ch string, tabs []chTab) bool {
+	if a.data == nil || !a.data.tabsDone[ch] {
+		return false
+	}
+	conv := a.model().conv(ch)
+	if conv == nil || conv.Preview || conv.Archived || conv.Code != nil || conv.Kind == "app" {
+		return false
+	}
+	c := a.Core()
+	if c == nil || c.Experiment("canvas_read_only_role") == "on" {
+		return false
+	}
+	if c.AddCanvasTabDisabled(ch) {
+		return false
+	}
+	for _, t := range tabs {
+		if t.typ == "canvas" || t.typ == "channel_canvas" {
+			return false
+		}
+	}
+	if c.Experiment("hide_add_canvas_tab_after_tab_creation") == "treatment" && len(tabs) > 1 {
+		return false
+	}
+	return true
 }
 
 func (a *App) layoutChannelTabs(gtx layout.Context, ch string) layout.Dimensions {
@@ -827,10 +958,11 @@ func (a *App) layoutChannelTabs(gtx layout.Context, ch string) layout.Dimensions
 	x := gtx.Dp(16)
 	viewNames := a.Core() != nil && a.Core().Experiment("list_channel_tab_show_view_name_fe") == "on"
 	all := a.channelTabs(ch)
-	if id := a.takeTabLink(ch, all); id >= 0 && bodyTab(all[id]) { // a tab permalink (files_tab.go)
+	if id := a.takeTabLink(ch, all); id >= 0 && (all[id].key == "messages" || bodyTab(all[id])) { // a tab permalink (files_tab.go)
 		a.selectChannelTab(ch, id, all[id])
 	}
 	cur := a.chTab[ch]
+	a.publishTabView(ch, all, cur)
 	canEdit := a.Core() != nil && a.Core().CanEditTabs(ch)
 	if ci := a.model().conv(ch); ci != nil && ci.Preview {
 		canEdit = false
@@ -860,10 +992,7 @@ func (a *App) layoutChannelTabs(gtx layout.Context, ch string) layout.Dimensions
 		}
 		lw, w := lws[i], ws[i]
 		btn := a.clicks.get("tab." + ch + "." + t.key)
-		id := strings.TrimPrefix(t.key, "tab:")
-		if t.key == "messages" {
-			id = "channel"
-		}
+		id := tabID(t)
 		rects = append(rects, tabRect{key: t.key, id: id, typ: t.typ, label: t.label, fileID: t.fileID, folder: t.folder, idx: i,
 			r: image.Rect(x, 0, x+w, sz.Y), drag: canEdit && t.key != "messages" && core.DraggableTab(id, t.typ)})
 		source := drag.dragging && drag.src.key == t.key
@@ -964,10 +1093,12 @@ func (a *App) tabContent(gtx layout.Context, t chTab, lw, h int, active bool) {
 	at(gtx, image.Pt(gtx.Dp(8+tabIconBox(t)+4), 0), image.Pt(lw+2, h), func(gtx layout.Context) layout.Dimensions {
 		defer insTabLabel.Inspect(0).End(gtx, image.Pt(lw+2, h)) // the tab's title, for the inspect tool
 		if t.spans != nil {
-			return a.inlineSpansEmoji(gtx, t.spans, 13, tabLabelEmoji(gtx, t), col, h)
+			es := tabLabelEmoji(gtx, t)
+			return a.inlineSpansEmoji(gtx, a.fitTabSpans(gtx, t.spans, es, lw+2), 13, es, col, h)
 		}
 		return vcenter(gtx, h, func(gtx layout.Context) layout.Dimensions {
-			return a.th.Label(gtx, 13, theme.Bold, col, t.label)
+			// cut at a character, not a word (text-overflow: ellipsis)
+			return a.th.Layout(gtx, theme.TextStyle{Size: 13, Weight: theme.Bold, Color: col, MaxLines: 1, Wrap: text.WrapGraphemes}, t.label)
 		})
 	})
 }
@@ -991,16 +1122,62 @@ func tabLabelEmoji(gtx layout.Context, t chTab) int {
 	return gtx.Sp(18)
 }
 
-// tabLabelWidth is a tab's label width (its spans when it has some).
+// channelTabMaxW is the widest a channel tab gets, padding and icon
+// included (.channel_tab_label, .channel_tab_document_label: max-width
+// 200px); a longer label ends in "…".
+const channelTabMaxW = unit.Dp(200)
+
+// tabLabelWidth is the width a tab's label is drawn in: its own (its spans
+// when it has some), up to what channelTabMaxW leaves it.
 func (a *App) tabLabelWidth(gtx layout.Context, t chTab) int {
+	var w int
 	if t.spans != nil {
-		return a.spansWidthEmoji(gtx, t.spans, 13, tabLabelEmoji(gtx, t))
+		w = a.spansWidthEmoji(gtx, t.spans, 13, tabLabelEmoji(gtx, t))
+	} else {
+		w = a.th.Measure(gtx, 13, theme.Bold, t.label)
 	}
-	return a.th.Measure(gtx, 13, theme.Bold, t.label)
+	return min(w, gtx.Dp(channelTabMaxW)-tabWidth(gtx, t, 0))
 }
 
-// tabWidth is a tab's width for a label lw wide: padding 8, the icon box,
-// a 4px gap, the label, padding 8.
+// fitTabSpans readies a label too wide for maxW for inlineSpansEmoji, which
+// ellipsizes a text span it can cut but not a label that runs out on an
+// emoji or with no room left for the "…": there the "…" takes the place of
+// what doesn't fit.
+func (a *App) fitTabSpans(gtx layout.Context, spans []richtext.Span, es, maxW int) []richtext.Span {
+	if a.spansWidthEmoji(gtx, spans, 13, es) <= maxW {
+		return spans
+	}
+	ell := a.th.Measure(gtx, 13, theme.Bold, "…")
+	x := 0
+	for i, s := range spans {
+		w := a.spansWidthEmoji(gtx, spans[i:i+1], 13, es)
+		if x+w <= maxW-ell {
+			x += w
+			continue
+		}
+		emoji := s.Kind == richtext.Emoji && a.spanEmojiURL(&s) != ""
+		if !emoji && x+w > maxW && x < maxW-ell {
+			return spans[:i+1] // inlineSpansEmoji cuts this one
+		}
+		out := append([]richtext.Span(nil), spans[:i]...)
+		if !emoji {
+			r := []rune(s.Text)
+			for len(r) > 0 {
+				s.Text = string(r)
+				if x+a.spansWidthEmoji(gtx, []richtext.Span{s}, 13, es) <= maxW-ell {
+					out = append(out, s)
+					break
+				}
+				r = r[:len(r)-1]
+			}
+		}
+		return append(out, richtext.Span{Kind: richtext.Text, Text: "…", Style: richtext.Bold})
+	}
+	return spans
+}
+
+// tabWidth is a tab's width for a label lw wide (tabLabelWidth): padding 8,
+// the icon box, a 4px gap, the label, padding 8.
 func tabWidth(gtx layout.Context, t chTab, lw int) int {
 	return gtx.Dp(8) + gtx.Dp(tabIconBox(t)) + gtx.Dp(4) + lw + gtx.Dp(8)
 }
@@ -1011,14 +1188,82 @@ func (a *App) selectChannelTab(ch string, i int, t chTab) {
 	if a.chTab == nil {
 		a.chTab = map[string]int{}
 	}
+	if a.chTabPicked == nil {
+		a.chTabPicked = map[string]bool{}
+	}
+	a.chTabPicked[ch] = true // Slack's view is now the tab's (slackTabView)
 	if t.key == "messages" {
 		a.chTab[ch] = 0
+	} else if t.typ == "channel_canvas" && t.fileID == "" {
+		a.chTab[ch] = 0
+		a.newChannelCanvas(ch)
 	} else if bodyTab(t) {
 		a.chTab[ch] = i // the canvas, list, Workflows, Files & links, Pins or folder tab opens in the channel's body
 	} else {
 		a.chTab[ch] = 0
 		a.openTab(ch, t.key)
 	}
+}
+
+// tabID is a channel tab's id in Slack's tab list: its own, "channel" for
+// Messages.
+func tabID(t chTab) string {
+	if t.key == "messages" {
+		return "channel"
+	}
+	return strings.TrimPrefix(t.key, "tab:")
+}
+
+// slackTabView is Slack's primary view for channel ch showing tab t, as
+// JSON, for plugins (Slick.SetTabView: ChatTabs comes back to the canvas,
+// files or pins a channel had open). A canvas or list tab's is its Canvas or
+// List view in the channel's tab (toCanvas or toList, then inChannelTab:
+// parentTab and tabId); any other tab's is the channel's view with the
+// tab's id (toChannelTab), Messages' too once a tab of the channel was
+// picked (client-boot jhdg); "" for the channel as a plain navigation shows
+// it.
+func slackTabView(ch string, t chTab, picked bool) string {
+	id := tabID(t)
+	var v map[string]any
+	switch {
+	case t.key == "messages" && !picked:
+		return ""
+	case (t.typ == "canvas" || t.typ == "channel_canvas") && t.fileID != "":
+		ent := "Qp:" + t.fileID // toCanvas's entity id for the file (Slick's ChatTabs tests)
+		v = map[string]any{"id": ent, "viewType": "Canvas", "params": map[string]any{"entityId": ent, "parentTab": ch, "tabId": id}}
+	case t.typ == "list" && t.fileID != "":
+		p := map[string]any{"listId": t.fileID, "parentTab": ch, "tabId": id}
+		if t.defaultView != "" {
+			p["listViewId"] = t.defaultView
+		}
+		v = map[string]any{"id": t.fileID, "viewType": "List", "params": p}
+	default:
+		v = map[string]any{"id": ch, "viewType": "Channel", "params": map[string]any{"tabId": id, "parentTab": ch}}
+	}
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+// publishTabView tells Slick the header tab the window shows in its
+// channel (slackTabView), when ch is the routed channel; worked out again
+// only when the tab, or whether one was picked, changed.
+func (a *App) publishTabView(ch string, all []chTab, cur int) {
+	s := a.Slick()
+	if s == nil || ch != a.router.Current().Channel() || len(all) == 0 {
+		return
+	}
+	if cur < 0 || cur >= len(all) {
+		cur = 0
+	}
+	key := ch + "\x00" + all[cur].key + "\x00" + all[cur].fileID + "\x00" + all[cur].defaultView
+	if a.chTabPicked[ch] {
+		key += "\x00picked"
+	}
+	if key == a.tabViewKey && s == a.tabViewTo {
+		return
+	}
+	a.tabViewKey, a.tabViewTo = key, s
+	s.SetTabView(ch, slackTabView(ch, all[cur], a.chTabPicked[ch]))
 }
 
 // bodyTab: the tab's view is drawn in the channel's body (a canvas or list

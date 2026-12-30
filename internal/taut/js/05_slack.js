@@ -304,7 +304,24 @@ function withTimestamps(history, added) {
   })
   return changed ? next : slices
 }
-function injectMessages(getMessages) {
+// the thread fields a restored copy takes from the live one (Slick's
+// withLiveThread): a saved message must not roll its thread back
+const THREAD_FIELDS = ['thread_ts', 'reply_count', 'reply_users', 'reply_users_count', 'latest_reply', 'last_read', 'subscribed']
+function withLiveThread(injected, live) {
+  if (!live) return injected
+  const keepReplies = typeof injected.reply_count === 'number' && injected.reply_count > (Number(live.reply_count) || 0)
+  let next
+  for (const field of THREAD_FIELDS) {
+    if (!(field in live)) continue
+    if (keepReplies && field !== 'last_read' && field !== 'subscribed') continue
+    if (injected[field] === live[field]) continue
+    next ??= { ...injected }
+    next[field] = live[field]
+  }
+  return next ?? injected
+}
+// liveThread is Slick's injectMessages (Taut's replaces the stored copy whole)
+function injectMessages(getMessages, { liveThread = false } = {}) {
   let at = -1
   let byChannel = new Map()
   const index = () => {
@@ -324,7 +341,11 @@ function injectMessages(getMessages) {
     (ch, bucket) => {
       const injected = index().get(ch)
       if (!injected?.size) return bucket
-      return mapEntries(bucket ?? {}, (ts, m) => injected.get(ts) ?? m, () => injected.keys())
+      const restore = (ts, m) => {
+        const saved = injected.get(ts)
+        return saved ? (liveThread ? withLiveThread(saved, m) : saved) : m
+      }
+      return mapEntries(bucket ?? {}, restore, () => injected.keys())
     },
     () => index().keys()
   )
@@ -498,34 +519,294 @@ const workspace = {
 
 // ---- userAPI, RateLimit, fetch, cookies ----
 
-async function userAPI(method, params = {}, options = {}) {
-  const fields = {}
-  const files = {}
-  for (const [k, v] of Object.entries(params)) {
-    if (typeof Blob !== 'undefined' && v instanceof Blob) {
-      files[k] = { name: v.name ?? 'blob', type: v.type, data: Array.from(new Uint8Array(await v.arrayBuffer())) }
-    } else fields[k] = String(v)
-  }
-  const retries = options.rateLimitRetries ?? 0
-  for (let attempt = 0; ; attempt++) {
-    options.signal?.throwIfAborted?.()
-    const res = await go('api', method, fields, files)
-    if (res && res.status === 429) {
-      if (attempt >= retries) throw new Error(`[Taut] userAPI ${method} rate limited`)
-      await abortableSleep((res.retryAfter > 0 ? res.retryAfter : 2) * 1000, options.signal)
-      continue
+/**
+ * userAPI as Taut's (app/api/userAPI.ts) and Slick's (src/app/api/userAPI.ts)
+ * run it: a fetch of api/<method> as the signed-in user, its params a
+ * FormData, tried again after a 429 (Retry-After, else 2 s) or a rate-limit
+ * code (2 s) while rateLimitRetries allows, and rejected as theirs reject:
+ * "<prefix> userAPI <method> rate limited", "… HTTP <status>: <body>",
+ * "… failed: <the answer's JSON, whole>", res.json()'s SyntaxError for an
+ * answer that isn't JSON, fetch's TypeError when no answer came and the
+ * signal's reason once it aborts. Go sends each try (taut's userAPI host)
+ * and hands back its answer whole. Slick's goes on to the same login's
+ * workspace token after enterprise_is_restricted; Clack's client sends a
+ * method the enterprise refuses on to the workspace itself.
+ */
+function makeUserAPI(prefix) {
+  return async function userAPI(method, params = {}, options = {}) {
+    const fields = {}
+    const files = {}
+    for (const [k, v] of Object.entries(params)) {
+      if (typeof Blob !== 'undefined' && v instanceof Blob) {
+        files[k] = { name: v.name ?? 'blob', type: v.type, data: Array.from(new Uint8Array(await v.arrayBuffer())) }
+      } else fields[k] = `${v}` // FormData.set
     }
-    if (res && res.status && res.status !== 200) throw new Error(`[Taut] userAPI ${method} HTTP ${res.status}: ${res.text ?? ''}`)
-    const json = res?.json ?? res
-    if (!json?.ok) {
-      if ((json?.error === 'ratelimited' || json?.error === 'rate_limited') && attempt < retries) {
-        await abortableSleep(2000, options.signal)
+    const retries = options.rateLimitRetries ?? 0
+    for (let attempt = 0; ; attempt++) {
+      const res = await userAPIFetch(method, fields, files, attempt > 0, options.signal)
+      if (res.status === 429) {
+        if (attempt >= retries) throw new Error(`${prefix} userAPI ${method} rate limited`)
+        const header = Number(res.retryAfter)
+        const waitSec = Number.isFinite(header) && header > 0 ? header : 2
+        await abortableSleep(waitSec * 1000, options.signal)
         continue
       }
-      throw new Error(`[Taut] userAPI ${method} failed: ${JSON.stringify(json)}`)
+      if (!(res.status >= 200 && res.status < 300)) throw new Error(`${prefix} userAPI ${method} HTTP ${res.status}: ${res.body}`)
+      const json = JSON.parse(res.body) // res.json()
+      if (!json.ok) {
+        // careful, slack maybe gives rate limits with a 200 and an error string
+        if (json.error === 'ratelimited' || json.error === 'rate_limited') {
+          if (attempt < retries) {
+            await abortableSleep(2000, options.signal)
+            continue
+          }
+        }
+        throw new Error(`${prefix} userAPI ${method} failed: ${JSON.stringify(json)}`)
+      }
+      return json
     }
-    return json
   }
+}
+
+/** one try of userAPI's fetch: Go's answer, or fetch's rejection (no answer, or the signal aborted) */
+async function userAPIFetch(method, fields, files, retry, signal) {
+  signal?.throwIfAborted?.()
+  const sent = go('api', method, fields, files, retry)
+  const res = await (signal?.addEventListener
+    ? new Promise((resolve, reject) => {
+        const onAbort = () => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+        sent.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort))
+      })
+    : sent)
+  if (res?.failed) throw new TypeError('Failed to fetch')
+  return { status: res?.status ?? 0, retryAfter: res?.retryAfter ?? '', body: res?.body ?? '' }
+}
+
+const userAPI = makeUserAPI('[Taut]')
+const slickUserAPI = makeUserAPI('[slick]')
+
+// ---- apiCall: Slack's API request, its response and its rejection ----
+// Slack's apiCall thunk (client-boot 0hZc H, build 35b42de8b870) makes a
+// SlackApiRequest (QCxN) of {method, args} and queues it on the team's API
+// queue (XG3c → BcxX → 7quX ApiQ.q), which tries it as BaseRequest (Umoo)
+// says; apiCallExpedited (0hZc T) dispatches apiCall with EXPEDITED. Here
+// Go sends the request and tries it the way the queue does (taut's apiCall
+// native, slack.SlackRetriesUpTo), then hands back its last try whole, and
+// apiCallSettle settles the thunk from it as Slack's request settles.
+// Clack sends its own token whatever args say, and none of Slack's request
+// metadata (_x_reason, _x_mode, queryParams, the per-call timeout): the
+// args Slack's response and errors carry show the token as "[redacted]".
+
+/** client-boot 9BpC */
+class SlackError extends Error {
+  args
+  data
+  apiErrorCode
+  id
+  method
+  subType
+  type
+  attempts
+  doNotFetchAuth
+  constructor(message, { name, stack } = { name: 'SlackError' }) {
+    super(message)
+    this.name = name
+    if (stack) this.stack = stack
+  }
+}
+/** BaseRequest's (client-boot Umoo lc) */
+class AbortError extends Error {
+  constructor(message = 'Request was cancelled') {
+    super(message)
+    this.name = 'AbortError'
+  }
+}
+
+/** getDefaultArgsByMethod's table (0hZc c) */
+const API_DEFAULT_ARGS = {
+  'channels.view': { canonical_avatars: true, name_tagging: true, visible: true },
+  'conversations.view': { canonical_avatars: true, name_tagging: true, visible: true },
+  'groups.view': { visible: true },
+  'im.view': { visible: true },
+  'mpim.view': { visible: true },
+  'rtm.start': { canonical_avatars: true, name_tagging: true },
+  'users.info': { canonical_avatars: true, name_tagging: true },
+  'users.list': { canonical_avatars: true, name_tagging: true },
+}
+/** the methods apiCall tries once (0hZc m, shouldRetryMethod) */
+const API_TRIED_ONCE = new Set([
+  'aiApps.list', 'ai.alpha.singer.window', 'ai.alpha.singer.windowThread', 'ai.alpha.slackbot.searchAnswerThreads.create',
+  'ai.alpha.solutions.create', 'api.benchmark', 'api.statusSite', 'audit.logs', 'blocks.actions', 'blocks.suggestions',
+  'calls.request', 'channels.insights', 'channels.view', 'chat.attachmentAction', 'chat.attachmentSuggestion', 'chat.command',
+  'client.apps.composerSuggestions', 'client.codeChannels.action', 'client.codeChannels.addPullRequestComment',
+  'client.codeChannels.addReaction', 'client.codeChannels.addReviewComment', 'client.codeChannels.create',
+  'client.codeChannels.createAndStart', 'client.codeChannels.deleteComment', 'client.codeChannels.deleteReviewComment',
+  'client.codeChannels.editComment', 'client.codeChannels.editReviewComment', 'client.codeChannels.getSummary',
+  'client.codeChannels.mergePullRequest', 'client.codeChannels.removeReaction', 'client.codeChannels.requestReviewers',
+  'client.codeChannels.setFileViewed', 'client.codeChannels.setReviewThreadResolved', 'client.codeChannels.submitReview',
+  'conversations.view', 'dnd.teamInfo', 'highlights.list', 'enterprise.channels.createShared', 'enterprise.groups.createShared',
+  'enterprise.migrations.getAvailableTimes', 'enterprise.migrations.add', 'enterprise.migrations.fetchIntents',
+  'enterprise.teams.create', 'feedback.submitUserFeedback', 'functions.list', 'screenhero.rooms.invite', 'screenhero.rooms.join',
+  'screenhero.rooms.refreshToken', 'search.autocomplete.files', 'search.autocomplete.topEmoji', 'search.autocomplete.triggers',
+  'search.enterprise', 'search.inline', 'search.team', 'apps.approvals.requests.create', 'rtm.shouldReload', 'missions.apps.create',
+  'payments.admin.resolveFailedCharges', 'payments.stripe.customer.get', 'promo.codes.redeem', 'apps.home.dispatchOpenEvent',
+  'calendar.event.create', 'developer.apps.actions.v2.create', 'developer.apps.mcp.updateToolsSnapshot',
+  'developer.apps.secret.regenerate', 'developer.apps.updateNotification.send', 'calendar.event.rsvp', 'calendar.freebusy',
+  'workflows.ai.create', 'workflows.ai.generate', 'workflows.triggers.create', 'functions.workflows.create',
+  'functions.workflows.steps.add', 'functions.shortcuts.copy', 'mc.enterprise.migrations.addHold',
+  'mc.enterprise.migrations.updateHold', 'mc.enterprise.migrations.getTeamStats', 'test.getOauthCode', 'test.getOauthCodeV2',
+  'oauth.access', 'oauth.v2.access', 'conversations.coreProdAIPrototype',
+])
+/** the error codes that mean rate limited (Umoo FJ): the queue fails such an answer at once, as its dummy request */
+const API_RATE_LIMITED = ['ratelimited', 'rate_limited', 'rate_limit_exceeded', 'rate_limit_reached', 'ratelimit', 'rate_limit']
+const API_SKIP_ARRAYS = 'skip_simple_array_serialization_in_get_form_data'
+
+/** generateId (client-boot EVbb): the request's _x_id */
+const apiRequestId = (versionUid, fallback = 'noversion') =>
+  `${versionUid ? versionUid.substring(0, 8) : fallback}-${(Date.now() / 1e3).toFixed(3)}`
+
+const isBlob = (v) => typeof Blob !== 'undefined' && v instanceof Blob
+
+/** getFormData (client-boot L9gf): the fields Slack posts for args, and its file parts */
+function apiFormData(args) {
+  const fields = {}
+  const files = []
+  if (!args) return { fields, files }
+  const keys = Object.keys(args)
+  const arrays = args[API_SKIP_ARRAYS] !== true
+  for (const k of keys) {
+    if (k === API_SKIP_ARRAYS) continue
+    const v = args[k]
+    if (v == null) continue
+    if (Array.isArray(v) && arrays) {
+      if (v.length > 0 && v.every(isBlob)) {
+        for (const b of v) files.push({ field: `${k}[]`, file: b })
+        continue
+      }
+      if (v.every((x) => x == null || typeof x !== 'object' || x.toString !== Object.prototype.toString)) {
+        fields[k] = `${v}` // FormData.append stringifies
+        continue
+      }
+    }
+    if (isBlob(v)) files.push({ field: k, file: v })
+    else if (v instanceof Date) fields[k] = `${v}`
+    else if (typeof v === 'object') fields[k] = JSON.stringify(v)
+    else fields[k] = `${v}`
+  }
+  return { fields, files }
+}
+
+/** getBackoffJittered (client-boot ZI29 qH) through its randomIntBetween, sort and all */
+function apiBackoffJittered({ attempts = 0, cap = 180, base = 5, modifier = 2 } = {}) {
+  const [n, a] = [0, Math.min(cap, base * modifier ** attempts)].map(Math.floor).sort()
+  return Math.floor(Math.random() * (a - (n + 1))) + n
+}
+
+/** BaseRequest._getRetryAfterMs (Umoo) for a try that came back as o, once its statusCode is set */
+function apiRetryAfterMs(o, statusCode, attempts) {
+  const server = parseInt(o.retryAfter || '', 10)
+  const fromServer = isNaN(server) ? 0 : server
+  const status = typeof o.status === 'number' ? o.status : 0 // xhr.status: 0 without an answer
+  const withBackoff = () => {
+    let base = 1
+    if (status === 429 || status === 503 || statusCode === 'RATELIMITED') base = 60
+    else if (status === 504) base = 15
+    else if (status >= 500) base = 30
+    return base + apiBackoffJittered({ attempts, cap: 180 - base })
+  }
+  return 1e3 * Math.min(fromServer || withBackoff(), 180)
+}
+
+/**
+ * settles an apiCall from its last try o ({attempts, status, reqId,
+ * retryAfter, body}) as Slack's request settles: SlackApiRequest.resolve,
+ * _onNotOk and throwError (QCxN), BaseRequest's _onLoad, _onTimeout,
+ * _onError and throwError (Umoo), and the queue's final reject (7quX),
+ * which hands the caller the request's own rejection
+ */
+function apiCallSettle(o, { id, method, args, responseParser = JSON.parse }) {
+  const status = o.status
+  const response = typeof o.body === 'string' ? o.body : ''
+  const attempts = o.attempts || 1
+  // BaseRequest.throwError, its source error as SlackApiRequest.throwError
+  // makes it when it has none
+  const thrown = ({ message, status: code, sourceError } = {}) => {
+    const source = sourceError ?? Object.assign(Error(message), { method })
+    const s = code ?? 0
+    return Object.assign(Error(message || source?.message || 'Request did not complete.'), source, {
+      status: s,
+      response,
+      retryAfter: apiRetryAfterMs(o, s, attempts),
+      attempts,
+    })
+  }
+  if (status === 'TIMEOUT') throw thrown({ message: 'Request timed out after 60 seconds.', status: 'TIMEOUT' })
+  if (status === 0) throw thrown() // XHR's error event: no answer
+  if (status !== 200) throw thrown({ message: 'Request completed but is not OK', status })
+  let t
+  try {
+    t = responseParser(response)
+  } catch (n) {
+    t = { ok: false, error: '_parse_error' }
+    if (typeof n?.message === 'string') t.parse_error_message = n.message
+    if (typeof response === 'string') t.payload_size = response.length
+  }
+  const res = { request_id: o.reqId || null, client_request_id: id, args, method, ...t }
+  if (res.ok) return res
+  // _onNotOk(e = {error: "_unknown"})
+  const e = t === undefined ? { error: '_unknown' } : t
+  const { error: code = '_unknown' } = e
+  const r = new SlackError(`${id} ${method} not ok: ${code}`, { name: code })
+  r.apiErrorCode = code
+  r.data = e
+  r.id = id
+  r.method = method
+  r.status = 200
+  r.args = args?.token ? { ...args, token: '[redacted]' } : args
+  r.attempts = attempts
+  if (code === 'internal_error') throw thrown({ sourceError: r })
+  if (API_RATE_LIMITED.includes(code)) throw thrown({ sourceError: r, status: 'RATELIMITED' })
+  throw r
+}
+
+/** Slack's apiCall thunk (0hZc H): options is its {method, args, …} */
+function apiCallThunk(options, getState) {
+  const { method, args, defaultArgs = API_DEFAULT_ARGS[method] || {}, responseParser, SET_ACTIVE = false, abortSignal, maxAttempts } = options
+  const all = { ...defaultArgs, ...args }
+  // computeSetActive
+  const setActive = all.set_active === undefined ? (SET_ACTIVE ? { set_active: true } : {}) : { set_active: all.set_active }
+  const { token, ...rest } = all
+  const posted = { ...rest, ...setActive }
+  const apiArgs = { token: '[redacted]', ...posted }
+  const id = apiRequestId(getState?.()?.bootData?.version_uid)
+  // maxAttempts: 1 for the methods apiCall never retries, else the
+  // caller's (BaseRequest's 3 when none). The first try always goes out
+  // and another follows while attempts < maxAttempts, so this is how many
+  // tries that allows (Go holds it to slack.SlackMaxAttemptsCap)
+  let tries = 1
+  if (!API_TRIED_ONCE.has(method)) {
+    const n = maxAttempts === undefined ? 3 : Number(maxAttempts)
+    if (n === Infinity) tries = 1e9
+    else if (n > 1) tries = Math.ceil(n)
+  }
+  // the SlackApiRequest constructor, inside the thunk: dispatch throws
+  if (!method) throw Error('Cannot use `SlackApiRequest` without a valid `method`')
+  // ApiQ.q: a request whose signal has already aborted is cancelled
+  if (abortSignal?.aborted) return Promise.reject(new AbortError())
+  const { fields, files } = apiFormData(posted)
+  const sent = (async () => {
+    const parts = files.length ? await encodeAsync(files) : []
+    const o = await go('thunk', 'apiCall', [{ method, fields, files: parts, maxAttempts: tries }])
+    return apiCallSettle(o, { id, method, args: apiArgs, responseParser })
+  })()
+  if (!abortSignal) return sent
+  // aborted on its way: the queue rejects at once, the answer is dropped
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(new AbortError())
+    abortSignal.addEventListener?.('abort', onAbort, { once: true })
+    sent.then(resolve, reject).finally(() => abortSignal.removeEventListener?.('abort', onAbort))
+  })
 }
 
 const rateWindows = new Map()
@@ -571,6 +852,15 @@ const cookies = {
   getAll: (q) => Promise.resolve(go('cookie', 'getAll', q || {})),
 }
 
+/**
+ * What Go takes for a saved account. A list entry goes by its key
+ * (ENTERPRISE/TEAM/USER, or TEAM/USER outside Grid: the workspace store's
+ * Key), which stays unique when Grid users share a user ID across workspaces. A bare user ID or a key string passes through as before;
+ * Go resolves a bare user ID only while one saved account has it.
+ */
+const accountRef = (account) =>
+  account !== null && typeof account === 'object' ? account.key || account.userId : account
+
 class AccountSwitcher {
   constructor() {
     this.supported = !!goOr(false, 'accountsSupported')
@@ -578,8 +868,8 @@ class AccountSwitcher {
   list() {
     return Promise.resolve(go('accounts', 'list'))
   }
-  forget(userId) {
-    return Promise.resolve(go('accounts', 'forget', userId))
+  forget(account) {
+    return Promise.resolve(go('accounts', 'forget', accountRef(account)))
   }
   validate() {
     return Promise.resolve(go('accounts', 'validate'))
@@ -587,8 +877,8 @@ class AccountSwitcher {
   captureCurrent() {
     return Promise.resolve(go('accounts', 'captureCurrent'))
   }
-  switchTo(userId) {
-    return Promise.resolve(go('accounts', 'switchTo', userId))
+  switchTo(account) {
+    return Promise.resolve(go('accounts', 'switchTo', accountRef(account)))
   }
   addAccount() {
     return Promise.resolve(go('accounts', 'addAccount'))
@@ -850,6 +1140,18 @@ function mentionElement(m) {
   if (/^[CG]/.test(id)) return { type: 'channel', channel_id: id }
   return null
 }
+/** a message or link slug op's element (Slack's createSlugChunkFromOp): its insert is the label, attributes.slackslug says what it is */
+function slugElement(label, s, style) {
+  if (!s?.id) return null
+  const styled = (el) => (style ? { ...el, style } : el)
+  if (s.type === 'link') return styled({ type: 'link', url: s.id, ...(label !== s.id ? { text: label, truncated: true } : {}) })
+  if (s.type !== 'message') return null
+  const el = { type: 'message_mention', message_ts: s.id, channel_id: s.secondaryObjectId ?? '', text: s.url || s.secondaryObjectId || '' }
+  if (s.url) el.url = s.url
+  if (s.authorId) el.author_id = s.authorId
+  if (s.tertiaryObjectId) el.thread_ts = s.tertiaryObjectId
+  return styled(el)
+}
 /** one line's inline ops as rich_text elements */
 function inlineElements(ops) {
   const out = []
@@ -858,6 +1160,11 @@ function inlineElements(ops) {
     const style = styleOf(a)
     if (typeof op.insert === 'string') {
       if (!op.insert) continue
+      const slug = slugElement(op.insert, a.slackslug, style)
+      if (slug) {
+        out.push(slug)
+        continue
+      }
       const mention = mentionElement(a.slackmention)
       if (mention) {
         out.push(mention)
@@ -974,6 +1281,12 @@ function blocksToDelta(blocks) {
         case 'link':
           d.insert(e.text || e.url, cleanAttrs({ ...attrs, link: e.url }))
           break
+        case 'message_mention': {
+          const label = e.url || e.text || e.channel_id
+          const slug = { type: 'message', id: e.message_ts, label, secondaryObjectId: e.channel_id, url: e.url, authorId: e.author_id, tertiaryObjectId: e.thread_ts }
+          d.insert(label, cleanAttrs({ ...attrs, slackslug: cleanAttrs(slug) }))
+          break
+        }
         case 'emoji':
           d.insert({ slackemoji: { name: e.name, unicode: e.unicode } })
           break
@@ -1265,8 +1578,114 @@ const tellGoComposer = batcher(() =>
     linkTransforms: linkTransforms.size,
     inlineMarkup: !!activeMarkup,
     sendTransforms: sendTransforms.size,
+    clipboardPatched: clipboardPatched(),
   })
 )
+
+// ---- Slack's composer as Quill, for plugins that find it in the DOM ----
+// Slack's composer is a Quill editor (Texty): its .ql-container element
+// holds the editor as __quill, and the editor's clipboard module takes
+// every paste through preparePastedDelta({pastedDelta, formats}) before
+// it goes in (Texty's handleOnPaste). Plugins patch that module through
+// its class's prototype, which every composer's clipboard shares: Slick's
+// ClearURLs, when a composer takes the focus (focusin). Clack's composers
+// are native, so each kind (channel, thread, edit, other) has a stand-in
+// here: a .ql-container in a hidden holder in document.head (nothing draws
+// it), its .ql-editor focused while the native composer has the keyboard
+// focus (composerFocus), and its __quill's clipboard a QuillClipboard. A
+// native paste goes through the clipboard's preparePastedDelta
+// (preparePastedDelta below) only while a plugin has replaced it: the
+// prototype's methods are accessors, and a change tells Go
+// (clipboardPatched with the composer hooks).
+class QuillClipboard {
+  constructor(quill, options) {
+    this.quill = quill
+    this.options = options ?? {}
+  }
+}
+const clipboardOwn = {
+  /** Texty's step before the paste goes in; Clack's composer prepares the delta itself, after */
+  preparePastedDelta({ pastedDelta } = {}) {
+    return pastedDelta
+  },
+  /** Texty's Markdown paste check; Clack's composer has no Markdown paste to intercept */
+  maybeInterceptMarkdownPaste() {
+    return false
+  },
+}
+for (const [name, own] of Object.entries(clipboardOwn)) {
+  let fn = own
+  Object.defineProperty(QuillClipboard.prototype, name, {
+    configurable: true,
+    get: () => fn,
+    set(v) {
+      fn = v
+      tellGoComposer()
+    },
+  })
+}
+function clipboardPatched() {
+  return QuillClipboard.prototype.preparePastedDelta !== clipboardOwn.preparePastedDelta
+}
+const quillHosts = new Map()
+/** the stand-in Quill of a native composer of kind (made on first use) */
+function quillHost(kind) {
+  const have = quillHosts.get(kind)
+  if (have?.container.isConnected) return have
+  const doc = G.document
+  if (!doc?.head) return null
+  let holder = doc.getElementById('clack-quill-hosts')
+  if (!holder) {
+    holder = doc.createElement('div')
+    holder.id = 'clack-quill-hosts'
+    holder.hidden = true
+    doc.head.appendChild(holder)
+  }
+  const container = doc.createElement('div')
+  container.className = 'ql-container'
+  container.setAttribute('data-composer', kind)
+  const editor = doc.createElement('div')
+  editor.className = 'ql-editor'
+  editor.setAttribute('contenteditable', 'true')
+  editor.setAttribute('role', 'textbox')
+  container.appendChild(editor)
+  holder.appendChild(container)
+  const modules = {}
+  const quill = { container, root: editor, getModule: (name) => modules[name] }
+  modules.clipboard = new QuillClipboard(quill, {})
+  container.__quill = quill
+  const h = { container, editor, quill, clipboard: modules.clipboard }
+  quillHosts.set(kind, h)
+  return h
+}
+/** Go → JS: the native composer of kind took (on) or lost the keyboard focus */
+T.composerFocus = (kind, on) => {
+  const h = quillHost(kind)
+  if (!h) return
+  if (on) h.editor.focus()
+  else if (G.document.activeElement === h.editor) h.editor.blur()
+}
+/**
+ * Go → JS: a paste into a native composer of kind, as Texty's handleOnPaste
+ * hands it to the clipboard module: the pasted delta's ops and the caret's
+ * formats. Returns the ops to insert.
+ */
+T.preparePastedDelta = (kind, ops, formats) => {
+  const h = quillHost(kind)
+  if (!h || !Array.isArray(ops)) return null
+  try {
+    // null: unchanged, compared by this engine's own JSON (Go writes & < >
+    // and U+2028/U+2029 escaped, so its bytes never equal ours), from
+    // before the plugin ran (it may change the delta it's given in place)
+    const before = JSON.stringify(ops)
+    const out = h.clipboard.preparePastedDelta({ pastedDelta: new Delta(ops), formats: formats ?? {} })
+    if (!Array.isArray(out?.ops)) return null
+    return JSON.stringify(out.ops) === before ? null : out.ops
+  } catch (err) {
+    error('Paste preparation failed:', err)
+    return null
+  }
+}
 
 /** Go → JS: blocks after every send transform (idempotent by contract) */
 T.transformSendBlocks = (blocks) => {
@@ -1306,6 +1725,23 @@ T.sendCheck = async (ctx) => {
     }
   }
   return true
+}
+/**
+ * Go → JS: the send checks, then (when they let the message go) thunk `name`
+ * through every patch with Go's native work at the core (T.dispatchThunk):
+ * one JS chain, as Slack's prepareAndSendMessage awaits its checks and
+ * dispatches its thunks in one task. A check that throws counts as passed.
+ */
+T.checkThenDispatch = async (ctx, name, args, nativeId, sync) => {
+  let ok = true
+  try {
+    ok = await T.sendCheck(ctx)
+  } catch (err) {
+    error('Send check failed:', err)
+  }
+  if (ok === false) return { sent: false }
+  go('checksPassed', nativeId) // the send checks' grace is over: what follows is the dispatch
+  return { sent: true, result: await T.dispatchThunk(name, args, nativeId, sync) }
 }
 /** Go → JS: whether a dialog a pending send check may be waiting on is open */
 T.sendCheckWaiting = () => !!G.document?.querySelector?.('dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]')
@@ -1356,7 +1792,7 @@ const composer = { patchInlineMarkup, addButton, addSendCheck, addLinkTransform 
 
 // ---- setStyle (forwarded to taut-ui's CSS engine) ----
 
-const sheets = new Map() // key → css
+const sheets = new Map() // key → registration, even when the CSS is unchanged
 let anonSheet = 0
 function setStyle(css, key) {
   const k = key === undefined ? `anon:${++anonSheet}` : key
@@ -1364,13 +1800,14 @@ function setStyle(css, key) {
     if (sheets.delete(k)) goOr(null, 'style', k, null)
     return () => {}
   }
-  sheets.set(k, css)
+  const registration = {}
+  sheets.set(k, registration)
   goOr(null, 'style', k, css)
   let dropped = false
   return () => {
     if (dropped) return
     dropped = true
-    if (sheets.get(k) === css || key === undefined) {
+    if (sheets.get(k) === registration) {
       sheets.delete(k)
       goOr(null, 'style', k, null)
     }
@@ -1807,6 +2244,254 @@ defineModule('slack-exports', {
 defineModule('pending-files', { updatePendingFile })
 defineModule('view-contexts', viewContexts)
 
+// ---- flannel: Slack's edge cache client (client-boot EVxR, build a09b625d90aa) ----
+// query(teamId, {method, args, signal}) sends a method of Slack's table (x
+// there) as a FlannelRequest (Ln2M): Go posts it to the team's edge cache
+// with Clack's token, as core's own member lists go, and tries it as
+// BaseRequest (Umoo) tries it, then hands back its last try, which
+// flannelSettle settles as FlannelRequest's resolve and _onNotOk do.
+// Slack sends any other method to the gateway as a {type: "flannel"}
+// socket message (iPXF jz) after logging it; Clack logs it the same way
+// and rejects, as it sends no socket message a plugin built.
+
+/** the methods query sends over HTTP (EVxR x) */
+const FLANNEL_METHODS = {
+  MEMBER_INFO: 'users/info', MEMBER_SEARCH: 'users/search', MEMBER_LIST: 'users/list', MEMBER_COUNTS: 'users/counts',
+  CHANNEL_INFO: 'channels/info', CHANNEL_SEARCH: 'channels/search', MPIMS_SEARCH: 'mpims/search', CHANNEL_MEMBERSHIP: 'channels/membership',
+  USERGROUP_INFO: 'usergroups/info', USERGROUP_SEARCH: 'usergroups/search', EMOJI_INFO: 'emojis/info', EMOJI_SEARCH: 'emojis/search',
+  EMOJI_LIST: 'emojis/list', HUDDLES_INFO: 'huddles/info', HUDDLES_LIST: 'huddles/list', OBJECT_SEARCH: 'objects/search',
+  PERMISSIONS_INFO: 'permissions/info', BULK_USER_SEARCH: 'users/searchBulk', BULK_USERGROUP_SEARCH: 'usergroups/searchBulk',
+  EXTERNAL_TEAMS_SEARCH: 'externalTeams/search', EXTERNAL_TEAMS_LIST: 'externalTeams/list', EXTERNAL_TEAMS_COUNTS: 'externalTeams/counts',
+  APP_INFO: 'apps/info',
+}
+const flannelMethods = new Set(Object.values(FLANNEL_METHODS))
+
+/** Ln2M's: its name stays Error's, as Slack's class sets none */
+class FlannelRequestError extends Error {
+  data
+  method
+  args
+  id
+  attempts
+}
+
+/**
+ * settles a query from its last try o ({attempts, status, reqId,
+ * retryAfter, body, flannelUrl}) as Slack's request settles:
+ * BaseRequest's _onLoad, _onTimeout, _onError and throwError (Umoo), which
+ * FlannelRequest keeps, then FlannelRequest's resolve and _onNotOk
+ */
+function flannelSettle(o, { id, method, args }) {
+  const status = o.status
+  const response = typeof o.body === 'string' ? o.body : ''
+  const attempts = o.attempts || 1
+  // BaseRequest.throwError: without a source error the rejection carries
+  // the answer as its data
+  const thrown = ({ message, status: code, sourceError } = {}) => {
+    const r = message || sourceError?.message || 'Request did not complete.'
+    const s = code ?? 0
+    let data
+    try {
+      data = JSON.parse(response ?? 'null')
+    } catch {
+      data = { ok: false, error: r }
+    }
+    const tail = { status: s, response, retryAfter: apiRetryAfterMs(o, s, attempts), attempts }
+    return sourceError ? Object.assign(Error(r), sourceError, tail) : Object.assign(Error(r), { data, ...tail })
+  }
+  if (status === 'TIMEOUT') throw thrown({ message: 'Request timed out after 60 seconds.', status: 'TIMEOUT' })
+  if (status === 0) throw thrown() // XHR's error event: no answer
+  if (status !== 200) throw thrown({ message: 'Request completed but is not OK', status })
+  let t
+  try {
+    t = JSON.parse(response)
+  } catch {
+    t = { ok: false, error: '_parse_error' }
+  }
+  t = { flannelUrl: o.flannelUrl, args, method, clientRequestId: id, ...t }
+  if (t.ok) return t
+  const r = new FlannelRequestError(`Flannel ${method} not ok: ${t.error}`)
+  r.data = t
+  r.method = method
+  r.args = args
+  r.id = id
+  r.attempts = attempts
+  if (API_RATE_LIMITED.includes(t.error)) throw thrown({ sourceError: r, status: 'RATELIMITED' })
+  if (t.error === 'permission_denied') throw thrown({ sourceError: r, status: 'PERMISSION_DENIED' })
+  throw r
+}
+
+// ---- Slack's API queue for flannel calls (client-boot 7quX, ApiQ.q) ----
+// One queue per team. An identical request already queued or running (the
+// same method, deep-equal args, the same signal) is answered by that one's
+// promise ("Deduped request for method"); at most 10 run at once, at most 5
+// of one method (a method at 5 waits, others pass it); flannel's are
+// expedited, so they go to the front; an abort takes the request out,
+// cancels it (Go stops it and its retries) and rejects with AbortError.
+const API_Q_MAX_ACTIVE = 10
+const API_Q_MAX_ACTIVE_PER_METHOD = 5
+const apiQueues = new Map() // team → {active: [], enqueued: []}
+function apiQueue(team) {
+  let q = apiQueues.get(team)
+  if (!q) apiQueues.set(team, (q = { active: [], enqueued: [] }))
+  return q
+}
+function apiQDequeue(q, rec) {
+  for (const list of [q.active, q.enqueued]) {
+    const i = list.indexOf(rec)
+    if (i >= 0) list.splice(i, 1)
+  }
+}
+function apiQTick(q) {
+  while (q.active.length < API_Q_MAX_ACTIVE) {
+    const counts = {}
+    for (const r of q.active) counts[r.method] = (counts[r.method] ?? 0) + 1
+    const i = q.enqueued.findIndex((r) => (counts[r.method] ?? 0) < API_Q_MAX_ACTIVE_PER_METHOD)
+    if (i < 0) return
+    const rec = q.enqueued.splice(i, 1)[0]
+    q.active.push(rec)
+    rec.sent = true
+    let sent
+    try {
+      sent = Promise.resolve(rec.send())
+    } catch (err) {
+      sent = Promise.reject(err)
+    }
+    sent.then(rec.resolve, rec.reject).finally(() => {
+      apiQDequeue(q, rec)
+      apiQTick(q)
+    })
+  }
+}
+/** ApiQ.q: rec is {team, method, args, signal, expedited, send(), cancel()} */
+function apiQEnqueue(rec) {
+  if (rec.signal?.aborted) return Promise.reject(new AbortError())
+  const q = apiQueue(rec.team)
+  const same = (r) => r.signal === rec.signal && r.method === rec.method && deepEqual(r.args, rec.args)
+  const match = q.active.find(same) ?? q.enqueued.find(same)
+  if (match) return match.promise // Deduped request for method
+  rec.promise = new Promise((resolve, reject) => {
+    rec.resolve = resolve
+    rec.reject = reject
+  })
+  if (rec.signal?.addEventListener) {
+    const onAbort = () => {
+      apiQDequeue(q, rec)
+      if (rec.sent) rec.cancel?.() // what never went out has nothing to stop
+      rec.reject(new AbortError())
+      apiQTick(q)
+    }
+    rec.signal.addEventListener('abort', onAbort, { once: true })
+    const detach = () => rec.signal.removeEventListener?.('abort', onAbort)
+    rec.promise.then(detach, detach)
+  }
+  if (rec.expedited) q.enqueued.unshift(rec)
+  else q.enqueued.push(rec)
+  apiQTick(q)
+  return rec.promise
+}
+
+let flannelSeq = 0
+/** EVxR's flannel call for a method in the table: its request, queued expedited (ApiQ), tried, settled */
+function flannelCall(teamId, { method, args, signal } = {}) {
+  if (!method) throw Error('Must include a method')
+  const id = apiRequestId(getRawState()?.bootData?.version_uid)
+  // computeToken (kMPT) puts the team's token before the caller's args;
+  // Clack sends its own, which the args show as "[redacted]"
+  const shown = { token: '[redacted]', ...args }
+  const key = ++flannelSeq
+  return apiQEnqueue({
+    team: String(teamId ?? ''),
+    method,
+    args: args ?? {},
+    signal,
+    expedited: true,
+    send: () => Promise.resolve(go('flannel', key, String(teamId ?? ''), method, encode(args ?? {}))).then((o) => flannelSettle(o, { id, method, args: shown })),
+    cancel: () => goOr(null, 'flannelCancel', key),
+  })
+}
+
+const query = named('query', (teamId, request) => {
+  const { method } = request
+  if (method && flannelMethods.has(method)) return flannelCall(teamId, request)
+  error(Error(`Unsupported flannel method: ${method}`))
+  const { args } = request
+  // lodash has (iPXF jz): an own property
+  const own = (k) => Object.prototype.hasOwnProperty.call(args, k)
+  if (args && (own('type') || own('subtype'))) throw Error('Arguments must not include `type` or `subtype` fields')
+  return Promise.reject(Error(`[Taut] Clack sends no flannel socket message (${method})`))
+})
+defineModule('flannel', { J8: FLANNEL_METHODS, P: query })
+
+// ---- Slack's presence manager (client-boot 4hlf) ----
+// getPresenceSubscriptionByTeamId(teamId) is the manager's count of
+// subscribers for each member whose presence the team's socket
+// subscribes to (presence_sub carries every key): Clack's own set (the
+// viewer, DM partners and the people its views showed lately, one each)
+// with the members plugins subscribed (addMemberToPresenceSubscription)
+// counted, a fresh copy; undefined for a team the client isn't signed in
+// to, as Slack's has none.
+const getPresenceSubscriptionByTeamId = named('getPresenceSubscriptionByTeamId', (teamId) => goOr(null, 'presenceSubscription', String(teamId ?? '')) ?? undefined)
+defineModule('presence-manager', { Wb: getPresenceSubscriptionByTeamId })
+
+// ---- Slack's sound playback (client-boot Ofe8, SOUND-PLAYBACK) ----
+// One <audio> element per sound url, cached; play restarts it from 0 (or
+// keeps its position), at the volume asked (1), looping or not, and logs
+// a failure as Slack does. Clack plays its notification sounds here
+// (Taut.PlaySound), so a plugin that patches HTMLMediaElement.prototype.play
+// sees them. Slack's maybeSetAudioSinkId does nothing without setSinkId,
+// which Clack's elements don't have: they play on the default output.
+const soundElements = {}
+const soundRepeatKey = (url) => `${url}-repeat`
+const getAudioElement = named('getAudioElement', (url) => soundElements[url])
+const createAudioElement = named('createAudioElement', (url, opts = {}) => {
+  const a = new Audio(url)
+  if (opts.ended) a.addEventListener('ended', opts.ended)
+  soundElements[opts.customCacheKey || url] = a
+  return a
+})
+const playSound = named('play', async (url, opts = {}) => {
+  if (!url) return null
+  const a = getAudioElement(url) || createAudioElement(url)
+  a.loop = !!opts.loop
+  if (!opts.preservePosition) a.currentTime = 0
+  a.volume = opts.volume ?? 1
+  try {
+    await a.play()
+  } catch (err) {
+    warn(`Failed to play sound: ${url} with reason: ${err}`)
+    opts.onError?.(err)
+  }
+})
+const stopSound = named('stop', (url, { logFailure = true } = {}) => {
+  const a = getAudioElement(url)
+  const repeat = getAudioElement(soundRepeatKey(url))
+  if (!a && !repeat) {
+    if (logFailure) warn(`Tried to stop sound, but no sound was playing matching url: ${url}. Available cached element urls are ${Object.keys(soundElements).join(', ')}`)
+    return
+  }
+  for (const el of [repeat, a]) {
+    if (!el) continue
+    el.pause()
+    const src = el.src
+    el.src = ''
+    el.src = src
+  }
+})
+defineModule('sound-playback', { Dd: getAudioElement, TQ: createAudioElement, ZH: playSound, ds: stopSound })
+// a sound the page couldn't play (a plugin swapped in a file Clack can't
+// decode): Clack plays the sound it asked for itself (Options.SoundFailed)
+// a play() a stop interrupted didn't fail: playing it again would undo the stop
+const soundStops = {}
+T.playSound = (url) => {
+  const stops = soundStops[url]
+  void playSound(url, { onError: () => soundStops[url] === stops && goOr(null, 'soundFailed', url) })
+}
+T.stopSound = (url) => {
+  soundStops[url] = (soundStops[url] ?? 0) + 1
+  stopSound(url, { logFailure: false })
+}
+
 Object.assign(T, {
   members,
   channels,
@@ -1823,6 +2508,7 @@ Object.assign(T, {
   RateLimit,
   AccountSwitcher,
   userAPI,
+  slickUserAPI,
   bridgeFetch,
   cookies,
   setStyle,

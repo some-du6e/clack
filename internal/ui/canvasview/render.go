@@ -4,10 +4,13 @@ import (
 	"image"
 	"image/color"
 	"net/url"
+	"regexp"
+	"runtime"
 	"strings"
 
 	"gioui.org/f32"
 	"gioui.org/font"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/op/clip"
@@ -60,14 +63,41 @@ func placeholderText(dark bool) color.NRGBA {
 	return color.NRGBA{R: 0x77, G: 0x75, B: 0x7a, A: 0xff}
 }
 
+// nativeEmojiGap is the space after a canvas's standard emoji, in Dp (at
+// 1x only, richview.Style's NativeEmojiGap). Quip draws a standard emoji
+// as its native glyph in span.emoji.emoji-in-canvas, whose margin-right
+// is 4px in Chrome on a Mac at 1x ([@media (resolution<=1x)]
+// body.mac.chrome, canvas-controller CSS); Windows, Linux and a 2x Mac
+// have none (Quip's webkit and gecko body classes aren't Chromium's). A
+// custom emoji is an <img> (control.c54 img) with no margin anywhere.
+func nativeEmojiGap() float32 {
+	if runtime.GOOS == "darwin" {
+		return 4
+	}
+	return 0
+}
+
 // styleSet is one richview.Style per text size, per window shaper.
 type styleSet struct {
 	shaper                      *text.Shaper
 	dark                        bool
 	gen                         uint64
 	body, h1, h2, h3, title, sm *richview.Style
-	ph                          *richview.Style // the empty canvas's placeholder
-	titlePh                     *richview.Style // the empty title's placeholder
+	// card, cardTitle and cardSm are a link card's (linkcard.go): Slack's
+	// message components in the card-view, in its ink (content-pry, not
+	// the document's): the fallback's attachment, EmptyUnfurl's title
+	// (15px/1.46668, its link in the text's colour) and its line
+	// (13px/1.38463)
+	card, cardTitle, cardSm *richview.Style
+	// cardTitleHot is EmptyUnfurl's title while its link is hovered (the
+	// base a rule's content-hgl-1); pubTitle, pubTitleHot and pubSmall
+	// are EmbeddedPublicLinkUnfurl's title (primary foreground, highlight
+	// hover while the card is), and its subtitle and source row
+	// (foreground_high at 50%, linkcard_public.go)
+	cardTitleHot, pubTitle, pubTitleHot, pubSmall *richview.Style
+	cardAlert                                     *richview.Style // the banner's 15px message in content-pry
+	ph                                            *richview.Style // the empty canvas's placeholder
+	titlePh                                       *richview.Style // the empty title's placeholder
 }
 
 func (s *styleSet) sync(th *theme.Theme, h Host) {
@@ -80,12 +110,14 @@ func (s *styleSet) sync(th *theme.Theme, h Host) {
 		imgs = im
 	}
 	ink := docText(th.Dark)
+	msgInk := false // mk's styles take the document's ink, unless set
 	mk := func(size, line float32, heading bool) *richview.Style {
 		st := richview.NewStyle(th.Shaper, imgs, richview.LightPalette())
 		st.Face = theme.Typeface
 		st.EmojiURL = th.EmojiURL
 		st.TextSize, st.LineHeight = size, line
 		st.EmojiSize = line // control.c54 img: the section's line height, vertical-align top
+		st.NativeEmojiGap = nativeEmojiGap()
 		st.PreLine = codeLine
 		if heading {
 			st.BoldWeight = font.Black
@@ -97,9 +129,11 @@ func (s *styleSet) sync(th *theme.Theme, h Host) {
 		if tp, ok := richview.Themed(th); ok { // stylesheet theme tokens
 			p = tp
 		}
-		p.Text = ink
+		if !msgInk {
+			p.Text = ink
+		}
 		st.SetPalette(p)
-		st.Embolden = theme.BodyEmboldenFor(ink)
+		st.Embolden = theme.BodyEmboldenFor(p.Text)
 		return st
 	}
 	s.body = mk(bodySize, bodyLine, false)
@@ -108,6 +142,35 @@ func (s *styleSet) sync(th *theme.Theme, h Host) {
 	s.h3 = mk(h3Size, h3Line, true)
 	s.title = mk(titleSize, titleLine, true)
 	s.sm = mk(13, 18, false)
+	msgInk = true
+	s.card = mk(15, 22, false)
+	s.cardTitle = mk(15, 22, false)
+	ci := cardInks(th.Dark)
+	tp := s.cardTitle.Palette
+	tp.Link = ci.primary // .p-empty_unfurl__title .c-link:not(:hover)
+	s.cardTitle.SetPalette(tp)
+	s.cardTitleHot = mk(15, 22, false)
+	tp = s.cardTitleHot.Palette
+	tp.Link = ci.hgl1 // the base a:hover, content-hgl-1
+	s.cardTitleHot.SetPalette(tp)
+	s.cardSm = mk(13, 18, false)
+	s.pubTitle = mk(15, 22, false)
+	tp = s.pubTitle.Palette
+	tp.Text, tp.Link = ci.primary, ci.primary
+	s.pubTitle.SetPalette(tp)
+	s.pubTitleHot = mk(15, 22, false)
+	tp = s.pubTitleHot.Palette
+	tp.Text, tp.Link = ci.highlightHover, ci.highlightHover
+	s.pubTitleHot.SetPalette(tp)
+	s.cardAlert = mk(15, 22, false)
+	tp = s.cardAlert.Palette
+	tp.Text = ci.pry
+	s.cardAlert.SetPalette(tp)
+	s.pubSmall = mk(13, 18, false)
+	tp = s.pubSmall.Palette
+	tp.Text, tp.Link = ci.high50, ci.high50
+	s.pubSmall.SetPalette(tp)
+	msgInk = false
 	s.ph = mk(bodySize, bodyLine, false)
 	pp := s.ph.Palette
 	pp.Text = placeholderText(th.Dark)
@@ -142,9 +205,10 @@ type blk struct {
 	edOK  bool             // canvas.Editable: opens in the editor
 	edWhy string           // else what is in the way
 
-	parent *blk     // the quote or callout holding this block
-	inCell bool     // a table cell's block: drawn, not edited (tables don't open in Clack's editor)
-	cells  [][]cell // Table: the rows' cells
+	parent *blk      // the quote or callout holding this block
+	inCell bool      // a table cell's block: drawn, not edited (tables don't open in Clack's editor)
+	card   *linkCard // Embed: its link card (linkcard.go)
+	cells  [][]cell  // Table: the rows' cells
 	tscr   tableScroll
 }
 
@@ -154,12 +218,12 @@ type cell struct{ kids []*blk }
 // rebuild makes blocks for a newly fetched doc, keeping the laid-out ones
 // that didn't change (a live update re-fetches the whole export).
 func (v *View) rebuild(d *core.CanvasDoc) {
-	old := map[string]*blk{}
+	old := map[string][]*blk{} // by key, in document order (makeBlocks takes each once)
 	var collect func(bs []*blk)
 	collect = func(bs []*blk) {
 		for _, b := range bs {
 			if b.key != "" {
-				old[b.key] = b
+				old[b.key] = append(old[b.key], b)
 			}
 		}
 	}
@@ -169,8 +233,43 @@ func (v *View) rebuild(d *core.CanvasDoc) {
 	}
 	v.shown = d
 	v.nameMentions(d)
+	v.checkTitle()
 	v.blocks = v.makeBlocks(d, d.Doc.Blocks, old)
+	v.edit.keepLocal(v)
 	v.edit.docChanged(v)
+	v.refreshCards()
+}
+
+// checkTitle notes whether the canvas's title lets edits save
+// (core.CanvasTitleSaveable), for this pass's blockEditable.
+func (v *View) checkTitle() {
+	v.titleWhy = ""
+	if a := v.h.Core(); a != nil && quipOn(v) {
+		if ok, why := a.CanvasTitleSaveable(v.id); !ok {
+			v.titleWhy = why
+		}
+	}
+}
+
+// recheckEditable checks again which blocks open in the editor once core
+// has the canvas's model, or it changed: blockEditable checks a block
+// against its section, and the title every save sends.
+func (v *View) recheckEditable() {
+	v.checkTitle()
+	var walk func(bs []*blk)
+	walk = func(bs []*blk) {
+		for _, b := range bs {
+			if b.b != nil && !b.inCell {
+				b.edOK, b.edWhy = v.blockEditable(*b.b)
+			}
+			walk(b.kids)
+			for _, c := range b.cols {
+				walk(c)
+			}
+		}
+	}
+	walk(v.blocks)
+	v.h.Invalidate()
 }
 
 // nameMentions names the document's user, channel and group mentions from
@@ -185,10 +284,29 @@ func (v *View) nameMentions(d *core.CanvasDoc) {
 	if a == nil {
 		return
 	}
+	// the title's emoji the store couldn't name when files.info's
+	// title_blocks were converted (richtext.TitleBlocks keeps them as
+	// Emoji spans without an image): its image once the map has it, as
+	// Slack's QuipTitleParsedId reads the emoji store on every render
+	v.emojiVer = a.EmojiVersion()
+	for i := range d.Info.TitleSpans {
+		s := &d.Info.TitleSpans[i]
+		if !s.KeptEmoji() {
+			continue
+		}
+		if u, _, ok := a.Emoji(s.ID); ok && u != "" {
+			s.URL = u
+			v.title = nil
+		}
+	}
 	d.Doc.Walk(func(b *canvas.Block) bool {
 		for i := range b.Spans {
 			s := &b.Spans[i]
 			switch s.Kind {
+			case richtext.Emoji: // over the export's proxy URL, as core did for the ones it knew
+				if u, _, ok := a.Emoji(s.ID); ok && u != "" {
+					s.URL = u
+				}
 			case richtext.User, richtext.Channel, richtext.Usergroup:
 				if s.ID != "" {
 					a.NameCanvasMention(s)
@@ -209,6 +327,9 @@ func (v *View) mentionsMoved() bool {
 	if a == nil {
 		return false
 	}
+	if a.EmojiVersion() != v.emojiVer {
+		return true // a title emoji may have its image now (nameMentions)
+	}
 	for _, s := range v.mentions {
 		n := *s
 		if a.NameCanvasMention(&n) {
@@ -218,13 +339,24 @@ func (v *View) mentionsMoved() bool {
 	return false
 }
 
-// mentionKey is what a block's mentions read (their text and states), so
-// a block lays out again when one of them gets its name.
-func mentionKey(b *canvas.Block) string {
+// mentionKey is what a block's mentions and emoji read (their text and
+// states, their images), so a block lays out again when one of them gets
+// its name or its image.
+func (v *View) mentionKey(b *canvas.Block) string {
 	var sb strings.Builder
+	a := v.h.Core()
+	emoji := func(name string) {
+		if a != nil && name != "" {
+			u, _, _ := a.Emoji(name)
+			sb.WriteString("\x00:" + u)
+		}
+	}
+	emoji(b.Emoji)
 	for i := range b.Spans {
 		s := &b.Spans[i]
 		switch s.Kind {
+		case richtext.Emoji:
+			emoji(s.ID)
 		case richtext.User, richtext.Channel, richtext.Usergroup:
 			sb.WriteString("\x00")
 			sb.WriteString(s.Text)
@@ -253,19 +385,24 @@ func sameSpans(a, b []richtext.Span) bool {
 	return true
 }
 
-func (v *View) makeBlocks(d *core.CanvasDoc, bs []canvas.Block, old map[string]*blk) []*blk {
+func (v *View) makeBlocks(d *core.CanvasDoc, bs []canvas.Block, old map[string][]*blk) []*blk {
 	out := make([]*blk, 0, len(bs))
 	for i := range bs {
 		b := &bs[i]
-		key := b.ID + "\x00" + string(rune('A'+b.Kind)) + "\x00" + canvas.Markdown(*b) + fileKey(d, b) + mentionKey(b)
-		if o, ok := old[key]; ok && len(b.Children) == 0 && len(b.Columns) == 0 && b.Kind != canvas.Table {
+		key := b.ID + "\x00" + string(rune('A'+b.Kind)) + "\x00" + canvas.Markdown(*b) + fileKey(d, b) + v.mentionKey(b)
+		if prev := old[key]; len(prev) > 0 && len(b.Children) == 0 && len(b.Columns) == 0 && b.Kind != canvas.Table {
+			// an old block is reused once, in order: two blocks drawing
+			// the same (two link cards of one URL: an export's card has
+			// no id) keep a block each, never one between them
+			o := prev[0]
+			old[key] = prev[1:]
 			o.b = b
-			o.edOK, o.edWhy = canvas.Editable(*b)
+			o.edOK, o.edWhy = v.blockEditable(*b)
 			out = append(out, o)
 			continue
 		}
 		x := &blk{b: b, key: key}
-		x.edOK, x.edWhy = canvas.Editable(*b)
+		x.edOK, x.edWhy = v.blockEditable(*b)
 		switch b.Kind {
 		case canvas.Table:
 			x.cells = v.tableCells(d, b)
@@ -281,6 +418,8 @@ func (v *View) makeBlocks(d *core.CanvasDoc, bs []canvas.Block, old map[string]*
 			for _, c := range b.Columns {
 				x.cols = append(x.cols, v.makeBlocks(d, c, old))
 			}
+		case canvas.Embed:
+			x.card = &linkCard{url: b.URL}
 		default:
 			if doc, ok := v.richDoc(d, b); ok {
 				x.rv = richview.New(doc, richview.Options{Secondary: b.Kind == canvas.Check && b.Checked, Canvas: true,
@@ -363,25 +502,15 @@ func (v *View) richDoc(d *core.CanvasDoc, b *canvas.Block) (richtext.Doc, bool) 
 		f := &richtext.File{ID: b.FileID, Name: b.Title, Title: b.Title, PrettyType: nsCanvas.T("File")}
 		if cf, ok := d.Files[b.FileID]; ok {
 			f.Name, f.Title, f.Mime, f.PrettyType, f.Permalink = cf.Name, cf.Title, cf.Mime, cf.PrettyType, cf.Permalink
+			f.Type, f.Mode, f.URL, f.Download = cf.Filetype, cf.Mode, cf.URL, cf.Download
 			f.IsImage = cf.IsImage
+			if cf.IsImage && cf.Thumb != "" {
+				f.Thumb = &richtext.Image{URL: cf.Thumb, W: cf.ThumbW, H: cf.ThumbH, Title: cf.Title, Proxy: true}
+			}
 		}
 		return one(richtext.Block{Kind: richtext.FileBlock, File: f})
-	case canvas.Embed:
-		u := b.URL
-		host := u
-		if pu, err := url.Parse(u); err == nil && pu.Host != "" {
-			host = strings.TrimPrefix(pu.Host, "www.")
-		}
-		title := b.Title
-		if title == "" {
-			title = u
-		}
-		att := &richtext.Attachment{IsUnfurl: true, ServiceName: host, TitleLink: u, FromURL: u,
-			Title: []richtext.Span{{Kind: richtext.Link, Text: title, URL: u}}}
-		if u == "" {
-			att.Title = []richtext.Span{{Kind: richtext.Text, Text: title}}
-		}
-		return one(richtext.Block{Kind: richtext.AttachmentBlock, Att: att})
+	case canvas.Embed: // a link card: drawn from Quip's model (linkcard.go), never the export's text
+		return richtext.Doc{}, false
 	}
 	return richtext.Doc{}, false
 }
@@ -407,20 +536,17 @@ func (v *View) spans(sp []richtext.Span) []richtext.Span {
 	}
 	out := make([]richtext.Span, len(sp))
 	copy(out, sp)
+	// a richtext.Date stays one: the export has its formatted text only
+	// (no timestamp), which richview draws as text, but in a canvas it is
+	// Quip's date control, with its own cursor (richview's tDate)
 	for i := range out {
-		s := &out[i]
-		switch s.Kind {
-		case richtext.Emoji:
-			if s.URL == "" {
-				if u, t, ok := a.Emoji(s.ID); ok {
-					s.URL = u
-					if s.Text == "" {
-						s.Text = t
-					}
+		if s := &out[i]; s.Kind == richtext.Emoji && s.URL == "" {
+			if u, t, ok := a.Emoji(s.ID); ok {
+				s.URL = u
+				if s.Text == "" {
+					s.Text = t
 				}
 			}
-		case richtext.Date:
-			s.Kind = richtext.Text // the export has the formatted date only
 		}
 	}
 	return out
@@ -429,7 +555,8 @@ func (v *View) spans(sp []richtext.Span) []richtext.Span {
 // margins are a block's section margins in Dp (canvas-controller CSS):
 // paragraphs 4/4 (--paragraph-margin-*), headings 28/6, 24/2, 20/2
 // (--heading-N-margin-*), a list section 8/8 (section[data-section-type=1]),
-// a blockquote 4/12 (--blockquote-margin-bottom), and everything else
+// a blockquote 4/12 (--blockquote-margin-bottom), a divider 8/8
+// (--horizontal-rule-margin-vertical), and everything else
 // .document-content .section's default 20/20.
 func margins(k canvas.Kind) (top, bottom int) {
 	switch k {
@@ -445,6 +572,8 @@ func margins(k canvas.Kind) (top, bottom int) {
 		return 8, 8
 	case canvas.Quote:
 		return 4, 12
+	case canvas.Divider:
+		return 8, 8
 	}
 	return 20, 20
 }
@@ -496,11 +625,11 @@ func (v *View) layoutBlock(gtx layout.Context, b *blk, top int) layout.Dimension
 	h := 0
 	switch k := b.b.Kind; {
 	case k == canvas.Divider:
-		// hr: 20px tall, its :before a 1px line at 50% in
+		// hr: 20px tall, its :before a 2px line at 50% - 1px in
 		// rgba(var(--quipUiColorGray10), .2)
 		ink := docText(th.Dark)
 		ink.A = 0x33
-		theme.Fill(gtx, image.Rect(0, gtx.Dp(9), w, gtx.Dp(10)), richview.Over(ink, c.Bg))
+		theme.Fill(gtx, image.Rect(0, gtx.Dp(9), w, gtx.Dp(11)), richview.Over(ink, c.Bg))
 		h = gtx.Dp(20)
 	case k.IsList():
 		h = v.layoutItem(gtx, b, w)
@@ -531,6 +660,11 @@ func (v *View) layoutBlock(gtx layout.Context, b *blk, top int) layout.Dimension
 			defer op.Offset(image.Pt(0, pad)).Push(gtx.Ops).Pop()
 			call.Add(gtx.Ops)
 		}()
+	case k == canvas.Embed && b.card != nil:
+		h = v.layoutCard(gtx, b, w)
+		if v.edit.canEdit(v) && !b.inCell { // a click explains it can't be edited yet
+			v.edit.textArea(gtx, v, b, image.Rect(0, 0, w, h))
+		}
 	case k == canvas.Columns:
 		n := len(b.cols)
 		gp := gtx.Dp(20)
@@ -556,8 +690,15 @@ func (v *View) layoutBlock(gtx layout.Context, b *blk, top int) layout.Dimension
 		} else {
 			h = b.rv.Layout(g, st, v.handler).Size.Y
 		}
-		if v.edit.canEdit(v) && !b.inCell { // other kinds: a click explains they can't be edited yet
+		if k.IsText() { // an empty section keeps its line
+			h = max(h, gtx.Dp(unit.Dp(lineFor(k))))
+		}
+		switch {
+		case !v.edit.canEdit(v):
+		case !b.inCell: // other kinds: a click explains they can't be edited yet
 			v.edit.textArea(gtx, v, b, image.Rect(0, 0, w, h))
+		case !hidden(b): // a cell has no press area; its dates take an editor's hand all the same (textArea's cursor pass)
+			b.rv.HandCursors(gtx, true)
 		}
 	}
 	return layout.Dimensions{Size: image.Pt(w, top+h)}
@@ -705,10 +846,19 @@ func (v *View) drawMarker(gtx layout.Context, b *blk, x, lineH int) int {
 					checkMark(gtx, c.BorderStrong)
 				}
 			}
-			if !editable {
-				return layout.Dimensions{Size: s}
+			d := layout.Dimensions{Size: s}
+			if editable {
+				d = b.check.Layout(gtx, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{Size: s} })
 			}
-			return b.check.Layout(gtx, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{Size: s} })
+			// li.slackified-checkbox .checkbox{cursor:pointer}, an editor's
+			// or not (Quip's browser checkbox above keeps the arrow:
+			// .checkbox-container .checkbox{cursor:default})
+			pass := pointer.PassOp{}.Push(gtx.Ops)
+			area := clip.Rect{Max: s}.Push(gtx.Ops)
+			pointer.CursorPointer.Add(gtx.Ops)
+			area.Pop()
+			pass.Pop()
+			return d
 		})
 		if toggled {
 			v.edit.toggleCheck(v, b)
@@ -841,10 +991,22 @@ func (r *handler) OpenURL(u string) {
 		v.act.Canvas(id)
 		return
 	}
-	if ch, ts, ok := archivesLink(u); ok {
-		if ts != "" {
-			v.h.Navigate("c/" + ch + "/t/" + ts)
-		} else {
+	if lf, ok := v.h.(interface{ FollowLink(string, bool) bool }); ok {
+		// Slack's Link (the ui root's App): openPermalink's jumpToMessage, a
+		// reply in its thread; a canvas's links don't open a thread's
+		// parent in its thread (no BaseMrkdwnLink here)
+		if !lf.FollowLink(u, false) && v.act.OpenURL != nil {
+			v.act.OpenURL(u)
+		}
+		return
+	}
+	if ch, ts, thread, ok := archivesLink(u); ok {
+		switch {
+		case thread != "":
+			v.h.Navigate("c/" + ch + "/t/" + thread) // a reply's link: its thread
+		case ts != "":
+			v.h.Navigate("c/" + ch + "/m/" + ts) // the message in its conversation, never a thread's root
+		default:
 			v.h.Navigate("c/" + ch)
 		}
 		return
@@ -872,7 +1034,23 @@ func (r *handler) OpenImage(img richtext.Image) {
 	r.v.h.OpenLightbox(img, core.Message{})
 }
 
+// OpenFile is a canvas's file card click: Quip's slack object asks for
+// "preview-file" (QuipSlackObjectUIProvider's previewFile_), Slack's
+// previewFile, the file's details flexpane, never a download. An image
+// opens the media viewer as its full-screen view does; Clack has no file
+// details, so any other file opens its page (the permalink), as before.
 func (r *handler) OpenFile(f *richtext.File) {
+	if f == nil {
+		return
+	}
+	if f.IsImage && f.Thumb != nil {
+		img := *f.Thumb
+		if f.URL != "" {
+			img.URL, img.Proxy = f.URL, true
+		}
+		r.v.h.OpenLightbox(img, core.Message{})
+		return
+	}
 	if f.Permalink != "" {
 		r.OpenURL(f.Permalink)
 	}
@@ -928,20 +1106,28 @@ func isID(s string, first byte) bool {
 	return true
 }
 
-// archivesLink recognizes message/channel links.
-func archivesLink(raw string) (ch, ts string, ok bool) {
+// archivesLink recognizes message/channel links: the conversation, the
+// message's ts and the thread a reply's link names (?thread_ts=, only a
+// message timestamp).
+func archivesLink(raw string) (ch, ts, thread string, ok bool) {
 	u, err := url.Parse(raw)
 	if err != nil || !strings.HasSuffix(u.Host, ".slack.com") {
-		return "", "", false
+		return "", "", "", false
 	}
 	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 	if len(parts) < 2 || parts[0] != "archives" {
-		return "", "", false
+		return "", "", "", false
 	}
 	ch = parts[1]
 	if len(parts) >= 3 && strings.HasPrefix(parts[2], "p") && len(parts[2]) > 7 {
 		p := parts[2][1:]
 		ts = p[:len(p)-6] + "." + p[len(p)-6:]
 	}
-	return ch, ts, true
+	if t := u.Query().Get("thread_ts"); messageTSRE.MatchString(t) && ts != "" {
+		thread = t
+	}
+	return ch, ts, thread, true
 }
+
+// messageTSRE is a message timestamp as Slack writes one.
+var messageTSRE = regexp.MustCompile(`^\d{10}\.\d{6}$`)

@@ -19,21 +19,27 @@ import (
 // Message is a UI-ready message: metadata plus a structured document.
 type Message struct {
 	TS, Channel, User, BotID string
-	Name                     string       // the sender's name when it isn't a member's (user-less bots: username or the bot's name); sender.go
-	Avatar                   string       // the avatar of a user-less sender (icon_emoji, icons, the bot's, Slack's default); sender.go
-	Username                 string       // msg.username as sent (chat.postMessage username)
-	Icons                    *SenderIcons // msg.icons as sent (icon_emoji / icon_url)
-	Subtype, Text            string       // Text: raw mrkdwn (editing, copy, search)
-	ThreadTS, LatestReply    string
-	EditedTS                 string
-	EditedBy                 string // edited.user: who made the last edit (EditedLabel names them on a workflow message)
-	Permalink                string // set on search results
+	// XFiles are the files uploaded with the message (x_files: the ones
+	// its sender may remove from it)
+	XFiles                []string
+	Name                  string       // the sender's name when it isn't a member's (user-less bots: username or the bot's name); sender.go
+	Avatar                string       // the avatar of a user-less sender (icon_emoji, icons, the bot's, Slack's default); sender.go
+	Username              string       // msg.username as sent (chat.postMessage username)
+	Icons                 *SenderIcons // msg.icons as sent (icon_emoji / icon_url)
+	Subtype, Text         string       // Text: raw mrkdwn (editing, copy, search)
+	ThreadTS, LatestReply string
+	EditedTS              string
+	EditedBy              string // edited.user: who made the last edit (EditedLabel names them on a workflow message)
+	Permalink             string // set on search results
 	// Search results only (search.go): requestor_replied (the viewer
 	// replied in the thread) and the index of the first block that held a
 	// highlight marker (0 when none), compactCardBlocks' start
 	// (exp_wave7.go).
-	RequestorReplied      bool
-	SearchHitBlock        int
+	RequestorReplied bool
+	SearchHitBlock   int
+	// SearchMatches: which attachments and files held a match (search
+	// results only, nil elsewhere; search_matches.go).
+	SearchMatches         *SearchMatches
 	ClientMsgID           string
 	PinnedBy              string // who pinned it (when Pinned)
 	IsBot, Edited, Pinned bool
@@ -66,6 +72,14 @@ type Message struct {
 	Attachments json.RawMessage // legacy attachments / unfurls as sent
 	Metadata    json.RawMessage // app metadata {event_type, event_payload}
 	BotProfile  *BotProfile     // bot_profile of bot messages
+	// NoteFiles is what a notification's text reads of the files
+	// (richtext.NoteFilesOf: the first one's title, kind and uploader,
+	// the sender it's compared with, the clips; note_files.go), nil with
+	// none; a toast reads them again from the store (NoteFilesNow).
+	// Upload is msg.upload (the sender uploaded the files with it), which
+	// picks the file meta line's "uploaded" over "shared".
+	NoteFiles *richtext.NoteFiles
+	Upload    bool
 	// StreamingState is an app's chat stream (chat.startStream /
 	// appendStream / stopStream): "in_progress" while open, then
 	// "completed" or "errored" (agent.go).
@@ -79,6 +93,11 @@ type Message struct {
 	// AssistantThread is an assistant thread root's assistant_app_thread
 	// (nil for other messages).
 	AssistantThread *slack.MessageAssistantThread
+	// Stopped is an agent reply whose stream the person stopped
+	// (ai_context.result_status "stopped_by_user": Slack's StoppedLabel);
+	// StoppedBy is ai_context.stopped_by_user_id.
+	Stopped   bool
+	StoppedBy string
 	// ThreadLastRead is a followed thread's last read reply (root
 	// messages; the subscription's last_read from conversations.replies,
 	// thread_marked and subscriptions.thread.mark): Slack's
@@ -99,10 +118,19 @@ type Message struct {
 	// DocumentComment is a canvas comment root's document_comment (nil
 	// for other messages; canvas_comments.go).
 	DocumentComment *slack.MessageDocumentComment
+	// DocumentMention is a canvas mention's document_mention (nil for
+	// other messages): the canvas and section a jump to it opens.
+	DocumentMention *slack.MessageDocumentMention
 	// Ephemeral is is_ephemeral: an "Only visible to you" message (an
 	// app's chat.postEphemeral, Slackbot's local ones), never in history
 	// and never a thread's read point (Slack's isRealMsg, 8GqV).
 	Ephemeral bool
+	// NoDisplay and NoNotifications are the server's no_display and
+	// no_notifications: no desktop notification for the message
+	// (client-boot Fpyc's reasons 4 and 5; ui/notify_dm.go).
+	// DNDSuppressed is dnd_suppressed: a mention held for Do Not Disturb
+	// (canCountAsUnreadForCurrentUser; core NotifyMention's callers).
+	NoDisplay, NoNotifications, DNDSuppressed bool
 }
 
 // SubtypeSlackbotResponse is the subtype of Slackbot's answers to the
@@ -130,6 +158,7 @@ type BotProfile struct {
 	Icon                            string      // best icon URL
 	Icons                           SenderIcons // bot_profile.icons as sent
 	Deleted                         bool
+	Workflow                        bool // is_workflow_bot: a Workflow Builder bot (badged WORKFLOW), whose keywords count (shouldIgnoreHighlightWords)
 }
 
 type Reaction struct {
@@ -146,12 +175,19 @@ type User struct {
 	// DisplaySet: profile.display_name is set, so Name is it and Slack's
 	// member rows (MediumMemberEntity) show RealName after it as the
 	// secondary name; otherwise Name is the real name and there is none.
-	DisplaySet                       bool
-	Avatar, Avatar192, Avatar512     string
-	Title, Pronouns                  string
-	Email                            string // only when Slack shows it (Hack Club: the viewer's own)
-	StatusText, StatusEmoji          string
-	StatusEmojiURL                   string
+	DisplaySet                   bool
+	Avatar, Avatar192, Avatar512 string
+	Title, Pronouns              string
+	Email                        string // only when Slack shows it (Hack Club: the viewer's own)
+	StatusText, StatusEmoji      string
+	StatusEmojiURL               string
+	// StatusEmojiInfo is profile.status_emoji_display_info by emoji_name
+	// (Slack's statusEmojiDisplayInfo): the pictures for the status emoji
+	// and the :codes: in StatusText (StatusTextParts).
+	StatusEmojiInfo map[string]StatusEmojiDisplay
+	// DND: the member's notifications are paused (BasePresence's isDnd,
+	// MemberInDND when the User was read).
+	DND                              bool
 	StatusCanonical                  string // profile.status_text_canonical (a preset's key)
 	StatusExp                        int64
 	TZ, TZLabel                      string
@@ -171,6 +207,9 @@ type User struct {
 	HuddleExpires                 int64
 	Agent                         bool // agent_status consistently_an_agent (read for the badge only under support_lots_of_agents; sender.go)
 	Workflow, Agentforce, AppUser bool // is_workflow_bot, is_agentforce_bot, is_app_user (the sender badge; sender.go)
+	// ProfileOnly is is_profile_only_user, NoInteract interact false (an
+	// information barrier): the member searches leave both out.
+	ProfileOnly, NoInteract bool
 
 	// TeamID is the member's team as Slack's computeLocality reads it
 	// (the org on Enterprise Grid for org members, else team_id).
@@ -340,6 +379,9 @@ type Page struct {
 	HasMore  bool      // older messages exist
 	LastRead string
 	Conv     *Conv
+	// Epoch is the window's (store.Timeline.Epoch): a newest page that
+	// didn't meet the window started a new one, which a list takes whole
+	Epoch uint64
 }
 
 // Event is a realtime change. Type is one of: message, update, delete,
@@ -347,7 +389,9 @@ type Page struct {
 // emoji_changed, sidebar_changed, prefs, huddle, resync, poll (realtime
 // is off or down: refetch what is open), realtime (live updates turned
 // on/off, in Connected), activity_badges (the Activity badge counts
-// moved: ActivityBadgeCount), plus raw
+// moved: ActivityBadgeCount), history_caught_up (Channel's window, whose
+// end went stale at a slow connect, was read forward: its lists load it
+// again, reached_end.go), plus raw
 // passthroughs (thread_marked, update_thread_state, dnd_updated,
 // dnd_updated_user, pref_change, badge_counts_updated) in Raw.
 type Event struct {
@@ -361,9 +405,18 @@ type Event struct {
 	User     *User
 	Conv     *Conv
 	Count    *Count // message, marked: the conversation's new unread state
-	Reply    bool   // message: a thread reply
-	Mention  bool   // message: mentions the viewer
-	ConvKind string // message: kind of the conversation
+	// BadgesGen (marked, thread_read): ActivityBadgesGen when the read
+	// came, for the Activity view's decrement (DecActivityBadges)
+	BadgesGen uint64
+	Reply     bool   // message: a thread reply
+	Mention   bool   // message: mentions the viewer
+	ConvKind  string // message: kind of the conversation
+	// Ahead (message, update): a top-level message past the end of a
+	// window whose end went stale at a slow connect (store
+	// UpsertHeard): the channel's lists don't draw it until the window is
+	// read forward to it ("history_caught_up"), since after the window it
+	// left out what the socket missed (reached_end.go)
+	Ahead bool
 	// StreamDone marks the update (message_changed) that ends an app's chat
 	// stream: the stored copy was streaming_state in_progress and this one
 	// isn't. It carries UserID, User, Reply, Mention and ConvKind like a
@@ -433,11 +486,17 @@ type SendOpts struct {
 	// Attachments go out as chat.postMessage attachments (prepareAndSendMessage's
 	// channelSectionBlocks: [{blocks: [channel_section]}]).
 	Attachments json.RawMessage
+	// BlocksOnly posts Blocks alone (slack.PostOpts.BlocksOnly); Text is
+	// then the optimistic local copy's only.
+	BlocksOnly bool
 	// ClientMsgID is the message's client_msg_id, as sendMessage's
 	// caller may pass one (`client_msg_id || uuid()`); "" makes one. The
 	// composer passes its own so its message list can find the message
 	// it jumps to (messages.ChannelView.JumpToOwnSend).
 	ClientMsgID string
+	// AgentMessageSourceType goes out as agent_message_source_type (a
+	// shared prompt sent to its agent).
+	AgentMessageSourceType string
 }
 
 // UploadOpts share one or more files (held in memory, never spooled to disk).
@@ -472,6 +531,15 @@ type UploadFile struct {
 	// AltText is an image's alt text (the Edit file dialog),
 	// files.getUploadURL's alt_txt.
 	AltText string
+	// Type is the upload part's Content-Type: the Blob's type for a
+	// snippet (uploadSnippet), the recorder's for a clip (audio/mp4), a
+	// plugin File's own; else "" for slack.FileType(Name), the type
+	// Chromium gives a File of that name. Slack files the upload by it.
+	Type string
+	// Subtype is the File's subtype ("slack_audio" for a voice clip,
+	// internal/clip): UploadQueue sends it as files.getUploadURL's subtype
+	// and in completeUpload's files entry. "" for an ordinary file.
+	Subtype string
 }
 
 type UploadedFile struct {
@@ -485,8 +553,9 @@ type SearchOpts struct {
 	Module      string // "messages" (default) | "dms"
 	Context     string // search_context ("" = the module's results tab)
 	ExactOnly   bool   // More > Exact matches only
-	// ExcludeArchived is More > Exclude archived (channel_type
-	// exclude_archived; search_explore_freshness_signals)
+	// ExcludeArchived is channel_type exclude_archived (More > Exclude
+	// archived until Slack dropped it with search_explore_freshness_signals:
+	// the 2026-11-21 drift)
 	ExcludeArchived bool
 	Session         SearchSession
 	// InChannel is search in channel (⌘F): the query runs as
@@ -551,6 +620,10 @@ type Usergroup struct {
 	IsSection bool
 	// Updated is date_update.
 	Updated int64
+	// DateDelete is date_delete: a deactivated group's (isUserGroupActive,
+	// 0dhJ V1, is false), which the directory draws dimmed as "{name}
+	// (Deactivated)".
+	DateDelete int64
 }
 
 // AutoGenerated is isAutoGeneratedUserGroup (client-boot jiA8 r2): a
@@ -755,7 +828,11 @@ type SavedItem struct {
 	Progress                            string // in_progress | completed | archived …
 	DateCreated, DateDue, DateCompleted int64
 	Archived                            bool
-	Msg                                 *Message
+	// RecordID, SectionID and ColumnID are the rest of a list record's, a
+	// canvas section's and a list field's key (getIdForSavedItem: SavedItemID);
+	// Description is a reminder's or a section's text.
+	RecordID, SectionID, ColumnID, Description string
+	Msg                                        *Message
 	// Gone: a saved message the history no longer has (messages.list
 	// answered without it): deleted, Later's tombstone.
 	Gone bool
@@ -791,6 +868,7 @@ type Draft struct {
 	FileIDs               []string
 	FileInfo              []DraftFile // the attached files as drafts.list describes them (by FileIDs order when known)
 	FromComposer          bool        // is_from_composer
+	DateStashed           int64       // date_stashed (ms): when the composer's "Save as draft" saved it
 	// Attachments are the draft's message attachments (the composer's GIFs).
 	Attachments json.RawMessage
 }
@@ -801,6 +879,13 @@ type DraftFile struct {
 	ID, Name, Title, Mimetype, PrettyType string
 	Size                                  int64
 	Thumb                                 string // thumb_360 for images ("" for other files)
+	// File is the file object as a message draws it (drafts.list's, or
+	// the edited message's): Slack's draft chip is the store's file
+	// (draftComposerFiles, createBaseDraftFileByFile), so its icon goes by
+	// its filetype and mode and a playable video or audio file draws as
+	// media. nil for a file the draft names by id alone. Read-only: drafts
+	// and composers share it.
+	File *richtext.File
 }
 
 // DraftOpts create (ID == "") or update a draft. Without Blocks, Text is
@@ -813,6 +898,9 @@ type DraftOpts struct {
 	Blocks                json.RawMessage
 	FileIDs               []string
 	DateScheduled         int64 // set when editing a scheduled draft (keeps it scheduled)
+	// DateStashed (ms) saves a composer draft (is_from_composer, with
+	// date_stashed): the composer's "Save as draft"
+	DateStashed int64
 	// Attachments are the draft's message attachments (drafts.create's
 	// attachments: the composer's GIFs); nil sends "[]".
 	Attachments json.RawMessage
@@ -851,18 +939,44 @@ type Command struct {
 }
 
 type CommandOpts struct {
+	// Command is parseSlashCmdArgsFromDelta's cmd: the command word,
+	// lowercased (chat.command's command when the word is no known
+	// command's). Disp is the word as typed (chat.command's disp; Command
+	// when empty).
 	Channel, Command, Text, ThreadTS string
+	Disp                             string
 	// Blocks is the arguments as executeCommand sends them (the
-	// composer's CommandBlocks): with blocks, chat.command carries no
-	// text, as in Slack, and the server reads mentions from them. Text
-	// stays the plain words, for the local commands and for callers
-	// that have no blocks.
+	// composer's commandBlocks, convertDeltaToBlocks of deltaWithoutCmd):
+	// chat.command carries them and no text, as in Slack, and the server
+	// reads mentions from them; nil for blank arguments, when it gets
+	// neither. Text is for the local commands that read text (/topic: the
+	// arguments as the texty input's value) and for callers without
+	// blocks, whose chat.command carries it.
 	Blocks json.RawMessage
+	// Params are the parsed userParams the local commands read (the
+	// tokens after the command word: a mention's id, or a word). nil: the
+	// mention escapes in Text stand in (callers without a composer).
+	Params []CommandParam
 	// AppID is executeCommand's slashCommandAppId: the app whose command
 	// a plugin turned the message into (chat.command app_id).
 	AppID string
 	// TeamID is slashCommandApplicableTeamId (chat.command team_id).
 	TeamID string
+	// Submit is Text as submitChannelTopic sends it (s0VR:
+	// linkifyPhoneNumbers(clean_message_text_with_state(value)), the
+	// composer's TextyInput.Submit rule): the local /topic's topic ("":
+	// Text as it is).
+	Submit string
+	// Checked: CheckCommand ran for these options (the composer's send
+	// checks before its own client commands), so Command doesn't again.
+	Checked bool
+}
+
+// CommandParam is one of a command's parsed arguments
+// (convertDeltaToSlashCommandParams): Type "mention" with the mentioned
+// id as Value, or "string" with a word.
+type CommandParam struct {
+	Type, Value string
 }
 
 type CommandResult struct {

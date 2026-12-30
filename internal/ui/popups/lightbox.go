@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/io/event"
@@ -23,10 +24,12 @@ import (
 	"gioui.org/op/paint"
 	"gioui.org/widget"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/openurl"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -42,14 +45,17 @@ import (
 // centered 27px above the bottom. The image is centered and fitted into
 // the area between header and footer (36px side margins), never upscaled.
 
-// lbItem is one viewable image of the message.
+// lbItem is one viewable image of the message, or a playable video
+// (video: img is its poster, lightbox_video.go).
 type lbItem struct {
-	img  richtext.Image
-	file *richtext.File // set for shared files
+	img   richtext.Image
+	file  *richtext.File // set for shared files
+	video bool
 }
 
 // Lightbox is the full-window image viewer.
 type Lightbox struct {
+	full image.Rectangle // the window it covers as last drawn (Rect)
 	base
 	h     Host
 	m     core.Message
@@ -73,6 +79,9 @@ type Lightbox struct {
 	prevBtn, nextBtn                          widget.Clickable
 	tips                                      [9]TipState
 	moreRect                                  image.Rectangle
+
+	// vid is the video item's player and footer (lightbox_video.go)
+	vid lbVideo
 
 	// pending is the pending file viewer (NewPendingViewer): a file not
 	// sent yet, with its title and "Edit file details" in the header.
@@ -119,7 +128,8 @@ func NewLightbox(h Host, img richtext.Image, m core.Message) *Lightbox {
 }
 
 // lbCollect appends every image in blocks (image blocks, image files with a
-// thumb, attachment images), recursively, skipping duplicates.
+// thumb, attachment images) and every playable video file, in order,
+// recursively, skipping duplicates: Slack's queue of a message's media.
 func lbCollect(blocks []richtext.Block, out *[]lbItem) {
 	add := func(it lbItem) {
 		if it.img.URL == "" {
@@ -140,7 +150,9 @@ func lbCollect(blocks []richtext.Block, out *[]lbItem) {
 				add(lbItem{img: *b.Image})
 			}
 		case richtext.FileBlock:
-			if f := b.File; f != nil && f.IsImage && f.Thumb != nil {
+			if f := b.File; f != nil && f.IsVideo && f.URL != "" {
+				add(lbVideoItem(f))
+			} else if f != nil && f.IsImage && f.Thumb != nil {
 				im := *f.Thumb
 				if im.Title == "" {
 					im.Title = f.Title
@@ -291,6 +303,10 @@ func (lb *Lightbox) wheel(dy float32) {
 	lb.setZoom(lb.zoom * f)
 }
 
+// Rect is the window it covers as last drawn (window coords): the
+// lightbox's backdrop is its card.
+func (lb *Lightbox) Rect() image.Rectangle { return lb.full }
+
 // Layout draws the viewer.
 func (lb *Lightbox) Layout(gtx layout.Context) layout.Dimensions {
 	drain()
@@ -310,6 +326,14 @@ func (lb *Lightbox) Layout(gtx layout.Context) layout.Dimensions {
 	if lb.done {
 		return layout.Dimensions{}
 	}
+	now := gtx.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if lb.cur().video {
+		lb.videoKeys(gtx)
+		lb.videoInput(gtx, now)
+	}
 	lb.clicks(gtx)
 	if lb.done {
 		return layout.Dimensions{}
@@ -321,6 +345,7 @@ func (lb *Lightbox) Layout(gtx layout.Context) layout.Dimensions {
 	}
 
 	full := image.Rectangle{Max: win}
+	lb.full = full
 	fill(gtx, full, cl.Backdrop)
 	m28 := dp(gtx, 28)
 	panel := full.Inset(m28)
@@ -343,6 +368,17 @@ func (lb *Lightbox) Layout(gtx layout.Context) layout.Dimensions {
 	}
 	fill(gtx, panel, theme.Mix(under, rgb(0x000000), .7))
 
+	if lb.cur().video {
+		lb.videoItem(gtx, th, panel, now)
+		pc.Pop()
+		if lb.cur().video {
+			lb.videoChrome(gtx, th, panel, now)
+			return layout.Dimensions{Size: win}
+		}
+		pc = clipRRect(gtx, panel, rad) // the end moved on to an image
+	} else {
+		lb.closeVideo()
+	}
 	headH, footH := dp(gtx, 85), dp(gtx, 85)
 	side := dp(gtx, 36)
 	area := image.Rect(panel.Min.X+side, panel.Min.Y+headH, panel.Max.X-side, panel.Max.Y-footH)
@@ -395,11 +431,11 @@ func (lb *Lightbox) keys(gtx layout.Context, top bool) {
 		case key.NameRightArrow:
 			lb.go2(lb.idx + 1)
 		case "+", "=":
-			if lb.cur().hosted() {
+			if lb.cur().hosted() && !lb.cur().video {
 				lb.setZoom(lb.zoom + 0.5)
 			}
 		case "-":
-			if lb.cur().hosted() {
+			if lb.cur().hosted() && !lb.cur().video {
 				lb.setZoom(lb.zoom - 0.5)
 			}
 		case "0":
@@ -439,6 +475,10 @@ func (lb *Lightbox) clicks(gtx layout.Context) {
 	if lb.dlBtn.Clicked(gtx) {
 		lb.download()
 	}
+	if lb.vid.dockBtn.Clicked(gtx) {
+		lb.dock()
+		return
+	}
 	if lb.threadBtn.Clicked(gtx) {
 		if lb.m.Channel == "" || lb.m.TS == "" {
 			h.Toast("This image isn't part of a conversation")
@@ -456,6 +496,12 @@ func (lb *Lightbox) clicks(gtx layout.Context) {
 		lbOpen(h, lb.cur().windowURL())
 	}
 	if lb.moreBtn.Clicked(gtx) {
+		if lb.cur().video {
+			// a video's: the file's actions, Download among them (the
+			// viewer's FileViewerActions with showDownloadMenuItem)
+			h.ShowOverlay(NewVideoActionsMenu(h, lb.moreRect, lb.m, lb.cur().file, false))
+			return
+		}
 		it := lb.cur()
 		link := it.linkURL()
 		items := []MenuItem{
@@ -503,6 +549,10 @@ func (lb *Lightbox) pointerEvents(gtx layout.Context) bool {
 		}
 		switch pe.Kind {
 		case pointer.Press:
+			if ctxclick.Press(pe) {
+				lb.imageMenu(image.Pt(int(pe.Position.X), int(pe.Position.Y)))
+				continue
+			}
 			lb.dragging = true
 			lb.dragFrom, lb.panFrom = pe.Position, lb.pan
 		case pointer.Drag:
@@ -901,14 +951,19 @@ func (lb *Lightbox) arrows(gtx layout.Context, panel image.Rectangle) {
 
 // ---- download / open ----
 
-// download saves the original image bytes to the user's Downloads folder
-// (an explicit user action). Slack-hosted files come from core.Fetch.
+// download is FileViewerActions' Download: a Slack file downloads as any
+// file does (DownloadFile: streamed, the download toast); another image
+// (an attachment's, a pending upload's) is saved from its bytes.
 func (lb *Lightbox) download() {
 	if lb.busy {
 		return
 	}
 	h := lb.h
 	it := lb.cur()
+	if f := it.file; f != nil && f.ID != "" && f.Download != "" {
+		DownloadFile(h, f)
+		return
+	}
 	src := it.img.URL
 	name := ""
 	if f := it.file; f != nil {
@@ -934,44 +989,33 @@ func lbSlackHost(raw string) bool {
 }
 
 // lbGet downloads a public (non-Slack) image with no credentials:
-// imgcache.PublicFetchLimit refuses non-https, userinfo and private
-// addresses, then loads it through Slack's image proxy, so saving an unfurl
-// image doesn't reveal your IP address to its host. At most core.MaxFetch.
+// imgcache.PublicFetchLimit refuses anything but http(s), userinfo and
+// private addresses, then loads it through Slack's image proxy, so saving
+// an unfurl image doesn't reveal your IP address to its host. At most
+// core.MaxFetch.
 func lbGet(ctx context.Context, raw string) ([]byte, error) {
 	return imgcache.PublicFetchLimit(ctx, raw, core.MaxFetch)
 }
 
 // Download location (Preferences > Advanced, the ui root sets these):
-// DownloadDir is the folder downloads go to ("" for ~/Downloads), and
-// AskDownload, when set and on, saves through the system's save dialog
-// instead (Slack's "Choose location for each download"). Both run off
-// the UI goroutine.
-var (
-	DownloadDir func() string
-	AskDownload func(name string, data []byte) (path string, asked bool, err error)
-)
+// DownloadDir is the folder downloads go to ("" for ~/Downloads);
+// ChooseDownloadDir (downloads.go) asks for one instead while "Choose
+// location for each download" is on. Both run off the UI goroutine.
+var DownloadDir func() string
 
-// ErrDownloadCanceled is a save dialog the user closed: no toast.
+// ErrDownloadCanceled is a folder chooser the user closed: no toast.
 var ErrDownloadCanceled = errors.New("download canceled")
 
-// lbSave writes data to the download folder under a unique name (or
-// where the save dialog says) and returns the path.
+// lbSave writes data to the download folder (downloadDir: the
+// preference's, or the folder chooser's when it asks) under a unique name
+// and returns the path.
 func lbSave(name, src string, data []byte) (string, error) {
-	if AskDownload != nil {
-		if p, asked, err := AskDownload(lbFileName(name, src, data), data); asked {
-			return p, err
+	dir, err := downloadDir(context.Background())
+	if err != nil {
+		if errors.Is(err, core.ErrDownloadCanceled) {
+			err = ErrDownloadCanceled
 		}
-	}
-	dir := ""
-	if DownloadDir != nil {
-		dir = DownloadDir()
-	}
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(home, "Downloads")
+		return "", err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
@@ -1008,6 +1052,7 @@ func lbSaveIn(dir, name, src string, data []byte) (string, error) {
 		if err := f.Close(); err != nil {
 			return "", err
 		}
+		core.MarkDownloaded(p, src) // as Chromium marks every download (Windows' Mark-of-the-Web, macOS' quarantine)
 		return p, nil
 	}
 	return "", errors.New("no free file name")
@@ -1044,39 +1089,8 @@ func lbFileName(name, src string, data []byte) string {
 	return name
 }
 
-// lbCleanName makes name safe as a single file name.
-func lbCleanName(name string) string {
-	name = strings.Map(func(r rune) rune {
-		switch {
-		case r < 0x20, r == 0x7f, strings.ContainsRune(`/\:*?"<>|`, r):
-			return '_'
-		case r == 0x200e, r == 0x200f, r >= 0x202a && r <= 0x202e, r >= 0x2066 && r <= 0x2069:
-			return '_' // bidi controls: "\u202egnp.exe" would display as "exe.png"
-		}
-		return r
-	}, strings.TrimSpace(name))
-	name = strings.Trim(name, ". ")
-	if len(name) > 200 {
-		name = strings.ToValidUTF8(name[:200], "")
-		name = strings.TrimRight(name, ". ")
-	}
-	// Windows device names (CON, NUL, COM1, CONIN$, …) open the device, not
-	// a file, whatever the extension.
-	stem := strings.ToUpper(name)
-	if i := strings.IndexByte(stem, '.'); i >= 0 {
-		stem = stem[:i]
-	}
-	stem = strings.TrimRight(stem, " ")
-	switch stem {
-	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$":
-		name = "_" + name
-	default:
-		if len(stem) == 4 && (strings.HasPrefix(stem, "COM") || strings.HasPrefix(stem, "LPT")) && stem[3] >= '0' && stem[3] <= '9' {
-			name = "_" + name
-		}
-	}
-	return name
-}
+// lbCleanName makes name safe as a single file name (core.CleanFileName).
+func lbCleanName(name string) string { return core.CleanFileName(name) }
 
 // lbOpen opens an http(s) URL in the system browser.
 func lbOpen(h Host, raw string) {
@@ -1085,7 +1099,7 @@ func lbOpen(h Host, raw string) {
 		return
 	}
 	if err := openurl.Open(raw); err != nil {
-		h.Toast("Couldn't open the browser: " + errText(err))
+		applog.Debugf("popups: open %s: %v", slack.Redact(raw), err) // Slack's shell.openExternal says nothing either
 	}
 }
 
@@ -1104,4 +1118,31 @@ func lbClampF(v, lo, hi float32) float32 {
 		return hi
 	}
 	return v
+}
+
+// imageMenu is a right-click on the image: ImageViewer's <img
+// class="p-image_viewer__image"> (boot-shared sMCK, in FileViewer's
+// renderImageViewer and the media viewer) has no context menu of its own,
+// so it is the desktop shell's image menu: Copy Image copies what the
+// viewer shows, Copy Image URL the <img>'s src (a file's image; for an
+// image that isn't a file, image.src through Slack's image proxy).
+// Videos have their own player.
+func (lb *Lightbox) imageMenu(at image.Point) {
+	it := lb.cur()
+	if it.file != nil && it.file.IsVideo {
+		return
+	}
+	shown := it.displayURL()
+	if shown == "" {
+		return
+	}
+	src := shown
+	if !it.hosted() {
+		src = it.windowURL()
+	}
+	alt := "" // the thumbnail the viewer shows when the original can't be
+	if it.img.URL != shown {
+		alt = it.img.URL
+	}
+	lb.h.ShowOverlay(NewImageMenuFrom(lb.h, at, shown, src, alt, it.hosted()))
 }

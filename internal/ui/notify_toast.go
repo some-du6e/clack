@@ -7,6 +7,9 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+
+	"github.com/some-du6e/clack/internal/imgcache"
+	"github.com/some-du6e/clack/internal/store"
 )
 
 // The Windows toast, in Chrome's layout (Karim's choice, 2026-11-12: "this
@@ -47,16 +50,40 @@ type desktopNote struct {
 	// plays their sounds). The macOS notification reads them.
 	HasReply, Silent bool
 	Team             string // teamId
-	Workspace        string // the team's name: the attribution line
-	Channel          string
-	Msg              string // msg: the message's ts, or a huddle notification's tag
-	ThreadTS         string
-	TraceID          string
-	When             time.Time    // the Notification's timestamp (displayTimestamp; zero: none)
-	Buttons          []noteButton // actionButtons
+	// Account is the account the toast was made for: workspaces.Key, its
+	// enterprise, team and user IDs (never a token or cookie). Activation
+	// goes only to the open account when it matches; "" matches none.
+	Account   string
+	Workspace string // the team's name: the attribution line
+	Channel   string
+	Msg       string // msg: the message's ts, or a huddle notification's tag
+	ThreadTS  string
+	TraceID   string
+	When      time.Time    // the Notification's timestamp (displayTimestamp; zero: none)
+	Buttons   []noteButton // actionButtons
 	// Activated runs when the toast or one of its buttons is clicked (any
 	// goroutine; nil: nothing happens).
 	Activated func(toastActivation)
+	// pushChecked: the message path applied the conversation's
+	// desktop_push_enabled (notePushOn), which may turn its notifications
+	// on with the global switch off; textChecked: it wrote the body with
+	// no_text_in_notifications applied (notifyBody). notifyShow applies
+	// the global ones only to the rest.
+	pushChecked, textChecked bool
+	// soundThroughDND: a VIP sent the message and it came through Do Not
+	// Disturb (shouldOverrideDndForMessage), its sound too (canPlaySound);
+	// prioritySound: it plays priority_desktop_sound (Mvkl Tk).
+	soundThroughDND, prioritySound bool
+	// muted: a plugin's notification hook marked it silent (Slick's
+	// present), so Clack plays no sound for it. Silent above is the
+	// payload's own, which says nothing about Clack's sound.
+	muted bool
+	// sender is the message's author, and emojiStore and images where its
+	// custom emoji and their pictures come from: macOS 15 draws them inside
+	// the body (notify_mac.go). Unset: the body is text alone.
+	sender     string
+	emojiStore *store.Store
+	images     *imgcache.Cache
 }
 
 // noteButton is one of actionButtons: buildNotificationActionButtons'
@@ -175,8 +202,17 @@ func splitJSSpace(s string) []string {
 // them (Chrome passes them whole, but Windows draws 2 lines of the title
 // and 4 of the body, far short of the cap), and the body's HTML entities decoded
 // (notifyBrowser's decodeHtmlEntities, for content the server sent).
-func (n *desktopNote) toastTitle() string { return shellTruncate(n.Title, 1500, 1700) }
-func (n *desktopNote) toastBody() string  { return toastUnescape(shellTruncate(n.Body, 1500, 2000)) }
+func (n *desktopNote) toastTitle() string { return shellTitle(n.Title) }
+func (n *desktopNote) toastBody() string  { return shellBody(n.Body) }
+
+// shellTitle and shellBody are what the shell makes of a notification's
+// title and body on every OS before it shows them (win32 gX; the Linux
+// build's E5 @1149611 of 4.53.276's main.bundle.cjs, whose result goes to
+// the Electron notification E3): the title capped (dP(title, 1500,
+// 1700)), the body capped (dP(body, 1500, 2000)) and then lodash
+// unescaped when it holds an entity (E8.test, E9 → E6).
+func shellTitle(s string) string { return shellTruncate(s, 1500, 1700) }
+func shellBody(s string) string  { return toastUnescape(shellTruncate(s, 1500, 2000)) }
 
 // isSlackURI is the shell's aw: a slack: link.
 func isSlackURI(s string) bool { return len(s) >= 6 && strings.EqualFold(s[:6], "slack:") }
@@ -307,9 +343,11 @@ func parseToastActivation(args string) (toastActivation, bool) {
 // target in it (parseNotificationId); otherwise the shell names it
 // "team_msg".
 const (
-	noteTypeMessage      = "msg"
-	noteTypeHuddle       = "huddle"
-	noteTypeHuddleMissed = "hudmiss"
+	noteTypeMessage         = "msg"
+	noteTypeHuddle          = "huddle"
+	noteTypeHuddleMissed    = "hudmiss"
+	noteTypeHuddleRecommend = "hudrec"
+	noteTypeSaved           = "saved"
 )
 
 // shortDigest is HAag's FNV-1a 32 over UTF-16 units, in base 36.

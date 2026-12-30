@@ -10,17 +10,6 @@ name: compact-shots
 # TestRowHeightsMatchSlack holds it to) is more than 1px off. Nothing here talks to
 # Slack's API or opens the Slack client.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run compact-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/**"
-      - "internal/ui/richview/view.go"
-      - "internal/ui/richview/flow.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/uipref/**"
-      - "internal/ui/prefs_theme.go"
-      - ".github/scripts/compact_ref.py"
-      - ".github/workflows/compact-shots.yml"
   workflow_dispatch:
 
 env:
@@ -38,6 +27,7 @@ concurrency:
 jobs:
   compact-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (5.3 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -67,7 +57,7 @@ jobs:
           python3 -m pip install --quiet pillow
           mkdir -p /tmp/slack-ref
           curl -sfL --compressed --retry 5 -o /tmp/slack-ref/client-boot-styles.css https://a.slack-edge.com/bv1-13-br/client-boot-styles.cf726c4f2eaecc74.min.css
-          curl -sfL --retry 5 -o /tmp/slack-ref/icons.json https://raw.githubusercontent.com/IzieStratt/slack-datamine-plus/main/build/icons.json
+          curl -fsSL --retry 5 -o /tmp/slack-ref/icons.json https://raw.githubusercontent.com/IzieStratt/sdmp/6123cf26c17cdc08c8e669458194e4f170cdd0f1/build/icons.json
           python3 .github/scripts/compact_ref.py dist/shots /tmp/slack-ref/client-boot-styles.css internal/ui/slackc/css/slackvars.go /tmp/slack-ref/icons.json internal/ui/messages/testdata/slack-row-heights.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

@@ -15,6 +15,7 @@ package views
 import (
 	"context"
 	"image"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -582,7 +583,7 @@ func (d *Drafts) apply() {
 	if v, ok, err := d.open.get(); ok && v.seq != 0 && v.seq != d.openApplied {
 		d.openApplied = v.seq
 		if err != nil {
-			d.h.Toast("Couldn’t open that conversation: " + friendlyErr(err))
+			log.Printf("views: conversations.open: %v", err) // openConversation logs "failed to open conversation" and rethrows: nothing on screen
 		} else if v.conv.ID != "" {
 			d.h.Navigate("c/" + v.conv.ID)
 		}
@@ -735,6 +736,7 @@ func (d *Drafts) startEdit(dr *core.Draft) {
 		}
 	}
 	e := &draftsEdit{id: dr.ID, ed: composer.NewEditor()}
+	e.ed.TautKind = func() string { return "draft" } // Taut's draft composer: a Texty input in Slack
 	e.ed.SetDoc(doc)
 	d.edit = e
 	d.dirty = true
@@ -914,7 +916,7 @@ func (d *Drafts) editBox(gtx C, e *draftsEdit) D {
 	rad := gtx.Dp(8)
 	rrect(gtx, r, rad, d.p.Bg)
 	if e.ed.Focused(gtx) {
-		border(gtx, r.Inset(-gtx.Dp(2)), rad+gtx.Dp(2), gtx.Dp(3), d.p.Focus)
+		border(gtx, r.Inset(-gtx.Dp(3)), rad+gtx.Dp(3), gtx.Dp(3), d.p.Focus)
 		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.Link)
 	} else {
 		border(gtx, r, rad, max(1, gtx.Dp(1)), d.p.BorderStr)
@@ -1181,7 +1183,8 @@ func (d *Drafts) drainDone() {
 			if e := d.edit; e != nil && e.id == x.closeEdit {
 				e.busy = false
 			}
-			d.h.Toast(x.errMsg + ": " + friendlyErr(x.err))
+			log.Printf("views: drafts: %s: %v", x.errMsg, x.err)
+			d.h.Toast(x.errMsg)
 		} else {
 			if x.saved != nil {
 				l := d.all()
@@ -1692,11 +1695,11 @@ func (d *Drafts) emptyFor(gtx C, tab int) D {
 			layout.Rigid(func(gtx C) D { return d.icon(gtx, icon, 64, d.p.Accent) }),
 			vgap(24),
 			layout.Rigid(func(gtx C) D {
-				return d.th.Layout(gtx, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: d.p.Text, Align: text.Middle}, title)
+				return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 18, LineHeight: 24, Weight: wBlack, Color: d.p.Text, Align: text.Middle}, title)
 			}),
 			vgap(8),
 			layout.Rigid(func(gtx C) D {
-				return d.th.Layout(gtx, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.p.Text, Align: text.Middle}, body)
+				return popups.TextBox(gtx, d.th, theme.TextStyle{Size: 15, LineHeight: 22, Color: d.p.Text, Align: text.Middle}, body)
 			}),
 			layout.Rigid(func(gtx C) D {
 				if btn == "" {
@@ -1920,7 +1923,11 @@ func (d *Drafts) sentRow(gtx C, m *core.Message, first, last bool) D {
 				bg = d.p.ReadFill
 			}
 			paint.FillShape(gtx.Ops, bg, rr.Op(gtx.Ops))
-			paint.FillShape(gtx.Ops, d.p.CardLine, clip.Stroke{Path: theme.CachedRRect(rr), Width: float32(max(1, gtx.Dp(1)))}.Op())
+			bw := max(1, gtx.Dp(1))
+			if !last { // the next row's top border is the only divider
+				rr.Rect.Max.Y += bw
+			}
+			theme.BorderRRect(gtx, rr, bw, d.p.CardLine)
 			call.Add(gtx.Ops)
 			return dims
 		})

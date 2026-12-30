@@ -92,6 +92,10 @@ func insertChange(after, md string) core.CanvasChange {
 
 // insertBlocks inserts md (shown at once as local) at the insert point.
 func (e *editState) insertBlocks(v *View, md string, local []canvas.Block) {
+	if quipOn(v) { // inserts through edit-document come with new sections (B3)
+		v.h.Toast(cantEdit)
+		return
+	}
 	after, ok := e.insertPoint(v)
 	if !ok {
 		return
@@ -136,9 +140,9 @@ func (e *editState) insertProfile(v *View) {
 	}
 }
 
-// insertQuote is Insert > Blockquote (canvas_blockquote_layout's
-// BLOCKQUOTE_LAYOUT, Quip's insertSection("blockquote-layout")): a new
-// quote line after the insert point, saved as canvas markdown's "> ".
+// insertQuote is Insert > Blockquote (BLOCKQUOTE_LAYOUT, Quip's
+// insertSection("blockquote-layout")): a new quote line after the insert
+// point, saved as canvas markdown's "> ".
 func (e *editState) insertQuote(v *View) {
 	after, ok := e.insertPoint(v)
 	if !ok {
@@ -155,6 +159,10 @@ func (e *editState) insertQuote(v *View) {
 func (v *View) startNewAfter(after string) {
 	e := v.edit
 	if e == nil || !e.canEdit(v) || !e.finish(v) {
+		return
+	}
+	if quipOn(v) { // a new section through edit-document comes in B3
+		v.h.Toast(cantEdit)
 		return
 	}
 	i := len(v.blocks)
@@ -177,7 +185,7 @@ func (v *View) startNewAfter(after string) {
 	out = append(out, place)
 	v.blocks = append(out, v.blocks[i:]...)
 	v.list.ScrollTo(i + 1) // the header row comes first
-	s := &session{afterID: after, place: place, kind: canvas.Paragraph, ed: composer.NewEditor(), focus: true}
+	s := &session{afterID: after, place: place, kind: canvas.Paragraph, ed: newEditor(), focus: true, quip: quipOn(v)}
 	s.ed.SetDoc(composer.NewDoc())
 	e.cur = s
 	v.h.Invalidate()
@@ -192,6 +200,10 @@ func (v *View) startNewAfter(after string) {
 func (e *editState) insertUpload(v *View, image bool) {
 	a := v.h.Core()
 	if a == nil {
+		return
+	}
+	if quipOn(v) { // nothing is uploaded for a canvas that can't take it yet (B3, B4)
+		v.h.Toast(cantEdit)
 		return
 	}
 	after, ok := e.insertPoint(v)

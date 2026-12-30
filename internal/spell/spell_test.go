@@ -11,6 +11,11 @@ import (
 	"time"
 )
 
+func TestSpelling(t *testing.T) {
+	t.Run("ServiceDisabled", testServiceDisabled)
+	t.Run("BDicFileNames", testBDicFileNames)
+}
+
 func words(t Tokenizer, s string) []string {
 	var out []string
 	for _, w := range t.Words([]rune(s), nil) {
@@ -160,7 +165,7 @@ func TestServiceCachesAndNotifies(t *testing.T) {
 }
 
 // Off, every word is correct (webapp_spellcheck false).
-func TestServiceDisabled(t *testing.T) {
+func testServiceDisabled(t *testing.T) {
 	s := New(func([]string, string) ([]Engine, error) { return []Engine{newFake()}, nil }, "", "", nil)
 	s.SetEnabled(false)
 	if c, ok := s.Lookup(Word{Text: "teh"}); !c || !ok {
@@ -265,7 +270,7 @@ func TestFilterSuggestions(t *testing.T) {
 	}
 }
 
-func TestBDicFileNames(t *testing.T) {
+func testBDicFileNames(t *testing.T) {
 	for in, want := range map[string]string{"en-US": "en-US-10-1.bdic", "en": "en-US-10-1.bdic", "de": "de-DE-3-0.bdic",
 		"es-MX": "es-ES-3-0.bdic", "fa": "fa-IR-9-0.bdic", "uk": "uk-UA-5-0.bdic", "pt": "pt-BR-3-0.bdic", "hy": "hy-1-0.bdic"} {
 		if got := BDicFile(in); got != want {

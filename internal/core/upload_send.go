@@ -67,6 +67,9 @@ var ErrProcessingTimeout = errors.New("core: polling for processing timed out")
 type PendingFile struct {
 	Name, Title string
 	Data        []byte // in memory only
+	// Subtype is the File's subtype ("slack_audio" for a voice clip): the
+	// placeholder draws it as one.
+	Subtype string
 
 	mu       sync.Mutex
 	sent     int64
@@ -219,23 +222,40 @@ func (a *App) onFileCreated(ev slack.Event) {
 }
 
 // fileCreated returns a channel closed once file_created names id.
-func (a *App) fileCreated(id string) <-chan struct{} {
+func (a *App) fileCreated(id string) (<-chan struct{}, func()) {
 	fe := a.fileEv()
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	c := make(chan struct{})
 	if _, ok := fe.seen[id]; ok {
 		close(c)
-		return c
+		return c, func() {}
 	}
 	fe.wait[id] = append(fe.wait[id], c)
-	return c
+	return c, func() {
+		fe.mu.Lock()
+		defer fe.mu.Unlock()
+		ws := fe.wait[id]
+		for i, w := range ws {
+			if w == c {
+				ws[i] = ws[len(ws)-1]
+				ws[len(ws)-1] = nil
+				if len(ws) == 1 {
+					delete(fe.wait, id)
+				} else {
+					fe.wait[id] = ws[:len(ws)-1]
+				}
+				break
+			}
+		}
+	}
 }
 
 // awaitProcessed waits for Slack to finish processing an uploaded file
 // (UploadQueue's PROCESSING state) and returns files.info's object.
 func (a *App) awaitProcessed(ctx context.Context, id string) (*slack.File, error) {
-	created := a.fileCreated(id)
+	created, stop := a.fileCreated(id)
+	defer stop()
 	a.mu.Lock()
 	online := a.connected
 	a.mu.Unlock()
@@ -245,8 +265,9 @@ func (a *App) awaitProcessed(ctx context.Context, id string) (*slack.File, error
 		select {
 		case <-created:
 			t.Stop()
+			created = nil                 // a closed channel would bypass every subsequent poll delay
 			f, err := a.fileInfo(ctx, id) // resolveCurrentUpload refetches the file
-			if err == nil {
+			if err == nil && !fileStub(&f) {
 				log.Printf("upload: %s processed (file_created) in %s", id, time.Since(t0).Round(time.Millisecond))
 				return &f, nil
 			}
@@ -265,6 +286,7 @@ func (a *App) awaitProcessed(ctx context.Context, id string) (*slack.File, error
 		case <-t.C:
 		case <-created:
 			t.Stop()
+			created = nil
 		case <-ctx.Done():
 			t.Stop()
 			return nil, ctx.Err()
@@ -304,10 +326,10 @@ type phSlot struct {
 var pendingSeq atomic.Int64
 
 // localFile is the placeholder's object for a file still uploading.
-func localFile(self, name, title string, data []byte) (slack.File, string) {
+func localFile(self, name, title, subtype string, data []byte) (slack.File, string) {
 	ext := strings.TrimPrefix(strings.ToLower(path.Ext(name)), ".")
 	f := slack.File{ID: "pending:" + strconv.FormatInt(pendingSeq.Add(1), 10), Name: name, Title: firstNonEmpty(title, name),
-		Mimetype: mimeByExt(ext), Filetype: ext, Size: int64(len(data)), Mode: "hosted", User: self, Pending: true}
+		Mimetype: mimeByExt(ext), Filetype: ext, Size: int64(len(data)), Mode: "hosted", User: self, Pending: true, Subtype: subtype}
 	var preview string
 	if strings.HasPrefix(f.Mimetype, "image/") && len(data) > 0 {
 		if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil && cfg.Width > 0 && cfg.Height > 0 {
@@ -334,6 +356,8 @@ func mimeByExt(ext string) string {
 		return "image/heic"
 	case "mp4":
 		return "video/mp4"
+	case "m4a":
+		return "audio/mp4"
 	case "mov":
 		return "video/quicktime"
 	case "pdf":
@@ -403,11 +427,10 @@ func (ph *filePlaceholder) refresh() {
 			m.Files, m.UploadStatus = files, status
 		}
 	})
-	if !ok {
+	// Mutate already updated the cached thread. Re-adding the reply here
+	// could restore a placeholder removed by an intervening confirmation.
+	if !ok || upd.ClientMsgID != ph.cid || !a.isPlaceholder(ph.cid, ph.ts) {
 		return
-	}
-	if ph.threadTS != "" {
-		a.S.AddReply(ph.ch, upd)
 	}
 	v := a.message(ph.ch, &upd)
 	a.emit(Event{Type: "update", Channel: ph.ch, TS: ph.ts, ThreadTS: ph.threadTS, Msg: &v, ClientMsgID: ph.cid})
@@ -452,7 +475,7 @@ func (ph *filePlaceholder) release() {
 // startPlaceholder appends the placeholder and announces it.
 func (a *App) startPlaceholder(ctx context.Context, o UploadOpts, raws []*PendingFile, cid string) *filePlaceholder {
 	self := a.S.SelfID()
-	ph := &filePlaceholder{a: a, ch: o.Channel, threadTS: o.ThreadTS, cid: cid, ts: a.pendingTS(o.Channel, o.ThreadTS)}
+	ph := &filePlaceholder{a: a, ch: o.Channel, threadTS: o.ThreadTS, cid: cid}
 	for _, p := range o.Prepared {
 		f := p.File
 		if f == nil {
@@ -474,7 +497,7 @@ func (a *App) startPlaceholder(ctx context.Context, o UploadOpts, raws []*Pendin
 			ph.resolveNow(ph.slots[len(ph.slots)-1], res)
 			return
 		}
-		f, preview := localFile(self, pf.Name, pf.Title, pf.Data)
+		f, preview := localFile(self, pf.Name, pf.Title, pf.Subtype, pf.Data)
 		f.UploadPercent = pf.percent()
 		ph.slots = append(ph.slots, &phSlot{file: f, pf: pf, preview: preview})
 		ph.started = true
@@ -485,22 +508,25 @@ func (a *App) startPlaceholder(ctx context.Context, o UploadOpts, raws []*Pendin
 	for _, rf := range raws {
 		addPending(rf)
 	}
+	pending := &pendingSend{opts: SendOpts{Channel: o.Channel, ThreadTS: o.ThreadTS}, files: true, release: ph.release}
+	if !a.registerPending(cid, pending) {
+		ph.release()
+		return nil
+	}
+	ph.ts = pending.ts
+	ph.mu.Lock()
 	for _, s := range ph.slots {
 		if s.pf != nil && !s.done {
 			ph.stops = append(ph.stops, s.pf.watch(ph.onProgress))
 		}
 	}
 	local := slack.Message{Type: "message", TS: ph.ts, User: self, Text: "", ThreadTS: o.ThreadTS, ClientMsgID: cid,
-		Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != ""}
+		Blocks: o.Blocks, ReplyBroadcast: o.Broadcast && o.ThreadTS != "", IsPending: true}
 	if len(o.Blocks) == 0 {
 		local.Text = o.Comment
 	}
-	ph.mu.Lock()
 	local = ph.messageLocked(local)
 	ph.mu.Unlock()
-	a.mu.Lock()
-	a.pending[cid] = &pendingSend{opts: SendOpts{Channel: o.Channel, ThreadTS: o.ThreadTS}, ts: ph.ts, files: true, release: ph.release}
-	a.mu.Unlock()
 	a.putLocal(o.Channel, local)
 	v := a.message(o.Channel, &local)
 	a.emit(Event{Type: "message", Channel: o.Channel, TS: ph.ts, ThreadTS: o.ThreadTS, UserID: self, Msg: &v,
@@ -519,20 +545,31 @@ func (ph *filePlaceholder) resolveNow(s *phSlot, p PreparedUpload) {
 	}
 }
 
-// onProgress re-renders when an upload's status line would change.
+// onProgress re-renders when an upload's status line or a file's whole
+// percent would change: PendingFilesSpinner's "Uploading… N%" follows
+// percentComplete (at most 100 renders a file).
 func (ph *filePlaceholder) onProgress() {
-	ph.mu.Lock()
-	before := ph.statusLocked()
-	for _, s := range ph.slots {
-		if s.pf != nil && !s.done {
-			s.file.UploadPercent = s.pf.percent()
-		}
-	}
-	after := ph.statusLocked()
-	ph.mu.Unlock()
-	if before != after {
+	if ph.takeProgress() {
 		ph.refresh()
 	}
+}
+
+// takeProgress copies each pending file's percent into its slot and
+// reports whether the placeholder would draw differently: a whole percent
+// moved, or the status line changed.
+func (ph *filePlaceholder) takeProgress() bool {
+	ph.mu.Lock()
+	defer ph.mu.Unlock()
+	before := ph.statusLocked()
+	moved := false
+	for _, s := range ph.slots {
+		if s.pf != nil && !s.done {
+			if p := s.pf.percent(); p != s.file.UploadPercent {
+				s.file.UploadPercent, moved = p, true
+			}
+		}
+	}
+	return moved || before != ph.statusLocked()
 }
 
 // sharedAnyway looks for the message with client_msg_id cid in the
@@ -541,39 +578,44 @@ func (ph *filePlaceholder) onProgress() {
 func (a *App) sharedAnyway(ch, threadTS, cid string) bool {
 	ctx, cancel := context.WithTimeout(a.bg, 15*time.Second)
 	defer cancel()
-	var r struct {
-		Messages []slack.Message `json:"messages"`
-	}
 	method, p := "conversations.history", url.Values{"channel": {ch}, "limit": {"20"}}
 	if threadTS != "" {
 		method, p = "conversations.replies", url.Values{"channel": {ch}, "ts": {threadTS}, "limit": {"50"}}
 	}
-	if a.C.Call(ctx, method, p, &r) != nil {
-		return false
-	}
-	for i := range r.Messages {
-		if m := r.Messages[i]; m.ClientMsgID == cid {
-			a.confirmPending(ch, &m)
-			return true
+	seen := map[string]bool{}
+	for ctx.Err() == nil {
+		var r struct {
+			Messages []slack.Message `json:"messages"`
+			Meta     struct {
+				Next string `json:"next_cursor"`
+			} `json:"response_metadata"`
 		}
+		if a.C.Call(ctx, method, p, &r) != nil {
+			return false
+		}
+		for i := range r.Messages {
+			if m := r.Messages[i]; m.ClientMsgID == cid && m.TS != "" {
+				a.confirmPending(ch, &m)
+				return true
+			}
+		}
+		// Thread replies arrive oldest first. Channel history is newest first.
+		next := r.Meta.Next
+		if threadTS == "" || next == "" || seen[next] {
+			break
+		}
+		seen[next] = true
+		p.Set("cursor", next)
 	}
 	return false
 }
 
-// degradedRefresh is dispatchDegradedModeEventsForFileUpload: without a
-// realtime connection no echo comes, so the channel's history (or the
-// thread) is refetched after 5 s and the shared message confirms the
-// placeholder.
+// Even a connected socket can miss the echo. Only fetch history if the
+// placeholder still stands after the grace period.
 func (a *App) degradedRefresh(ph *filePlaceholder) {
-	a.mu.Lock()
-	online := a.connected
-	a.mu.Unlock()
-	if online {
-		return
-	}
 	time.AfterFunc(UploadDegradedRefresh, func() {
-		if a.isPlaceholder(ph.cid, ph.ts) && a.sharedAnyway(ph.ch, ph.threadTS, ph.cid) {
-			log.Printf("upload: share %s confirmed from history (no realtime)", ph.cid[:8])
+		if a.bg.Err() == nil && a.isPlaceholder(ph.cid, ph.ts) && a.sharedAnyway(ph.ch, ph.threadTS, ph.cid) {
+			log.Printf("upload: share %s confirmed from history (missing echo)", ph.cid[:8])
 		}
 	})
 }

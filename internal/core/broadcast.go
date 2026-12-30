@@ -294,7 +294,7 @@ type permEntry struct {
 	at time.Time
 }
 
-var permIndex sync.Map // *App → *permCache
+var permIndex = newPerApp() // *App → *permCache
 
 func (a *App) perms() *permCache {
 	if v, ok := permIndex.Load(a); ok {
@@ -494,7 +494,40 @@ func (a *App) LoadBroadcastEnabled(ctx context.Context, ch string) bool {
 	if err := a.C.Call(ctx, "channels.prefs.get", url.Values{"channel_id": {ch}, "pref_name": {"enable_at_channel"}}, &r); err != nil {
 		return true
 	}
-	return BroadcastPrefEnabled(r.PrefValue)
+	on := BroadcastPrefEnabled(r.PrefValue)
+	ec := a.enabledPrefs()
+	ec.mu.Lock()
+	ec.m[ch] = on
+	ec.mu.Unlock()
+	return on
+}
+
+// enabledPrefs are the enable_at_channel values LoadBroadcastEnabled read,
+// by channel.
+type enabledPrefs struct {
+	mu sync.Mutex
+	m  map[string]bool
+}
+
+var enabledIndex = newPerApp() // *App → *enabledPrefs
+
+func (a *App) enabledPrefs() *enabledPrefs {
+	v, _ := enabledIndex.LoadOrStore(a, &enabledPrefs{m: map[string]bool{}})
+	return v.(*enabledPrefs)
+}
+
+// BroadcastEnabledCached is isBroadcastKeywordsEnabled from the store,
+// as the send's message processor reads it (rNCs): the channel's
+// enable_at_channel as last loaded, enabled when it never was (Slack:
+// prefs not loaded yet).
+func (a *App) BroadcastEnabledCached(ch string) bool {
+	ec := a.enabledPrefs()
+	ec.mu.Lock()
+	defer ec.mu.Unlock()
+	if on, ok := ec.m[ch]; ok {
+		return on
+	}
+	return true
 }
 
 // BroadcastPrefEnabled reads an enable_at_channel value as Slack does:
@@ -616,6 +649,10 @@ func (a *App) LocalEphemeral(ch, threadTS, text string) string {
 	ix := a.Interactive()
 	ix.mu.Lock()
 	ix.ephem[ch+"/"+ts] = threadTS
+	if len(ix.local) > 2000 {
+		clear(ix.local)
+	}
+	ix.local[ch+"/"+ts] = true
 	ix.mu.Unlock()
 	a.putLocal(ch, m)
 	v := a.message(ch, &m)

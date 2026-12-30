@@ -16,6 +16,7 @@ import (
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/lists"
 	"github.com/some-du6e/clack/internal/ui/composer"
+	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
@@ -273,7 +274,7 @@ func (k *ctl) layoutEditor(gtx layout.Context, d *core.ListDoc, w, h int) layout
 	at(gtx, image.Pt(pad, (h-gtx.Dp(22))/2), image.Pt(max(0, w-2*pad), gtx.Dp(22)), func(gtx layout.Context) layout.Dimensions {
 		if e.ed.Len() == 0 {
 			ph := placeholder(e.col, e.rec == "")
-			th.Label(gtx, 15, theme.Regular, c.FgSubtle, ph)
+			th.EditorPlaceholder(gtx, 15, c.FgSubtle, ph) // on the editor's centred line (Gio patch 54)
 		}
 		return th.Editor(gtx, &e.ed, 15, c.Fg, c.Selection)
 	})
@@ -397,7 +398,7 @@ func (k *ctl) save(e lists.Edit) {
 		ctx, cancel := ctxTimeout(30 * time.Second)
 		defer cancel()
 		if err := a.UpdateListCells(ctx, k.id, e); err != nil {
-			k.h.Toast("Couldn't save the change: " + err.Error())
+			popups.FailedToast(k.h, "listview: Couldn't save the change", err)
 			rc, rcancel := ctxTimeout(30 * time.Second)
 			_, _ = a.List(rc, k.id)
 			rcancel()
@@ -415,7 +416,7 @@ func (k *ctl) create(fields []lists.Edit) {
 		ctx, cancel := ctxTimeout(30 * time.Second)
 		defer cancel()
 		if _, err := a.CreateListRecord(ctx, k.id, "", "", fields...); err != nil {
-			k.h.Toast("Couldn't add the item: " + err.Error())
+			popups.FailedToast(k.h, "listview: Couldn't add the item", err)
 		}
 		k.h.Invalidate()
 	}()

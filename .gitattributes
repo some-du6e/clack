@@ -12,3 +12,8 @@ third_party/licenses/* -text
 internal/emoji/LICENSE-emoji-data.txt -text
 packaging/linux/appimage-runtime/LICENSE.* -text
 packaging/linux/appimage-runtime/runtime-* -text -diff
+
+# Slack's bundled assets, byte for byte (imgcache rasterizes an SVG only
+# when its bytes equal the embedded ones; TestAvatarURLSlackSystemUser
+# checks the logo's length)
+internal/slackasset/assets/* -text

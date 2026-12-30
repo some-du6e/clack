@@ -54,6 +54,7 @@ type gpu struct {
 	frameStart                             time.Time
 	stencilTimer, coverTimer, cleanupTimer *timer
 	drawOps                                drawOps
+	sameOps                                bool // ClackSameOps (Clack patch 77)
 	ctx                                    driver.Device
 	renderer                               *renderer
 	// stats are the last frame's (Clack patch 36)
@@ -74,6 +75,9 @@ type renderer struct {
 	// patch 36)
 	stats  FrameStats
 	calls0 driver.Calls
+	// clear1x1 is drawn for an external image with nothing to draw (Clack
+	// patch 51)
+	clear1x1 driver.Texture
 	// fills are a partial frame's fill pipelines for coverage and layer
 	// pages, made on first use (Clack patch 46)
 	fills        [2]*pipeline
@@ -584,6 +588,20 @@ func (g *gpu) Release() {
 }
 
 func (g *gpu) Frame(frameOps *op.Ops, target RenderTarget, viewport image.Point) error {
+	// Clack patch 77: the last frame's ops again
+	same := g.sameOps
+	g.sameOps = false
+	if same && g.canAgain(target, viewport) {
+		g.statsBegin()
+		defer g.statsEnd()
+		defFBO := g.ctx.BeginFrame(target, true, viewport)
+		defer g.ctx.EndFrame()
+		if g.drawAgain(defFBO, target, viewport) {
+			return nil
+		}
+		g.collect(viewport, frameOps)
+		return g.frameIn(defFBO, target)
+	}
 	g.collect(viewport, frameOps)
 	return g.frame(target)
 }
@@ -608,6 +626,12 @@ func (g *gpu) frame(target RenderTarget) error {
 	defer g.statsEnd()
 	defFBO := g.ctx.BeginFrame(target, g.drawOps.clear, viewport)
 	defer g.ctx.EndFrame()
+	return g.frameIn(defFBO, target)
+}
+
+// frameIn draws the collected ops into the frame begun with defFBO.
+func (g *gpu) frameIn(defFBO driver.Texture, target RenderTarget) error {
+	viewport := g.renderer.blitter.viewport
 	r := g.renderer
 	for _, img := range g.drawOps.imageOps {
 		expandPathOp(img.path, img.clip)
@@ -652,6 +676,7 @@ func (g *gpu) frame(target RenderTarget) error {
 	g.stencilTimer.end()
 	g.coverTimer.begin()
 	r.prepareDrawOps(g.drawOps.imageOps)
+	g.keepLayerOps()
 	r.drawLayers(g.drawOps.layers, g.drawOps.imageOps, dmg)
 	g.partialClear(out, dmg, viewport)
 	d := driver.LoadDesc{
@@ -675,6 +700,9 @@ func (g *gpu) frame(target RenderTarget) error {
 	}
 	g.coverTimer.end()
 	g.partialEnd(defFBO, out, viewport)
+	g.restoreLayerOps()
+	g.partial.again = on && !g.partial.external && r.stats.Externals == 0 // Clack patch 77
+	g.partial.againFrom, g.partial.againBytes = g.cache.nextID, 0
 	g.cleanupTimer.begin()
 	g.cache.frame()
 	g.drawOps.pathCache.frame()
@@ -721,7 +749,12 @@ func resolveLive(data imageOpData) imageOpData {
 }
 
 func (r *renderer) texHandle(cache *textureCache, data imageOpData) (driver.Texture, uint64) {
-	data = resolveLive(data)
+	// external and live images (Clack patches 51 and 35)
+	rt, id, d, ok := r.resolveImage(cache, data)
+	if ok {
+		return rt, id
+	}
+	data = d
 	key := textureCacheKey{
 		filter: data.filter,
 		handle: data.handle,
@@ -801,6 +834,10 @@ func (r *renderer) release() {
 	}
 	if r.copyPipe != nil {
 		r.copyPipe.Release()
+	}
+	if r.clear1x1 != nil {
+		r.clear1x1.Release()
+		r.clear1x1 = nil
 	}
 }
 
@@ -1744,7 +1781,11 @@ func (d *drawState) materialFor(rect f32.Rectangle, off f32.Point, partTrans f32
 		m.color2 = f32color.LinearFromSRGB(d.color2)
 		m.opaque = m.color1.A == 1.0 && m.color2.A == 1.0
 
-		m.uvTrans = partTrans.Mul(gradientSpaceTransform(clip, off, d.stop1, d.stop2))
+		if t, _ := transformOffset(d.t); t == f32.AffineId() {
+			m.uvTrans = partTrans.Mul(gradientSpaceTransform(clip, off, d.stop1, d.stop2))
+		} else {
+			m.uvTrans = gradientTransform(clip, d.t, d.stop1, d.stop2) // Clack patch 69
+		}
 	case materialTexture:
 		m.material = materialTexture
 		dr := rect.Add(off).Round()
@@ -1970,6 +2011,17 @@ func gradientSpaceTransform(clip image.Rectangle, off f32.Point, stop1, stop2 f3
 		Scale(zp, f32.Pt(1/l, 1/l))                    // scale gradient to right size
 }
 
+// gradientTransform maps the unit quad drawn over clip to a gradient's
+// space, as gradientSpaceTransform does, under a transform t that isn't
+// a whole-pixel offset (Clack patch 69): each pixel goes back through t to
+// where stop1 and stop2 are, so a scaled, rotated or sheared gradient is
+// scaled, rotated or sheared with what it's painted on.
+func gradientTransform(clip image.Rectangle, t f32.Affine2D, stop1, stop2 f32.Point) f32.Affine2D {
+	quad := f32.AffineId().Scale(f32.Point{}, layout.FPt(clip.Size())).Offset(layout.FPt(clip.Min))
+	unit := gradientSpaceTransform(image.Rect(0, 0, 1, 1), f32.Point{}, stop1, stop2)
+	return unit.Mul(t.Invert()).Mul(quad)
+}
+
 // clipSpaceTransform returns the scale and offset that transforms the given
 // rectangle from a viewport into GPU driver device coordinates.
 func clipSpaceTransform(r image.Rectangle, viewport image.Point) (f32.Point, f32.Point) {
@@ -2057,6 +2109,7 @@ func (d *drawOps) buildVerts(pathData []byte, tr f32.Affine2D, outline bool, str
 			Width: strWidth,
 		}
 		quads := stroke.StrokePathCommands(ss, pathData)
+		noteStrokeNaN(quads) // Clack patch 62
 		for _, quad := range quads {
 			d.qs.contour = quad.Contour
 			quad.Quad = quad.Quad.Transform(tr)

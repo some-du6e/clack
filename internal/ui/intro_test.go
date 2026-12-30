@@ -125,10 +125,18 @@ func (e *introEnv) idleWakes(n int) int {
 	return e.wakes
 }
 
+func TestIntroCases(t *testing.T) {
+	t.Run("FirstRun", testIntroFirstRun)
+	t.Run("AutoAdvanceAndSkip", testIntroAutoAdvanceAndSkip)
+	t.Run("ReducedMotion", testIntroReducedMotion)
+	t.Run("SignInWithLink", testIntroSignInWithLink)
+	t.Run("Replay", testIntroReplay)
+}
+
 // The first launch: Enter, Space and → move on, ← goes back, Esc skips to
 // the sign-in card, which comes in and then nothing moves. The next launch
 // goes straight to sign-in.
-func TestIntroFirstRun(t *testing.T) {
+func testIntroFirstRun(t *testing.T) {
 	dir := t.TempDir()
 	a := introApp(t, dir, nil)
 	if a.intro == nil || a.intro.mode != introFirstRun {
@@ -195,7 +203,7 @@ func TestIntroFirstRun(t *testing.T) {
 
 // Left alone, the beats move on by themselves and end on the sign-in
 // card; Skip does the same at once.
-func TestIntroAutoAdvanceAndSkip(t *testing.T) {
+func testIntroAutoAdvanceAndSkip(t *testing.T) {
 	a := introApp(t, "", nil)
 	e := newIntroEnv(t, a, image.Pt(1280, 800))
 	e.started()
@@ -225,7 +233,7 @@ func TestIntroAutoAdvanceAndSkip(t *testing.T) {
 
 // Reduced motion: every piece only fades (no offset, scale or blur),
 // across the whole sequence; with motion on, pieces do move.
-func TestIntroReducedMotion(t *testing.T) {
+func testIntroReducedMotion(t *testing.T) {
 	for _, reduced := range []bool{true, false} {
 		a := introApp(t, "", nil)
 		if reduced {
@@ -264,7 +272,7 @@ func TestIntroReducedMotion(t *testing.T) {
 
 // A sign-in link from the browser during the introduction goes straight
 // to the sign-in card and signs in.
-func TestIntroSignInWithLink(t *testing.T) {
+func testIntroSignInWithLink(t *testing.T) {
 	var mu sync.Mutex
 	var got []slack.SignInInput
 	a := introApp(t, "", func(in slack.SignInInput) error {
@@ -301,7 +309,7 @@ func TestIntroSignInWithLink(t *testing.T) {
 // signed-in app: the app's shortcuts are inert under it, Esc goes to
 // "You're all set", Enter closes it, and then the app is as idle as it
 // was before.
-func TestIntroReplay(t *testing.T) {
+func testIntroReplay(t *testing.T) {
 	a, _, _ := fakePrefsApp(t)
 	a.motionOverride = -1
 	e := newIntroEnv(t, a, image.Pt(1280, 800))

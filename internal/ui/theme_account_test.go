@@ -65,7 +65,13 @@ func waitTheme(t *testing.T, a *App, what string, ok func() bool) {
 
 const ochinJSON = `{"primary":{"palette":"ocean"},"highlight1":{"palette":"ocean"},"highlight2":{"palette":"cilantro"},"important":{"palette":"mojito"},"brightness":5,"sidebarInverted":false,"useCustomHex":false}`
 
-func TestAccountThemeFromPrefs(t *testing.T) {
+func TestAccountThemeFromPrefsCases(t *testing.T) {
+	t.Run("FromPrefs", testAccountThemeFromPrefs)
+	t.Run("UnderStylesheets", testAccountThemeUnderStylesheets)
+	t.Run("WriteFails", testAccountThemeWriteFails)
+}
+
+func testAccountThemeFromPrefs(t *testing.T) {
 	a, ca, _ := fakeApp(t, map[string]any{"ia_theme": ochinJSON})
 	if ca.Prefs().IATheme != ochinJSON {
 		t.Fatalf("store ia_theme = %q", ca.Prefs().IATheme)
@@ -107,7 +113,7 @@ func TestAccountThemeFromPrefs(t *testing.T) {
 
 // A stylesheet theme (Slick, user.css) still restyles over the account
 // theme: its tokens win where it sets them.
-func TestAccountThemeUnderStylesheets(t *testing.T) {
+func testAccountThemeUnderStylesheets(t *testing.T) {
 	th, _ := theme.ParseIATheme(ochinJSON)
 	eng := css.NewEngine()
 	eng.Set("slick:theme", nordCSS)
@@ -171,7 +177,7 @@ func TestAccountThemeWriteBack(t *testing.T) {
 }
 
 // A failed write puts the old theme back.
-func TestAccountThemeWriteFails(t *testing.T) {
+func testAccountThemeWriteFails(t *testing.T) {
 	a, ca, fs := fakeApp(t, nil)
 	a.applyAccountPrefs(ca.Prefs())
 	fs.Close() // the write can't reach Slack
@@ -180,8 +186,13 @@ func TestAccountThemeWriteFails(t *testing.T) {
 	waitTheme(t, a, "revert", func() bool { return a.accountTheme() == before })
 }
 
+func TestThemeAccount(t *testing.T) {
+	t.Run("PltRampsMatchSlackVars", testPltRampsMatchSlackVars)
+	t.Run("ThemeSyncSurvivesSaves", testThemeSyncSurvivesSaves)
+}
+
 // plt_ramps.go is generated from slackvars.go: keep them in step.
-func TestPltRampsMatchSlackVars(t *testing.T) {
+func testPltRampsMatchSlackVars(t *testing.T) {
 	shades := []string{"0", "5", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100"}
 	for _, dark := range []bool{false, true} {
 		vars := css.SlackVars(dark)
@@ -241,7 +252,7 @@ func TestAppearancePageDraws(t *testing.T) {
 // pinning theme_sync the first save turned sync off for every later
 // start, and a Mac in dark mode left Clack light: Slick's dark-only
 // themes (AMOLED, Catppuccin, Nord…) then never applied.
-func TestThemeSyncSurvivesSaves(t *testing.T) {
+func testThemeSyncSurvivesSaves(t *testing.T) {
 	images := imgcache.New(func(ctx context.Context, url string) ([]byte, error) { return nil, errors.New("offline") }, "", nil)
 	open := func(dir string) *App { return New(Options{ConfigDir: dir, NoRealtime: true}, images) }
 	for _, c := range []struct {

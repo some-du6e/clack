@@ -196,3 +196,7 @@ func (s *Slick) SetKeepOnDisk(ctx context.Context, id string, on bool) error {
 	s.changed()
 	return err
 }
+
+// StoresMessages reports whether plugin id keeps message contents, for
+// asking (StoresMessagesNote) before it is installed and turned on.
+func StoresMessages(id string) bool { return storesMessages[id] }

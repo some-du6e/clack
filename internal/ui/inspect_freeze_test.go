@@ -17,12 +17,10 @@ import (
 	"image"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
-	"weak"
 
 	"gioui.org/app"
 	"gioui.org/f32"
@@ -69,7 +67,14 @@ func (e *inspectEnv) freezeKey() {
 	e.frame()
 }
 
-func TestInspectFreezeHoverToolbar(t *testing.T) {
+func TestInspectFreezeCases(t *testing.T) {
+	t.Run("HoverToolbar", testInspectFreezeHoverToolbar)
+	t.Run("ClickReviews", testInspectFreezeClickReviews)
+	t.Run("Keys", testInspectFreezeKeys)
+	t.Run("MessageArrives", testInspectFreezeMessageArrives)
+}
+
+func testInspectFreezeHoverToolbar(t *testing.T) {
 	shots, copied := fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t) // the pointer on the pill: its message hovered, under its toolbar
@@ -155,7 +160,7 @@ func TestInspectFreezeHoverToolbar(t *testing.T) {
 // A plain click on the frozen frame opens the review over it, still
 // frozen; Enter copies the report and ends the session and the freeze.
 // A drag on the frozen frame grabs its region the same way.
-func TestInspectFreezeClickReviews(t *testing.T) {
+func testInspectFreezeClickReviews(t *testing.T) {
 	shots, copied := fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t)
@@ -210,7 +215,7 @@ func TestInspectFreezeClickReviews(t *testing.T) {
 // freeze ends its ops go, the composer still has the focus, and the
 // window catches up: the pointer left the message during the freeze, and
 // the message's hover (its toolbar) goes with the next frames.
-func TestInspectFreezeKeys(t *testing.T) {
+func testInspectFreezeKeys(t *testing.T) {
 	shots, _ := fakeShots(t)
 	e := newInspectEnv(t)
 	e.focusComposer(e.ch, "")
@@ -234,7 +239,12 @@ func TestInspectFreezeKeys(t *testing.T) {
 	if !e.a.images.Stats().LiveHeld {
 		t.Error("frozen, the animated images aren't held")
 	}
-	frozenOps := weak.Make(e.a.insp.FrozenOps())
+	// the frozen frames are drawn in the window's own ops (Gio numbers a
+	// Defer's state per op.Ops); the freeze lets go of what it held when
+	// it ends (inspect's TestFreezeDragsAndEnds)
+	if e.a.insp.FrozenOps() != &e.ops {
+		t.Error("the frozen frames aren't drawn in the window's ops")
+	}
 	// what's typed while frozen goes nowhere: no text in the draft, no send
 	e.typeAt("q")
 	e.key(key.NameReturn, 0)
@@ -264,10 +274,8 @@ func TestInspectFreezeKeys(t *testing.T) {
 	if got := e.called("chat.postMessage"); len(got) != 0 {
 		t.Errorf("a Return while frozen sent a message: %v", got)
 	}
-	runtime.GC()
-	runtime.GC()
-	if frozenOps.Value() != nil {
-		t.Error("the frozen frame's ops outlived the freeze")
+	if e.a.insp.FrozenOps() != nil {
+		t.Error("unfrozen, the tool still draws frozen frames")
 	}
 
 	// F, then Esc: unfrozen, the session on; Esc again ends it
@@ -312,7 +320,7 @@ func TestInspectFreezeKeys(t *testing.T) {
 // A message that lands while the window is frozen shows nothing: no frame
 // is laid out, every one is drawn from the frozen ops. When the freeze
 // ends the window lays the message out.
-func TestInspectFreezeMessageArrives(t *testing.T) {
+func testInspectFreezeMessageArrives(t *testing.T) {
 	fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t)

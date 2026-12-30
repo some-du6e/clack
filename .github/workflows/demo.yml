@@ -7,18 +7,6 @@ name: demo
 # pictures made from them (the site-img artifact). Synthetic only:
 # the demo runs fakeslack on 127.0.0.1 and nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run demo.yml --ref <branch>)
-    paths:
-      - "internal/demo/**"
-      - "cmd/clack/demo.go"
-      - "cmd/clack/main.go"
-      - "internal/ui/demo_*.go"
-      - "internal/core/**"
-      - "internal/fakeslack/**"
-      - "internal/slack/tlsfp/**"
-      - "internal/slack/ua.go"
-      - ".github/workflows/demo.yml"
   workflow_dispatch:
 
 env:
@@ -36,6 +24,7 @@ concurrency:
 jobs:
   demo:
     runs-on: ubuntu-latest
+    timeout-minutes: 25 # budget: 1.5 x p95 (14.1 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

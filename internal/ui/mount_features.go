@@ -40,6 +40,7 @@ type composerBox struct{ *composer.Composer }
 func (c composerBox) SetOrigin(p image.Point)                     { c.Origin = p }
 func (c composerBox) SetOnEditLast(f func())                      { c.OnEditLast = f }
 func (c composerBox) SetOnFocusList(f func())                     { c.OnFocusList = f }
+func (c composerBox) SetOnPageKeyEmpty(f func(name string))       { c.OnPageKeyEmpty = f }
 func (c composerBox) SetOnSend(f func(cid string, files bool))    { c.OnSend = f }
 func (c composerBox) Layout(gtx layout.Context) layout.Dimensions { return c.Composer.Layout(gtx) }
 
@@ -58,8 +59,10 @@ func init() {
 		}
 		return composerBox{c}
 	}
-	mkEditComposer = func(a *App, m core.Message, onDone func()) composerView {
-		return composerBox{composer.NewEdit(a, m, onDone)}
+	mkEditComposer = func(a *App, m core.Message, inThread bool, onDone func()) composerView {
+		c := composer.NewEdit(a, m, onDone)
+		c.EditInThread = inThread
+		return composerBox{c}
 	}
 	// gioui.org/x/explorer: file picker for composer attachments; it must
 	// see every window event.
@@ -164,15 +167,30 @@ func init() {
 		return popups.NewModal(a, popups.ModalOpts{Title: title, Body: body, Width: 800, HeadH: 76, Flush: true, BasePry: true, OnClose: done, HoverCards: true,
 			Class: "p-prefs_dialog__modal p-prefs_dialog__modal--ia_layout"}) // Slack's classes on the prefs c-sk-modal
 	}
-	mkTeamMenu = func(a *App, anchor image.Point) Overlay { return popups.NewTeamMenu(a, a.anchor(anchor)) }
+	mkTeamMenu = func(a *App, anchor image.Point) Overlay {
+		return popups.NewTeamMenu(a, a.anchor(anchor), a.workspaceMenuRows()...)
+	}
 	mkUserMenu = func(a *App, anchor image.Point) Overlay { return popups.NewUserMenu(a, a.anchor(anchor)) }
 	mkChannelMenu = func(a *App, anchor image.Point, ch string) Overlay {
 		return popups.NewChannelMenu(a, a.anchor(anchor), ch)
 	}
+	// chained: init order is file order, and idlerec.go's (and any other
+	// file before this one) set theirs first
+	prevHooks := installHooks
 	installHooks = func(a *App) {
+		if prevHooks != nil {
+			prevHooks(a)
+		}
 		popups.OpenFullProfile = func(uid string) { a.OpenUserProfile(uid) }
 		popups.OpenOwnProfile = func() { a.OpenUserProfile(a.model().SelfID) }
+		popups.OpenDownloads = func() { a.openDownloadsModal() }
 		popups.OpenChannelDetails = func(ch string) { a.OpenDetails(ch) }
+		popups.OpenChannelMembers = func(ch, filter string) {
+			d := views.NewChannelDetails(a, ch)
+			d.ShowTab("Members")
+			d.FilterMembers(filter)
+			a.ShowOverlay(detailsOverlay{d: d, a: a})
+		}
 		popups.OpenChannelSettings = func(ch string) { a.OpenDetailsTab(ch, "Settings") }
 		popups.MoveChannel = func(ch string, anchor image.Point) {
 			a.openMoveToMenu(ch, image.Rectangle{Min: anchor, Max: anchor}, true)
@@ -199,6 +217,9 @@ func init() {
 		}
 		popups.OpenScheduleDialog = func(h popups.Host, ch string, pick func(time.Time)) { composer.ShareScheduleDialog(h, ch, pick) }
 		popups.OpenWorkflowDetails = func(trigger, ch string) { a.OpenWorkflowDetails(trigger, ch) } // workflow_details.go
+		popups.WorkflowCardMenu = func(h popups.Host, anchor image.Rectangle, c *richtext.ShortcutCard, ch, ts string) {
+			a.workflowCardMenu(h, anchor, c, ch, ts) // workflow_details.go
+		}
 		// the search page's work object cards draw with the rows' style (workobject_pane.go)
 		popups.RichStyle = func(h popups.Host) *richview.Style { return messages.RichStyle(h) }
 	}
@@ -217,6 +238,16 @@ func init() {
 	mkMenu = func(a *App, anchor image.Point, items []MenuItem) Overlay {
 		return popups.NewMenu(a, anchor, toPopupItems(items))
 	}
+}
+
+// toggleSearch closes the current search popover when one is open; otherwise
+// it opens the main search with query.
+func (a *App) toggleSearch(query string) {
+	if i := a.searchPopoverAt(); i >= 0 {
+		a.dismissAt(i)
+		return
+	}
+	a.openSearch(query)
 }
 
 // detailsOverlay shows views.ChannelDetails (a centered modal dialog, as
@@ -248,6 +279,9 @@ func (o detailsOverlay) Dismiss() {
 
 func (o detailsOverlay) Layout(gtx layout.Context) layout.Dimensions { return o.d.Layout(gtx) }
 func (o detailsOverlay) Dismissed() bool                             { return o.d.Closed() }
+
+// Rect is the dialog's (the inspect tool boxes the layer with it).
+func (o detailsOverlay) Rect() image.Rectangle { return o.d.Rect() }
 
 func toPopupItems(items []MenuItem) []popups.MenuItem {
 	out := make([]popups.MenuItem, 0, len(items))

@@ -27,6 +27,7 @@ import (
 // same event.
 
 func (a *App) resolveLoop(ctx context.Context) {
+	go a.emojiLoop(ctx) // custom emoji the map lacks (resolve_emoji.go)
 	notify := a.S.MissingNotify()
 	for {
 		select {
@@ -216,8 +217,9 @@ func (a *App) genericChannels(ctx context.Context, ids []string) []slack.Convers
 // bots.info goes to the enterprise host on Grid (the team host answers
 // bots_not_found for org apps); ids it doesn't know (bots_not_found, or
 // left out of a partial answer) are asked once more on the team host,
-// which knows the workspace's own bots. An id neither answers is left
-// unresolved for the session, as Slack's upsertNonExistent leaves it; a
+// which knows the workspace's own bots. An id neither answers is a
+// non-existent bot for the session (store.PutNonexistentBots), as Slack's
+// upsertNonExistent leaves it, and comes back with the ids it named; a
 // request that failed outright (the network, a 5xx, a timeout) forgets
 // its ids so the next draw asks again.
 func (a *App) resolveBots(ctx context.Context, ids []string) []string {
@@ -234,7 +236,7 @@ func (a *App) resolveBots(ctx context.Context, ids []string) []string {
 			}
 			got[b.ID] = true
 			a.S.PutBot(b.ID, store.BotInfo{Name: b.Name, Icon: firstNonEmpty(b.Icons.Image72, b.Icons.Image48, b.Icons.Image36),
-				AppID: b.AppID, Workflow: b.IsWorkflowBot})
+				AppID: b.AppID, UserID: b.UserID, Workflow: b.IsWorkflowBot, TeamID: b.TeamID, Deleted: b.Deleted})
 			out = append(out, b.ID)
 		}
 	}
@@ -256,7 +258,7 @@ func (a *App) resolveBots(ctx context.Context, ids []string) []string {
 		put(bs)
 	}
 	rest := left(ids)
-	var transient []string
+	var transient, gone []string
 	for i := 0; i < len(rest); i += 50 {
 		part := rest[i:min(i+50, len(rest))]
 		bs, err := a.botsInfo(ctx, part, a.C.Call)
@@ -276,12 +278,18 @@ func (a *App) resolveBots(ctx context.Context, ids []string) []string {
 		}
 		if err != nil && !isAPIError(err) {
 			transient = append(transient, missing...)
+		} else {
+			gone = append(gone, missing...)
 		}
 	}
 	if len(transient) > 0 {
 		a.S.ForgetMissing('b', transient...) // asked again at the next draw
 	}
-	return out
+	// what neither answered is a non-existent bot (the UnknownFetchManager's
+	// upsertNonExistent): the rows that drew it unknown draw it again, as
+	// BaseMissingMember's non-existent bar, so "names" lists it too
+	a.S.PutNonexistentBots(gone)
+	return append(out, gone...)
 }
 
 // edgeBots is fetchBotsById's flannel step: the bots users/info returns
@@ -343,31 +351,49 @@ func (a *App) ResolveConv(ctx context.Context, id string) (Conv, bool) {
 	}
 	var c *slack.Conversation
 	// onceCtx: a caller joining another's lookup (History's side read on
-	// a popup's) waits only while its own ctx lasts
+	// a popup's) waits only while its own ctx lasts. The caller that runs
+	// the lookup stores the answer inside it, before the joiners wake: a
+	// joiner reads the conversation from the store, and it used to wake
+	// between the answer and its store, find nothing and report the
+	// conversation unknown. The UI's lookup (backend.resolved), joining
+	// History's side read for a channel opened from a link, then marked it
+	// failed and drew the composer in a channel the viewer isn't in until
+	// the next resnapshot (TestPreviewFooterMembershipUnknownAtOpen, α.135).
 	err := a.onceCtx(ctx, "ci:"+id, func() error {
-		var err error
-		c, err = a.C.ConversationInfo(ctx, id)
-		return err
+		got, err := a.C.ConversationInfo(ctx, id)
+		if err != nil || got == nil {
+			return err
+		}
+		if got.ID == "" {
+			got.ID = id
+		}
+		if _, member := a.S.Conv(id); member {
+			a.S.PutConv(*got)
+		} else {
+			a.S.PutExtConv(*got)
+		}
+		c = got
+		return nil
 	})
 	if isCode(err, "channel_not_found") {
 		a.S.SetChannelAccess(id, richtext.ChannelHidden)
 	}
 	if err != nil || c == nil {
-		if v, ok := a.Conv(id); ok && (named(v) || err != nil) { // a concurrent caller stored it, or it stays partial
+		// a joiner (the lookup was another caller's: its answer is in the
+		// store, and an IM's partner is fetched as the owner fetches it),
+		// or the lookup failed and a partial copy stays
+		v, ok := a.Conv(id)
+		if ok && err == nil && v.Kind == "im" && v.User != "" {
+			a.EnsureUsers(ctx, []string{v.User})
+			v, ok = a.Conv(id)
+		}
+		if ok {
 			return v, true
 		}
 		return Conv{}, false
 	}
-	if c.ID == "" {
-		c.ID = id
-	}
 	if c.IsIM && c.User != "" {
 		a.EnsureUsers(ctx, []string{c.User})
-	}
-	if _, member := a.S.Conv(id); member {
-		a.S.PutConv(*c)
-	} else {
-		a.S.PutExtConv(*c)
 	}
 	if id == a.selectedID() && !c.IsIM {
 		a.emit(Event{Type: "sidebar_changed"}) // the open channel's row (preview.go)

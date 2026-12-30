@@ -11,6 +11,10 @@ import (
 	"github.com/some-du6e/clack/internal/ui/popups"
 )
 
+// The huddle windows run the inspect tool (inspect_wire.go's InspectOn
+// and the rest).
+var _ huddleui.InspectHost = (*App)(nil)
+
 // huddles is the native huddle controller (internal/ui/huddleui): the
 // sidebar huddle bar, the header's huddle button and the huddle window.
 func (a *App) huddles() *huddleui.Controller {
@@ -99,7 +103,9 @@ func (a *App) OpenHuddleStart(entry string) {
 		a.Toast("Sign in to start a huddle")
 		return
 	}
-	a.ShowOverlay(popups.NewHuddleStartModal(a, a.sidebarConvs(), func(ch string) { a.huddles().Begin(ch, entry) }))
+	a.showOnce(singleHuddleStart, func() Overlay {
+		return popups.NewHuddleStartModal(a, a.sidebarConvs(), func(ch string) { a.huddles().Begin(ch, entry) })
+	})
 }
 
 // OpenHuddleStartWith is HuddleInviteStartModal with one of the Huddles

@@ -9,19 +9,6 @@ name: workflows-shots
 # as the workflows-shots artifact. Synthetic only: nothing here talks to
 # Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run workflows-shots.yml --ref <branch>)
-    paths:
-      - "internal/core/workflows*.go"
-      - "internal/fakeslack/workflows.go"
-      - "internal/ui/blockkit/workflow*.go"
-      - "internal/ui/views/details_automations*.go"
-      - "internal/ui/workflows_wire*.go"
-      - "internal/ui/workflows_tab*.go"
-      - "internal/ui/workflow_details*.go"
-      - "internal/richtext/workflow_mention*.go"
-      - "internal/ui/popups/workflows.go"
-      - ".github/workflows/workflows-shots.yml"
   workflow_dispatch:
 
 env:
@@ -39,6 +26,7 @@ concurrency:
 jobs:
   workflows:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (3.4 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -63,9 +51,9 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$WORKFLOWS_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 20m -run 'TestWorkflowShots' ./internal/ui/blockkit
-          xvfb-run -a go test -count=1 -v -timeout 20m -run 'TestAutomations' ./internal/ui/views
-          xvfb-run -a go test -count=1 -v -timeout 20m -run 'TestWorkflowsTab$|TestWorkflowsTabRowActionsShot$|TestWorkflowTripToasts$|TestWorkflowRunToasts$' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 9m -run 'TestWorkflowShots' ./internal/ui/blockkit
+          xvfb-run -a go test -count=1 -v -timeout 10m -run 'TestAutomations' ./internal/ui/views
+          xvfb-run -a go test -count=1 -v -timeout 10m -run 'TestWorkflowsTab$|TestWorkflowsTabRowActionsShot$|TestWorkflowTripToasts$|TestWorkflowRunToasts$' ./internal/ui/
           ls -l "$WORKFLOWS_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

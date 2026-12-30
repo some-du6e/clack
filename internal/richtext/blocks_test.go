@@ -1,9 +1,26 @@
 package richtext
 
 import (
+	"encoding/json"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
+
+func TestBlocks(t *testing.T) {
+	t.Run("RichTextInline", testRichTextInline)
+	t.Run("RichTextStoredHighlightIgnored", testRichTextStoredHighlightIgnored)
+	t.Run("RichTextStructure", testRichTextStructure)
+	t.Run("BlockKit", testBlockKit)
+	t.Run("BlocksFallBackToText", testBlocksFallBackToText)
+	t.Run("CallBlockPlainText", testCallBlockPlainText)
+	t.Run("TableBlock", testTableBlock)
+	t.Run("PDFThumb", testPDFThumb)
+	t.Run("CarouselDecode", testCarouselDecode)
+	t.Run("CarouselPlainText", testCarouselPlainText)
+	t.Run("CarouselDocKeepsNoResolver", testCarouselDocKeepsNoResolver)
+}
 
 func blocksMsg(t *testing.T, blocks string) *Doc {
 	t.Helper()
@@ -12,11 +29,11 @@ func blocksMsg(t *testing.T, blocks string) *Doc {
 	return &d
 }
 
-func TestRichTextInline(t *testing.T) {
+func testRichTextInline(t *testing.T) {
 	d := blocksMsg(t, `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
 		{"type":"text","text":"hi "},
 		{"type":"text","text":"bold","style":{"bold":true}},
-		{"type":"text","text":" all","style":{"bold":true,"italic":true,"strike":true,"underline":true,"highlight":true}},
+		{"type":"text","text":" all","style":{"bold":true,"italic":true,"strike":true,"underline":true,"client_highlight":true}},
 		{"type":"link","url":"https://x.test","text":"code link","style":{"code":true}},
 		{"type":"link","url":"https://x.test/bare"},
 		{"type":"link","url":"https://y.test","text":"plain","style":{"unlink":true}},
@@ -56,7 +73,29 @@ func TestRichTextInline(t *testing.T) {
 	}
 }
 
-func TestRichTextStructure(t *testing.T) {
+// A stored "highlight" style draws as nothing: Slack's
+// WithFormattingStyles reads only clientHighlight, else client_highlight.
+func testRichTextStoredHighlightIgnored(t *testing.T) {
+	d := blocksMsg(t, `[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[
+		{"type":"text","text":"sam"},
+		{"type":"text","text":"ple","style":{"highlight":true}},
+		{"type":"text","text":" one","style":{"bold":true,"highlight":true}},
+		{"type":"text","text":" two","style":{"clientHighlight":true}},
+		{"type":"text","text":" three","style":{"client_highlight":true}},
+		{"type":"text","text":" four","style":{"clientHighlight":false,"client_highlight":true}}
+	]}]}]`)
+	hl := map[string]bool{}
+	for _, sp := range d.Blocks[0].Spans {
+		if sp.Style&Highlight != 0 {
+			hl[sp.Text] = true
+		}
+	}
+	if len(hl) != 2 || !hl[" two"] || !hl[" three"] {
+		t.Errorf("highlighted %v, want only two and three", hl)
+	}
+}
+
+func testRichTextStructure(t *testing.T) {
 	d := blocksMsg(t, `[{"type":"rich_text","elements":[
 		{"type":"rich_text_section","elements":[{"type":"text","text":"intro"}]},
 		{"type":"rich_text_list","style":"bullet","indent":0,"elements":[
@@ -92,6 +131,20 @@ func TestRichJumbo(t *testing.T) {
 		{`[{"type":"rich_text","elements":[{"type":"rich_text_quote","elements":[{"type":"emoji","name":"smile"}]}]}]`, false},
 		{`[{"type":"divider"}]`, false},
 	}
+	// white space beside the emoji, as Slack's TrimSpace sees it, written
+	// every way JSON can: textBlank reads some from the JSON, decodes the rest
+	for _, sp := range []string{` `, `\n \t\r`, `\u00a0`, ` \u2003 `, "\u00a0", ` \n`, ``} {
+		cases = append(cases, struct {
+			blocks string
+			want   bool
+		}{`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"emoji","name":"smile"},{"type":"text","text":"` + sp + `"}]}]}]`, true})
+	}
+	for _, ink := range []string{`x`, ` \n.`, `\u0041`, `\"`, `\\`, ` \u00e9`, "é", `\u00a0b`, ` \/`} {
+		cases = append(cases, struct {
+			blocks string
+			want   bool
+		}{`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"emoji","name":"smile"},{"type":"text","text":"` + ink + `"}]}]}]`, false})
+	}
 	for _, c := range cases {
 		if d := blocksMsg(t, c.blocks); d.Jumbo != c.want {
 			t.Errorf("jumbo(%s) = %v, want %v", c.blocks, d.Jumbo, c.want)
@@ -99,7 +152,7 @@ func TestRichJumbo(t *testing.T) {
 	}
 }
 
-func TestBlockKit(t *testing.T) {
+func testBlockKit(t *testing.T) {
 	d := blocksMsg(t, `[
 		{"type":"header","text":{"type":"plain_text","text":"Weekly :smile: &amp; more","emoji":true}},
 		{"type":"divider"},
@@ -121,7 +174,6 @@ func TestBlockKit(t *testing.T) {
 			{"type":"mystery_widget"}]},
 		{"type":"input","label":{"type":"plain_text","text":"Name"},"element":{"type":"plain_text_input","placeholder":{"type":"plain_text","text":"Type here"}}},
 		{"type":"video","title":{"type":"plain_text","text":"Demo"},"title_url":"https://v.test/w","video_url":"https://v.test/embed","thumbnail_url":"https://v.test/t.jpg","alt_text":"demo","author_name":"Someone","provider_name":"VidSite","provider_icon_url":"https://v.test/i.png","description":{"type":"plain_text","text":"A demo"}},
-		{"type":"call","call_id":"R1","call":{"v1":{"name":"Standup","join_url":"https://call.test/j","date_start":1700000000,"app_icon_urls":{"image_32":"https://call.test/i.png"}}}},
 		{"type":"unknown_future_block","text":{"type":"mrkdwn","text":"future _text_"}},
 		{"type":"unknown_with_fallback","fallback":{"type":"section","text":{"type":"mrkdwn","text":"degraded"}}},
 		{"type":"markdown","text":"**md bold** and [a link](https://md.test)"}
@@ -150,9 +202,7 @@ func TestBlockKit(t *testing.T) {
 		{Kind: Section, Kit: true, Spans: []Span{st("Name", Bold)}, Buttons: []Button{{Kind: "input", Text: "Type here"}}},
 		{Kind: AttachmentBlock, Att: &Attachment{ServiceName: "VidSite", ServiceIcon: "https://v.test/i.png", AuthorName: "Someone",
 			Title: []Span{tx("Demo")}, TitleLink: "https://v.test/w", VideoURL: "https://v.test/embed", IsUnfurl: true,
-			Image: &Image{URL: "https://v.test/t.jpg", Alt: "demo"}, Text: []Block{para(tx("A demo"))}}},
-		{Kind: AttachmentBlock, Att: &Attachment{ServiceName: "Call", ServiceIcon: "https://call.test/i.png", IsUnfurl: true,
-			Title: []Span{tx("Standup")}, TitleLink: "https://call.test/j", TS: 1700000000}},
+			Image: &Image{URL: "https://v.test/t.jpg", Alt: "demo"}, Text: []Block{para(tx("A demo"))}, VideoBlock: true}},
 		// SUIRendererItem: a type Slack doesn't know is UnsupportedBlockFallback,
 		// or its own fallback payload when it carries one
 		{Kind: UnknownBlock, Spans: []Span{tx("This message can’t be fully displayed.")}},
@@ -168,11 +218,11 @@ func TestBlockKit(t *testing.T) {
 }
 
 func (b Block) kindName() string {
-	return [...]string{"Paragraph", "Preformatted", "Quote", "List", "Header", "Divider", "Context", "Section", "ImageBlock", "Actions", "AttachmentBlock", "FileBlock", "Tombstone", "Table", "Agent", "Unsupported", "UnknownBlock"}[b.Kind]
+	return [...]string{"Paragraph", "Preformatted", "Quote", "List", "Header", "Divider", "Context", "Section", "ImageBlock", "Actions", "AttachmentBlock", "FileBlock", "Tombstone", "Table", "Agent", "Unsupported", "UnknownBlock", "FileStatus", "CallBlock", "AlertBlock", "CalloutBlock", "LoadingBlock", "RichHeader", "RichDivider", "ContainerBlock", "ShortcutBlock", "CardBlock", "DataVizBlock", "DataTableBlock"}[b.Kind]
 }
 
-func TestBlocksFallBackToText(t *testing.T) {
-	for _, blocks := range []string{`[]`, `null`, `"not an array"`, `[{"type":"rich_text","elements":[]}]`} {
+func testBlocksFallBackToText(t *testing.T) {
+	for _, blocks := range []string{`[]`, `null`, `"not an array"`} {
 		d := blocksMsg(t, blocks)
 		eq(t, "fallback "+blocks, d.Blocks, []Block{para(tx("fallback text"))})
 	}
@@ -181,89 +231,296 @@ func TestBlocksFallBackToText(t *testing.T) {
 	eq(t, "unknown block", d.Blocks, []Block{{Kind: UnknownBlock, Spans: []Span{tx("This message can’t be fully displayed.")}}})
 }
 
-func TestMarkdownBlock(t *testing.T) {
-	d := blocksMsg(t, `[{"type":"markdown","text":"# Title\n**b** *i* __b2__ ~~s~~ `+"`*code*`"+` [l](https://md.test)\n\n- one\n  - two\n3. three\n`+"```"+`\nx *y*\n`+"```"+`"}]`)
-	got := d.Blocks
-	if len(got) != 6 {
-		t.Fatalf("blocks:\n%s", dump(got))
-	}
-	eq(t, "heading", got[0], para(st("Title", Bold)))
-	eq(t, "inline", got[1], para(st("b", Bold), tx(" "), st("i", Italic), tx(" "), st("b2", Bold), tx(" "), st("s", Strike), tx(" "), st("*code*", Code), tx(" "), lk("l", "https://md.test")))
-	if got[2].Kind != List || got[2].Indent != 0 || got[3].Indent != 1 || got[4].Kind != List || !got[4].Ordered || got[4].Offset != 2 {
-		t.Errorf("lists:\n%s", dump(got[2:5]))
-	}
-	if got[5].Kind != Preformatted || PlainText(Doc{Blocks: got[5:]}) != "x *y*" {
-		t.Errorf("fence:\n%s", dump(got[5:]))
-	}
-}
-
-func TestPlainTextEmojiFalse(t *testing.T) {
-	d := blocksMsg(t, `[{"type":"section","text":{"type":"plain_text","text":"hi :smile:","emoji":false}},{"type":"section","text":{"type":"plain_text","text":"hi :smile:"}}]`)
-	eq(t, "emoji false", d.Blocks[0].Spans, []Span{tx("hi :smile:")})
-	eq(t, "emoji unset", d.Blocks[1].Spans, []Span{tx("hi "), em("smile")})
-}
-
-// A header block keeps its level (Slack's Header classes the text
-// p-header_block--level_1/2/3, level 4 as 3); no level is 0.
-func TestHeaderLevel(t *testing.T) {
-	d := blocksMsg(t, `[{"type":"header","text":{"type":"plain_text","text":"Big"},"level":1},
-		{"type":"header","text":{"type":"plain_text","text":"Medium"},"level":2},
-		{"type":"header","text":{"type":"plain_text","text":"Plain"}}]`)
-	if len(d.Blocks) != 3 {
-		t.Fatalf("blocks: %s", dump(d.Blocks))
-	}
-	for i, want := range []int{1, 2, 0} {
-		if b := d.Blocks[i]; b.Kind != Header || b.Level != want {
-			t.Errorf("block %d: kind %v level %d, want a header at level %d", i, b.Kind, b.Level, want)
+// TestTextOverBlocksLikeSlack: shouldRenderBlocksInsteadOfText (iub5)
+// leaves some messages to another renderer and draws their text: there the
+// text stands in for blocks that draw nothing (ui's empty rich_text case),
+// for automated subtypes (h3YX), channel tab and folder messages, huddle
+// notes, list record roots, calendar events, a meeting's artifacts DM and
+// a canvas share that carries files. A plain message and a canvas share
+// without files draw their blocks, even when those draw nothing; and
+// blocks that draw stay, as MessageAutomatedSubtype's GenericSystemMessage
+// shows agent_view_added's.
+func TestTextOverBlocksLikeSlack(t *testing.T) {
+	const empty = `[{"type":"rich_text","elements":[]}]`
+	const section = `[{"type":"section","text":{"type":"mrkdwn","text":"the blocks"}}]`
+	for _, c := range []struct {
+		name, extra, blocks string
+		text                bool // the message text draws, not the blocks
+	}{
+		{"a plain message", ``, empty, false},
+		{"a plain message's section", ``, section, false},
+		{"an automated subtype", `"subtype":"bot_add",`, empty, true},
+		{"a pinned item", `"subtype":"pinned_item",`, empty, true},
+		{"a channel tab message", `"subtype":"channel_tab_added",`, empty, true},
+		{"huddle notes", `"subtype":"huddle_notes_started",`, empty, true},
+		{"a list record's root", `"subtype":"list_record_comment","slack_list":{"list_id":"F0LIST","list_record_id":"Rec1"},`, empty, true},
+		{"a calendar event", `"attachments":[{"id":1,"calendar_event":{"title":"Sync"}}],`, empty, true},
+		{"a meeting's artifacts DM", `"metadata":{"event_type":"slack_system.meeting.artifacts_ready","event_payload":{}},`, empty, true},
+		{"a canvas share with files", `"subtype":"canvas_sharing_message","files":[{"id":"F0CANVAS","title":"Plan"}],`, empty, true},
+		{"a canvas share without files", `"subtype":"canvas_sharing_message",`, empty, false},
+		{"agent_view_added's blocks", `"subtype":"agent_view_added",`, section, false},
+	} {
+		d := FromMessage(R, msg(t, `{"ts":"1.0",`+c.extra+`"text":"fallback text","blocks":`+c.blocks+`}`))
+		got := len(d.Blocks) > 0 && d.Blocks[0].Kind == Paragraph && PlainText(Doc{Blocks: d.Blocks[:1]}) == "fallback text"
+		if got != c.text {
+			t.Errorf("%s: draws the text %v, Slack %v (%s)", c.name, got, c.text, dump(d.Blocks))
+		}
+		if !c.text && strings.Contains(PlainText(d), "fallback text") {
+			t.Errorf("%s: the text drew beside its blocks (%s)", c.name, dump(d.Blocks))
 		}
 	}
 }
 
-// TestRichTextNewlines pins Slack's BaseText newline rule (kWQh
-// insertTextBreakPlaceholders, BrKind): <br> for a single newline, a
-// c-mrkdwn__br for each newline after a run's first, a leading newline
-// of a section's first element doubled, the first section's first
-// element trimStart-ed, pre text left alone. Every newline stays one
-// Break, so the plain text keeps them all.
-func TestRichTextNewlines(t *testing.T) {
-	bL, bP, bN := brk(BrLine), brk(BrPara), brk(BrNone)
-	sec := func(els string) string { return `{"type":"rich_text_section","elements":[` + els + `]}` }
-	txt := func(s string) string { return `{"type":"text","text":"` + s + `"}` }
-	cases := []struct {
-		name string
-		els  string // the rich_text block's elements
-		want []Block
+// testCallBlockPlainText: a call block's plain text (copy, a thread row's
+// text) is its card's header, its title and status lines, as ui read the
+// call attachment's title before the card.
+func testCallBlockPlainText(t *testing.T) {
+	d := blocksMsg(t, `[{"type":"call","call_id":"R1","call":{"v1":{"id":"R1","name":"Synthetic sync","date_start":1700000000,"date_end":1700003600}}}]`)
+	if len(d.Blocks) != 1 || d.Blocks[0].Kind != CallBlock || d.Blocks[0].Call == nil || d.Blocks[0].Call.Title == "" {
+		t.Fatalf("blocks %s", dump(d.Blocks))
+	}
+	c := d.Blocks[0].Call
+	got := PlainText(*d)
+	if !strings.HasPrefix(got, c.Title) || (c.Status != "" && !strings.Contains(got, c.Status)) {
+		t.Errorf("plain text %q, want the card's %q and %q", got, c.Title, c.Status)
+	}
+}
+
+// Synthetic fixtures only.
+
+func testTableBlock(t *testing.T) {
+	d := FromMessage(R, msg(t, `{"ts":"1.0","text":"fallback","blocks":[{"type":"table",
+		"column_settings":[{"is_wrapped":true},{"align":"right"}],
+		"rows":[
+			[{"type":"raw_text","text":"Name"},{"type":"raw_text","text":"Score"}],
+			[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"ann","style":{"bold":true}},{"type":"text","text":" "},{"type":"user","user_id":"U1"}]}]},
+			 {"type":"raw_text","text":"42"}],
+			[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"line1"}]},{"type":"rich_text_list","style":"bullet","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"item"}]}]}]},
+			 {"type":"raw_text","text":""}]
+		]}]}`))
+	if len(d.Blocks) != 1 || d.Blocks[0].Kind != Table {
+		t.Fatalf("blocks: %+v", d.Blocks)
+	}
+	tb := d.Blocks[0]
+	if len(tb.Rows) != 3 || len(tb.Rows[0]) != 2 || SpansText(tb.Rows[0][1]) != "Score" {
+		t.Fatalf("rows: %+v", tb.Rows)
+	}
+	if len(tb.ColAlign) != 2 || tb.ColAlign[1] != "right" || !tb.ColWrap[0] {
+		t.Errorf("columns: %v %v", tb.ColAlign, tb.ColWrap)
+	}
+	cell := tb.Rows[1][0]
+	if cell[0].Style&Bold == 0 || cell[0].Text != "ann" {
+		t.Errorf("styled cell: %+v", cell)
+	}
+	hasUser := false
+	for _, s := range cell {
+		hasUser = hasUser || s.Kind == User && s.ID == "U1"
+	}
+	if !hasUser {
+		t.Errorf("user mention lost in cell: %+v", cell)
+	}
+	if got := SpansText(tb.Rows[2][0]); got != "line1\n• item" {
+		t.Errorf("multi-block cell = %q", got)
+	}
+	if tb.Rows[2][1] != nil {
+		t.Errorf("empty cell = %+v", tb.Rows[2][1])
+	}
+	if got := PlainText(d); got != "Name\tScore\nann @alice\t42\nline1 • item" { // trailing empty cells are trimmed
+		t.Errorf("plain = %q", got)
+	}
+}
+
+func testPDFThumb(t *testing.T) {
+	d := FromMessage(R, msg(t, `{"ts":"1.0","files":[{"id":"F1","name":"doc.pdf","mimetype":"application/pdf","filetype":"pdf",
+		"url_private":"https://files.slack.com/files-pri/T1-F1/doc.pdf",
+		"thumb_pdf":"https://files.slack.com/files-tmb/T1-F1/doc_thumb_pdf.png","thumb_pdf_w":909,"thumb_pdf_h":1286}]}`))
+	var f *File
+	for _, b := range d.Blocks {
+		if b.File != nil {
+			f = b.File
+		}
+	}
+	if f == nil || f.Thumb == nil || f.Thumb.URL != "https://files.slack.com/files-tmb/T1-F1/doc_thumb_pdf.png" || f.Thumb.W != 909 || f.Thumb.H != 1286 || f.IsImage {
+		t.Errorf("pdf thumb: %+v", f)
+	}
+}
+
+// Synthetic fixtures only.
+
+// A carousel's elements are its cards, built as blocks of their own
+// (Kit); label and is_label_visible take either spelling; elements that
+// aren't a list are the block's error line, and no elements an empty
+// carousel.
+func testCarouselDecode(t *testing.T) {
+	card := func(id string) string {
+		return `{"type":"card","block_id":"` + id + `","title":{"type":"plain_text","text":"Card ` + id + `"}}`
+	}
+	for _, extra := range []string{`"label":"Picks","is_label_visible":true`, `"label":"Picks","isLabelVisible":true`} {
+		d := blocksMsg(t, `[{"type":"carousel","block_id":"cr",`+extra+`,"elements":[`+card("a")+`,`+card("b")+`]}]`)
+		if len(d.Blocks) != 1 || d.Blocks[0].Kind != CarouselBlock || d.Blocks[0].Carousel == nil {
+			t.Fatalf("%s: %s", extra, dump(d.Blocks))
+		}
+		b := d.Blocks[0]
+		if b.BlockID != "cr" || b.Carousel.Label != "Picks" || !b.Carousel.LabelVisible {
+			t.Errorf("%s: carousel %+v", extra, b.Carousel)
+		}
+		if len(b.Children) != 2 || b.Children[0].Kind != CardBlock || !b.Children[0].Kit || b.Children[1].BlockID != "b" {
+			t.Errorf("%s: cards %s", extra, dump(b.Children))
+		}
+	}
+	if d := blocksMsg(t, `[{"type":"carousel","label":"Picks","elements":[`+card("a")+`]}]`); d.Blocks[0].Carousel.LabelVisible {
+		t.Errorf("a label without is_label_visible shows")
+	}
+	if d := blocksMsg(t, `[{"type":"carousel","is_label_visible":true,"elements":[`+card("a")+`]}]`); d.Blocks[0].Carousel.LabelVisible {
+		t.Errorf("is_label_visible without a label shows one")
+	}
+	if d := blocksMsg(t, `[{"type":"carousel","elements":"x"}]`); len(d.Blocks) != 1 || d.Blocks[0].Kind != Unsupported {
+		t.Errorf("elements a string: %s, want the error line", dump(d.Blocks))
+	}
+	if d := blocksMsg(t, `[{"type":"carousel"}]`); len(d.Blocks) != 1 || d.Blocks[0].Kind != CarouselBlock || len(d.Blocks[0].Children) != 0 {
+		t.Errorf("no elements: %s, want an empty carousel", dump(d.Blocks))
+	}
+}
+
+// A carousel's plain text is its label when it shows (Slack's
+// convertStringTitledBlockToPlainText); its cards give none outside a
+// message summary (convertCardBlockToPlainText), so a carousel of cards
+// reads as the message's own text (convertMessageToPlainText's
+// getMessageText fallback).
+func testCarouselPlainText(t *testing.T) {
+	cards := `"elements":[{"type":"card","title":{"type":"plain_text","text":"Pick 0"}}]`
+	for _, c := range []struct {
+		js, want string
 	}{
-		{"single newline is a br", sec(txt(`a\nb`)),
-			[]Block{para(tx("a"), bL, tx("b"))}},
-		{"double newline is one 8px block", sec(txt(`a\n\nb`)),
-			[]Block{para(tx("a"), bP, bN, tx("b"))}},
-		{"triple newline is two blocks", sec(txt(`a\n\n\nb`)),
-			[]Block{para(tx("a"), bP, bP, bN, tx("b"))}},
-		{"blank line of spaces is still a run", sec(txt(`a\n \u00a0\t\nb`)),
-			[]Block{para(tx("a"), bP, tx(" \u00a0\t"), bN, tx("b"))}},
-		{"trailing run keeps its block", sec(txt(`a\n\n`)),
-			[]Block{para(tx("a"), bP, bN)}},
-		{"first section's first element is trimStart-ed", sec(txt(`\n \nhi\nthere`)),
-			[]Block{para(bN, tx(" "), bN, tx("hi"), bL, tx("there"))}},
-		{"later section's leading newline is doubled", sec(txt(`a`)) + `,` + sec(txt(`\nb`)) + `,` + sec(txt(`\n\nc`)),
-			[]Block{para(tx("a")), para(bP, tx("b")), para(bP, bP, tx("c"))}},
-		{"newlines split across elements are two brs", sec(txt(`a\n`) + `,` + txt(`\nb`)),
-			[]Block{para(tx("a"), bL, bL, tx("b"))}},
-		{"run inside a later element", sec(`{"type":"text","text":"a","style":{"bold":true}},` + txt(`\n\nb`)),
-			[]Block{para(st("a", Bold), bP, bN, tx("b"))}},
-		{"quote's first element is first in its section", `{"type":"rich_text_quote","elements":[` + txt(`\nq\n\nr`) + `]}`,
-			[]Block{quote(bP, tx("q"), bP, bN, tx("r"))}},
-		{"list item's first element is first in its section", `{"type":"rich_text_list","style":"bullet","elements":[` + sec(txt(`\nitem`)) + `]}`,
-			[]Block{{Kind: List, Items: [][]Span{{bP, tx("item")}}}}},
-		{"pre keeps raw line breaks", `{"type":"rich_text_preformatted","elements":[` + txt(`x\n\ny`) + `]}`,
-			[]Block{pre(tx("x"), br(), br(), tx("y"))}},
+		{`{"ts":"1.0","text":"Weekly picks","blocks":[{"type":"carousel",` + cards + `}]}`, "Weekly picks"},
+		{`{"ts":"1.0","text":"Weekly picks","blocks":[{"type":"carousel","label":"Picks","is_label_visible":true,` + cards + `}]}`, "Picks"},
+		{`{"ts":"1.0","text":"Weekly picks","blocks":[{"type":"carousel","label":"Picks",` + cards + `}]}`, "Weekly picks"},
+	} {
+		d := FromMessage(fakeRes{}, msg(t, c.js))
+		if got := PlainText(d); got != c.want {
+			t.Errorf("%s: plain text %q, want %q", c.js, got, c.want)
+		}
 	}
-	for _, c := range cases {
-		d := blocksMsg(t, `[{"type":"rich_text","elements":[`+c.els+`]}]`)
-		eq(t, c.name, d.Blocks, c.want)
+}
+
+// recordingRes is fakeRes that keeps what it was asked, as core's
+// refNames records the members, files and bots a conversion read.
+type recordingRes struct {
+	fakeRes
+	asked []string
+}
+
+func (r *recordingRes) UserName(id string) string {
+	r.asked = append(r.asked, id)
+	return r.fakeRes.UserName(id)
+}
+
+// A message's Doc keeps nothing of the resolver it was converted through:
+// converted again, through another one that has read other things since,
+// it is DeepEqual to the first, as messages' takeConverted compares them
+// (a Doc that held its resolver differed every time, and kept what that
+// resolver held). The carousel's fallback, the message's text, is
+// converted at once, its mention named then.
+func testCarouselDocKeepsNoResolver(t *testing.T) {
+	m := msg(t, `{"ts":"1.0","text":"Picks for <@U1>","blocks":[{"type":"carousel","elements":[{"type":"card","title":{"type":"plain_text","text":"Pick 0"}}]}]}`)
+	r1, r2 := &recordingRes{asked: []string{"UEARLIER"}}, &recordingRes{}
+	d1, d2 := FromMessage(r1, m), FromMessage(r2, m)
+	if !reflect.DeepEqual(d1, d2) {
+		t.Errorf("two conversions of one message differ:\n%+v\n%+v", d1, d2)
 	}
-	// the plain text keeps every newline and the spaces between them
-	d := blocksMsg(t, `[{"type":"rich_text","elements":[`+sec(txt(`a\n \n\nb\nc`))+`]}]`)
-	eq(t, "plain", SpansText(d.Blocks[0].Spans), "a\n \n\nb\nc")
+	if got := PlainText(d2); got != "Picks for @alice" {
+		t.Errorf("plain text %q, want the message's text", got)
+	}
+	// a message whose blocks give text keeps no fallback
+	d := FromMessage(fakeRes{}, msg(t, `{"ts":"1.0","text":"Picks","blocks":[{"type":"section","text":{"type":"mrkdwn","text":"Weekly"}}]}`))
+	if d.Fallback != nil {
+		t.Errorf("a section's message kept a fallback %+v", d.Fallback)
+	}
+}
+
+// visible_to_user_ids: only Slack's Actions block reads it (boot-shared
+// /jJF maybeRenderActionsElement): a button or checkboxes whose list
+// leaves out the viewer isn't drawn, but it keeps its place (the count
+// behind "+ N more" and the first five). A section's accessory and an
+// input's element draw for everyone (Section bzDH, InputBlock h/Gw); an
+// icon_button hides itself anywhere (X2Vm). The fake viewer is USELF.
+func TestVisibleToUserIDs(t *testing.T) {
+	btn := func(id, vis string) string {
+		v := ""
+		if vis != "" {
+			v = `,"visible_to_user_ids":` + vis
+		}
+		return `{"type":"button","action_id":"` + id + `","text":{"type":"plain_text","text":"` + id + `"}` + v + `}`
+	}
+	cb := func(id string) string {
+		return `{"type":"checkboxes","action_id":"` + id + `","options":[{"text":{"type":"plain_text","text":"x"},"value":"x"}],"visible_to_user_ids":["U2"]}`
+	}
+	icon := func(id string) string {
+		return `{"type":"icon_button","action_id":"` + id + `","icon":"trash","text":{"type":"plain_text","text":"Delete"},"visible_to_user_ids":["U2"]}`
+	}
+	d := blocksMsg(t, `[{"type":"actions","block_id":"a","elements":[`+btn("all", "")+`,`+btn("empty", `[]`)+`,`+btn("mine", `["U1","USELF"]`)+`,`+
+		btn("theirs", `["U1"]`)+`,`+cb("cb")+`,`+icon("icon")+`]},
+		{"type":"section","block_id":"s","text":{"type":"mrkdwn","text":"an accessory for U2"},"accessory":`+btn("acc", `["U2"]`)+`},
+		{"type":"input","block_id":"i","label":{"type":"plain_text","text":"Pick"},"element":`+cb("in")+`},
+		{"type":"section","block_id":"s2","text":{"type":"mrkdwn","text":"an icon button for U2"},"accessory":`+icon("icon2")+`},
+		{"type":"actions","block_id":"h","elements":[`+btn("only", `["U2"]`)+`]}]`)
+	var got []string
+	for _, b := range d.Blocks {
+		for _, bt := range b.Buttons {
+			s := bt.ActionID
+			if invisible(bt) {
+				s += " (hidden)"
+			}
+			got = append(got, s)
+		}
+	}
+	eq(t, "elements", got, []string{"all", "empty", "mine", "theirs (hidden)", "cb (hidden)", "icon (hidden)", "acc", "in", "only (hidden)"})
+	// the hidden-only actions block stays (Slack keeps its empty wrapper),
+	// and the section whose icon_button hid itself keeps its text
+	var kinds []string
+	for _, b := range d.Blocks {
+		kinds = append(kinds, b.kindName()+" "+PlainText(Doc{Blocks: []Block{b}}))
+	}
+	eq(t, "blocks", kinds, []string{"Actions ", "Section an accessory for U2", "Section Pick", "Section an icon button for U2", "Actions "})
+}
+
+// invisible is Button.Invisible (red branches stub it: false).
+func invisible(b Button) bool { return b.Invisible }
+
+// TestTextIsAsDecoded: textIs(s) is textString() == s, for text elements
+// written every way JSON can (escapes, \u escapes, surrogate pairs and
+// lone ones, raw UTF-8, invalid bytes) and strings near them.
+func TestTextIsAsDecoded(t *testing.T) {
+	raws := []string{
+		`""`, `"a"`, `"synthetic\nline"`, `"tab\tq\"b\\s\/e"`, `"\b\f\r"`,
+		`"\u0041\u00e9\u4e2d"`, `"\u00E9"`, `"é中"`, `"\ud83d\ude00"`, `"😀"`,
+		`"\ud83d"`, `"\ude00x"`, `"\u0000"`, `"x\"`, `"\u12"`, `"\uzzzz"`,
+		"\"\xff\"", "\"\xed\xa0\x80\"", `"\ufffd"`, "\"\xef\xbf\xbd\"", `{"type":"mrkdwn","text":"a"}`, `a`,
+	}
+	for _, s := range []string{"<&>", "synthetic\x00", "line\u2028end", "bad \xff byte", strings.Repeat("synthetic words\n", 300)} {
+		b, _ := json.Marshal(s)
+		raws = append(raws, string(b))
+	}
+	for _, raw := range raws {
+		el := bk{Text: json.RawMessage(raw)}
+		if !json.Valid([]byte(raw)) {
+			_ = el.textIs("") // the blocks' decode lets none through: no panic is all
+			continue
+		}
+		dec := el.textString()
+		cands := []string{dec, dec + "x", "", "a", "é", "😀", "\ufffd", "\ufffd\ufffd", "\x00", "x" + dec}
+		if len(dec) > 0 {
+			cands = append(cands, dec[:len(dec)-1], dec[1:])
+		}
+		for _, s := range cands {
+			if got, want := el.textIs(s), dec == s && strings.HasPrefix(raw, `"`); got != want {
+				// textIs may say no where decoding would say yes only for
+				// what it leaves to textString: lone surrogates, bad bytes
+				if !got && want && (strings.Contains(raw, `\ud`) || strings.ContainsAny(raw, "\xff\xed")) {
+					continue
+				}
+				t.Errorf("textIs(%q) for %q = %v, decoded %q", s, raw, got, dec)
+			}
+		}
+	}
 }

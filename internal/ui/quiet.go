@@ -85,7 +85,25 @@ func (a *App) animReady() {
 	default: // one is already queued; it covers this one
 	}
 	if h := a.hudLive.Load(); h != nil {
+		a.hudPings.Add(1)
 		h.ImagesChanged()
+	}
+}
+
+// videoFrameReady is a video player's new frame, or its spinner's (any
+// goroutine): a quiet frame of the main window alone, which the GPU draws
+// only where the frame changed (the tile). The huddle call window and
+// the screen share popouts never draw inline videos: animReady's
+// ImagesChanged would make each of them draw a frame, and then the main
+// window's next frame couldn't be quiet (whyOtherWindow).
+func (a *App) videoFrameReady() {
+	a.animDue.Store(true)
+	if h := invalidateHook; h != nil {
+		h(a)
+	}
+	select {
+	case a.inval <- struct{}{}:
+	default: // one is already queued; it covers this one
 	}
 }
 
@@ -112,7 +130,7 @@ func (a *App) quietFrame(now time.Time, size image.Point, m unit.Metric, insets 
 		a.quietWhy = whyResized
 	case slackc.SubFrames() != q.subs:
 		a.quietWhy = whyOtherWindow
-	case a.login != nil || a.insp != nil:
+	case a.login != nil || a.inspActive():
 		a.quietWhy = whySignInInspect
 	default:
 		a.mu.Lock()
@@ -149,6 +167,8 @@ const (
 // frame lock held.
 func (a *App) tryQuietFrame(now time.Time, size image.Point, m unit.Metric, insets app.Insets, asked bool, askedAt time.Time, src input.Source) bool {
 	if !a.quietFrame(now, size, m, insets, asked, askedAt) {
+		q := &a.quiet
+		a.hoverFrame = a.hoverOnlyFrame(now, size == q.size && m == q.metric && insets == q.insets && a.zoomFactor() == q.zoom, src)
 		return false
 	}
 	src.Replay()
@@ -169,9 +189,17 @@ func (a *App) beginFullFrame() {
 // noteFullFrame records what a full frame was drawn for; covered: only the
 // boot cover went to the GPU, so its ops can't be shown again.
 func (a *App) noteFullFrame(size image.Point, m unit.Metric, insets app.Insets, covered bool) {
-	a.quiet = quietState{ok: !covered && a.login == nil && a.insp == nil, size: size, metric: m, insets: insets,
+	a.quiet = quietState{ok: !covered && a.login == nil && !a.inspActive(), size: size, metric: m, insets: insets,
 		zoom: a.zoomFactor(), subs: slackc.SubFrames()}
 }
+
+// inspActive reports whether an inspect session is open (picking, frozen):
+// its frames draw the tool over the window. The tool merely turned on
+// (Preferences, CLACK_INSPECT) waits for its shortcut and draws nothing,
+// and must not keep every frame full: with it on, Karim's Mac laid the
+// window out ~42 times a second for an animated emoji's frames (44% of a
+// core, 2026-12-19).
+func (a *App) inspActive() bool { return a.insp != nil && a.insp.Active() }
 
 // QuietFrames counts the frames drawn again from the last full frame's ops
 // so far (any goroutine; tests, CLACK_FRAMESTATS).

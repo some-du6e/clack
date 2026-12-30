@@ -226,10 +226,29 @@ func textEl(s string) map[string]any { return map[string]any{"type": "text", "te
 
 const tsVideo = "1700000201.000100"
 
+// Each Slick plugin against the message list.
+func TestSlickViewRecipes(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"DeArrow", testSlickViewDeArrow},
+		{"ShowSendingBot", testSlickViewShowSendingBot},
+		{"BetterBlock", testSlickViewBetterBlock},
+		{"MessageLoggerOpacity", testSlickViewMessageLoggerOpacity},
+		{"QuickJoin", testSlickViewQuickJoin},
+		{"MentionProfiles", testSlickViewMentionProfiles},
+		{"CustomSlackbot", testSlickViewCustomSlackbot},
+		{"WhoReacted", testSlickViewWhoReacted},
+	} {
+		t.Run(c.name, c.run)
+	}
+}
+
 // DeArrow: a YouTube unfurl (MessageAttachmentYouTube) shows DeArrow's
 // crowdsourced title and thumbnail, with its toggle beside the title
 // (AttachmentTitle, inside the YouTube card's tree).
-func TestSlickViewDeArrow(t *testing.T) {
+func testSlickViewDeArrow(t *testing.T) {
 	const ch, vid = "C0VIDEOS", "AbCdEfGhIjK"
 	e := newSlickEnv(t, func(s *store.Store) {
 		s.PutConv(slack.Conversation{ID: ch, Name: "videos", IsChannel: true, IsMember: true, NumMembers: 3})
@@ -241,6 +260,8 @@ func TestSlickViewDeArrow(t *testing.T) {
 	})
 	e.fetches["https://sponsor.ajay.app/api/branding?videoID="+vid] =
 		`{"titles":[{"title":"A calm synthetic cat sits still","original":false,"votes":3}],"thumbnails":[{"timestamp":42.5,"original":false,"votes":2}]}`
+	// DeArrow checks the candidate with HEAD before replacing the thumbnail.
+	e.fetches["https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID="+vid+"&time=42.5"] = ""
 	e.install(t, "DeArrow", nil)
 	patched(t, "MessageAttachmentYouTube", "AttachmentTitle")
 	v := NewChannelView(e.h, ch)
@@ -258,7 +279,7 @@ func TestSlickViewDeArrow(t *testing.T) {
 // ShowSendingBot: a message a bot posted for a person gets the bot's
 // badge on the avatar (MessageAvatar → BaseMessageAvatar provide the
 // message, ConnectedBaseAvatar in their tree draws the badge).
-func TestSlickViewShowSendingBot(t *testing.T) {
+func testSlickViewShowSendingBot(t *testing.T) {
 	const ch, ts = "C0BOTPOST", "1700000301.000100"
 	e := newSlickEnv(t, func(s *store.Store) {
 		s.PutConv(slack.Conversation{ID: ch, Name: "bot-posts", IsChannel: true, IsMember: true, NumMembers: 3})
@@ -285,12 +306,15 @@ func TestSlickViewShowSendingBot(t *testing.T) {
 	})
 }
 
-// BetterBlock: a blocked person's messages collapse (Message /
-// MessageWrapper / ThreadReplyGeneric render nothing), their avatar
+// BetterBlock: a blocked person's messages leave the list (its
+// channelHistory patch takes them out, "collapse virtual rows via
+// history", and Clack's list hides what it took out as Slack's draws that
+// history: Taut.HistoryHidden; Message / MessageWrapper /
+// ThreadReplyGeneric render nothing for them too), their avatar
 // leaves the reply bar (ThreadReplies' msg, ReplyBarAvatar), and mentions
 // of them leave others' text (MessageText / Blocks msg overrides). Slick
 // keeps only Slack-shaped ids in a names setting, hence UCAROL001.
-func TestSlickViewBetterBlock(t *testing.T) {
+func testSlickViewBetterBlock(t *testing.T) {
 	const (
 		ch, carol                        = "C0BLOCKS", "UCAROL001"
 		tsRoot, tsCarol, tsMention, tsOK = "1700000401.000100", "1700000402.000100", "1700000403.000100", "1700000404.000100"
@@ -319,8 +343,8 @@ func TestSlickViewBetterBlock(t *testing.T) {
 	v := NewChannelView(e.h, ch)
 	v.Preview = true
 	f := frameFn(v)
-	e.waitFor(t, "Carol's message collapsed, the others drawn", f, func() bool {
-		return itemHeight(v.s, tsCarol) == 0 && itemHeight(v.s, tsRoot) > 0 && itemHeight(v.s, tsOK) > 0
+	e.waitFor(t, "Carol's message out of the list, the others drawn", f, func() bool {
+		return itemHeight(v.s, tsCarol) < 0 && itemHeight(v.s, tsRoot) > 0 && itemHeight(v.s, tsOK) > 0
 	})
 	e.waitFor(t, "the mention of Carol gone from Alice's text", f, func() bool {
 		txt := rowText(v.s.rows[tsMention])
@@ -342,11 +366,12 @@ func TestSlickViewBetterBlock(t *testing.T) {
 		}
 		return alice
 	})
-	// the thread pane: Carol's reply collapses, Alice's stay
+	// the thread pane: Carol's reply leaves it (the patch takes it out of
+	// the thread's channelHistory too, ch-threadTs), Alice's stay
 	tv := NewThreadView(e.h, ch, tsRoot)
 	ft := frameFn(tv)
-	e.waitFor(t, "Carol's reply collapsed in the thread", ft, func() bool {
-		return itemHeight(tv.s, tsReplyCarol) == 0 && itemHeight(tv.s, tsReplyAlice) > 0 && itemHeight(tv.s, tsRoot) > 0
+	e.waitFor(t, "Carol's reply out of the thread", ft, func() bool {
+		return itemHeight(tv.s, tsReplyCarol) < 0 && itemHeight(tv.s, tsReplyAlice) > 0 && itemHeight(tv.s, tsRoot) > 0
 	})
 }
 
@@ -442,15 +467,18 @@ func TestSlickViewMessageLogger(t *testing.T) {
 	// The edit history (old text, struck through) is drawn by the plugin's
 	// Blocks patch from a context its row patch provides: Blocks is its own
 	// slackc root, mounted as a portal under the row (NestedBridge), so the
-	// context reaches it as in Slack's single tree.
+	// context reaches it as in Slack's single tree. It is a word diff, so
+	// the old text is the words taken out and the ones both have; looked for
+	// whole, it was found only in the tree of a root left from before the edit.
 	e.waitFor(t, "the edit history (original text) under the edited message", f, func() bool {
-		return e.ui.anyTree("slick-ml-edited-original") && e.ui.anyTree("first synthetic draft")
+		return e.ui.anyTree(`"className":"slick-ml-edit-removed"},"c":[{"t":"#","v":"first"}]`) &&
+			e.ui.anyTree(`"className":"slick-ml-edit-added"},"c":[{"t":"#","v":"second"}]`)
 	})
 }
 
 // MessageLogger's opacity deleted style: the deleted row's natives are
 // drawn under its wrapper's opacity 0.5, the others at 1.
-func TestSlickViewMessageLoggerOpacity(t *testing.T) {
+func testSlickViewMessageLoggerOpacity(t *testing.T) {
 	const ch, tsGone, tsKept = "C0LOGGED2", "1700000521.000100", "1700000522.000200"
 	e := newSlickEnv(t, func(s *store.Store) {
 		s.PutConv(slack.Conversation{ID: ch, Name: "logged-two", IsChannel: true, IsMember: true, NumMembers: 3})
@@ -486,7 +514,7 @@ func TestSlickViewMessageLoggerOpacity(t *testing.T) {
 
 // QuickJoin: a channel you can join, mentioned in a message, gets a Join
 // button under it (CodeChannelEntityCard, empty natively).
-func TestSlickViewQuickJoin(t *testing.T) {
+func testSlickViewQuickJoin(t *testing.T) {
 	const ch, open, ts = "C0LOBBY", "C0JOINME", "1700000601.000100"
 	e := newSlickEnv(t, func(s *store.Store) {
 		s.PutConv(slack.Conversation{ID: ch, Name: "lobby", IsChannel: true, IsMember: true, NumMembers: 3})
@@ -506,7 +534,7 @@ func TestSlickViewQuickJoin(t *testing.T) {
 // MentionProfiles: @mention pills (MemberSlug, inside MemberLink) get the
 // person's picture, and with showAtSymbol off the "@" goes
 // (supressMentionAtSymbol).
-func TestSlickViewMentionProfiles(t *testing.T) {
+func testSlickViewMentionProfiles(t *testing.T) {
 	const ch, ts = "C0MENTION", "1700000701.000100"
 	e := newSlickEnv(t, func(s *store.Store) {
 		s.PutConv(slack.Conversation{ID: ch, Name: "mentions", IsChannel: true, IsMember: true, NumMembers: 3})
@@ -533,7 +561,7 @@ func TestSlickViewMentionProfiles(t *testing.T) {
 // experiment decides that any more). In the reply bar, ReplyBarAvatar asks Slack's
 // hasSlackbotCustomResponseInThread(state, channelId, threadTs, userId) and
 // draws its own avatar. Plain Slackbot messages and threads keep Slack's.
-func TestSlickViewCustomSlackbot(t *testing.T) {
+func testSlickViewCustomSlackbot(t *testing.T) {
 	const ch, helper = "C0SBTHRD", "https://avatars.invalid/helper.png"
 	const tsPlain, tsA, replyA, tsB, replyB, tsCustom = "1700000800.000100", "1700000801.000100", "1700000801.000200",
 		"1700000802.000100", "1700000802.000200", "1700000803.000100"
@@ -615,7 +643,7 @@ func TestSlickViewCustomSlackbot(t *testing.T) {
 // The test env had no Slack hosts registered, so the component drew
 // nothing (no native component for ConnectedBaseAvatar), and the test,
 // which looked for the image's URL in the plugin's tree, timed out.
-func TestSlickViewWhoReacted(t *testing.T) {
+func testSlickViewWhoReacted(t *testing.T) {
 	e := newSlickEnv(t, nil)
 	drew := drawnImages(t, e.app, e.h.th)
 	e.install(t, "WhoReacted", nil)

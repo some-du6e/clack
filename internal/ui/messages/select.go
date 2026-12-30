@@ -4,13 +4,16 @@ import (
 	"html"
 	"image"
 	"strings"
-	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"gioui.org/f32"
+	"gioui.org/gesture"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/ctxclick"
 	"github.com/some-du6e/clack/internal/ui/richview"
 	"github.com/some-du6e/clack/internal/ui/slackc"
@@ -30,10 +33,19 @@ type selection struct {
 	active   bool // a != b somewhere
 	dragging bool
 	focused  bool
-	lastTap  time.Duration
+	// click counts the presses (the window's count, Gio patch 48), taps
+	// is the last press's, gran what it selected by (a double click's
+	// word, a triple's paragraph) and ga, gb that first granule, which a
+	// drag extends by gran (Blink's ExtendSelectionAsDirectional)
+	click    gesture.ClickRun
 	taps     int
+	gran     uint8
+	ga, gb   selPoint
 	pressPos f32.Point
 	keyIdx   map[string]int // item key -> index, rebuilt with items
+	// typed gathers what's typed while the selection has the focus, for
+	// the input (selKeys)
+	typed StealText
 }
 
 func (s *listState) rebuildKeyIdx() {
@@ -99,8 +111,18 @@ func (s *listState) selPointer(gtx layout.Context, h Host, e pointer.Event, size
 		if !ctxclick.Primary(e) { // right-clicks keep the selection for its menu
 			return
 		}
+		// a press on the hover toolbar (last frame's, which the router hit
+		// tested) is its button's: it starts no selection, which would hide
+		// the toolbar before the click lands (as itemAt keeps it for the
+		// context menu); on a grouped or Compact row the toolbar sits over
+		// the row above's last line
+		if s.tbFor >= 0 && image.Pt(int(e.Position.X), int(e.Position.Y)).In(s.tbRect) {
+			return
+		}
 		i, r, local := s.rowAt(e.Position)
-		inBody := r != nil && local.X >= 0 && local.Y >= 0 && int(local.X) <= r.bodyRect.Dx()+4 && int(local.Y) < r.bodyRect.Dy()
+		// the text column (selW: the rich_text block), or the widest line
+		// and 4px where the row draws none
+		inBody := r != nil && local.X >= 0 && local.Y >= 0 && int(local.X) <= max(r.bodyRect.Dx()+4, r.selW) && int(local.Y) < r.bodyRect.Dy()
 		if !inBody || r.edit != nil {
 			s.clearSelection()
 			return
@@ -108,28 +130,41 @@ func (s *listState) selPointer(gtx layout.Context, h Host, e pointer.Event, size
 		if r.rv.OnCopyButton(local) { // the code block's copy button (richview codecopy.go)
 			return
 		}
-		if e.Time-s.sel.lastTap < 400*time.Millisecond {
-			s.sel.taps++
-		} else {
+		if r.rv.InMedia(image.Pt(int(local.X), int(local.Y))) {
+			// a video player's: no selection, no edge auto-scroll
+			// (the overlay is user-select: none; X7vT's mousedown
+			// preventDefaults)
+			return
+		}
+		// the press's count, the window's (Gio patch 48), as Blink's
+		// SelectionController takes it: 2 the word (HandleDoubleClick), 3
+		// and more the paragraph with its break (HandleTripleClick); taps
+		// take no multi-click selection in text that isn't editable
+		// (mouse_down_allows_multi_click_)
+		s.sel.taps = s.sel.click.Press(gtx.Source, e)
+		if e.Source != pointer.Mouse {
 			s.sel.taps = 1
 		}
-		s.sel.lastTap = e.Time
 		k := s.items[i].key
 		off := r.rv.OffsetAt(local)
+		s.sel.gran = selGranChar
 		switch {
 		case s.sel.taps == 2:
-			a, b := r.rv.WordAt(off)
+			a, b := r.rv.WordAtPoint(local) // an emoji whole; a wrapped line's last word past its end
 			s.sel.a, s.sel.b = selPoint{k, a}, selPoint{k, b}
+			s.sel.gran = selGranWord
 		case s.sel.taps >= 3:
 			a, b := r.rv.LineAt(off)
 			s.sel.a, s.sel.b = selPoint{k, a}, selPoint{k, b}
+			s.sel.gran = selGranParagraph
 		case e.Modifiers.Contain(key.ModShift) && s.sel.active:
 			s.sel.b = selPoint{k, off}
 		default:
 			s.sel.a, s.sel.b = selPoint{k, off}, selPoint{k, off}
 		}
+		s.sel.ga, s.sel.gb = s.sel.a, s.sel.b
 		s.sel.pressPos = e.Position
-		s.sel.dragging = s.sel.taps == 1
+		s.sel.dragging = true
 		s.sel.active = s.sel.a != s.sel.b
 		gtx.Execute(key.FocusCmd{Tag: s})
 	case pointer.Drag:
@@ -140,7 +175,12 @@ func (s *listState) selPointer(gtx layout.Context, h Host, e pointer.Event, size
 			return
 		}
 		if i, r, local := s.rowAt(e.Position); r != nil {
-			s.sel.b = selPoint{s.items[i].key, offsetIn(r, local)}
+			p := selPoint{s.items[i].key, offsetIn(r, local)}
+			if s.sel.gran == selGranChar {
+				s.sel.b = p
+			} else {
+				s.extendBy(r, p)
+			}
 			s.sel.active = s.sel.a != s.sel.b
 		}
 		// auto-scroll at the edges
@@ -258,6 +298,17 @@ func (s *listState) selectedRich(h Host) (text, slackHTML, cleanHTML string) {
 			}
 			brk()
 		}
+		if r.rv.PlainLen() == 0 && i > i0 && i < i1 {
+			// a row between the ends whose layout went (a big row off
+			// screen: releaseBigRows) copies its message's text, not
+			// nothing: no layout, no marks
+			t := richtext.PlainText(r.m.Doc)
+			b.WriteString(t)
+			h := strings.ReplaceAll(html.EscapeString(t), "\n", "<br>")
+			sb.WriteString(h)
+			cb.WriteString(h)
+			continue
+		}
 		b.WriteString(r.rv.TextRange(a, z))
 		sh, ch := r.rv.HTMLRange(a, z)
 		sb.WriteString(strings.TrimPrefix(sh, `<meta charset="utf-8">`))
@@ -283,16 +334,32 @@ func timeSelectable() bool {
 }
 
 func (s *listState) selKeys(gtx layout.Context, h Host) {
+	defer func() {
+		// what's typed with the list focused (a press in its text) goes to
+		// the conversation's input, as Slack's document keydown hands a
+		// printable key there (shouldInputStealKeyEvent)
+		if text, keys := s.sel.typed.Take(); text != "" || len(keys) > 0 {
+			s.kbSteal(gtx, text, keys)
+		}
+	}()
 	for {
 		ev, ok := gtx.Event(
 			key.FocusFilter{Target: s},
 			key.Filter{Focus: s, Name: "C", Required: key.ModShortcut},
 			key.Filter{Focus: s, Name: key.NameEscape},
+			// enableShortcuts: Mod+B, Mod+I and Mod+V go to the input
+			key.Filter{Focus: s, Name: "B", Required: key.ModShortcut, Optional: key.ModShift},
+			key.Filter{Focus: s, Name: "I", Required: key.ModShortcut, Optional: key.ModShift},
+			key.Filter{Focus: s, Name: "V", Required: key.ModShortcut, Optional: key.ModShift},
 		)
 		if !ok {
 			return
 		}
 		switch e := ev.(type) {
+		case key.EditEvent:
+			s.sel.typed.Edit(e, stealsTyped)
+		case key.CompositionEvent:
+			s.sel.typed.Composition(e) // an IME's marked text stays out
 		case key.FocusEvent:
 			s.sel.focused = e.Focus
 			if !e.Focus && !s.sel.dragging {
@@ -303,6 +370,8 @@ func (s *listState) selKeys(gtx layout.Context, h Host) {
 				continue
 			}
 			switch e.Name {
+			case "B", "I", "V":
+				s.sel.typed.Key(e)
 			case "C":
 				if t, sh, ch := s.selectedRich(h); t != "" {
 					richview.CopyRich(gtx, t, sh, ch) // Slack's copy handler: text, html, slack/html
@@ -312,4 +381,45 @@ func (s *listState) selKeys(gtx layout.Context, h Host) {
 			}
 		}
 	}
+}
+
+// A selection's granule: what a press selected by and a drag after it
+// extends by.
+const (
+	selGranChar uint8 = iota
+	selGranWord
+	selGranParagraph
+)
+
+// extendBy is a drag after a double or triple press reaching p in row r:
+// the granule there and the one the press selected (ga, gb), together,
+// the drag's end at the far side (Blink's ExtendSelectionAsDirectional).
+func (s *listState) extendBy(r *row, p selPoint) {
+	a, b := r.rv.WordAt(p.off)
+	if s.sel.gran == selGranParagraph {
+		a, b = r.rv.LineAt(p.off)
+	}
+	lo, hi := selPoint{p.key, a}, selPoint{p.key, b}
+	if s.before(lo, s.sel.ga) {
+		s.sel.a, s.sel.b = s.sel.gb, lo
+		return
+	}
+	s.sel.a, s.sel.b = s.sel.ga, hi
+	if s.before(hi, s.sel.gb) {
+		s.sel.b = s.sel.gb
+	}
+}
+
+// before reports whether p comes before q in the list.
+func (s *listState) before(p, q selPoint) bool {
+	ip, iq := s.sel.keyIdx[p.key], s.sel.keyIdx[q.key]
+	return ip < iq || ip == iq && p.off < q.off
+}
+
+// stealsTyped is shouldInputStealKeyEvent for text typed with the list's
+// selection focused (no message selected, so no message action keys):
+// one printable character, not Space.
+func stealsTyped(t string) bool {
+	r, n := utf8.DecodeRuneInString(t)
+	return n > 0 && n == len(t) && r != ' ' && unicode.IsPrint(r)
 }

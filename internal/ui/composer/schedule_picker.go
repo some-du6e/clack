@@ -115,6 +115,13 @@ func dayOf(t time.Time) time.Time {
 
 func minsOf(t time.Time) int { return t.Hour()*60 + t.Minute() }
 
+// Picker minutes represent local clock readings. Elapsed minutes since
+// midnight can differ on days when the UTC offset changes.
+func scheduleClockTime(day time.Time, minutes int) time.Time {
+	y, m, d := day.Date()
+	return time.Date(y, m, d, minutes/60, minutes%60, 0, 0, day.Location())
+}
+
 // dateLabel is DatePickerInput's getDisplayValueFromMoment: "Today",
 // "Tomorrow", else toCalendarDate ("November 12th, 2026"); while the
 // calendar is open the field shows the full date.
@@ -175,7 +182,7 @@ func (p *schedulePicker) body(gtx layout.Context) layout.Dimensions {
 		day := dayOf(p.at)
 		from, to := scheduleTimeRange(day, now)
 		p.timeOv = popups.NewTimePickerRange(p.h, r, minsOf(p.at), from, to, 15, func(m int) {
-			p.set(day.Add(time.Duration(m) * time.Minute))
+			p.set(scheduleClockTime(day, m))
 		})
 		p.h.ShowOverlay(p.timeOv)
 	}

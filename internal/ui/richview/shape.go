@@ -60,8 +60,8 @@ type spaceMetrics struct {
 // show, so the cache only has to cover words seen recently; one screen of
 // messages is a few hundred words.
 const (
-	maxCachedWords     = 8000
-	maxCachedWordBytes = 8 << 20
+	maxCachedWords     = 4000
+	maxCachedWordBytes = 4 << 20
 )
 
 const glyphSize = int(unsafe.Sizeof(text.Glyph{}))

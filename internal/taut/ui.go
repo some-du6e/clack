@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -28,6 +29,10 @@ type UIHooks struct {
 	Attached func(b *Bridge)
 	// Deliver installs a host tree for a root (slackc.Deliver).
 	Deliver func(root uint64, tree []byte)
+	// ReconcilerRecovered says a JS timeout cut React off and every root
+	// mounted so far is gone from JS: mount them again after wait
+	// (slackc.RemountAll; jsrt's Options.OnReconcilerRecover).
+	ReconcilerRecovered func(wait time.Duration)
 	// SetPatched is the full set of patched component names (slackc.SetPatched).
 	SetPatched func(names []string)
 	// CallGo runs a slackc Go func that crossed into JS as {"$gofn":id}.
@@ -116,6 +121,9 @@ type composerHooks struct {
 	LinkTransforms int  `json:"linkTransforms"`
 	InlineMarkup   bool `json:"inlineMarkup"`
 	SendTransforms int  `json:"sendTransforms"`
+	// ClipboardPatched: a plugin replaced the stand-in Quill clipboard's
+	// preparePastedDelta (05_slack.js), so pastes go through it.
+	ClipboardPatched bool `json:"clipboardPatched"`
 }
 
 type uiState struct {
@@ -133,16 +141,21 @@ type uiState struct {
 	patchedSlices atomic.Pointer[statePatchInfo]
 	hooks         atomic.Pointer[composerHooks]
 	actionable    atomic.Bool
+	// textRewrites: a patch of the messages slice rewrote a message's text
+	// since the patched slices last changed (NoteTextRewrite)
+	textRewrites atomic.Bool
 
 	roots   map[uint64]*jsrt.Root // slackc root → jsrt root
 	rootsMu sync.Mutex
 
-	views viewCache
+	views   viewCache
+	history historyView // channelHistory as the patches leave it (history.go)
 }
 
 func newUIState(t *Taut) *uiState {
 	u := &uiState{t: t, roots: map[uint64]*jsrt.Root{}}
 	u.views.init(t)
+	u.history.init()
 	return u
 }
 
@@ -179,8 +192,18 @@ func (u *uiState) setStatePatched(s statePatchInfo) {
 	// which slices plugins patch changed (a patch added or gone): the UI
 	// starts or stops reading views of them, which it does only in a frame
 	moved := u.state.All != s.All || !slices.Equal(u.state.Slices, s.Slices)
+	had := slices.Contains(u.state.Slices, "channelHistory") || u.state.All
 	u.state = s
 	u.mu.Unlock()
+	if moved {
+		u.textRewrites.Store(false) // what rewrote text may be gone: seen again if not
+	}
+	if had && !s.All && !slices.Contains(s.Slices, "channelHistory") {
+		// JS stops watching channelHistory once nothing patches it
+		// (tellGoHistory): a patch that comes back is posted every key
+		// again
+		u.history.reset()
+	}
 	if !s.All && len(s.Slices) == 0 {
 		u.patchedSlices.Store(nil)
 	} else {
@@ -283,6 +306,20 @@ type Bridge struct{ t *Taut }
 // Bridge returns the slackc bridge.
 func (t *Taut) Bridge() *Bridge { return &Bridge{t: t} }
 
+// Detach says the UI let go of t (a sign-out, an account switch): its
+// Close comes later, on another goroutine, and a runtime that starts
+// meanwhile still calls Attached; the UI's post of it binds nothing once
+// Detached (the flakes-1122d review: a start that beat Close bound the
+// dying Taut's bridge after the detach).
+func (t *Taut) Detach() { t.detached.Store(true) }
+
+// Detached reports that the bridge's Taut was detached or closed: the UI
+// binds it no more.
+func (b *Bridge) Detached() bool { return b.t.detached.Load() || b.t.closed.Load() }
+
+// Of reports whether b is t's bridge.
+func (b *Bridge) Of(t *Taut) bool { return b != nil && t != nil && b.t == t }
+
 // with runs f with the runtime. slackc calls the Bridge from the UI
 // goroutine, which must never wait for a runtime to start (hundreds of ms
 // cold, up to the init timeout) or to restart after a crash: without a
@@ -327,38 +364,169 @@ func (b *Bridge) mountAt(id uint64, k int64, fn string, args ...any) {
 	b.with(func(r *runtime) { b.mountIn(r, id, k, fn, args...) })
 }
 
+// mount1 is one root to render: the element __taut.<fn>(args…) returns.
+type mount1 struct {
+	root *jsrt.Root
+	k    int64 // > 0: a portal under this host node
+	fn   string
+	args []any // strings, numbers and JSON ([]byte)
+}
+
+func (m *mount1) size() int {
+	n := 0
+	for _, a := range m.args {
+		if x, ok := a.([]byte); ok {
+			n += len(x)
+		}
+	}
+	return n
+}
+
+// mountBatch is the renders one JS task does together.
+type mountBatch struct {
+	ms    []mount1
+	bytes int
+	seq   uint64 // its task's number, 0 until it has one
+}
+
+// A frame renders many roots (a message row scrolled into view up to nine).
+// As a task and a React pass each, a fifth of the plugins' time in a scroll
+// went to the passes. The bounds keep a task about as short as one big
+// component's render, so the user's input waits no longer behind it.
+const (
+	mountsPerTask     = 8
+	mountBytesPerTask = 32 << 10
+)
+
+// mountIn queues a render. It joins the renders queued just before it while
+// theirs is the newest task: nothing queued in between runs after it. A
+// root rendered again before its first render ran is rendered once, with
+// the newest props.
 func (b *Bridge) mountIn(r *runtime, id uint64, k int64, fn string, args ...any) {
-	jr := b.root(r, id)
-	r.rt.Post(func(js *jsrt.Ctx) {
-		f := js.Global().Get("__taut").Get(fn)
-		vals := make([]any, len(args))
-		for i, a := range args {
-			switch x := a.(type) {
-			case []byte:
-				v, err := js.ParseJSON(x)
-				if err != nil {
-					b.t.logf("taut: %s: bad JSON", fn)
-					return
-				}
-				vals[i] = v
-			default:
-				vals[i] = x
+	m := mount1{root: b.root(r, id), k: k, fn: fn, args: args}
+	n := m.size()
+	r.mountMu.Lock()
+	if q := r.mounts; q != nil && q.seq != 0 && q.seq == r.rt.NewestTask() {
+		for i := range q.ms {
+			if q.ms[i].root == m.root {
+				q.bytes += n - q.ms[i].size()
+				q.ms[i] = m
+				r.mountMu.Unlock()
+				return
 			}
 		}
-		el, err := f.CallThis(js.Global().Get("__taut"), vals...)
-		if err != nil {
-			b.t.logf("taut: %s %v: %s", fn, logArg(args), errWithStack(err))
+		if len(q.ms) < mountsPerTask && q.bytes+n <= mountBytesPerTask {
+			q.ms, q.bytes = append(q.ms, m), q.bytes+n
+			r.mountMu.Unlock()
 			return
 		}
-		if k > 0 {
-			err = jr.RenderPortal(js, k, el)
-		} else {
-			err = jr.Render(js, el)
+	}
+	q := &mountBatch{ms: []mount1{m}, bytes: n}
+	r.mounts = q
+	r.mountMu.Unlock()
+	seq := r.rt.PostNumbered(func(js *jsrt.Ctx) {
+		r.mountMu.Lock()
+		ms := q.ms
+		if r.mounts == q {
+			r.mounts = nil // too late to join
 		}
-		if err != nil {
-			b.t.logf("taut: render %s %v: %s", fn, logArg(args), errWithStack(err))
-		}
+		r.mountMu.Unlock()
+		b.renderMounts(r, js, ms)
 	})
+	r.mountMu.Lock()
+	q.seq = seq
+	r.mountMu.Unlock()
+}
+
+// renderMounts renders ms in one React pass (JS thread).
+func (b *Bridge) renderMounts(r *runtime, js *jsrt.Ctx, ms []mount1) {
+	if len(ms) == 1 {
+		b.renderMount(js, ms[0])
+		return
+	}
+	taut := js.Global().Get("__taut")
+	list, err := js.ParseJSON(mountsJSON(ms))
+	if err == nil {
+		list, err = taut.Get("mountElements").CallThis(taut, list)
+	}
+	if err != nil {
+		// one with bad JSON, or a patch that hung as it was applied: each
+		// in a task of its own, so only that one goes without, and ahead of
+		// what is queued, which may hold newer props for the same roots
+		for _, m := range ms {
+			r.rt.PostUserBlocking(func(js *jsrt.Ctx) { b.renderMount(js, m) })
+		}
+		return
+	}
+	roots := make([]*jsrt.Root, len(ms))
+	for i, m := range ms {
+		roots[i] = m.root
+	}
+	if err := r.rt.RenderMany(js, roots, list); err != nil {
+		b.t.logf("taut: render %d components: %s", len(ms), errWithStack(err))
+	}
+}
+
+// mountsJSON is ms as __taut.mountElements takes them: [[root, k, fn, args…], …].
+func mountsJSON(ms []mount1) []byte {
+	n := 64 * len(ms)
+	for i := range ms {
+		n += ms[i].size()
+	}
+	out := append(make([]byte, 0, n), '[')
+	for _, m := range ms {
+		if m.root.Closed() {
+			continue
+		}
+		if len(out) > 1 {
+			out = append(out, ',')
+		}
+		out = strconv.AppendUint(append(out, '['), m.root.ID(), 10)
+		out = strconv.AppendInt(append(out, ','), m.k, 10)
+		for _, a := range append([]any{m.fn}, m.args...) {
+			out = append(out, ',')
+			if x, ok := a.([]byte); ok {
+				out = append(out, x...)
+				continue
+			}
+			x, _ := json.Marshal(a)
+			out = append(out, x...)
+		}
+		out = append(out, ']')
+	}
+	return append(out, ']')
+}
+
+// renderMount renders one root (JS thread).
+func (b *Bridge) renderMount(js *jsrt.Ctx, m mount1) {
+	taut := js.Global().Get("__taut")
+	vals := make([]any, len(m.args))
+	for i, a := range m.args {
+		switch x := a.(type) {
+		case []byte:
+			v, err := js.ParseJSON(x)
+			if err != nil {
+				b.t.logf("taut: %s: bad JSON", m.fn)
+				return
+			}
+			vals[i] = v
+		default:
+			vals[i] = x
+		}
+	}
+	el, err := taut.Get(m.fn).CallThis(taut, vals...)
+	if err != nil {
+		b.t.logf("taut: %s %v: %s", m.fn, logArg(m.args), errWithStack(err))
+		return
+	}
+	if m.k > 0 {
+		err = m.root.RenderPortal(js, m.k, el)
+	} else {
+		err = m.root.Render(js, el)
+	}
+	if err != nil {
+		b.t.logf("taut: render %s %v: %s", m.fn, logArg(m.args), errWithStack(err))
+	}
 }
 
 // Render mounts or updates root with the (patched) Slack component name.
@@ -436,7 +604,7 @@ func (b *Bridge) CallEvent(fn int64, args []byte, done func(stopped bool)) {
 		path = "callFn"
 	}
 	b.withAnswer(done, func(r *runtime, answer func(bool)) {
-		r.rt.Post(func(js *jsrt.Ctx) {
+		r.rt.PostUserBlocking(func(js *jsrt.Ctx) { // the user's key (jsrt UserBlocking)
 			stopped := false
 			defer func() { answer(stopped) }()
 			a, err := js.ParseJSON(args)
@@ -474,9 +642,12 @@ var ErrFnGone = errors.New("taut: the JS function is gone")
 // sees it, right away (a Promise is truthy and isn't awaited), or threw
 // (a handler the runtime interrupted, past its task timeout, counts as
 // one); err when no handler answered: no runtime could start, it shut
-// down first, or the function is gone (ErrFnGone). Like a click in
-// Slack's page, the call waits its turn on the JS thread. Args carrying
-// {"$event": fields} give the handler React's synthetic event.
+// down first, or the function is gone (ErrFnGone). It is the user's input
+// (a message menu's pick: Slick's onSelectAction), on the user-blocking
+// lane as Call and CallEvent are: ahead of the queued renders, in order
+// with the user's other input; on the plain lane, a pick waited behind the
+// runtime's backlog. Args carrying {"$event": fields} give the handler
+// React's synthetic event.
 func (b *Bridge) CallTruthy(fn int64, args []byte, done func(truthy, threw bool, err error)) {
 	path := "callHostFnTruthy"
 	if IsTautFn(fn) {
@@ -498,7 +669,7 @@ func (b *Bridge) CallTruthy(fn int64, args []byte, done func(truthy, threw bool,
 			case <-answered:
 			}
 		}()
-		r.rt.Post(func(js *jsrt.Ctx) {
+		r.rt.PostUserBlocking(func(js *jsrt.Ctx) {
 			a, err := js.ParseJSON(args)
 			if err != nil {
 				answer(false, false, err)
@@ -580,10 +751,38 @@ func (b *Bridge) withAnswer(done func(bool), f func(r *runtime, answer func(bool
 	}()
 }
 
-// Call calls a JS function prop; done (optional) gets its JSON result.
+// Call calls a JS function prop; done (optional) gets its JSON result, on
+// another goroutine. The props Go calls are the user's: a control's
+// onClick, onChange, onSelect, a menu item, a plugin's
+// prepareAndSendMessage. They run on the user-blocking lane, in order with
+// the user's other input and sends (jsrt UserBlocking): a send after a
+// click sees what the click did (OwlMode's mode toggle, then Enter). With
+// the runtime running the call is queued before Call returns, on the
+// caller's goroutine, whatever the function and done: a menu item's Taut
+// function and a call with done went through a goroutine of their own
+// first, and a click after them could go ahead.
 func (b *Bridge) Call(fn int64, args []byte, done func(result []byte, err error)) {
 	if done == nil && !IsTautFn(fn) {
-		b.with(func(r *runtime) { r.rt.CallFn(int(fn), args) })
+		b.with(func(r *runtime) { r.rt.CallFnUserBlocking(int(fn), args) })
+		return
+	}
+	var a json.RawMessage = args
+	if len(a) == 0 {
+		a = json.RawMessage("[]")
+	}
+	path := "__taut.callHostFn"
+	if IsTautFn(fn) {
+		path = "__taut.callFn"
+	}
+	call := func(r *runtime) {
+		r.rt.CallThen(UserAction(context.Background()), path, func(res json.RawMessage, err error) {
+			if done != nil {
+				done(res, err)
+			}
+		}, float64(fn), a)
+	}
+	if r := b.t.liveRuntime(); r != nil {
+		call(r)
 		return
 	}
 	go func() {
@@ -594,18 +793,7 @@ func (b *Bridge) Call(fn int64, args []byte, done func(result []byte, err error)
 			}
 			return
 		}
-		var a json.RawMessage = args
-		if len(a) == 0 {
-			a = json.RawMessage("[]")
-		}
-		path := "__taut.callHostFn"
-		if IsTautFn(fn) {
-			path = "__taut.callFn"
-		}
-		res, err := r.rt.Call(context.Background(), path, float64(fn), a)
-		if done != nil {
-			done(res, err)
-		}
+		call(r)
 	}()
 }
 
@@ -681,6 +869,31 @@ func (t *Taut) ComposerButtons() bool {
 	return h != nil && len(h.Buttons) > 0
 }
 
+// ComposerButtonsFor is how many composer.addButton buttons are for
+// composers of kind (channel | thread | edit | draft | other): Taut's
+// TextyButtonOverflow patch puts each among the toolbar's children,
+// whether or not its render returns null (app/slack/composer/
+// buttons.tsx), so they count toward the toolbar's fold. Nil-safe.
+func (t *Taut) ComposerButtonsFor(kind string) int {
+	if t == nil {
+		return 0
+	}
+	h := t.composer()
+	if h == nil {
+		return 0
+	}
+	n := 0
+	for _, b := range h.Buttons {
+		for _, k := range b.Kinds {
+			if k == kind {
+				n++
+				break
+			}
+		}
+	}
+	return n
+}
+
 // ComposerContext is Taut's ComposerContext: kind channel | thread | edit
 // | draft | other, with Broadcast for a thread composer's checkbox.
 type ComposerContext struct {
@@ -709,12 +922,29 @@ func (t *Taut) HasSendChecks() bool { h := t.composer(); return h != nil && h.Se
 // confirm modal); false keeps the message in the composer. Call it off the
 // UI goroutine before sending, when HasSendChecks.
 func (t *Taut) SendCheck(ctx context.Context, c ComposerContext) bool {
+	answer := make(chan bool, 1)
+	t.sendCheck(ctx, c, func(ok bool) { answer <- ok }, false)
+	return <-answer
+}
+
+// SendCheckAsync is SendCheck answering done on another goroutine. With
+// the runtime running, the checks' JS call is queued before it returns,
+// on the caller's goroutine: the composer's, at Enter, ahead of its own
+// re-render after it, which the checks waited for when they were queued a
+// goroutine switch later (a user-blocking task runs ahead of the queued
+// ones, never of the one running).
+func (t *Taut) SendCheckAsync(ctx context.Context, c ComposerContext, done func(ok bool)) {
+	t.sendCheck(ctx, c, done, true)
+}
+
+func (t *Taut) sendCheck(ctx context.Context, c ComposerContext, answer func(bool), async bool) {
 	if !t.HasSendChecks() {
-		return true
-	}
-	rt, err := t.ensureRuntime()
-	if err != nil {
-		return true
+		if async {
+			go answer(true)
+		} else {
+			answer(true)
+		}
+		return
 	}
 	type result struct {
 		ok  bool
@@ -722,41 +952,67 @@ func (t *Taut) SendCheck(ctx context.Context, c ComposerContext) bool {
 	}
 	done := make(chan result, 1)
 	cctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		var ok bool
-		err := rt.call(cctx, "sendCheck", &ok, c)
-		done <- result{ok, err}
-	}()
-	// A check may wait for the user as long as they take (HaikuWarning's
-	// dialog). But when the runtime's watchdog interrupts a task, QuickJS
-	// leaves the promises that task would have settled pending forever, so
-	// a check it hit (or a promise checks share, like HaikuWarning's
-	// dictionary) never answers. Once that has happened, a check that stays
-	// pending with nothing open for the user fails like a check that threw:
-	// it is ignored.
-	tick := time.NewTicker(time.Second)
-	defer tick.Stop()
-	var idle time.Duration
-	for {
-		select {
-		case r := <-done:
-			if r.err != nil {
-				t.logf("taut: send check: %v", r.err)
-				return true
+	call := func(rt *runtime) {
+		rt.rt.CallThen(cctx, "__taut.sendCheck", func(raw json.RawMessage, err error) {
+			var ok bool
+			if err == nil && len(raw) > 0 {
+				err = json.Unmarshal(raw, &ok)
 			}
-			return r.ok
-		case <-tick.C:
-			if rt.rt.Interrupts() == 0 || t.sendCheckWaiting(ctx, rt) {
-				idle = 0
-				continue
+			done <- result{ok, err}
+		}, c)
+	}
+	rt := t.liveRuntime()
+	if rt != nil {
+		call(rt) // queued now (CallThen)
+	}
+	wait := func() {
+		defer cancel()
+		if rt == nil {
+			var err error
+			if rt, err = t.ensureRuntime(); err != nil {
+				answer(true)
+				return
 			}
-			idle += time.Second
-			if idle >= sendCheckGrace {
-				t.logf("taut: send check: pending %v with nothing open for the user after the JS runtime interrupted a task (an interrupted promise never settles); ignoring it", idle)
-				return true
+			call(rt)
+		}
+		// A check may wait for the user as long as they take (HaikuWarning's
+		// dialog). But when the runtime's watchdog interrupts a task, QuickJS
+		// leaves the promises that task would have settled pending forever, so
+		// a check it hit (or a promise checks share, like HaikuWarning's
+		// dictionary) never answers. Once that has happened, a check that stays
+		// pending with nothing open for the user fails like a check that threw:
+		// it is ignored.
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		var idle time.Duration
+		for {
+			select {
+			case r := <-done:
+				if r.err != nil {
+					t.logf("taut: send check: %v", r.err)
+					answer(true)
+					return
+				}
+				answer(r.ok)
+				return
+			case <-tick.C:
+				if rt.rt.Interrupts() == 0 || t.sendCheckWaiting(ctx, rt) {
+					idle = 0
+					continue
+				}
+				idle += time.Second
+				if idle >= sendCheckGrace {
+					t.logf("taut: send check: pending %v with nothing open for the user after the JS runtime interrupted a task (an interrupted promise never settles); ignoring it", idle)
+					answer(true)
+					return
+				}
 			}
 		}
+	}
+	if async {
+		go wait()
+	} else {
+		wait()
 	}
 }
 
@@ -772,7 +1028,9 @@ func (t *Taut) sendCheckWaiting(ctx context.Context, rt *runtime) bool {
 	if len(t.Overlays()) > 0 {
 		return true
 	}
-	pctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// behind the queued work, as the check's own awaits may be: a busy
+	// runtime that can't answer in time counts as waiting
+	pctx, cancel := context.WithTimeout(jsrt.Ordinary(ctx), 2*time.Second)
 	defer cancel()
 	var open bool
 	if err := rt.call(pctx, "sendCheckWaiting", &open); err != nil {
@@ -820,6 +1078,54 @@ func (t *Taut) TransformLink(ctx context.Context, url, source string) string {
 		return url
 	}
 	return out
+}
+
+// HasPasteClipboard reports whether pastes go through the composers'
+// stand-in Quill clipboard (PreparePastedDelta): a plugin patched its
+// preparePastedDelta, as Slick's ClearURLs patches Slack's.
+func (t *Taut) HasPasteClipboard() bool { h := t.composer(); return h != nil && h.ClipboardPatched }
+
+// PreparePastedDelta runs a paste into a native composer of kind (channel,
+// thread, edit or other) through its stand-in Quill clipboard, as Texty's
+// handleOnPaste hands the pasted delta to the clipboard module: ops are
+// the pasted delta's, formats the caret's (Quill's getFormat). It returns
+// the ops to insert, and false when they're the ones given (no plugin
+// changed them, or JS didn't answer). ctx bounds the plugin's call too,
+// not only its wait for the JS thread (jsrt.LeaveRunning): a paste whose
+// call runs past it goes in as it came, the call left to finish.
+func (t *Taut) PreparePastedDelta(ctx context.Context, kind string, ops json.RawMessage, formats map[string]any) (json.RawMessage, bool) {
+	if !t.HasPasteClipboard() {
+		return ops, false
+	}
+	rt, err := t.ensureRuntime()
+	if err != nil {
+		return ops, false
+	}
+	if formats == nil {
+		formats = map[string]any{}
+	}
+	var out json.RawMessage
+	if err := rt.call(jsrt.LeaveRunning(ctx), "preparePastedDelta", &out, kind, ops, formats); err != nil || len(out) == 0 || string(out) == "null" {
+		return ops, false
+	}
+	return out, !bytes.Equal(out, ops)
+}
+
+// ComposerFocus tells the stand-in Quill of the native composer of kind
+// that the composer took (on) or lost the keyboard focus: its .ql-editor
+// is document.activeElement while it has it, and takes focus and focusin
+// (blur and focusout) as Slack's does, for plugins that find the
+// composer's clipboard on focusin. In order with other events; a runtime
+// that starts later is told which composer has the focus.
+func (t *Taut) ComposerFocus(kind string, on bool) {
+	if on {
+		t.composerFocused.Store(&kind)
+	} else if k := t.composerFocused.Load(); k != nil && *k == kind {
+		t.composerFocused.CompareAndSwap(k, nil)
+	}
+	if rt := t.liveRuntime(); rt != nil {
+		rt.post("composerFocus", kind, on)
+	}
 }
 
 // HasInlineMarkup reports whether a plugin replaced the composer's inline
@@ -931,6 +1237,30 @@ func (t *Taut) ActionableMessage(ctx context.Context, ch, ts string) (slack.Mess
 
 // ---- patched views for native rendering ----
 
+// EditHold bounds how long a row whose message a plugin may rewrite holds
+// the view of the revision before an edit while JS answers for the edit (a
+// JS round trip, ~35 ms): past it the row draws core's copy of the edit
+// (messages.applyView, views.viewMsg).
+const EditHold = 200 * time.Millisecond
+
+// NoteTextRewrite records that a view the UI compared with its message
+// had another text: a patch of the messages slice rewrites text (a word
+// Censorship masks, Message Logger's marks). Such a patch can rewrite an
+// edit that brings what it rewrites into a message it left alone, so the
+// rows hold the text they drew while JS answers for an edit (TextRewrites),
+// as Slack's patched selector draws the edit already rewritten in the
+// render after it. One that only rewrites senders (ShowRealUser's sentBy)
+// or nothing never sets it, and an edit draws in the next frame.
+func (t *Taut) NoteTextRewrite() {
+	if t != nil {
+		t.ui.textRewrites.Store(true)
+	}
+}
+
+// TextRewrites reports whether a patch of the messages slice rewrote any
+// message's text since the patched slices last changed (NoteTextRewrite).
+func (t *Taut) TextRewrites() bool { return t != nil && t.ui.textRewrites.Load() }
+
 // SlicePatched reports whether plugins change how slice reads (cheap).
 func (t *Taut) SlicePatched(slice string) bool {
 	if t == nil {
@@ -995,13 +1325,14 @@ func (t *Taut) MessageViewConv(ch, ts string, fresh bool) (core.Message, uint64,
 // anything in it changed within each JS round trip an edit drew its
 // unpatched source (a word Censorship masks) and a viewed row never went
 // back to its source.
+// Ready without ok: JS answered, and has no such message.
 func (t *Taut) MessageViewState(ch, ts string, fresh bool, need uint64) (m core.Message, conv uint64, ready, ok bool) {
 	if !t.SlicePatched("messages") {
 		return core.Message{}, 0, false, false
 	}
 	e, ready := t.ui.views.entryStateNeed("messages", ch, ts, need)
 	if e == nil || e.sm == nil {
-		return core.Message{}, 0, false, false
+		return core.Message{}, 0, ready, false // ready: JS answered, and has no such message
 	}
 	c := t.ui.views.conv(&e.conv, ch, e.sm, fresh)
 	return c.msg, c.id, ready, true
@@ -1023,6 +1354,61 @@ func (t *Taut) MessagesChanged(ch string, tss []string) {
 			t.mirror.invalidateMsg(ch, ts)
 		}
 	}
+}
+
+// WindowLoaded tells taut that core took a jump's window of ch in (store
+// windows: a first load or a page): channelHistory[ch] lists it as a slice
+// of its own now (mirror.history), and JS reads that again now. Its
+// messages are the load's (the model's markLoadChanged: MessagesAdded,
+// once, while JS holds an older copy of ch's messages, which lacks them),
+// and the mark that takes them to JS takes ch off the sweep's watch, so
+// nothing else would tell JS the history changed.
+func (t *Taut) WindowLoaded(ch string) {
+	if t == nil || ch == "" || !t.SlicePatched("messages") && !t.SlicePatched("channelHistory") {
+		return
+	}
+	t.mirror.invalidate("channelHistory", ch)
+}
+
+// MessagesAdded is MessagesChanged for messages a load brought that the
+// UI's model of ch didn't have (a thread pane's replies, an older page, a
+// jump's window): marked only while JS holds a copy of ch's messages it
+// read before, which lacks them, so their views waited for the mirror's
+// sweep (a thread pane's first open under a text patch drew core's copy
+// ~650 ms). JS that never read the conversation reads them all fresh with
+// the first view asked for, and marking a first window's every message
+// held each of its views a JS round trip more (a channel's settled first
+// draw took 124 ms, not 17). A message fetched by id is in JS's copy
+// already (the bucket holds the fetched copies, and one new to the store
+// was marked as it landed: the fetched hook), so a load that brings it
+// again (a jump's window around the message its thread lookup fetched)
+// doesn't mark it twice.
+func (t *Taut) MessagesAdded(ch string, tss []string) {
+	if t == nil || ch == "" || len(tss) == 0 {
+		return
+	}
+	// channelHistory[ch] lists them now (mirror.history): a copy JS read
+	// before the load lacks them. It goes at once rather than at the
+	// sweep's next look (historyFP): a help channel's first load left its
+	// resolved tickets drawn under HideResolved until then
+	if t.SlicePatched("channelHistory") && t.mirror.watching("channelHistory", ch) {
+		t.mirror.invalidate("channelHistory", ch)
+	}
+	if !t.SlicePatched("messages") || !t.mirror.watching("messages", ch) {
+		return
+	}
+	if held := t.app.S.FetchedHas(ch, tss); slices.Contains(held, true) {
+		var rest []string
+		for i, ts := range tss {
+			if !held[i] {
+				rest = append(rest, ts)
+			}
+		}
+		if tss = rest; len(tss) == 0 {
+			return
+		}
+	}
+	t.MessagesChanged(ch, tss)
 }
 
 // InjectedMessages lists messages plugins added to ch (injectMessages)
@@ -1090,14 +1476,38 @@ func decodeMember(raw json.RawMessage) *MemberFields {
 		return nil
 	}
 	return &MemberFields{Name: firstNonEmpty(u.Profile.DisplayName, u.RealName, u.Name), RealName: firstNonEmpty(u.RealName, u.Profile.RealName),
-		DisplayName: u.Profile.DisplayName, Avatar: firstNonEmpty(u.Profile.Image72, u.Profile.Image48), StatusText: u.Profile.StatusText,
+		DisplayName: u.Profile.DisplayName, Avatar: firstNonEmpty(u.Profile.Image72, u.Profile.Image48),
+		Avatar192: u.Profile.Image192, Avatar512: u.Profile.Image512, StatusText: u.Profile.StatusText,
 		StatusEmoji: u.Profile.StatusEmoji, Raw: raw}
 }
 
 // MemberFields are the parts of a patched member the UI draws.
 type MemberFields struct {
 	Name, RealName, DisplayName, Avatar, StatusText, StatusEmoji string
+	Avatar192, Avatar512                                         string // image_192, image_512
 	Raw                                                          json.RawMessage
+}
+
+// Avatars is a member's three pictures (image_72, image_192, image_512)
+// as the patched member has them, given the unpatched ones. A size the
+// patched member lacks or left alone keeps the unpatched picture, unless
+// a plugin swapped the image_72: then that one stands in, so the old face
+// doesn't show through. Slack's profile pane reads image_512, never an
+// upscaled image_72.
+func (f MemberFields) Avatars(a72, a192, a512 string) (string, string, string) {
+	if f.Avatar == "" {
+		return a72, a192, a512
+	}
+	pick := func(patched, orig string) string {
+		switch {
+		case patched != "" && patched != orig:
+			return patched
+		case f.Avatar != a72:
+			return f.Avatar
+		}
+		return orig
+	}
+	return f.Avatar, pick(f.Avatar192, a192), pick(f.Avatar512, a512)
 }
 
 // ChannelView is channel id as plugins present it (PrivateChannel…).
@@ -1231,12 +1641,20 @@ type viewEntry struct {
 	bsum  uint64
 	blen  int
 	bkeys []store.MsgKey
+	// vals: a long bucket read in chunks keeps its entries, not raw (the
+	// same entries again, in one value: a channel of 908,000-character
+	// messages held 137 MB twice); get writes raw again from them
+	vals map[string]json.RawMessage
 
 	// same: the fetch found the value the installed entry it was handed
 	// holds, and decoded nothing (work keeps that entry, taking bsum and
 	// blen)
 	same bool
 }
+
+// viewLongBucket: a chunked bucket longer than this keeps its entries and
+// not its bytes whole (viewEntry.vals).
+const viewLongBucket = 4 << 20
 
 // viewInj is a message of a bucket that core didn't have; sum and rawLen
 // tell its bytes, so a refetch keeps it (decoded and converted) when
@@ -1502,10 +1920,24 @@ func (v *viewCache) entryStateNeed(slice, key, sub string, need uint64) (*viewEn
 // posted to it (d -1).
 func (v *viewCache) msgPending(ch, ts string, d int) {
 	v.mu.Lock()
-	defer v.mu.Unlock()
 	k := msgKey{ch, ts}
+	ready := false
 	if v.pendMsg[k] += d; v.pendMsg[k] <= 0 {
 		delete(v.pendMsg, k)
+		// the last change posted: a view of it work installed while it was
+		// queued, with its marks behind it, was held back (work announces
+		// no pending message); it's ready now, and the row waiting on it
+		// reads it again when the epoch moves
+		if g := v.groups[viewSK{"messages", ch}]; d < 0 && g != nil && v.visibleLocked(g) {
+			if e := g.subs[ts]; e != nil && v.msgMarksReadyLocked(viewKey{"messages", ch, ts}, e.ver) {
+				ready = true
+				v.epoch.Add(1)
+			}
+		}
+	}
+	v.mu.Unlock()
+	if f := v.t.opts.UI.Invalidate; ready && f != nil {
+		f()
 	}
 }
 
@@ -1608,6 +2040,9 @@ func (v *viewCache) get(slice, key, sub string) (json.RawMessage, bool) {
 	if e == nil {
 		return nil, false
 	}
+	if e.raw == nil && e.vals != nil {
+		return wholeJSON(e.vals), true // the bytes it was installed from
+	}
 	return e.raw, true
 }
 
@@ -1675,6 +2110,40 @@ func (v *viewCache) stale(slice, key string) (onScreen bool) {
 
 // work is the fetch worker: one batch at a time until nothing is wanted,
 // so a busy runtime gets each key asked once, not once per frame.
+// viewTrace, when set (TraceViews), hears each view the worker announces
+// to the UI and why.
+var viewTrace atomic.Pointer[func(slice, key, sub, why string)]
+
+// TraceViews sets (nil clears) a hook that hears each view the view
+// cache's worker announces to the UI (it asks for a frame for it) and why:
+// for tests, which reads ask for the frames.
+func TraceViews(f func(slice, key, sub, why string)) {
+	if f == nil {
+		viewTrace.Store(nil)
+		return
+	}
+	viewTrace.Store(&f)
+}
+
+func traceView(k viewKey, why string) {
+	if f := viewTrace.Load(); f != nil {
+		(*f)(k.slice, k.key, k.sub, why)
+	}
+}
+
+// traceMsg traces message ch/ts's marks: the version, its own mark and
+// the pending count now.
+func (v *viewCache) traceMsg(ch, ts, what string) {
+	if viewTrace.Load() == nil {
+		return
+	}
+	v.mu.Lock()
+	mk := msgKey{ch, ts}
+	why := fmt.Sprintf("%s (seq %d, its mark %d, pending %d)", what, v.seq, v.msgVer[mk], v.pendMsg[mk])
+	v.mu.Unlock()
+	traceView(viewKey{"messages", ch, ts}, why)
+}
+
 func (v *viewCache) work() {
 	for {
 		v.mu.Lock()
@@ -1754,9 +2223,13 @@ func (v *viewCache) work() {
 				// a frame comes 250 ms on, which an idle window never lays
 				// out: the masked word stayed in clear until a mouse move
 				if k.slice == "messages" && k.key != "" && k.sub != "" && (dropped || v.visibleLocked(g)) &&
-					!v.msgMarksReadyLocked(k, was) && v.msgMarksReadyLocked(k, ver) {
+					!v.msgMarksReadyLocked(k, was) && v.msgMarksReadyLocked(k, ver) && v.pendMsg[msgKey{k.key, k.sub}] == 0 {
 					changed = true
 					v.epoch.Add(1)
+					if viewTrace.Load() != nil {
+						traceView(k, fmt.Sprintf("ready: the same bytes, its marks behind them now (was %d, ver %d, its mark %d, pending %d)",
+							was, ver, v.msgVer[msgKey{k.key, k.sub}], v.pendMsg[msgKey{k.key, k.sub}]))
+					}
 				}
 				if e.blen > 0 {
 					cur.bsum, cur.blen = e.bsum, e.blen
@@ -1773,9 +2246,26 @@ func (v *viewCache) work() {
 				// its injected list, which may have come back as it was
 				// (the same messages, kept decoded and converted)
 				bucket := k.slice == "messages" && k.key != "" && k.sub == ""
-				if (!bucket || cur == nil || !sameInj(cur.inj, e.inj)) && (dropped || v.visibleLocked(g)) {
+				// a message with a change still queued for JS (pendMsg)
+				// isn't ready, whatever its marks: this answer is from
+				// before the change, and no row draws it. The message's
+				// read once the change is posted announces it (send's
+				// marks stale this one), or msgPending does when its
+				// count goes to 0 with this one ready. Announced here, an
+				// idle runtime's at-once answer on the in-order lane, 8 ms
+				// before the post, asked for a frame that drew nothing new
+				// on every edit under a plugin patching the messages slice
+				// (flake-check's activity-edits: 80 frames for 20 edits,
+				// 61 before e0cab406c)
+				held := k.slice == "messages" && k.key != "" && k.sub != "" && v.pendMsg[msgKey{k.key, k.sub}] > 0
+				if !held && (!bucket || cur == nil || !sameInj(cur.inj, e.inj)) && (dropped || v.visibleLocked(g)) {
 					changed = true
 					v.epoch.Add(1)
+					if viewTrace.Load() != nil {
+						traceView(k, fmt.Sprintf("a new value (first %v, marks ready %v, stale %v, ver %d, its mark %d, pending %d)", cur == nil,
+							k.slice != "messages" || k.sub == "" || v.msgMarksReadyLocked(k, ver), v.staleLocked(e, g, k.slice),
+							ver, v.msgVer[msgKey{k.key, k.sub}], v.pendMsg[msgKey{k.key, k.sub}]))
+					}
 				}
 				g.subs[k.sub] = e
 				cur = e
@@ -1890,7 +2380,9 @@ func (v *viewCache) dropEvicted(ch string) {
 	// asked of core with mu released: the UI goroutine's lookups wait on it
 	var gone []string
 	for _, ts := range subs {
-		if !v.t.app.S.Holds(ch, ts, "") {
+		// a copy fetched by id is core's too (Activity's, Saved's): its
+		// view stays, as the pass never drops what those views draw
+		if !v.t.app.S.Keeps(ch, ts) {
 			gone = append(gone, ts)
 		}
 	}
@@ -1923,10 +2415,15 @@ func (v *viewCache) dropEvicted(ch string) {
 	v.unindex(keys)
 }
 
+// viewChunk is how many entries one JS read of views takes at most
+// (fetch): a message's encode costs QuickJS a fraction of a ms, so a call
+// stays at a few ms, React's time slice.
+const viewChunk = 25
+
 // fetch asks JS for keys and decodes what changed of what comes back: one
-// JS read per (slice, key), each message bucket decoded once for all of
-// its messages asked for. have are the entries installed for keys: one
-// whose bytes come back as they were comes back same, nothing decoded or
+// read per (slice, key), each message bucket decoded once for all of its
+// messages asked for. have are the entries installed for keys: one whose
+// bytes come back as they were comes back same, nothing decoded or
 // converted (each event in the open channel had the worker decode every
 // message asked of its bucket again, and its injected messages, to find
 // most of them unchanged). failed: a call to JS failed (the keys it
@@ -1952,104 +2449,238 @@ func (v *viewCache) fetch(keys []viewKey, have map[viewKey]*viewEntry) (out map[
 		if k.key == "" {
 			key = nil
 		}
-		if raw, err := rt.rt.Call(context.Background(), "__taut.viewIn", float64(id), k.slice, key); err == nil {
+		// on the in-order lane with the invalidates, as the views' reads
+		// below: a plain read runs whenever the in-order work gives the
+		// plain queue a turn (orderedSlice), ahead of an older invalidate
+		// still queued, and came back with the state from before it
+		ctx, cancel := context.WithTimeout(jsrt.InOrder(context.Background()), 3*time.Second)
+		raw, err := rt.rt.Call(ctx, "__taut.viewIn", float64(id), k.slice, key)
+		cancel()
+		if err == nil {
 			out[k] = &viewEntry{raw: raw, rawLen: len(raw), size: len(raw) + 64}
 		} else {
 			failed = true
 		}
 	}
-	index := map[viewSK]int{}
-	var pairs [][2]any
-	for _, k := range plain {
-		p := viewSK{k.slice, k.key}
-		if _, ok := index[p]; ok {
-			continue
-		}
-		index[p] = len(pairs)
-		var key any = k.key
-		if k.key == "" {
-			key = nil
-		}
-		pairs = append(pairs, [2]any{k.slice, key})
+	// one read per (slice, key): the whole value, or the entries asked for
+	// (a message bucket's messages), at most viewChunk entries a JS task,
+	// so no read holds the thread long: a send's checks waited behind one
+	// that encoded a whole bucket (29 ms on the runners). The first chunk
+	// of each, and a whole message bucket's keys (its injected messages),
+	// go in one call; the rest then go together, each a task of its own,
+	// back to back: a bucket costs two trips through the queue, not one a
+	// chunk (13 behind a busy runtime for a 300-message timeline).
+	type pairReq struct {
+		whole bool
+		subs  []string
 	}
-	if len(pairs) == 0 {
+	reqs := map[viewSK]*pairReq{}
+	var order []viewSK
+	for _, k := range plain {
+		sk := viewSK{k.slice, k.key}
+		r := reqs[sk]
+		if r == nil {
+			r = &pairReq{}
+			reqs[sk] = r
+			order = append(order, sk)
+		}
+		if k.sub == "" {
+			r.whole = true
+		} else {
+			r.subs = append(r.subs, k.sub)
+		}
+	}
+	if len(order) == 0 {
 		return out, failed
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	var vals []json.RawMessage
-	// Merging msg-latency: this call goes on the runtime's in-order lane
-	// (an InOrder ctx), with the invalidate tasks. In-order tasks run
-	// ahead of the plain queue, so a plain fetch queued before an
-	// invalidate ran after it, and came back with the change's bytes at a
-	// ver below its last mark: ready only on the refetch, whose same bytes
-	// announce it (work). Guarded by
-	// TestViewedRowGoesBackWithOnlyInvalidateFrames.
-	if err := rt.call(ctx, "views", &vals, pairs); err != nil || len(vals) != len(pairs) {
+	jsKey := func(key string) any {
+		if key == "" {
+			return nil
+		}
+		return key
+	}
+	type part struct {
+		sk   viewSK
+		subs []string
+	}
+	const (
+		kindWhole = iota // the value in one piece
+		kindList         // a whole message bucket: its keys and first chunk
+		kindSubs         // the first chunk of the entries asked for
+	)
+	type spec struct {
+		sk   viewSK
+		kind int
+	}
+	var first [][3]any
+	var specs []spec
+	var rest []part
+	for _, sk := range order {
+		r := reqs[sk]
+		switch {
+		case r.whole && sk.slice == "messages" && sk.key != "":
+			first = append(first, [3]any{sk.slice, sk.key, map[string]int{"first": viewChunk}})
+			specs = append(specs, spec{sk, kindList})
+		case r.whole:
+			first = append(first, [3]any{sk.slice, jsKey(sk.key), nil})
+			specs = append(specs, spec{sk, kindWhole})
+		default:
+			first = append(first, [3]any{sk.slice, jsKey(sk.key), r.subs[:min(viewChunk, len(r.subs))]})
+			specs = append(specs, spec{sk, kindSubs})
+			for i := viewChunk; i < len(r.subs); i += viewChunk {
+				rest = append(rest, part{sk, r.subs[i:min(i+viewChunk, len(r.subs))]})
+			}
+		}
+	}
+	vals := map[viewSK]json.RawMessage{}
+	buckets := map[viewSK]map[string]json.RawMessage{}
+	chunked := map[viewSK]bool{} // whole message buckets read in chunks
+	torn := map[viewSK]bool{}    // a chunk didn't answer: asked again
+	merge := func(sk viewSK, raw json.RawMessage) {
+		var b map[string]json.RawMessage
+		_ = json.Unmarshal(raw, &b)
+		m := buckets[sk]
+		if m == nil {
+			m = make(map[string]json.RawMessage, len(b))
+			buckets[sk] = m
+		}
+		for ts, x := range b {
+			m[ts] = x
+		}
+	}
+	// the reads go on the runtime's in-order lane, with the invalidate
+	// tasks (runtime.postWith): in-order tasks run ahead of the plain
+	// queue, so a plain read queued before an invalidate ran after it, and
+	// came back with the change's bytes at a ver below its last mark,
+	// ready only on the refetch, whose same bytes announce it (work).
+	// Guarded by TestViewedRowGoesBackWithOnlyInvalidateFrames
+	ctx, cancel := context.WithTimeout(jsrt.InOrder(context.Background()), 3*time.Second)
+	var got []json.RawMessage
+	err := rt.call(ctx, "views", &got, first)
+	cancel()
+	if err != nil || len(got) != len(first) {
 		return out, true
 	}
-	sums := make(map[int]uint64)
-	sum := func(i int) uint64 {
-		s, ok := sums[i]
-		if !ok {
-			s = viewSum(vals[i])
-			sums[i] = s
+	for i, sp := range specs {
+		switch sp.kind {
+		case kindWhole:
+			vals[sp.sk] = got[i]
+		case kindSubs:
+			merge(sp.sk, got[i])
+		case kindList:
+			var lr struct {
+				Keys []string        `json:"keys"`
+				Part json.RawMessage `json:"part"`
+			}
+			_ = json.Unmarshal(got[i], &lr)
+			chunked[sp.sk] = true
+			merge(sp.sk, lr.Part)
+			for j := viewChunk; j < len(lr.Keys); j += viewChunk {
+				rest = append(rest, part{sp.sk, lr.Keys[j:min(j+viewChunk, len(lr.Keys))]})
+			}
 		}
-		return s
 	}
-	decoded := make(map[int]map[string]json.RawMessage)
-	bucket := func(i int) map[string]json.RawMessage {
-		b, ok := decoded[i]
+	if len(rest) > 0 {
+		type answer struct {
+			i   int
+			raw json.RawMessage
+			err error
+		}
+		answers := make(chan answer, len(rest))
+		for i, p := range rest {
+			ctx, cancel := context.WithTimeout(jsrt.InOrder(context.Background()), 3*time.Second)
+			rt.rt.CallThen(ctx, "__taut.views", func(raw json.RawMessage, err error) {
+				cancel()
+				answers <- answer{i, raw, err}
+			}, [][3]any{{p.sk.slice, jsKey(p.sk.key), p.subs}})
+		}
+		for range rest {
+			a := <-answers
+			sk := rest[a.i].sk
+			var res []json.RawMessage
+			if a.err != nil || json.Unmarshal(a.raw, &res) != nil || len(res) != 1 {
+				torn[sk], failed = true, true
+				continue
+			}
+			merge(sk, res[0])
+		}
+	}
+	bucket := func(sk viewSK) map[string]json.RawMessage {
+		b, ok := buckets[sk]
 		if !ok {
-			_ = json.Unmarshal(vals[i], &b)
-			decoded[i] = b
+			_ = json.Unmarshal(vals[sk], &b)
+			buckets[sk] = b
 		}
 		return b
 	}
+	// a whole message bucket read in chunks, as one value: its entries
+	// written again in key order (the same entries make the same bytes),
+	// which the same-bytes check compares as it compared JS's encoding of
+	// the bucket whole
+	wholes := map[viewSK]json.RawMessage{}
+	whole := func(sk viewSK) json.RawMessage {
+		w, ok := wholes[sk]
+		if !ok {
+			w = wholeJSON(bucket(sk))
+			wholes[sk] = w
+		}
+		return w
+	}
 	for _, k := range plain {
-		i := index[viewSK{k.slice, k.key}]
+		sk := viewSK{k.slice, k.key}
 		cur := have[k]
-		if k.slice == "messages" && k.key != "" {
-			// decoded from the very bytes this bucket has now (merging
-			// msg-latency: its chunked read hands back a bucket in parts;
-			// this compares the checksum of the bucket assembled whole,
-			// which the chunked read supplies, never one part's)
-			if cur != nil && cur.blen == len(vals[i]) && cur.bsum == sum(i) &&
-				(k.sub != "" && cur.sm != nil || k.sub == "" && v.sameHeld(k.key, cur.inj, cur.bkeys)) {
-				out[k] = &viewEntry{same: true, bsum: sum(i), blen: len(vals[i])}
+		var raw json.RawMessage
+		switch {
+		case torn[sk] && (k.sub == "" || bucket(sk)[k.sub] == nil):
+			continue // its chunk didn't answer: asked again
+		case k.sub != "":
+			raw = bucket(sk)[k.sub] // one message of a bucket
+		case chunked[sk]:
+			raw = whole(sk) // the bucket whole again
+			// decoded from the very bytes this bucket has now, its
+			// injected list from what core held then
+			if cur != nil && cur.blen == len(raw) && cur.bsum == viewSum(raw) && v.sameHeld(k.key, cur.inj, cur.bkeys) {
+				out[k] = &viewEntry{same: true, bsum: viewSum(raw), blen: len(raw)}
 				continue
 			}
-		}
-		raw := vals[i]
-		if k.sub != "" {
-			raw = bucket(i)[k.sub] // one message of a bucket
+		default:
+			raw = vals[sk]
 		}
 		e := &viewEntry{raw: raw, rawLen: len(raw), size: len(raw) + 64}
 		switch k.slice {
 		case "messages":
-			e.bsum, e.blen = sum(i), len(vals[i])
 			if k.sub != "" {
 				// decoded and converted, the bytes aren't needed again:
 				// a hash tells a refetch of the same value
 				e.raw, e.sum = nil, viewSum(raw)
 				if cur != nil && cur.sm != nil && cur.sum == e.sum && cur.rawLen == e.rawLen {
-					out[k] = &viewEntry{same: true, bsum: e.bsum, blen: e.blen} // this message's bytes as they were
+					out[k] = &viewEntry{same: true} // this message's bytes as they were
 					continue
 				}
 				e.sm = decodeMessage(raw)
+				if e.sm != nil && len(raw) >= 32<<10 {
+					// passed through, a long message's text and blocks are
+					// core's bytes: held once (a channel of 908,000-character
+					// messages held each twice)
+					v.t.app.S.ShareContent(k.key, e.sm)
+				}
 				e.size = 3*len(raw) + 256 // the decoded message and its conversion
 			} else if k.key != "" {
+				e.bsum, e.blen = viewSum(raw), len(raw)
 				var prev []*viewInj
 				if cur != nil {
 					prev = cur.inj
 				}
-				b := bucket(i)
+				b := bucket(sk)
 				e.inj = v.injected(k.key, b, prev)
 				e.bkeys = make([]store.MsgKey, 0, len(b))
 				for ts, raw := range b {
 					e.bkeys = append(e.bkeys, store.MsgKey{TS: ts, CID: clientMsgID(raw)})
 				}
 				e.size += 3*1024*len(e.inj) + 48*len(e.bkeys)
+				if chunked[sk] && len(raw) > viewLongBucket {
+					e.raw, e.sum, e.vals = nil, e.bsum, b // sameValue: sum and length
+				}
 			}
 		case "members":
 			if cur != nil && cur.mem != nil && bytes.Equal(cur.raw, raw) {
@@ -2483,24 +3114,59 @@ type File struct {
 	Name string
 	Type string
 	Data []byte
+	// Subtype, Duration (seconds) and AudioWaveSamples are the File's own
+	// upload fields, as Slack's recorder (useAudioWaveformRecorder) sets
+	// them on the File and CustomNameRecording does from decodeAudioData.
+	// Slack's UploadQueue (boot-shared HnCu) sends the subtype with the
+	// upload (files.getUploadURL and files.completeUpload); duration and
+	// audio_wave_samples stay on the pending File for the tiles that draw
+	// it while it uploads, and the server's file record has its own once
+	// it is processed.
+	Subtype          string
+	Duration         float64
+	AudioWaveSamples []float64
+}
+
+// UploadType is the type f's upload goes up with: Slack's FormData sends
+// a File's type, application/octet-stream when it has none (a plugin's new
+// File([..], name) without one), never a type guessed from its name.
+func (f File) UploadType() string {
+	if f.Type == "" {
+		return "application/octet-stream"
+	}
+	return f.Type
 }
 
 func (f File) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]any{"$file": map[string]any{"name": f.Name, "type": f.Type, "size": len(f.Data), "data": f.Data}})
+	o := map[string]any{"name": f.Name, "type": f.Type, "size": len(f.Data), "data": f.Data}
+	if f.Subtype != "" {
+		o["subtype"] = f.Subtype
+	}
+	if f.Duration > 0 {
+		o["duration"] = f.Duration
+	}
+	if f.AudioWaveSamples != nil {
+		o["audio_wave_samples"] = f.AudioWaveSamples
+	}
+	return json.Marshal(map[string]any{"$file": o})
 }
 
 func (f *File) UnmarshalJSON(b []byte) error {
 	var v struct {
 		F *struct {
-			Name string `json:"name"`
-			Type string `json:"type"`
-			Data []byte `json:"data"`
+			Name             string    `json:"name"`
+			Type             string    `json:"type"`
+			Data             []byte    `json:"data"`
+			Subtype          string    `json:"subtype"`
+			Duration         float64   `json:"duration"`
+			AudioWaveSamples []float64 `json:"audio_wave_samples"`
 		} `json:"$file"`
 	}
 	if err := json.Unmarshal(b, &v); err != nil || v.F == nil {
 		return nil
 	}
 	f.Name, f.Type, f.Data = v.F.Name, v.F.Type, v.F.Data
+	f.Subtype, f.Duration, f.AudioWaveSamples = v.F.Subtype, v.F.Duration, v.F.AudioWaveSamples
 	return nil
 }
 
@@ -2530,4 +3196,36 @@ func errWithStack(err error) string {
 		lines[i] = strings.TrimSpace(l)
 	}
 	return err.Error() + " [" + strings.Join(lines, " | ") + "]"
+}
+
+// wholeJSON is a message bucket's entries as one JSON object, keys in
+// order: each entry's bytes as JS encoded them, not re-validated and
+// copied through encoding/json (a bucket of 908,000-character messages is
+// a hundred megabytes; encoding/json made three times that of garbage).
+func wholeJSON(b map[string]json.RawMessage) json.RawMessage {
+	if b == nil {
+		return json.RawMessage("null")
+	}
+	keys := make([]string, 0, len(b))
+	n := 2
+	for k, v := range b {
+		keys = append(keys, k)
+		n += len(k) + len(v) + 4
+	}
+	sort.Strings(keys)
+	out := make([]byte, 0, n)
+	out = append(out, '{')
+	for i, k := range keys {
+		if i > 0 {
+			out = append(out, ',')
+		}
+		out = appendJSONString(out, k)
+		out = append(out, ':')
+		if v := b[k]; len(v) > 0 {
+			out = append(out, v...)
+		} else {
+			out = append(out, "null"...)
+		}
+	}
+	return append(out, '}')
 }

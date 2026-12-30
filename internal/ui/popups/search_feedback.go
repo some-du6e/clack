@@ -315,11 +315,15 @@ func (m *SearchFeedbackModal) textarea(gtx layout.Context, th *theme.Theme, cl *
 			if m.ed.Len() == 0 {
 				call, _ := record(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min = image.Point{}
-					return para(gtx, th, 15, 22, theme.Regular, cl.Placeholder, nsClassicNav.T(srFeedbackHint), 1)
+					return TextareaHint(gtx, &m.ed, func(gtx layout.Context) layout.Dimensions {
+						return para(gtx, th, 15, 22, theme.Regular, cl.Placeholder, nsClassicNav.T(srFeedbackHint), 1)
+					})
 				})
 				call.Add(gtx.Ops)
 			}
-			return th.Editor(gtx, &m.ed, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+			return Textarea(gtx, &m.ed, func(gtx layout.Context) layout.Dimensions {
+				return th.Editor(gtx, &m.ed, unit.Sp(15), cl.Fg, theme.WithAlpha(cl.Focus, 0x55))
+			})
 		})
 		return layout.Dimensions{Size: r.Size()}
 	})
@@ -463,9 +467,7 @@ func srLinkPara(gtx layout.Context, th *theme.Theme, cl *Colors, segs []srLinkSe
 
 // srOpenLink opens a link in the browser (or the mail client).
 func srOpenLink(h Host, u string) {
-	if err := openurl.Open(u); err != nil {
-		h.Toast("Couldn't open the link: " + errText(err))
-	}
+	openurl.OpenExternal(u)
 }
 
 // srFeedbackDialog is search in channel's "Give feedback":

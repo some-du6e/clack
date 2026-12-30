@@ -42,12 +42,14 @@ import (
 	"github.com/some-du6e/clack/internal/i18n"
 	"github.com/some-du6e/clack/internal/imgcache" // registers WebP for image.DecodeConfig
 	"github.com/some-du6e/clack/internal/localimg"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/ui/icons"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/shortcut"
 	"github.com/some-du6e/clack/internal/ui/slackc"
 	"github.com/some-du6e/clack/internal/ui/theme"
 	"github.com/some-du6e/clack/internal/ui/uiguard"
+	"github.com/some-du6e/clack/internal/ui/videoplayer"
 )
 
 // Attachments: the + menu, file pickers, clipboard images and the chip row
@@ -72,6 +74,7 @@ const (
 	attMaxPixels = 80 << 20
 	attChipH     = 62  // dp, chip height (and image thumbnail side)
 	attCardW     = 240 // dp, file card width
+	attClipW     = 210 // dp, a pending clip's pillow: 184 + 2×12 + 2
 	attRadius    = 12  // dp, chip corner radius
 )
 
@@ -117,6 +120,24 @@ type attChip struct {
 	kind  attKind
 	// thumbURL is Slack's thumbnail of a restored file (draft_files.go).
 	thumbURL string
+	// server is a restored file's own (files.info, metaDone): Slack's
+	// PendingFile has the file object then, so its icon goes by its
+	// filetype (attIconArt). Guarded by attachments.mu.
+	server *richtext.File
+	// clip is a recorded voice clip's File fields (clips.go); nil for any
+	// other file.
+	clip *clipMeta
+	// ftype is its File's type, fixed when the chip is made (attFileType,
+	// out of attachments.mu: the OS lookup can read the registry, UTType or
+	// the XDG database), as Chromium fixes File.type when it makes the File
+	// and a plugin renaming the file leaves it; a file a draft named by id
+	// alone gets the server's mimetype when files.info answers (metaDone)
+	ftype string
+	// loading: a restored file the draft named by id alone, whose
+	// files.info is out (Slack's unknown file: MissingText bars over an
+	// exception tile); gone: it never came (a non-existent file: "This
+	// file was deleted."). Guarded by attachments.mu (draft_meta.go).
+	loading, gone bool
 
 	// pf is the eager upload as Slack's send sees it (its uploadPromise):
 	// the placeholder draws it and the share waits for it. nil for files
@@ -199,8 +220,12 @@ func (a *attachments) dropPreviews(chips ...*attChip) {
 // call from any goroutine except Layout, Menu and the picker modal, which
 // run on the UI goroutine.
 type attachments struct {
-	h    Host
-	core *core.App // the session the files were uploaded to
+	h Host
+	// the uploaded clips' player row (clips.go clipRow) and the window's
+	// players it's of; the UI goroutine's
+	clipPlayer *videoplayer.Row
+	clipCtl    *videoplayer.Controller
+	core       *core.App // the session the files were uploaded to
 
 	onChange func() // guarded by mu: the owning composer's attChanged (draft_files.go)
 
@@ -211,7 +236,14 @@ type attachments struct {
 
 	picking atomic.Bool
 	pasting atomic.Bool
-	browser *attBrowser // UI goroutine only
+	browser *attBrowser  // UI goroutine only
+	plus    *popups.Menu // the + menu last opened (UI goroutine only)
+	// plusOpen is ShortcutsMenuTriggerButton's S, the + drawn open: set
+	// when its menu opens (onPopoverOpen), cleared when it closes
+	// (onPopoverClose) or by a double click, but not when a click on the
+	// + toggles the menu shut, which never calls onPopoverClose (so the
+	// + stays turned then, as Slack's does). UI goroutine only.
+	plusOpen, plusToggling bool
 
 	// insertLink puts text linked to url at the owning composer's caret
 	// (the + menu's Workflow row, WorkflowItem)
@@ -238,10 +270,34 @@ func (a *attachments) Files() []core.UploadFile {
 	defer a.mu.Unlock()
 	var out []core.UploadFile
 	for _, c := range a.chips {
-		out = append(out, core.UploadFile{Name: c.name, Title: c.title, Data: c.data})
+		out = append(out, core.UploadFile{Name: c.name, Title: c.title, Data: c.data, Subtype: c.subtype(), Type: c.mime()})
 	}
 	return out
 }
+
+// subtype is the File's subtype ("slack_audio" for a recorded clip).
+func (c *attChip) subtype() string {
+	if c.clip != nil {
+		return c.clip.subtype
+	}
+	return ""
+}
+
+// mime is the upload part's type where the File has its own: a clip's is
+// the recorder's (audio/mp4, getAudioMIMEType's first in Chromium 156), not
+// the audio/x-m4a Chromium would give its .m4a name. "" elsewhere: the
+// part is typed by the name (slack.FileType).
+func (c *attChip) mime() string {
+	if c.clip != nil {
+		return c.clip.mime
+	}
+	return ""
+}
+
+// fileTypeLocked is c's File type (ftype). Layout and pendingLocked read
+// it every frame and never ask the OS: it was looked up once, before the
+// chip was made. Call with attachments.mu held.
+func (c *attChip) fileTypeLocked() string { return c.ftype }
 
 // sendBatch is what one send takes from the composer.
 type sendBatch struct {
@@ -272,7 +328,7 @@ func (a *attachments) takeForSend() (b sendBatch) {
 			c.pf.Title = c.title
 			b.pending = append(b.pending, c.pf)
 		default:
-			b.raw = append(b.raw, core.UploadFile{Name: c.name, Title: c.title, Data: c.data})
+			b.raw = append(b.raw, core.UploadFile{Name: c.name, Title: c.title, Data: c.data, Subtype: c.subtype(), Type: c.mime()})
 		}
 	}
 	a.chips, a.total = nil, 0
@@ -325,6 +381,7 @@ func (a *attachments) Add(name string, data []byte) { a.add(name, data) }
 func (a *attachments) add(name string, data []byte) bool {
 	name = attCleanName(name)
 	upload := a.h.Core() != nil // prepare uploads only with a core
+	ft := attFileType(name, "") // the OS lookup, before the lock
 	a.mu.Lock()
 	err := attCheckAdd(a.pendingLocked(), a.total, int64(len(data)))
 	var c *attChip
@@ -333,7 +390,7 @@ func (a *attachments) add(name string, data []byte) bool {
 		// corner spinner, isUploading): prepare runs on its own goroutine,
 		// which may start a frame or more later.
 		c = &attChip{id: int(attNextID.Add(1)), name: name, title: name, data: data, kind: attKindOf(name, data),
-			pf: core.NewPendingFile(name, name, data), preparing: upload, ptotal: int64(len(data))}
+			pf: core.NewPendingFile(name, name, data), preparing: upload, ptotal: int64(len(data)), ftype: ft}
 		a.chips = append(a.chips, c)
 		a.total += int64(len(data))
 	}
@@ -367,13 +424,13 @@ func (a *attachments) prepare(c *attChip) {
 	}
 	a.mu.Lock()
 	c.preparing, c.ptotal = true, int64(len(c.data))
-	name, data := c.name, c.data
+	name, data, sub, typ, ft := c.name, c.data, c.subtype(), c.mime(), c.fileTypeLocked()
 	a.mu.Unlock()
 	a.h.Invalidate()
 
 	// The name the file goes out under: Slack's upload reads File.name,
 	// which plugins may redefine (AnonymiseFileNames).
-	if n := uploadName(name, attMime(name)); n != name {
+	if n := uploadName(name, ft); n != name {
 		a.mu.Lock()
 		if c.title == c.name { // not renamed meanwhile
 			c.title = n
@@ -401,7 +458,7 @@ func (a *attachments) prepare(c *attChip) {
 		}
 	}
 	// addAndUploadPendingFile (AnonymizeFilenames renames the file here).
-	pu, err := prepareFile(context.Background(), coreAPI{a.h.Core()}, name, data, prog)
+	pu, err := prepareFile(context.Background(), coreAPI{a.h.Core()}, core.UploadFile{Name: name, Title: name, Data: data, Subtype: sub, Type: typ}, prog)
 	a.mu.Lock()
 	c.preparing = false
 	var p core.PreparedUpload
@@ -497,34 +554,19 @@ func attCleanName(name string) string {
 // toast shows s from any goroutine (via the composer's UI queue).
 func (a *attachments) toast(s string) { a.later(func() { a.h.Toast(s) }) }
 
-// later runs f on the UI goroutine at the next composer Layout.
-func (a *attachments) later(f func()) {
-	restoreQ.Lock()
-	restoreQ.fns = append(restoreQ.fns, f)
-	restoreQ.Unlock()
-	a.h.Invalidate()
-}
+// later runs f on the UI goroutine at the next composer Layout, while the
+// files' session lasts (laterFor).
+func (a *attachments) later(f func()) { laterFor(a.core, a.h, f) }
 
 // ---- file types ----
 
-// attKind is how a file is drawn: an image thumbnail or a card with a
-// colored type tile.
+// attKind is how a file is drawn: an image thumbnail, or a card with the
+// File's svgicon (attIconArt) over its type line.
 type attKind struct {
 	Label string // type line: "PDF", "Zip", "PNG"
-	Color uint32 // tile color
-	Icon  string // icons name for the tile
+	Icon  string // icons name for the in-app picker's row
 	Image bool   // decodable image: drawn as a thumbnail
 }
-
-const (
-	attBlue   = 0x1264a3
-	attRed    = 0xe01e5a
-	attGray   = 0x616061
-	attGreen  = 0x2bac76
-	attOrange = 0xe8912d
-	attPurple = 0x7c3085
-	attTeal   = 0x1d9bd1
-)
 
 var attLabels = map[string]string{
 	"pdf": "PDF", "zip": "Zip", "gz": "GZip", "tgz": "GZip", "jpg": "JPEG", "jpeg": "JPEG",
@@ -550,14 +592,10 @@ func attExtSet(s string) map[string]bool {
 var (
 	attImageExts   = attExtSet("png jpg jpeg gif webp bmp")
 	attPictureExts = attExtSet("heic heif tif tiff svg ico avif psd")
-	attArchiveExts = attExtSet("zip gz tgz tar 7z rar bz2 xz zst dmg iso")
-	attDocExts     = attExtSet("doc docx odt rtf pages")
 	attSheetExts   = attExtSet("xls xlsx ods csv tsv numbers")
-	attSlideExts   = attExtSet("ppt pptx odp key")
 	attVideoExts   = attExtSet("mp4 mov webm mkv avi m4v mpg mpeg wmv")
 	attAudioExts   = attExtSet("mp3 wav m4a ogg oga flac aac opus wma")
 	attCodeExts    = attExtSet("go py js mjs jsx ts tsx java c h cpp cc hpp cs rs rb php sh bash zsh swift kt sql json yaml yml toml xml html htm css")
-	attTextExts    = attExtSet("txt log md")
 )
 
 // attKindOf maps a file name (and its first bytes, for images with a wrong
@@ -571,34 +609,24 @@ func attKindOf(name string, data []byte) attKind {
 	if ext == "" {
 		label = "File"
 	}
-	k := attKind{Label: label, Color: attBlue, Icon: "files"}
+	k := attKind{Label: label, Icon: "files"}
 	switch {
 	case attImageExts[ext]:
-		k.Color, k.Icon, k.Image = attGreen, "image", true
+		k.Icon, k.Image = "image", true
 	case attPictureExts[ext]:
-		k.Color, k.Icon = attGreen, "image"
-	case ext == "pdf":
-		k.Color = attRed
-	case attArchiveExts[ext]:
-		k.Color = attGray
-	case attDocExts[ext]:
-		k.Color = attBlue
+		k.Icon = "image"
 	case attSheetExts[ext]:
-		k.Color, k.Icon = attGreen, "list-view"
-	case attSlideExts[ext]:
-		k.Color = attOrange
+		k.Icon = "list-view"
 	case attVideoExts[ext]:
-		k.Color, k.Icon = attPurple, "video"
+		k.Icon = "video"
 	case attAudioExts[ext]:
-		k.Color, k.Icon = attOrange, "volume"
+		k.Icon = "volume"
 	case attCodeExts[ext]:
-		k.Color, k.Icon = attTeal, "code"
-	case attTextExts[ext]:
-		k.Color = attGray
+		k.Icon = "code"
 	}
 	if !k.Image && len(data) > 0 {
 		if mt := http.DetectContentType(data[:min(len(data), 512)]); attDecodable(mt) {
-			k.Image, k.Color, k.Icon = true, attGreen, "image"
+			k.Image, k.Icon = true, "image"
 			if ext == "" {
 				k.Label = strings.ToUpper(strings.TrimPrefix(mt, "image/"))
 			}
@@ -738,7 +766,20 @@ type plusMenu struct {
 	snippet func()                // Text snippet: the snippet dialog
 	gif     func(image.Rectangle) // GIF: the GIF picker at the menu's target (nil: no GIF picker)
 	anchor  image.Rectangle       // the + button, window coordinates (Menu sets it)
+	// blocked is slackConnectFileSharingBlocked (rscm O, the + button's
+	// N): Upload from your computer is disabled, and the menu's scrim
+	// is up at once. restricted is isRestrictedExternalHuddle (uu7O f):
+	// no GIF and no Upload from your computer.
+	blocked, restricted bool
 }
+
+// plusScrimDelay is how long the + menu's scrim stays down once it opens:
+// ShortcutsMenuTriggerButton's effect sets the overlay
+// (.c-popover--shortcuts_menu_trigger_button, the window-wide layer a
+// click outside the menu hits) to height 0 for 250 ms when the menu
+// opens, unless N, so the second click of a double click reaches the
+// button. The menu itself shows and takes clicks meanwhile.
+const plusScrimDelay = 250 * time.Millisecond
 
 // gifNewBadge is how often the GIF row shows its "New" tag
 // (seen_gif_new_badge < 3).
@@ -752,7 +793,7 @@ func (a *attachments) plusMenuItems(pm plusMenu) []popups.MenuItem {
 	// "Ctrl+O" / "⌘O"
 	snippetKey, uploadKey := shortcut.FormatAsWritten("Mod+Shift+Enter"), shortcut.Format("Mod+O")
 	var items []popups.MenuItem
-	if pm.gif != nil {
+	if pm.gif != nil && !pm.restricted {
 		// nativeGifPickerEnabled: "GIF" (svgIcon gif) with EducationTag's
 		// micro "New" until seen_gif_new_badge reaches 3
 		it := popups.MenuItem{Label: i18n.T("menu_file", "GIF"), Icon: "gif", Do: func() { pm.gif(pm.anchor) }}
@@ -769,8 +810,17 @@ func (a *attachments) plusMenuItems(pm plusMenu) []popups.MenuItem {
 			items = append(items, *it)
 		}
 	}
-	return append(items, popups.MenuItem{Label: i18n.T("menu_file", "Upload from your computer"), Icon: "laptop", Hint: uploadKey, Do: a.Pick})
+	if pm.restricted {
+		return items
+	}
+	return append(items, popups.MenuItem{Label: i18n.T("menu_file", "Upload from your computer"), Icon: "laptop", Hint: uploadKey,
+		Disabled: pm.blocked, Do: func() { uploadFromComputer(a) }})
 }
+
+// uploadFromComputer is what Upload from your computer and the + button's
+// double click both run (onUploadFromComputerClick and E click the same
+// hidden file input): the file chooser. Tests hook it.
+var uploadFromComputer = (*attachments).Pick
 
 // Menu opens the + menu above the button; anchor is the button in window
 // coordinates.
@@ -791,7 +841,32 @@ func (a *attachments) Menu(anchor image.Rectangle, pm plusMenu) {
 		}
 	}
 	// the shortcuts menu's template menu is 360 wide
-	a.h.ShowOverlay(popups.NewMenuOpts(a.h, items, popups.MenuOpts{Anchor: anchor, Side: popups.Above, Width: 360}))
+	var m *popups.Menu
+	o := popups.MenuOpts{Anchor: anchor, Side: popups.Above, Width: 360, OnClose: func() {
+		if !a.plusToggling && (a.plus == nil || a.plus == m) {
+			a.plusOpen = false // onPopoverClose (D): x(false)
+		}
+	}}
+	if !pm.blocked {
+		o.ScrimAfter = plusScrimDelay
+	}
+	m = popups.NewMenuOpts(a.h, items, o)
+	a.plus, a.plusOpen = m, true // onPopoverOpen (L): x(true)
+	a.h.ShowOverlay(m)
+}
+
+// closePlusMenu closes the + menu if it's open and reports whether it
+// was: the trigger's toggle, which leaves plusOpen as it is.
+func (a *attachments) closePlusMenu() bool {
+	m := a.plus
+	a.plus = nil
+	if m == nil || m.Dismissed() {
+		return false
+	}
+	a.plusToggling = true
+	m.Dismiss()
+	a.plusToggling = false
+	return true
 }
 
 // ---- picking files ----
@@ -1023,6 +1098,10 @@ var (
 	errAttNoClipImage = errors.New("There's no image on the clipboard")
 	errAttClipTools   = errors.New("Pasting images needs xclip (X11) or wl-clipboard (Wayland)")
 	errAttClipNone    = errors.New("Pasting images isn't supported on this system yet")
+	// errAttClipBusy: another app kept the clipboard open (Windows:
+	// winclip.ErrBusy), or the main thread was too busy to read the
+	// pasteboard (macOS)
+	errAttClipBusy = errors.New("The clipboard is busy. Try pasting again.")
 )
 
 // PasteClipboardImage probes the system clipboard for an image (async) and
@@ -1062,6 +1141,43 @@ func (a *attachments) pasteImage(explicit bool) *filePaste {
 			case errors.Is(err, errAttTooBig):
 				a.toast(attRejectText(attPastedName(mime), err))
 			case explicit:
+				a.toast(err.Error())
+			}
+			return
+		}
+		a.add(attPastedName(mime), data)
+	}()
+	return fp
+}
+
+// pasteFromSnap is pasteImage for a paste whose clipboard was read in one
+// snapshot (pasteSnap): the same answer, from the snapshot's files and
+// picture.
+func (a *attachments) pasteFromSnap(s *pasteSnap) *filePaste {
+	if !a.pasting.CompareAndSwap(false, true) {
+		return nil
+	}
+	fp := newFilePaste()
+	go func() {
+		defer a.pasting.Store(false)
+		defer fp.decide(false)
+		<-s.done
+		if len(s.files) > 0 {
+			fp.decide(true)
+			a.addPaths(s.files)
+			return
+		}
+		data, mime, err := s.img, s.imgMime, s.imgErr
+		if err == nil && !strings.HasPrefix(http.DetectContentType(data), "image/") {
+			err = errAttNoClipImage
+		}
+		fp.decide(err == nil || errors.Is(err, errAttTooBig))
+		if err != nil {
+			switch {
+			case errors.Is(err, errAttTooBig):
+				a.toast(attRejectText(attPastedName(mime), err))
+			case errors.Is(err, errAttClipBusy):
+				// the paste read nothing: another app kept the clipboard open
 				a.toast(err.Error())
 			}
 			return
@@ -1211,14 +1327,22 @@ func (w *attCapped) Write(p []byte) (int, error) {
 
 type attView struct {
 	c         *attChip
-	name      string // the file name it uploads under
-	title     string // the name the chip shows
+	name      string         // the file name it uploads under
+	title     string         // the name the chip shows
+	typ       string         // its File's type (attFileType)
+	server    *richtext.File // a restored file's own (attChip.server)
 	thumb     paint.ImageOp
 	thumbPx   int
 	preparing bool
 	failed    bool
 	asImage   bool
-	size      int64 // bytes (or Slack's size of a restored file)
+	// pendingVideo, draftVideo and audio are maybeRenderImageFile's media
+	// tiles (attach_media.go): a video File uploaded this session, a
+	// restored playable video, a restored playable audio file
+	pendingVideo, draftVideo, audio bool
+	size                            int64 // bytes (or Slack's size of a restored file)
+	// loading and gone are the chip's (draft_meta.go)
+	loading, gone bool
 }
 
 // Layout draws the file gallery (zero size when empty): Slack's
@@ -1235,13 +1359,18 @@ func (a *attachments) Layout(gtx layout.Context) layout.Dimensions {
 	gifs := append([]*draftGif(nil), a.gifs...)
 	views := make([]attView, len(a.chips))
 	for i, c := range a.chips {
-		if c.kind.Image && !c.thumbBad && c.thumbPx != px && !c.thumbBusy {
+		asImage := c.kind.Image && !c.thumbBad && !c.loading && !c.gone
+		draftVideo := !asImage && c.draftVideoLocked()
+		// a draft video's thumb is its poster (thumb_video), cover
+		if (c.kind.Image || draftVideo && c.thumbURL != "") && !c.thumbBad && c.thumbPx != px && !c.thumbBusy {
 			c.thumbBusy = true
 			go a.makeThumb(c, px)
 		}
-		views[i] = attView{c: c, name: c.name, title: c.title, thumb: c.thumb, thumbPx: c.thumbPx,
+		views[i] = attView{c: c, name: c.name, title: c.title, typ: c.fileTypeLocked(), server: c.server, thumb: c.thumb, thumbPx: c.thumbPx,
 			preparing: c.preparing, failed: c.prepErr != nil && c.prepared == nil,
-			asImage: c.kind.Image && !c.thumbBad, size: c.size()}
+			asImage: asImage, size: c.size(), loading: c.loading, gone: c.gone,
+			pendingVideo: !asImage && c.pendingVideoLocked(), draftVideo: draftVideo,
+			audio: !asImage && c.clip == nil && c.restoredAudioLocked()}
 	}
 	a.mu.Unlock()
 
@@ -1255,8 +1384,11 @@ func (a *attachments) Layout(gtx layout.Context) layout.Dimensions {
 	avail := max(gtx.Constraints.Max.X-2*pad, px)
 	x, y := 0, 0
 	for _, v := range views {
-		w := px
-		if !v.asImage {
+		w := px // an image, PendingVideoFile and DraftVideoFile: 62px
+		switch {
+		case v.c.clip != nil || v.audio: // the pillow around the 184px audio player
+			w = min(gtx.Dp(attClipW), avail)
+		case !v.asImage && !v.pendingVideo && !v.draftVideo:
 			w = min(gtx.Dp(attCardW), avail)
 		}
 		if x > 0 && x+w > avail {
@@ -1317,6 +1449,14 @@ func (a *attachments) layoutChip(gtx layout.Context, v attView, sz image.Point) 
 			c.open.Add(gtx.Ops)
 			pointer.CursorPointer.Add(gtx.Ops)
 		}()
+	} else if v.pendingVideo {
+		a.drawPendingVideo(gtx, th, v, r, rad) // attach_media.go
+	} else if v.draftVideo {
+		a.drawDraftVideo(gtx, th, v, r, rad)
+	} else if c.clip != nil {
+		a.drawClipCard(gtx, th, v, r, rad) // clips.go
+	} else if v.audio {
+		a.drawAudioCard(gtx, th, v, r, rad)
 	} else {
 		a.drawCard(gtx, th, v, r, rad)
 	}
@@ -1371,19 +1511,24 @@ func (a *attachments) layoutChip(gtx layout.Context, v attView, sz image.Point) 
 		slackc.Component(gtx, "FileFieldset", attItem{a: a, v: v, sz: sz}, attItem.fieldsetProps, attItem.layoutFieldset)
 	}
 	tip := v.title
+	if v.loading { // nothing to name yet: no id in a tooltip either
+		tip = ""
+	}
 	if onBtn {
-		tip = attRemoveTip(v.name) // RemoveFileButton's tooltip
+		tip = attRemoveTip(c.subtype()) // RemoveFileButton's tooltip
 	}
 	popups.Tooltip(gtx, th, &c.tip, hovered, sz, popups.Above, tip, "")
 }
 
-// attRemoveTip is RemoveFileButton's tooltip.
-func attRemoveTip(name string) string {
-	m := attMime(name)
-	switch {
-	case strings.HasPrefix(m, "audio/"):
+// attRemoveTip is RemoveFileButton's tooltip (boot-shared 4dwn): by the
+// File's subtype (lqEY: audio_story, slack_audio, slack_name_pronunciation;
+// 7OiV: video_story, slack_video), not its type, so an uploaded .mp3 is a
+// file.
+func attRemoveTip(subtype string) string {
+	switch subtype {
+	case "audio_story", "slack_audio", "slack_name_pronunciation":
 		return "Remove audio clip"
-	case strings.HasPrefix(m, "video/"):
+	case "video_story", "slack_video":
 		return "Remove video clip"
 	}
 	return "Remove file"
@@ -1455,15 +1600,31 @@ func (a *attachments) drawCard(gtx layout.Context, th *theme.Theme, v attView, r
 	k := v.c.kind
 	fillRRect(gtx, r, rad, th.C.Bg)
 	strokeRRect(gtx, r, rad, max(1, gtx.Dp(1)), th.C.Border)
+	// c-pillow_file's 1px border and 12px padding: the icon 13px in, the
+	// text 12px after it; the two lines (22 + 18) centred down the card
+	inset := gtx.Dp(13)
 	pad := gtx.Dp(11)
-	tile := gtx.Dp(40)
-	fillRRect(gtx, image.Rect(pad, pad, pad+tile, pad+tile), gtx.Dp(8), rgb(k.Color))
-	ic := gtx.Dp(22)
-	offset(gtx, pad+(tile-ic)/2, pad+(tile-ic)/2, func(gtx layout.Context) layout.Dimensions {
-		return icons.Get(k.Icon)(gtx, unit.Dp(22), rgb(0xffffff))
+	tile := gtx.Dp(attIconPx) // FileEntityThumbnailIcon at medium (attach_icon.go)
+	if v.loading || v.gone {
+		a.drawMetaCard(gtx, th, v, inset, pad, tile, r)
+		return
+	}
+	// the file's IconThumbnail (an svgicon is its own rounded tile),
+	// centred down the card
+	lk := attIconLook(v, th.Dark)
+	offset(gtx, inset, (r.Dy()-tile)/2, func(gtx layout.Context) layout.Dimensions {
+		if lk.Art != "" {
+			return icons.Art(gtx, lk.Art, tile)
+		}
+		fillRRect(gtx, image.Rect(0, 0, tile, tile), gtx.Dp(8), lk.Bg)
+		ic := gtx.Dp(20)
+		offset(gtx, (tile-ic)/2, (tile-ic)/2, func(gtx layout.Context) layout.Dimensions {
+			return icons.Get(lk.Glyph)(gtx, unit.Dp(20), lk.Fg)
+		})
+		return layout.Dimensions{Size: image.Pt(tile, tile)}
 	})
-	tx := pad + tile + gtx.Dp(12)
-	tw := max(r.Dx()-tx-gtx.Dp(12), 0)
+	tx := inset + tile + gtx.Dp(12) // c-base_entity--medium's avatar: margin-right 12px
+	tw := max(r.Dx()-tx-inset, 0)
 	sh := th.Shaper
 	offset(gtx, tx, pad, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints = layout.Constraints{Max: image.Pt(tw, gtx.Dp(22))}
@@ -1539,7 +1700,8 @@ type attBrowser struct {
 	clicks  []widget.Clickable
 	list    layout.List
 	focused bool
-	reveal  bool // scroll the cursor into view
+	reveal  bool   // scroll the cursor into view
+	lastHit string // the entry the last click hit (doubleClicked)
 }
 
 func (a *attachments) openBrowser() {
@@ -1599,6 +1761,19 @@ func (b *attBrowser) confirm() {
 	if len(paths) > 0 {
 		go b.a.addPaths(paths)
 	}
+}
+
+// doubleClicked reports whether a click on entry i, the window's click n
+// of its run (Gio patch 48), double-clicks the entry: the run's last click
+// hit it too. A folder opens on its first click, so a double click's
+// second click lands on whatever entry the folder's listing puts under
+// the pointer, and a list that scrolled between the clicks moves another
+// entry there: such a click is a single one, not an attach.
+func (b *attBrowser) doubleClicked(i, n int) bool {
+	p := b.entries[i].path
+	dbl := n >= 2 && b.lastHit == p
+	b.lastHit = p
+	return dbl
 }
 
 // activate opens a folder or acts on a file; it reports whether the entry
@@ -1714,7 +1889,7 @@ clicks:
 				break
 			}
 			b.cursor = i
-			if b.activate(i, cl.NumClicks >= 2) {
+			if b.activate(i, b.doubleClicked(i, cl.NumClicks)) {
 				break clicks
 			}
 		}
@@ -1785,6 +1960,9 @@ clicks:
 	return layout.Dimensions{Size: image.Pt(w, total)}
 }
 
+// attPickerCursor is the in-app picker's cursor row (Slack's blue).
+const attPickerCursor = 0x1264a3
+
 func (b *attBrowser) row(gtx layout.Context, th *theme.Theme, i, w, h int) layout.Dimensions {
 	e := b.entries[i]
 	click := &b.clicks[i]
@@ -1794,7 +1972,7 @@ func (b *attBrowser) row(gtx layout.Context, th *theme.Theme, i, w, h int) layou
 		fg, sub := th.C.Fg, th.C.FgMuted
 		switch {
 		case cur:
-			fillRect(gtx, r, rgb(attBlue))
+			fillRect(gtx, r, rgb(attPickerCursor))
 			fg, sub = rgb(0xffffff), rgb(0xffffff)
 		case click.Hovered():
 			fillRect(gtx, r, th.C.BgHover)

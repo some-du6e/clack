@@ -21,6 +21,7 @@
 package imgcache
 
 import (
+	"bytes"
 	"container/list"
 	"context"
 	"crypto/sha256"
@@ -39,6 +40,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -52,6 +54,7 @@ import (
 	"github.com/some-du6e/clack/internal/imgcache/internal/webp"
 	"github.com/some-du6e/clack/internal/localimg"
 	"github.com/some-du6e/clack/internal/slack"
+	"github.com/some-du6e/clack/internal/slackasset"
 )
 
 // WebP is decoded by the vendored, budget-charging decoder in
@@ -83,6 +86,8 @@ type Fetcher func(ctx context.Context, url string) ([]byte, error)
 
 // Cache is safe for concurrent use.
 type Cache struct {
+	done       chan struct{} // closed by Close: sweepLoop returns
+	closeOnce  sync.Once
 	fetch      Fetcher
 	dir        string // the disk tier ("" for none); under mu
 	invalidate func()
@@ -91,10 +96,14 @@ type Cache struct {
 	written   int64 // bytes saved since the last trim (under mu)
 	trimming  bool
 
-	mu       sync.Mutex
-	entries  map[key]*list.Element
-	byURL    map[string]map[int]*list.Element // entries per URL, by size (derive)
-	lru      *list.List                       // front = most recent
+	mu      sync.Mutex
+	entries map[key]*list.Element
+	byURL   map[string]map[int]*list.Element // entries per URL, by size (derive)
+	// byFamily is the URLs byURL holds by picture: a member's or an
+	// app's image_24 … image_512 are one picture at other sizes
+	// (familyKey; deriveFamilyLocked)
+	byFamily map[string]map[string]bool
+	lru      *list.List // front = most recent
 	bytes    int
 	maxBytes int
 	inflight map[key]bool
@@ -136,6 +145,7 @@ type Cache struct {
 	gen      uint32
 	genEls   []*list.Element
 	genLoads []key
+	part     *PartImages // the part of the frame being laid out (BeginPart)
 
 	// the next repaints (anim.go wakeLocked): wake for a load's retry, a
 	// layout's worth (invalidate); animWake for an animation's next frame
@@ -351,6 +361,7 @@ func New(fetch Fetcher, diskDir string, invalidate func()) *Cache {
 		ctx:        context.Background(),
 		diskLimit:  DiskLimit,
 		animate:    true,
+		done:       make(chan struct{}),
 	}
 	go c.sweepLoop()
 	return c
@@ -464,9 +475,39 @@ func (c *Cache) trim(dir string) {
 func (c *Cache) sweepLoop() {
 	t := time.NewTicker(IdleAfter / 2)
 	defer t.Stop()
-	for range t.C {
-		c.sweep(time.Now().Add(-IdleAfter).UnixMilli())
+	for {
+		select {
+		case <-t.C:
+			c.sweep(time.Now().Add(-IdleAfter).UnixMilli())
+		case <-c.done:
+			return
+		}
 	}
+}
+
+// Close stops the cache's sweeps, its goroutine, for a cache nothing draws
+// from again: a finished App's (internal/ui's tests). The goroutine kept
+// the cache, every decoded image in it, reachable for good (ci-speed-3);
+// the process's own cache is never closed.
+func (c *Cache) Close() {
+	c.closeOnce.Do(func() {
+		if c.done != nil {
+			close(c.done)
+		}
+		// and the players: animSweep re-arms itself while any plays, and a
+		// kept one nothing draws any more plays for good, its timer (a
+		// runtime root) holding the cache and the window it repaints
+		// (ci-speed-3: a heap dump's commonest root once the rest went)
+		c.mu.Lock()
+		if c.animT != nil {
+			c.animT.Stop()
+			c.animT = nil
+		}
+		for e := range c.playing {
+			c.releaseLocked(e)
+		}
+		c.mu.Unlock()
+	})
 }
 
 // sweep drops entries last used before cutoff (unix milliseconds).
@@ -565,6 +606,25 @@ func (c *Cache) Get(url string, sizePx int) (paint.ImageOp, bool) {
 	return c.get(url, sizePx, false)
 }
 
+// Pixels returns the decoded RGBA pixels of the first frame for (url, sizePx)
+// if already loaded (non-blocking, caller must not mutate).
+func (c *Cache) Pixels(url string, sizePx int) (*image.RGBA, bool) {
+	if c == nil || url == "" {
+		return nil, false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el, ok := c.entries[key{url, sizePx}]
+	if !ok {
+		return nil, false
+	}
+	e := el.Value.(*entry)
+	if len(e.px) == 0 || e.px[0] == nil {
+		return nil, false
+	}
+	return e.px[0], true
+}
+
 func (c *Cache) get(url string, sizePx int, forced bool) (paint.ImageOp, bool) {
 	if c == nil || url == "" {
 		return paint.ImageOp{}, false
@@ -580,11 +640,17 @@ func (c *Cache) get(url string, sizePx int, forced bool) (paint.ImageOp, bool) {
 	} else {
 		e := c.deriveLocked(k)
 		if e == nil {
+			e = c.deriveFamilyLocked(k)
+		}
+		if e == nil {
 			c.startLocked(k, true)
 			if w, ok := c.waiting[k]; ok && w.gen != c.gen { // this frame's (FrameRedrawn)
 				w.gen = c.gen
 				c.waiting[k] = w
 				c.genLoads = append(c.genLoads, k)
+			}
+			if c.part != nil {
+				c.part.loads = append(c.part.loads, k)
 			}
 			return paint.ImageOp{}, false
 		}
@@ -603,9 +669,17 @@ func (c *Cache) get(url string, sizePx int, forced bool) (paint.ImageOp, bool) {
 	}
 	e := el.Value.(*entry)
 	e.used = now.UnixMilli()
+	if e.interim && !c.inflight[k] {
+		// a scaled copy whose exact load isn't out (it failed): asked for
+		// again once its retry is due (startLocked keeps a failure's wait)
+		c.startLocked(k, true)
+	}
 	if e.gen != c.gen { // this frame's (FrameRedrawn)
 		e.gen = c.gen
 		c.genEls = append(c.genEls, el)
+	}
+	if c.part != nil {
+		c.part.els = append(c.part.els, el)
 	}
 	if c.liveHeld && c.liveOps && e.frames > 1 && (c.animate || forced) {
 		// HoldLive (anim.go): its live op shows the held frame; nothing
@@ -1085,6 +1159,17 @@ func (c *Cache) putLocked(e *entry) {
 	if m == nil {
 		m = map[int]*list.Element{}
 		c.byURL[e.k.url] = m
+		if fk := familyKey(e.k.url); fk != "" {
+			if c.byFamily == nil {
+				c.byFamily = map[string]map[string]bool{}
+			}
+			f := c.byFamily[fk]
+			if f == nil {
+				f = map[string]bool{}
+				c.byFamily[fk] = f
+			}
+			f[e.k.url] = true
+		}
 	}
 	m[e.k.size] = el
 	c.bytes += e.n
@@ -1139,6 +1224,14 @@ func (c *Cache) dropLocked(el *list.Element) {
 		delete(m, e.k.size)
 		if len(m) == 0 {
 			delete(c.byURL, e.k.url)
+			if fk := familyKey(e.k.url); fk != "" {
+				if f := c.byFamily[fk]; f != nil {
+					delete(f, e.k.url)
+					if len(f) == 0 {
+						delete(c.byFamily, fk)
+					}
+				}
+			}
 		}
 	}
 	c.bytes -= e.n
@@ -1179,6 +1272,69 @@ func (c *Cache) deriveLocked(k key) *entry {
 	e.op = paint.NewImageOp(e.px[0])
 	return e
 }
+
+// deriveFamilyLocked makes k, for now, from the same picture at another
+// size the cache holds (another image_N of a member's or an app's: the
+// row's 72px avatar when the profile, the App pane or a hover card asks
+// for its 192px or 512px one), scaled at once; the exact image loads and
+// replaces it. Slack's avatars keep showing the picture they had while a
+// larger src loads (Karim, α.146: the App pane's icon "takes a bit to
+// load. should no loading bc it alr there from the message"). The largest
+// held size is the source.
+func (c *Cache) deriveFamilyLocked(k key) *entry {
+	if k.size <= 0 {
+		return nil
+	}
+	fk := familyKey(k.url)
+	if fk == "" {
+		return nil
+	}
+	var src *entry
+	for u := range c.byFamily[fk] {
+		if u == k.url {
+			continue
+		}
+		for _, el := range c.byURL[u] {
+			e := el.Value.(*entry)
+			if e.interim || len(e.px) == 0 || e.frames > 1 {
+				continue
+			}
+			if src == nil || e.size.X*e.size.Y > src.size.X*src.size.Y {
+				src = e
+			}
+		}
+	}
+	if src == nil || src.size.X*src.size.Y > deriveMaxPx {
+		return nil
+	}
+	e := &entry{k: k, used: time.Now().UnixMilli(), interim: true}
+	e.px = []*image.RGBA{Scale(src.px[0], k.size)}
+	e.size = e.px[0].Bounds().Size()
+	e.n = len(e.px[0].Pix)
+	e.op = paint.NewImageOp(e.px[0])
+	return e
+}
+
+// familyKey is the picture a sized avatar or icon URL is one size of
+// ("": not one): Slack's avatars.slack-edge.com images end in _<px> before
+// the extension (…_72.jpg, …_512.png), its ca.slack-edge.com ones in
+// -<px>, its default avatars in -<px>.png, and the in-repo fake's in
+// img/<px>x<px>/; image_original (_original, the full-size viewer's) is
+// the same picture too.
+func familyKey(u string) string {
+	if m := familySlackRe.FindStringSubmatch(u); m != nil {
+		return m[1] + "\x00" + m[2]
+	}
+	if m := familyFakeRe.FindStringSubmatch(u); m != nil {
+		return m[1] + "\x00" + m[2]
+	}
+	return ""
+}
+
+var (
+	familySlackRe = regexp.MustCompile(`^(https://(?:avatars|ca|a)\.slack-edge\.com/.+?)[_-](?:24|32|36|48|64|72|96|128|192|512|1024|original)(\.(?:png|jpe?g|gif|webp))?$`)
+	familyFakeRe  = regexp.MustCompile(`^(https?://(?:127\.0\.0\.1|localhost)(?::\d+)?/img/)\d+x\d+(/.+)$`)
+)
 
 // deriveMaxPx bounds the source pixels derive scales on the UI goroutine:
 // emoji and avatars, not photos.
@@ -1244,6 +1400,18 @@ func (c *Cache) loadFrom(k key, h held) (paint.ImageOp, image.Point, int, *gifSo
 func (c *Cache) decodeLoad(k key, data []byte, save func()) (paint.ImageOp, image.Point, int, *gifSource, []*image.RGBA, error) {
 	b := NewBudget()
 	defer b.Release()
+	if slackasset.IsSVG(k.url) {
+		// a bundled SVG (svg.go), drawn at the size asked for; only the
+		// shipped bytes, never ones fetched for that URL
+		if want, _ := slackasset.Get(k.url); !bytes.Equal(data, want) {
+			return paint.ImageOp{}, image.Point{}, 0, nil, nil, undecodable(errUnsupported)
+		}
+		rgba, err := rasterSVG(data, k.size, b)
+		if err != nil {
+			return paint.ImageOp{}, image.Point{}, 0, nil, nil, undecodable(err)
+		}
+		return paint.NewImageOp(rgba), rgba.Bounds().Size(), len(rgba.Pix), nil, []*image.RGBA{rgba}, nil
+	}
 	if isAnim(data) {
 		fail := func(err error) (paint.ImageOp, image.Point, int, *gifSource, []*image.RGBA, error) {
 			return paint.ImageOp{}, image.Point{}, 0, nil, nil, undecodable(budgetErr(err))
@@ -1391,11 +1559,18 @@ func checkSizeWithin(data []byte, maxPixels, maxSide int) error {
 // tier (a no-op for everything else, e.g. message images and files).
 func (c *Cache) raw(u string) ([]byte, func(), error) {
 	nop := func() {}
-	if localimg.Is(u) { // a file the viewer is uploading: memory only
+	if d, ok := strings.CutPrefix(u, pageData); ok { // a page's data: URL (dataurl.go): its own text, memory only
+		b, err := dataBody(d)
+		return b, nop, err
+	}
+	if localimg.Is(u) || localimg.IsBlob(u) { // a file being uploaded, or a plugin's object URL: memory only
 		if b, ok := localimg.Get(u); ok {
 			return b, nop, nil
 		}
 		return nil, nop, errors.New("imgcache: local image gone")
+	}
+	if b, ok := slackasset.Get(u); ok { // one of Slack's bundled assets: shipped
+		return b, nop, nil
 	}
 	c.mu.Lock()
 	dir := c.dir

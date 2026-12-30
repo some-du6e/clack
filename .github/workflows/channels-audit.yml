@@ -12,37 +12,6 @@ name: channels-audit
 # error toasts, temp_mute's "New" tag and the draft menu's picked draft.
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run channels-audit.yml --ref <branch>)
-    paths:
-      - "internal/ui/channel.go"
-      - "internal/ui/channel_move.go"
-      - "internal/ui/channels_audit_test.go"
-      - "internal/ui/joinpane.go"
-      - "internal/ui/views/details.go"
-      - "internal/ui/views/details_agents.go"
-      - "internal/ui/agents_channels_test.go"
-      - "internal/ui/agents_row_menu_test.go"
-      - "internal/ui/views/details_agents_menu.go"
-      - "internal/ui/popups/remove_member.go"
-      - "internal/ui/member_row_menu_test.go"
-      - "internal/ui/popups/channel_managers.go"
-      - "internal/core/channel_managers_edit.go"
-      - "internal/fakeslack/channel_managers.go"
-      - "internal/fakeslack/channel_agents.go"
-      - "internal/ui/views/directories.go"
-      - "internal/ui/views/spanline.go"
-      - "internal/ui/popups/actions_menus.go"
-      - "internal/ui/popups/notify_menu.go"
-      - "internal/ui/sidebar_filter.go"
-      - "internal/ui/sidebar_keys.go"
-      - "internal/ui/sidebar_organize*.go"
-      - "internal/ui/sidebar_draft*.go"
-      - "internal/ui/toast_slack.go"
-      - "internal/ui/popups/confirm_leave_channels.go"
-      - "internal/ui/composer/stash_draft.go"
-      - "internal/core/bulk_leave*.go"
-      - ".github/workflows/channels-audit.yml"
   workflow_dispatch:
 
 env:
@@ -60,6 +29,7 @@ concurrency:
 jobs:
   channels-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # budget: 1.5 x p95 (9.1 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

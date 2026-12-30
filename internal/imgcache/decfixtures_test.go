@@ -1,5 +1,13 @@
 package imgcache
 
+import (
+	"bytes"
+	"compress/lzw"
+	"compress/zlib"
+	"encoding/binary"
+	"hash/crc32"
+)
+
 // Synthetic image bytes crafted so a decode's dangerous allocation is the
 // dominant one: a grayscale PNG with tRNS (decodes to NRGBA, 4× the Gray),
 // a 16-bit interlaced PNG (8 B/px plus an image per Adam7 pass), a
@@ -11,15 +19,6 @@ package imgcache
 // 4th-component plane and the progressive coefficients as soon as it parses
 // the SOS header, before reading a single scan byte, so a header alone
 // drives exactly the allocations under test. Nothing here comes from Slack.
-
-import (
-	"bytes"
-	"compress/lzw"
-	"compress/zlib"
-	"encoding/binary"
-	"hash/crc32"
-)
-
 // ---- PNG ----
 
 // pngColor is a PNG colour type + bit depth.

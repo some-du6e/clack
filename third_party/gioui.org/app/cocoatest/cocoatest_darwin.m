@@ -143,6 +143,49 @@ void cocoatest_post_mouse(uintptr_t view, int down, CGFloat x, CGFloat y, int cl
 	}
 }
 
+void cocoatest_post_button(uintptr_t view, int button, int down, CGFloat x, CGFloat y, int clicks) {
+	@autoreleasepool {
+		NSWindow *w = windowOf(view);
+		if (w == nil || button < 0 || button > 2) {
+			return;
+		}
+		NSEventType types[3][2] = {
+			{NSEventTypeLeftMouseUp, NSEventTypeLeftMouseDown},
+			{NSEventTypeRightMouseUp, NSEventTypeRightMouseDown},
+			{NSEventTypeOtherMouseUp, NSEventTypeOtherMouseDown},
+		};
+		NSEvent *e = [NSEvent mouseEventWithType:types[button][down ? 1 : 0]
+										location:NSMakePoint(x, NSHeight(w.frame) - y)
+								   modifierFlags:0
+									   timestamp:[[NSProcessInfo processInfo] systemUptime]
+									windowNumber:w.windowNumber
+										 context:nil
+									 eventNumber:0
+									  clickCount:clicks
+										pressure:down ? 1.0 : 0.0];
+		[NSApp postEvent:e atStart:NO];
+	}
+}
+
+void cocoatest_post_moved(uintptr_t view, CGFloat x, CGFloat y) {
+	@autoreleasepool {
+		NSWindow *w = windowOf(view);
+		if (w == nil) {
+			return;
+		}
+		NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeMouseMoved
+										location:NSMakePoint(x, NSHeight(w.frame) - y)
+								   modifierFlags:0
+									   timestamp:[[NSProcessInfo processInfo] systemUptime]
+									windowNumber:w.windowNumber
+										 context:nil
+									 eventNumber:0
+									  clickCount:0
+										pressure:0];
+		[NSApp postEvent:e atStart:NO];
+	}
+}
+
 void cocoatest_press(uintptr_t view, int button) {
 	@autoreleasepool {
 		NSWindowButton kinds[3] = {NSWindowCloseButton, NSWindowMiniaturizeButton, NSWindowZoomButton};
@@ -181,6 +224,16 @@ int cocoatest_reopen(int visible, int *handled) {
 		*handled = 1;
 		return [del applicationShouldHandleReopen:NSApp hasVisibleWindows:visible != 0] ? 1 : 0;
 	}
+}
+
+void cocoatest_terminate(void) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		// terminate: from the run loop, as AppKit sends it for the Dock's
+		// Quit or a quit Apple Event: not inside this main-queue block,
+		// which would hold the serial main queue for as long as terminate:
+		// waits (NSTerminateLater), so no dispatched work could run
+		[NSApp performSelector:@selector(terminate:) withObject:nil afterDelay:0];
+	});
 }
 
 void cocoatest_post_did_become_active(void) {
@@ -579,6 +632,19 @@ int cocoatest_drawable_timeout(uintptr_t viewRef) {
 			return ((CAMetalLayer *)view.layer).allowsNextDrawableTimeout ? 1 : 0;
 		}
 		return 0;
+	}
+}
+
+int cocoatest_drawable_count(uintptr_t viewRef) {
+	@autoreleasepool {
+		NSView *view = (__bridge NSView *)(void *)viewRef;
+		if (![view.layer isKindOfClass:[CAMetalLayer class]]) {
+			return -1;
+		}
+		if (@available(macOS 10.13.2, *)) {
+			return (int)((CAMetalLayer *)view.layer).maximumDrawableCount;
+		}
+		return 3;
 	}
 }
 

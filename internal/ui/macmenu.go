@@ -7,8 +7,10 @@ import (
 	"gioui.org/io/event"
 	"gioui.org/layout"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/ui/menubar"
 	"github.com/some-du6e/clack/internal/ui/popups"
+	"github.com/some-du6e/clack/internal/ui/views"
 )
 
 // The macOS menu bar: Slack desktop's (4.53.276), whose menus come from two
@@ -77,7 +79,7 @@ func (a *App) macMenus() []menubar.Menu {
 			{ID: menuSignOutTeam, Title: "Sign Out", Do: on(a.signOut)}, // titled with the workspace (menuState)
 		}},
 		sep,
-		menubar.Item{ID: "menuitem-quit", Title: "Quit " + AppName, Key: "q", Mods: C, Do: a.Quit},
+		menubar.Item{ID: "menuitem-quit", Title: "Quit " + AppName, Key: "q", Mods: C, Do: func() { a.QuitBecause("Quit in the menu") }},
 	)
 	return []menubar.Menu{
 		{Title: AppName, Kind: "app", Items: app},
@@ -115,7 +117,7 @@ func (a *App) macMenus() []menubar.Menu {
 			{ID: "menuitem-zoom-out", Title: "Zoom Out", Key: "-", Mods: C, Forward: true, Do: on(func() { a.zoom(-1) })},
 		}},
 		{Title: "Go", Items: []menubar.Item{
-			{ID: "menuitem-switch-to-channel", Title: "Switch to Channel", Key: "k", Mods: C, Forward: true, Do: on(a.openSwitcher)},
+			{ID: "menuitem-switch-to-channel", Title: "Switch to Channel", Key: "t", Mods: C, Forward: true, Do: on(a.openSwitcher)},
 			sep,
 			{ID: "menuitem-all-unreads", Title: "All Unreads", Key: "a", Mods: S | C, Forward: true, Do: nav("unreads")},
 			{ID: "menuitem-threads", Title: "Threads", Key: "t", Mods: S | C, Forward: true, Do: nav("threads")},
@@ -173,7 +175,11 @@ const (
 
 // openInviteFromMenu is File > Invite People: the invite modal, with the
 // source Slack's click handler passes.
-func (a *App) openInviteFromMenu() { popups.OpenInviteModal(a, popups.InviteFromAppMenu) }
+func (a *App) openInviteFromMenu() {
+	if !a.singleUp(singleInvite) {
+		a.setSingle(singleInvite, popups.OpenInviteModal(a, popups.InviteFromAppMenu))
+	}
+}
 
 // fileMenuGates are getFileMenuItems' conditions, as far as Clack can
 // read them:
@@ -235,6 +241,10 @@ func (a *App) startMenuBar() {
 		return
 	}
 	a.mbar.on = true
+	menubar.OnInstalled(func(took time.Duration) { // main thread: hand it on
+		at := time.Now()
+		go applog.MarkAt("menu-bar", at, "in "+took.Round(100*time.Microsecond).String())
+	})
 	menubar.Install(a.macMenus(), func(route string) { a.Post(func() { a.Navigate(route) }) })
 	a.syncMenuBar()
 }
@@ -354,16 +364,37 @@ func (a *App) findInConversation() {
 	}
 }
 
-// findInThread is Mod+F under find_in_thread with the thread pane
-// focused (rn2N: getFocusedContainer() === Secondary showing a thread):
-// openThreadSearch, the pane's search bar. False otherwise: Mod+F is the
-// conversation's search.
+// findInThread is Mod+F under find_in_thread (boot-render's keyboard
+// shortcut): openThreadSearch, the thread's search bar, for the thread
+// of the focused view container (getFocusedContainer): the Secondary's
+// (the side pane), the Split's (the split view), or the Primary's on the
+// Activity tab (its own pane beside the inbox). False otherwise: Mod+F
+// is the conversation's search.
 func (a *App) findInThread() bool {
-	s := &a.secondary
-	if s.kind != secThread || !s.open() || !(s.keyFocus || s.findFocus) {
-		return false
+	if s := &a.secondary; s.kind == secThread && s.open() && (s.keyFocus || s.findFocus) {
+		return openFindIn(a.convos[s.channel+"/"+s.ts])
 	}
-	c := a.convos[s.channel+"/"+s.ts]
+	if a.splitFocus { // the key focus in the split view's thread (focus_container.go), not the last press's side
+		if r := a.splitTop(); r.Thread() != "" {
+			found := false
+			a.inPane(paneSplit, func() { found = openFindIn(a.convos[r.Channel()+"/"+r.Thread()]) })
+			if found {
+				return true
+			}
+		}
+	}
+	if a.actPaneFocus {
+		if v, ok := a.views[Route("activity")].(*views.Activity); ok {
+			if ch, ts := v.PaneThread(); ts != "" {
+				return openFindIn(a.convos[ch+"/"+ts])
+			}
+		}
+	}
+	return false
+}
+
+// openFindIn opens c's thread search bar (false: no thread there).
+func openFindIn(c *convo) bool {
 	if c == nil {
 		return false
 	}

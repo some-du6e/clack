@@ -72,6 +72,14 @@ static void cmdBufferWaitUntilCompleted(CFTypeRef cmdBufRef) {
 	}
 }
 
+// cmdBufferDone: the GPU is through with it, or gave up on it (Clack patch 75).
+static int cmdBufferDone(CFTypeRef cmdBufRef) {
+	@autoreleasepool {
+		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufRef;
+		return cmdBuf.status >= MTLCommandBufferStatusCompleted;
+	}
+}
+
 static CFTypeRef cmdBufferRenderEncoder(CFTypeRef cmdBufRef, CFTypeRef textureRef, MTLLoadAction act, float r, float g, float b, float a) {
 	@autoreleasepool {
 		id<MTLCommandBuffer> cmdBuf = (__bridge id<MTLCommandBuffer>)cmdBufRef;
@@ -581,17 +589,20 @@ type Backend struct {
 	queue    C.CFTypeRef
 	pixelFmt C.MTLPixelFormat
 
-	cmdBuffer     C.CFTypeRef
-	lastCmdBuffer C.CFTypeRef
-	renderEnc     C.CFTypeRef
-	computeEnc    C.CFTypeRef
-	blitEnc       C.CFTypeRef
+	cmdBuffer  C.CFTypeRef
+	renderEnc  C.CFTypeRef
+	computeEnc C.CFTypeRef
+	blitEnc    C.CFTypeRef
 
 	prog     *Program
 	topology C.MTLPrimitiveType
 
 	stagingBuf C.CFTypeRef
 	stagingOff int
+	// Clack patch 75: the frames the GPU may still be drawing, the oldest
+	// first, and the staging buffers of the ones it is through with
+	inFlight    []frameInFlight
+	freeStaging []C.CFTypeRef
 
 	indexBuf *Buffer
 
@@ -615,6 +626,33 @@ type Backend struct {
 	// rtSize is the open render pass's target's size, where known (Clack
 	// patch 46: the scissor stays inside it)
 	rtSize image.Point
+
+	// wrapped counts the textures ClackWrap made that aren't released yet
+	// (Clack patch 51)
+	wrapped int
+
+	// Clack patch 73: the path buffers and image textures released lately,
+	// for new ones to take, and the frames ended, which they age by
+	freeBufs freeList[int]
+	freeTexs freeList[texKey]
+	frameNo  uint64
+}
+
+// frameInFlight is a frame committed: its commands, and the staging buffer
+// they read its uploads from (0: it had none).
+type frameInFlight struct {
+	cmd, staging C.CFTypeRef
+}
+
+// keepStagingBytes is how big a staging buffer may be for more than one to
+// be kept for later frames.
+const keepStagingBytes = 4 << 20
+
+// texKey is what a pooled texture was made with (Clack patch 73).
+type texKey struct {
+	format        C.MTLPixelFormat
+	width, height int
+	mipmap        bool
 }
 
 // The render commands' opcodes, as renderEncReplay's enum.
@@ -726,6 +764,11 @@ type Texture struct {
 	height  int
 	mipmap  bool
 	foreign bool
+	// external is a texture someone else made (ClackWrap, Clack patch
+	// 50): retained until it's released
+	external bool
+	// format is a pooled texture's (Clack patch 73); 0: not pooled
+	format C.MTLPixelFormat
 }
 
 type Shader struct {
@@ -770,6 +813,10 @@ type Buffer struct {
 	size    int
 	buffer  C.CFTypeRef
 
+	// class is a pooled buffer's size on the GPU, which is larger than size
+	// (Clack patch 73); 0: not pooled.
+	class int
+
 	// store is the buffer contents for buffers not allocated on the GPU.
 	store []byte
 	// gen counts store's uploads: bytes sent to an encoder are still its
@@ -804,15 +851,17 @@ func newMetalDevice(api driver.Metal) (driver.Device, error) {
 		pixelFmt: C.MTLPixelFormat(api.PixelFormat),
 		bufSizes: make([]uint32, bufferUnits),
 	}
+	free := func(ref uintptr) {
+		C.CFRelease(C.CFTypeRef(ref))
+		b.apiCall()
+	}
+	b.freeBufs = freeList[int]{max: freeBufferBytes, drop: free}
+	b.freeTexs = freeList[texKey]{max: freeTextureBytes, drop: free}
 	return b, nil
 }
 
 func (b *Backend) BeginFrame(target driver.RenderTarget, clear bool, viewport image.Point) driver.Texture {
-	if b.lastCmdBuffer != 0 {
-		C.cmdBufferWaitUntilCompleted(b.lastCmdBuffer)
-		b.apiCall()
-		b.stagingOff = 0
-	}
+	b.settleFrames()
 	if target == nil {
 		return nil
 	}
@@ -874,6 +923,15 @@ func (b *Backend) CopyTexture(dst driver.Texture, dorig image.Point, src driver.
 
 func (b *Backend) EndFrame() {
 	b.endCmdBuffer(false)
+	b.frameNo++
+	b.freeBufs.age(b.frameNo)
+	b.freeTexs.age(b.frameNo)
+}
+
+// ClackTrim implements driver.ClackPool (Clack patch 73).
+func (b *Backend) ClackTrim() {
+	b.freeBufs.clear()
+	b.freeTexs.clear()
 }
 
 // ClackPartialOK implements driver.ClackPartial (Clack patch 46).
@@ -930,15 +988,66 @@ func (b *Backend) endCmdBuffer(wait bool) {
 	C.cmdBufferCommit(b.cmdBuffer)
 	b.apiCall()
 	if wait {
+		// the caller reads what they wrote out of the staging buffer, which
+		// is free for the next commands after it
 		C.cmdBufferWaitUntilCompleted(b.cmdBuffer)
 		b.apiCall()
-	}
-	if b.lastCmdBuffer != 0 {
-		C.CFRelease(b.lastCmdBuffer)
+		C.CFRelease(b.cmdBuffer)
 		b.apiCall()
+		b.cmdBuffer = 0
+		return
 	}
-	b.lastCmdBuffer = b.cmdBuffer
-	b.cmdBuffer = 0
+	b.inFlight = append(b.inFlight, frameInFlight{cmd: b.cmdBuffer, staging: b.stagingBuf})
+	b.cmdBuffer, b.stagingBuf, b.stagingOff = 0, 0, 0
+}
+
+// settleFrames lets go of the frames the GPU is through with, and waits for
+// the oldest ones while more than driver.ClackFramesInFlight are left
+// (Clack patch 75). With another's texture in use (ClackWrap: a video's) it
+// waits for them all: whoever made it may write the next picture into it
+// once a frame draws another.
+func (b *Backend) settleFrames() {
+	most := driver.ClackFramesInFlight
+	if b.wrapped > 0 {
+		most = 0
+	}
+	n := 0
+	for n < len(b.inFlight) {
+		f := b.inFlight[n]
+		b.apiCall()
+		if C.cmdBufferDone(f.cmd) == 0 {
+			if len(b.inFlight)-n <= most {
+				break
+			}
+			C.cmdBufferWaitUntilCompleted(f.cmd)
+			b.apiCall()
+			b.calls.Waits++
+		}
+		C.CFRelease(f.cmd)
+		b.apiCall()
+		b.recycleStaging(f.staging)
+		n++
+	}
+	if n > 0 {
+		b.inFlight = append(b.inFlight[:0], b.inFlight[n:]...)
+	}
+	if b.cmdBuffer == 0 {
+		b.stagingOff = 0 // what was read back through it (endCmdBuffer's wait)
+	}
+}
+
+// recycleStaging keeps a staging buffer no command reads any more: one of any
+// size, as Gio did, and small ones beside it.
+func (b *Backend) recycleStaging(buf C.CFTypeRef) {
+	if buf == 0 {
+		return
+	}
+	if len(b.freeStaging) > 0 && len(bufferStore(buf)) > keepStagingBytes {
+		C.CFRelease(buf)
+		b.apiCall()
+		return
+	}
+	b.freeStaging = append(b.freeStaging, buf)
 }
 
 func (b *Backend) Caps() driver.Caps {
@@ -957,11 +1066,18 @@ func (b *Backend) IsTimeContinuous() bool {
 }
 
 func (b *Backend) Release() {
+	b.ClackTrim()
 	if b.cmdBuffer != 0 {
 		C.CFRelease(b.cmdBuffer)
 	}
-	if b.lastCmdBuffer != 0 {
-		C.CFRelease(b.lastCmdBuffer)
+	for _, f := range b.inFlight { // the commands hold what they use
+		C.CFRelease(f.cmd)
+		if f.staging != 0 {
+			C.CFRelease(f.staging)
+		}
+	}
+	for _, s := range b.freeStaging {
+		C.CFRelease(s)
 	}
 	if b.stagingBuf != 0 {
 		C.CFRelease(b.stagingBuf)
@@ -1024,8 +1140,23 @@ func (b *Backend) NewTexture(format driver.TextureFormat, width, height int, min
 	if mipmap {
 		mipmapped = 1
 	}
-	tex := C.newTexture(b.dev, C.NSUInteger(width), C.NSUInteger(height), mformat, usage, mipmapped)
-	b.apiCall()
+	// Clack patch 73: an image's texture takes the place of one of its
+	// kind released lately. Its last commands are ahead of the upload that
+	// fills it, on the same queue, and Metal keeps the two apart.
+	var pooled C.MTLPixelFormat
+	var tex C.CFTypeRef
+	if usage == C.MTLTextureUsageShaderRead && driver.ClackPoolResources {
+		pooled = mformat
+		if t, ok := b.freeTexs.take(texKey{mformat, width, height, mipmap}); ok {
+			tex = C.CFTypeRef(t)
+			b.calls.Reused++
+		}
+	}
+	if tex == 0 {
+		tex = C.newTexture(b.dev, C.NSUInteger(width), C.NSUInteger(height), mformat, usage, mipmapped)
+		b.apiCall()
+		b.calls.Made++
+	}
 	if tex == 0 {
 		return nil, errors.New("metal: [MTLDevice newTextureWithDescriptor:] failed")
 	}
@@ -1034,7 +1165,7 @@ func (b *Backend) NewTexture(format driver.TextureFormat, width, height int, min
 		C.CFRelease(tex)
 		return nil, errors.New("metal: [MTLDevice newSamplerStateWithDescriptor:] failed")
 	}
-	return &Texture{backend: b, texture: tex, sampler: s, width: width, height: height, mipmap: mipmap}, nil
+	return &Texture{backend: b, texture: tex, sampler: s, width: width, height: height, mipmap: mipmap, format: pooled}, nil
 }
 
 func samplerFilterFor(f driver.TextureFilter) (C.MTLSamplerMinMagFilter, C.MTLSamplerMipFilter) {
@@ -1126,6 +1257,7 @@ func vertFormatFor(f shader.InputLocation) C.MTLVertexFormat {
 func pixelFormatFor(f driver.TextureFormat) C.MTLPixelFormat {
 	switch f {
 	case driver.TextureFormatFloat:
+		driver.ClackCoverageBits.Store(16) // for Clack patch 62's ring tests
 		return C.MTLPixelFormatR16Float
 	case driver.TextureFormatRGBA8:
 		return C.MTLPixelFormatRGBA8Unorm
@@ -1145,9 +1277,20 @@ func (b *Backend) NewBuffer(typ driver.BufferBinding, size int) (driver.Buffer, 
 	if size <= 4096 && typ&(driver.BufferBindingShaderStorageWrite|driver.BufferBindingIndices) == 0 {
 		return &Buffer{size: size, store: make([]byte, size)}, nil
 	}
-	buf := C.newBuffer(b.dev, C.NSUInteger(size), C.MTLResourceStorageModePrivate)
+	// Clack patch 73: a path's buffer takes the place of one released
+	// lately, as a texture does (NewTexture)
+	class := 0
+	if typ == driver.BufferBindingVertices && driver.ClackPoolResources {
+		class = bufferClass(size)
+		if buf, ok := b.freeBufs.take(class); ok {
+			b.calls.Reused++
+			return &Buffer{backend: b, size: size, class: class, buffer: C.CFTypeRef(buf)}, nil
+		}
+	}
+	buf := C.newBuffer(b.dev, C.NSUInteger(max(size, class)), C.MTLResourceStorageModePrivate)
 	b.apiCall()
-	return &Buffer{backend: b, size: size, buffer: buf}, nil
+	b.calls.Made++
+	return &Buffer{backend: b, size: size, class: class, buffer: buf}, nil
 }
 
 func (b *Backend) NewImmutableBuffer(typ driver.BufferBinding, data []byte) (driver.Buffer, error) {
@@ -1315,6 +1458,10 @@ func (b *Backend) DispatchCompute(x, y, z int) {
 }
 
 func (b *Backend) stagingBuffer(size int) (C.CFTypeRef, int) {
+	if n := len(b.freeStaging); b.stagingBuf == 0 && n > 0 { // Clack patch 75
+		b.stagingBuf, b.stagingOff = b.freeStaging[n-1], 0
+		b.freeStaging = b.freeStaging[:n-1]
+	}
 	if b.stagingBuf == 0 || b.stagingOff+size > len(bufferStore(b.stagingBuf)) {
 		if b.stagingBuf != 0 {
 			C.CFRelease(b.stagingBuf)
@@ -1372,7 +1519,18 @@ func (t *Texture) Release() {
 	if t.foreign {
 		panic("metal: release of external texture")
 	}
-	C.CFRelease(t.texture)
+	if t.external {
+		t.backend.wrapped-- // ClackWrap's retain, released below
+	}
+	if b := t.backend; t.format != 0 && b.freeTexs.max > 0 {
+		bytes := int64(t.width) * int64(t.height) * 4
+		if t.mipmap {
+			bytes += bytes / 3
+		}
+		b.freeTexs.put(texKey{t.format, t.width, t.height, t.mipmap}, uintptr(t.texture), bytes, b.frameNo)
+	} else {
+		C.CFRelease(t.texture)
+	}
 	// the sampler is the backend's, shared (Clack patch 37)
 	*t = Texture{}
 }
@@ -1660,7 +1818,9 @@ func bufferSlice(buf C.CFTypeRef, off, len int) []byte {
 }
 
 func (b *Buffer) Release() {
-	if b.buffer != 0 {
+	if b.class != 0 && b.backend.freeBufs.max > 0 {
+		b.backend.freeBufs.put(b.class, uintptr(b.buffer), int64(b.class), b.backend.frameNo)
+	} else if b.buffer != 0 {
 		C.CFRelease(b.buffer)
 		if b.backend != nil {
 			b.backend.apiCall()

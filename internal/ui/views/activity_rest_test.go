@@ -39,7 +39,7 @@ func actTabsNow(v *Activity) string { return strings.Join(v.tabs.Labels, ",") }
 // counts; a checkbox picks, Shift picks the range; "Select everything in
 // All" turns on server-side select-all, whose "Clear everything" sends the
 // view's filters to activity.clearAll.
-func TestActivityTriageLikeSlack(t *testing.T) {
+func testActivityTriageLikeSlack(t *testing.T) {
 	v, h, e, fs := vaFakeActivity(t, false)
 	v.selC[3].Click() // Custom select
 	e.frame()
@@ -114,7 +114,7 @@ func TestActivityTriageLikeSlack(t *testing.T) {
 // The bulk buttons write once with every entry; Clear has no toast with
 // the activity inbox; "Mark selected as unread" only with the
 // experiment.
-func TestActivityBulkWritesLikeSlack(t *testing.T) {
+func testActivityBulkWritesLikeSlack(t *testing.T) {
 	v, h, e, fs := vaFakeActivity(t, false)
 	keys := v.listKeys()
 	v.pickRow(keys[0], false)
@@ -151,7 +151,7 @@ func TestActivityBulkWritesLikeSlack(t *testing.T) {
 // (activity.views.create) shown at once; "Create a new view" saves its
 // own filters; Rename and Delete go through activity.views.update /
 // delete; Hide view hides a default tab, which the "+" menu brings back.
-func TestActivityCustomViewsLikeSlack(t *testing.T) {
+func testActivityCustomViewsLikeSlack(t *testing.T) {
 	v, h, e, fs := vaFakeActivity(t, false)
 	e.until(t, "the saved views", func() bool { return v.viewsLoaded })
 	if got := actTabsNow(v); got != "All,DMs,Mentions,Threads" {
@@ -318,7 +318,7 @@ func TestActivityCustomViewsLikeSlack(t *testing.T) {
 // sort, asks for priority_unreads_first_v1 and lists the unread VIP
 // items under "VIP unreads", then "Everything else"; Density writes the
 // global density.
-func TestActivityVIPAndSortLikeSlack(t *testing.T) {
+func testActivityVIPAndSortLikeSlack(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	if err := v.h.Core().AddVIP(context.Background(), "U0FAKE00001"); err != nil {
 		t.Fatal(err)
@@ -400,7 +400,7 @@ func TestActivityVIPAndSortLikeSlack(t *testing.T) {
 // The list's keys: Down focuses the first row and moves on, Enter opens
 // the focused one, U marks it read or unread, X picks it, C clears it,
 // ⌘Z restores it, Alt+Down opens the next row.
-func TestActivityKeyboardLikeSlack(t *testing.T) {
+func testActivityKeyboardLikeSlack(t *testing.T) {
 	v, _, e, fs := vaFakeActivity(t, false)
 	keys := v.listKeys()
 	press := func(name key.Name, mods key.Modifiers) {
@@ -525,7 +525,7 @@ func TestActivityLiveUpdatesLikeSlack(t *testing.T) {
 // read the sidebar's sections from a core snapshot (Karim's 4.4 s freeze
 // on the Activity page, 2026-11-15, was inside one), and exist only once
 // the menu is drawn open.
-func TestActivityPlusRowsOnlyWhileOpen(t *testing.T) {
+func testActivityPlusRowsOnlyWhileOpen(t *testing.T) {
 	v, _, e, _ := vaFakeActivity(t, false)
 	e.until(t, "the saved views", func() bool { return v.viewsLoaded })
 	for i := 0; i < 5; i++ {
@@ -538,5 +538,21 @@ func TestActivityPlusRowsOnlyWhileOpen(t *testing.T) {
 	e.frame()
 	if v.menu != actMenuPlus || len(v.plusC) == 0 {
 		t.Fatalf("the open menu: menu %d, %d rows", v.menu, len(v.plusC))
+	}
+}
+
+func TestActivityViewsAndKeys(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"CustomViewsLikeSlack", testActivityCustomViewsLikeSlack},
+		{"BulkWritesLikeSlack", testActivityBulkWritesLikeSlack},
+		{"KeyboardLikeSlack", testActivityKeyboardLikeSlack},
+		{"TriageLikeSlack", testActivityTriageLikeSlack},
+		{"VIPAndSortLikeSlack", testActivityVIPAndSortLikeSlack},
+		{"DiscardChangesLikeSlack", testActivityDiscardChangesLikeSlack},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

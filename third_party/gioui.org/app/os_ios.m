@@ -298,6 +298,10 @@ void gio_setDisplayLinkDisplay(CFTypeRef dl, uint64_t did) {
 	// Nothing to do on iOS.
 }
 
+double gio_displayLinkPeriod(CFTypeRef dl) {
+	return 0; // only macOS's window asks (Clack patch 71)
+}
+
 void gio_hideCursor() {
 	// Not supported.
 }

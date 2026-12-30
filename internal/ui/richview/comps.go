@@ -152,20 +152,20 @@ func (c *compBox) origin() image.Rectangle {
 // mediaNote is the media part of the card being laid out: its box and
 // the primitives from f0/b0/i0 on (fixedMedia, read by compBlock).
 type mediaNote struct {
-	set        bool
-	r          image.Rectangle
-	radii      [4]int
-	f0, b0, i0 int
-	f1, b1, i1 int
+	set            bool
+	r              image.Rectangle
+	radii          [4]int
+	f0, b0, i0, o0 int
+	f1, b1, i1, o1 int
 }
 
 // noteMedia records the media part fixedMedia just drew (its primitives
 // from f0/b0/i0 to now) while a card lays out as a component.
-func (l *lay) noteMedia(r image.Rectangle, radii [4]int, f0, b0, i0 int) {
+func (l *lay) noteMedia(r image.Rectangle, radii [4]int, f0, b0, i0, o0 int) {
 	if !l.inAtt || l.mode&modeAtts == 0 {
 		return
 	}
-	l.media = mediaNote{set: true, r: r, radii: radii, f0: f0, b0: b0, i0: i0, f1: len(l.d.frags), b1: len(l.d.boxes), i1: len(l.d.imgs)}
+	l.media = mediaNote{set: true, r: r, radii: radii, f0: f0, b0: b0, i0: i0, o0: o0, f1: len(l.d.frags), b1: len(l.d.boxes), i1: len(l.d.imgs), o1: len(l.d.overlayIcons)}
 }
 
 // compState is what a component's plugin tree told the layout, kept
@@ -234,11 +234,11 @@ func (l *lay) compBlock(b *richtext.Block, x, y, w int) int {
 		bb.Att = &a
 		b = &bb
 	}
-	f0, b0, i0 := len(l.d.frags), len(l.d.boxes), len(l.d.imgs)
+	f0, b0, i0, o0 := len(l.d.frags), len(l.d.boxes), len(l.d.imgs), len(l.d.overlayIcons)
 	l.inAtt, l.authorImg, l.titleFrags, l.media = true, 0, [2]int{}, mediaNote{}
 	h := l.attachment(b, x, y, w)
 	l.inAtt = false
-	l.tagFrom(tag, f0, b0, i0)
+	l.tagFrom(tag, f0, b0, i0, o0)
 	if m := l.media; m.set {
 		// the card's media: its own component (AttachmentMedia), drawn by
 		// the card inside MessageAttachment's tree, so a plugin's patch
@@ -252,6 +252,9 @@ func (l *lay) compBlock(b *richtext.Block, x, y, w int) int {
 		}
 		for i := m.i0; i < m.i1; i++ {
 			l.d.imgs[i].comp = mt
+		}
+		for i := m.o0; i < m.o1; i++ {
+			l.d.overlayIcons[i].comp = mt
 		}
 		l.d.comps[tag-1].media = mt
 		l.media = mediaNote{}
@@ -277,17 +280,20 @@ func (l *lay) compBlock(b *richtext.Block, x, y, w int) int {
 func (l *lay) compFile(b *richtext.Block, x, y, w int) int {
 	tag := l.addComp(compBox{kind: compFile, att: b})
 	cs := l.compState(tag)
-	f0, b0, i0 := len(l.d.frags), len(l.d.boxes), len(l.d.imgs)
+	f0, b0, i0, o0 := len(l.d.frags), len(l.d.boxes), len(l.d.imgs), len(l.d.overlayIcons)
 	l.inAtt = true
-	h := l.file(b.File, x, y, w)
+	h := l.filePending(b.File, x, y, w, func() int { return l.file(b.File, x, y, w) })
 	l.inAtt = false
-	l.tagFrom(tag, f0, b0, i0)
+	l.tagFrom(tag, f0, b0, i0, o0)
 	l.d.comps[tag-1].r = image.Rect(x, y, x+w, y+h)
 	return max(0, h+cs.extra)
 }
 
-// tagFrom marks the primitives added since f0/b0/i0 as component tag's.
-func (l *lay) tagFrom(tag int16, f0, b0, i0 int) {
+// tagFrom marks the primitives added since f0/b0/i0/o0 as component tag's.
+func (l *lay) tagFrom(tag int16, f0, b0, i0, o0 int) {
+	for i := o0; i < len(l.d.overlayIcons); i++ {
+		l.d.overlayIcons[i].comp = tag
+	}
 	for i := f0; i < len(l.d.frags); i++ {
 		l.d.frags[i].comp = tag
 	}
@@ -419,7 +425,16 @@ func (c *compRef) paint(gtx layout.Context, s slackc.Styled) layout.Dimensions {
 	}
 	o := b.origin()
 	t := op.Offset(o.Min.Mul(-1)).Push(gtx.Ops)
-	c.v.paint(gtx.Ops, c.st, int16(c.i+1), fg)
+	c.v.paintBelow(gtx.Ops, c.st, int16(c.i+1))
+	if c.v.selA != c.v.selB && (b.kind == compUser || b.kind == compChannel) {
+		// the selection over the pill's fill, under its text, as
+		// Chromium paints ::selection with the text: the component draws
+		// its fill after the view's selection pass, which it hid
+		// (Karim, 2026-12-18: a selected @mention or #channel showed no
+		// highlight)
+		c.v.paintSelectionComp(gtx, c.st, int16(c.i+1))
+	}
+	c.v.paintAbove(gtx.Ops, c.st, int16(c.i+1), fg)
 	t.Pop()
 	if b.media > 0 {
 		c.layoutCardMedia(gtx, b)
@@ -630,7 +645,7 @@ func (c *compRef) attachmentProps() slackc.Props {
 		"blocksContainerContext": "message", "className": "c-message_attachment", "fromUrl": a.FromURL, "originalUrl": a.FromURL,
 		"serviceName": a.ServiceName, "serviceIcon": a.ServiceIcon, "authorLink": a.AuthorLink, "authorName": a.AuthorName,
 		"text": richtext.PlainText(richtext.Doc{Blocks: a.Text}), "fallback": richtext.SpansText(a.Title)}
-	if id := slackUserID(a.AuthorLink); id != "" {
+	if id := firstNonEmpty(a.AuthorID, slackUserID(a.AuthorLink)); id != "" {
 		p["authorId"] = id
 	}
 	c.mediaInto(p)
@@ -944,6 +959,9 @@ func (c *compRef) fileProps() slackc.Props {
 func slackcFile(f *richtext.File) slackc.Props {
 	p := slackc.Props{"id": f.ID, "name": f.Name, "title": f.Title, "mimetype": f.Mime, "filetype": f.Type,
 		"pretty_type": f.PrettyType, "size": f.Size, "url_private": f.URL, "permalink": f.Permalink}
+	if f.User != "" { // BetterBlock hides a blocked uploader's files
+		p["user"] = f.User
+	}
 	if f.Thumb != nil {
 		p["thumb_360"] = f.Thumb.URL
 	}

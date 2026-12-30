@@ -30,6 +30,20 @@ func Put(data []byte) string {
 	return u
 }
 
+// BlobScheme prefixes the object URLs plugin code makes
+// (URL.createObjectURL), held here so <img> can draw them.
+const BlobScheme = "blob:clack/"
+
+// IsBlob reports whether u is a plugin's object URL.
+func IsBlob(u string) bool { return strings.HasPrefix(u, BlobScheme) }
+
+// PutBlob stores data under the object URL u. Drop it on revoke.
+func PutBlob(u string, data []byte) {
+	mu.Lock()
+	files[u] = data
+	mu.Unlock()
+}
+
 // Get returns the bytes stored under u.
 func Get(u string) ([]byte, bool) {
 	mu.Lock()

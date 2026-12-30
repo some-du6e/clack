@@ -11,8 +11,10 @@ import (
 	"gioui.org/layout"
 	"gioui.org/op"
 
+	"github.com/some-du6e/clack/internal/applog"
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/imgcache"
+	"github.com/some-du6e/clack/internal/localimg"
 	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/clipimg"
@@ -54,7 +56,12 @@ const (
 // reach it) under the hover toolbar's group.
 func NewMessageContextMenu(h Host, at image.Point, m core.Message, where MessageContext, o MessageMenuOpts) *Menu {
 	o.Where = where
-	items := append(ctxHoverItems(h, at, m, where, o), Sep())
+	// the first group, then the menu (an ephemeral message has no first
+	// group: no separator above the menu)
+	items := ctxHoverItems(h, at, m, where, o)
+	if len(items) > 0 {
+		items = append(items, Sep())
+	}
 	items = append(items, actMessageItems(h, m, o)...)
 	a := pointRect(at)
 	p := actMenuProps(m, a)
@@ -92,22 +99,33 @@ func ctxHoverItems(h Host, at image.Point, m core.Message, where MessageContext,
 	ch, ts := m.Channel, m.TS
 	// canAddReaction (vtEK): a canvas comment follows the canvas's access;
 	// a comment thread's root takes none in its thread (ThreadRootCanvas)
-	react := !m.System && (h.Core() == nil || h.Core().CanAddReaction(&m)) && !(where == InThread && m.IsCommentRoot())
+	// (isActionable: never an ephemeral, temporary or tombstoned message)
+	app := h.Core()
+	// BJVv asks canAddReaction alone, which has no automated-message case:
+	// a join or a topic change gets Add reaction… here too
+	react := (app == nil && actionable(nil, &m) || app != nil && app.CanAddReaction(&m)) && !(where == InThread && m.IsCommentRoot())
 	if react {
 		items = append(items, MenuItem{Action: "add_reaction", Label: "Add reaction…", Icon: "add-reaction", Hint: nsMessage.T("R"), Keys: KeyReact, Do: func() {
 			h.ShowOverlay(NewReactionPicker(h, at, ch, ts, m.ThreadTS, nil))
 		}}.In(nsMessage))
 	}
-	if where != InThread {
-		isReply := m.ThreadTS != "" && m.ThreadTS != m.TS
-		label := "Reply in thread"
-		switch {
-		case where == InThreadsView:
-			label = "View thread"
-		case m.ReplyCount > 0 || isReply:
-			label = "Reply to thread"
-		}
+	// the thread action (LKNk, actions_rules.go): none in the thread pane
+	// or where canStartOrOpenThread is false (an ephemeral message without
+	// replies)
+	if label, ok := ThreadAction(h.Core(), &m, where); ok {
 		items = append(items, MenuItem{Action: "comment", Label: label, Icon: "threads", Hint: nsMessage.T("T"), Keys: KeyComment, Do: func() {
+			// the comment thunk (0yz+, default branch): setFocusInput for
+			// channel-(threadTs || ts), then the thread opens. The
+			// threadTs is the one the menu's container passes: none from a
+			// channel's list (AEjl), so a broadcast reply's key is its own
+			// ts and its parent's box stays unfocused, as in Slack; the
+			// Threads view passes the row's thread (aQNV). Not the wrap
+			// props' threadTs, which Clack sets for any reply.
+			key := ts
+			if where == InThreadsView && m.ThreadTS != "" {
+				key = m.ThreadTS
+			}
+			SetThreadFocusInput(h, ch, key)
 			if o.OnReply != nil {
 				o.OnReply()
 				return
@@ -131,6 +149,20 @@ func ctxHoverItems(h Host, at image.Point, m core.Message, where MessageContext,
 	// to-do, else "Add to-do", one action id for both (boot-shared:
 	// `{id: addToLaterTodos, name: S ? "Complete to-do" : "Add to-do"}`;
 	// clear_later_todo is Slack's separate, danger "Clear to-do")
+	if SaveInTodoSlot(h.Core()) {
+		// later_todos off: the slot is aHFc's later ("Save for later",
+		// "Remove from Later"), its key A
+		if SaveShown(h.Core(), &m) {
+			sa := SaveActionFor(h.Core(), &m)
+			items = append(items, MenuItem{Action: "later", Label: sa.Label, Icon: sa.Icon, Hint: nsSaved.T("A"), Keys: KeySave, Do: func() {
+				RunSaveAction(h, m)
+			}}.In(nsSaved))
+		}
+		return withFrecency(items)
+	}
+	if !TodoShown(h.Core(), &m) { // on3u: none on an ephemeral or automated message
+		return withFrecency(items)
+	}
 	ta := TodoActionFor(h.Core(), &m)
 	todo := MenuItem{Action: "add_to_later_todos", Label: ta.Label, Icon: ta.MenuIcon, Hint: nsSaved.T("A"), Keys: KeyLaterTodos}.In(nsSaved)
 	todo.Do = func() {
@@ -140,7 +172,7 @@ func ctxHoverItems(h Host, at image.Point, m core.Message, where MessageContext,
 		}
 		RunTodoAction(h, m)
 	}
-	return append(items, todo)
+	return withFrecency(append(items, todo))
 }
 
 // LinkMenu is what NewLinkMenu needs.
@@ -185,22 +217,55 @@ func NewLinkMenu(h Host, at image.Point, l LinkMenu) *Menu {
 	}
 	if l.Image != "" {
 		items = append(items, Sep())
-		items = append(items, ctxImageItems(h, l.Image, l.Proxy)...)
+		items = append(items, ctxImageItems(h, l.Image, l.Image, "", l.Proxy)...)
 	}
-	return NewMenuOpts(h, items, MenuOpts{Anchor: pointRect(at), Width: 220})
+	return NewMenuOpts(h, shellTail(h, items), MenuOpts{Anchor: pointRect(at), Width: 220})
 }
 
 // NewImageMenu is the desktop shell's image menu (buildMenuForImage):
 // Copy Image and Copy Image URL. Emoji get it too.
 func NewImageMenu(h Host, at image.Point, src string, proxy bool) *Menu {
-	return NewMenuOpts(h, ctxImageItems(h, src, proxy), MenuOpts{Anchor: pointRect(at), Width: 220})
+	return NewImageMenuFrom(h, at, src, src, "", proxy)
 }
 
-func ctxImageItems(h Host, src string, proxy bool) []MenuItem {
+// NewImageMenuFrom is NewImageMenu for an image whose <img src> (what
+// Copy Image URL copies) isn't the URL Clack draws it from (shown, what
+// Copy Image copies): the image viewer's proxied media items. alt ("" for
+// none) is what Copy Image copies when shown can't be (the thumbnail the
+// viewer shows in an original's place: copyImage's stand-in).
+func NewImageMenuFrom(h Host, at image.Point, shown, src, alt string, proxy bool) *Menu {
+	return NewMenuOpts(h, shellTail(h, ctxImageItems(h, shown, src, alt, proxy)), MenuOpts{Anchor: pointRect(at), Width: 220})
+}
+
+// ctxImageItems are addImageItems: Copy Image (webContents.copyImageAt:
+// the image's pixels on the clipboard) and Copy Image URL (its srcURL).
+func ctxImageItems(h Host, shown, src, alt string, proxy bool) []MenuItem {
 	return []MenuItem{
-		{Label: "Copy Image", Do: func() { CopyImage(h, src, proxy, "") }},
+		{Label: "Copy Image", Do: func() { copyImage(h, shown, alt, proxy, "") }},
 		{Label: "Copy Image URL", DoCtx: func(gtx layout.Context) { copyText(gtx, src) }},
 	}
+}
+
+// ShellWindow is the window a desktop shell menu opens in, as the ui
+// root (the Host popups gets) answers for its own window: whether it is
+// full screen, and leaving full screen. A Host without it is never full
+// screen.
+type ShellWindow interface {
+	ShellFullScreen() bool
+	ExitShellFullScreen()
+}
+
+// shellTail is what the desktop shell's menus end with after their own
+// items: addInspectElement only in its developer mode, and
+// addToggleFullScreen, a separator and "Exit Full Screen" while the
+// window is full screen (the same on macOS, Windows and Linux, Slack
+// 4.53.276).
+func shellTail(h Host, items []MenuItem) []MenuItem {
+	w, ok := h.(ShellWindow)
+	if !ok || !w.ShellFullScreen() {
+		return items
+	}
+	return append(items, Sep(), MenuItem{Label: "Exit Full Screen", Do: w.ExitShellFullScreen})
 }
 
 // CopyImage puts the image at src on the clipboard (Slack-hosted images
@@ -241,7 +306,7 @@ func copyImage(h Host, src, alt string, proxy bool, ok string) {
 	}, func(smaller bool, err error) {
 		switch {
 		case err != nil:
-			h.Toast("Failed to copy image: " + errText(err))
+			h.Toast("Failed to copy image") // copyImageToClipboardWithToast's (Heql's neighbour): no error text
 		case smaller:
 			h.Toast(copiedSmaller)
 		case ok != "":
@@ -312,6 +377,12 @@ func copyFrom(ctx context.Context, h Host, src string, proxy bool) error {
 // fetchBytes downloads src: through core for Slack's hosts (or when
 // viaCore), else publicly without credentials (lbGet).
 func fetchBytes(ctx context.Context, h Host, src string, viaCore bool) ([]byte, error) {
+	if localimg.Is(src) { // a file being uploaded (the pending viewer): its own bytes, as Slack's blob: URL
+		if b, ok := localimg.Get(src); ok {
+			return b, nil
+		}
+		return nil, errors.New("the image is gone")
+	}
 	if c := h.Core(); c != nil && (viaCore || lbSlackHost(src)) {
 		data, _, err := c.Fetch(ctx, src)
 		return data, err
@@ -553,26 +624,20 @@ func ConfirmDeleteFile(h Host, f *richtext.File) {
 		}).OldDialog() // DeleteFileDialog: DeprecatedBaseDialog, focusOnPrimaryButton
 }
 
-// DownloadFile saves f to the Downloads folder, like the lightbox's
-// Download button.
-func DownloadFile(h Host, f *richtext.File) {
-	src := f.URL
-	if src == "" {
-		src = f.Download
-	}
-	if src == "" {
-		h.Toast("This file can't be downloaded")
-		return
-	}
-	name := f.Name
-	if name == "" {
-		name = f.Title
-	}
-	saveDownload(h, src, name, true, nil)
-}
+// DownloadFile is downloadFileAndClog for f (the file menu's Download,
+// FileActions' download, a file card's click): on the desktop the file
+// streams to the download folder with the download toast showing its
+// progress (StartDownload). Its URL is getFileDownloadUrl's:
+// url_private_download, never url_private or an audio file's aac
+// rendition (richtext.File.MediaURL); a file without one downloads
+// nothing ("No download URL").
+func DownloadFile(h Host, f *richtext.File) { StartDownload(h, f) }
 
-// saveDownload fetches src (through core when viaCore or on Slack's
-// hosts) into the Downloads folder and toasts where it went.
+// saveDownload fetches an image that isn't a Slack file (an attachment's
+// or an image block's, a pending upload's) into the download folder and
+// toasts where it went: an image, held in memory within Fetch's and the
+// image proxy's caps like any preview. A failure is only logged: Slack
+// shows no text of its own for it.
 func saveDownload(h Host, src, name string, viaCore bool, done func()) {
 	run(h, func(ctx context.Context) (string, error) {
 		data, err := fetchBytes(ctx, h, src, viaCore)
@@ -585,10 +650,10 @@ func saveDownload(h Host, src, name string, viaCore bool, done func()) {
 			done()
 		}
 		if errors.Is(err, ErrDownloadCanceled) {
-			return // the save dialog was closed
+			return // the folder chooser was closed
 		}
 		if err != nil {
-			h.Toast("Couldn't download: " + errText(err))
+			applog.Debugf("popups: image download: %v", err)
 			return
 		}
 		h.Toast("Saved to " + p)
@@ -607,7 +672,8 @@ func NewCodeMenu(h Host, at image.Point, code string, block bool) *Menu {
 		label = "Copy this code block"
 	}
 	items := []MenuItem{MenuItem{Label: label, DoCtx: func(gtx layout.Context) { copyText(gtx, code) }}.In(nsMessage)}
-	return NewMenuOpts(h, items, MenuOpts{Anchor: pointRect(at), Width: 220})
+	// the shell's own menu under the trigger's item: its tail too
+	return NewMenuOpts(h, shellTail(h, items), MenuOpts{Anchor: pointRect(at), Width: 220})
 }
 
 // NewTextSelectionMenu is Slack's TextSelectionContextMenu: Copy text
@@ -692,18 +758,7 @@ func filePillowPreview(gtx layout.Context, h Host, f *richtext.File) layout.Dime
 		})
 	}
 	ht := maxInt(ic, nd.Size.Y+dp(gtx, 4)+dd.Size.Y) + 2*pad
-	label := strings.ToUpper(f.Type)
-	if len(label) > 4 {
-		label = label[:4]
-	}
-	if label == "" {
-		label = "FILE"
-	}
-	rrect(gtx, image.Rect(pad, pad, pad+ic, pad+ic), dp(gtx, 8), cl.Ring)
-	lc, ld := record(loose(gtx, image.Pt(ic, ic)), func(gtx layout.Context) layout.Dimensions {
-		return text(gtx, th, 10, theme.Black, cl.Muted, label)
-	})
-	macroAt(gtx, lc, image.Pt(pad+(ic-ld.Size.X)/2, pad+(ic-ld.Size.Y)/2))
+	fileIconTile(gtx, th, f, image.Pt(pad, pad), ic)
 	macroAt(gtx, nc, image.Pt(tx, pad-dp(gtx, 1)))
 	if detail != "" {
 		macroAt(gtx, dc, image.Pt(tx, pad+nd.Size.Y+dp(gtx, 4)))

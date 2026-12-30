@@ -342,6 +342,9 @@ func (s *Store) EvictMembersKeeping(keep []string) []string {
 		s.members.access = resized(s.members.access)
 		s.members.nonexistent = resized(s.members.nonexistent)
 	}
+	// their pictures' sizes (AvatarAt), under s.mu: a member stored again
+	// right after the pass keeps its own (nothing takes avatarMu, then s.mu)
+	s.forgetAvatars(out)
 	s.mu.Unlock()
 	s.ForgetMissing('u', out...)
 	if cut > len(cs)-cut {
@@ -438,5 +441,9 @@ func (s *Store) TouchMember(id string) {
 	now := time.Now().UnixMilli()
 	s.mu.RLock()
 	s.touchLocked(id, now)
+	_, held := s.Users[id]
 	s.mu.RUnlock()
+	if held {
+		s.noteMemberHit(id) // getMemberById's maybeRefetch
+	}
 }

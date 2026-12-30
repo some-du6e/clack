@@ -6,16 +6,6 @@ name: autocomplete
 # screenshots of each list in light and dark. Nothing here talks to
 # Slack's API.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run autocomplete.yml --ref <branch>)
-    paths:
-      - "internal/acrank/**"
-      - "internal/frecency/**"
-      - "internal/core/autocomplete.go"
-      - "internal/core/frecency.go"
-      - "internal/ui/composer/autocomplete*"
-      - "internal/ui/popups/emoji_ac*"
-      - ".github/workflows/autocomplete.yml"
   workflow_dispatch:
 
 env:

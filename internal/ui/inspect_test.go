@@ -286,7 +286,9 @@ func (e *inspectEnv) reviewAndCopy(t *testing.T) {
 	if !e.a.insp.Reviewing() {
 		t.Fatal("no review after the capture")
 	}
-	e.frame()
+	// a region's review (or a pick of no component) takes Enter once it
+	// has been on screen a while
+	e.settle(450 * time.Millisecond)
 	e.key(key.NameReturn, 0)
 	e.frame()
 	e.a.insp.Wait()
@@ -440,9 +442,17 @@ func TestInspectReactionPill(t *testing.T) {
 	}
 }
 
+func TestInspect(t *testing.T) {
+	t.Run("InspectEscAndGate", testInspectEscAndGate)
+	t.Run("InspectKonami", testInspectKonami)
+	t.Run("KonamiSequence", testKonamiSequence)
+	t.Run("InspectComboIsHyperD", testInspectComboIsHyperD)
+	t.Run("InspectDragRegion", testInspectDragRegion)
+}
+
 // Esc ends a session without a report, and so does the shortcut again;
 // with the gate off there's no tool at all.
-func TestInspectEscAndGate(t *testing.T) {
+func testInspectEscAndGate(t *testing.T) {
 	shots, _ := fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t)
@@ -477,7 +487,7 @@ func TestInspectEscAndGate(t *testing.T) {
 // then starts a session and again ends it (on macOS the old ⌘⌥⇧D
 // doesn't; elsewhere it was Ctrl+Alt+Shift+D already); the code again
 // turns it off, in ui.json too.
-func TestInspectKonami(t *testing.T) {
+func testInspectKonami(t *testing.T) {
 	t.Setenv("CLACK_INSPECT", "")
 	t.Setenv("YOLOSLACK_INSPECT", "")
 	fs, err := fakeslack.Start(fakeslack.Small)
@@ -583,7 +593,7 @@ func TestInspectKonami(t *testing.T) {
 
 // The code's keys in order, whatever comes between runs of them: a third
 // ↑ keeps ↑ ↑, a modifier starts it over, Shift doesn't.
-func TestKonamiSequence(t *testing.T) {
+func testKonamiSequence(t *testing.T) {
 	press := func(k *konami, names ...key.Name) (done int) {
 		for _, n := range names {
 			if k.press(key.Event{Name: n, State: key.Press}) {
@@ -631,7 +641,7 @@ func TestKonamiSequence(t *testing.T) {
 
 // Hyper+D is Mod+Alt+Ctrl+Shift+D: ⌃⌥⇧⌘D on macOS, Ctrl+Alt+Shift+D
 // elsewhere, where a Hyper key may hold Super as well.
-func TestInspectComboIsHyperD(t *testing.T) {
+func testInspectComboIsHyperD(t *testing.T) {
 	for _, c := range []struct {
 		goos, label string
 		mods        key.Modifiers
@@ -655,9 +665,11 @@ func TestInspectComboIsHyperD(t *testing.T) {
 
 // The session's outline and label over the pill, and the image a pick
 // copies, light and dark, both through the tool's real headless capture
-// (inspect.Shoot: a GPU context made and released per shot, so no other
-// headless window may share its EGL display here); then the same frozen
-// (freezeShots). INSPECT_SHOTS_DIR: the feel-shots workflow saves them.
+// (inspect.Shoot: each session's headless window, made as it starts and
+// let go of off the UI goroutine after its one shot; on EGL a headless
+// window let go of terminates the display under any other, so none may be
+// made here meanwhile); then the same frozen (freezeShots).
+// INSPECT_SHOTS_DIR: the feel-shots workflow saves them.
 func TestInspectShots(t *testing.T) {
 	dir := os.Getenv("INSPECT_SHOTS_DIR")
 	if dir == "" {
@@ -750,7 +762,7 @@ func (e *perfEnv) release(p image.Point) {
 // mid-drag drops only the drag: the picker and its ↑ go on as before.
 // While a session runs the window has no system drag area (the top nav's
 // on macOS), which would take the press first.
-func TestInspectDragRegion(t *testing.T) {
+func testInspectDragRegion(t *testing.T) {
 	shots, copied := fakeShots(t)
 	e := newInspectEnv(t)
 	e.startSession(t)

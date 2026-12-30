@@ -606,7 +606,7 @@ func (p *picker) searchField(gtx layout.Context, th *theme.Theme, cl *popups.Col
 	rad := gtx.Dp(8)
 	theme.RRect(gtx, r, rad, th.C.Bg)
 	if gtx.Focused(&p.search) {
-		theme.Border(gtx, r.Inset(-gtx.Dp(2)), rad+gtx.Dp(2), gtx.Dp(4), cl.FocusRing)
+		theme.Border(gtx, r.Inset(-gtx.Dp(4)), rad+gtx.Dp(4), gtx.Dp(4), cl.FocusRing)
 		theme.Border(gtx, r, rad, max(1, gtx.Dp(1)), cl.Focus)
 	} else {
 		theme.Border(gtx, r, rad, max(1, gtx.Dp(1)), cl.InputBorder)

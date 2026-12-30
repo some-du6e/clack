@@ -122,6 +122,14 @@ func TestAnimationTickIsQuiet(t *testing.T) {
 	if focus == nil {
 		t.Fatal("nothing focused after focusing the composer")
 	}
+	// the inspect tool turned on (Preferences) but not opened: it waits for
+	// its shortcut and draws nothing, so the ticks stay quiet (Karim's Mac,
+	// 2026-12-19: with it on every frame was laid out, 44% of a core)
+	e.a.prefs.InspectTool = true
+	e.a.initInspect()
+	if e.a.insp == nil || e.a.insp.Active() {
+		t.Fatal("the inspect tool isn't on and idle")
+	}
 	e.settle(800 * time.Millisecond)
 	e.frame()
 	askedAt, asked := e.r.WakeupTime()

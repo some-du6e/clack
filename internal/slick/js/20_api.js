@@ -196,7 +196,7 @@ const messagesBase = {
   getRawMessage,
   asRawMessage,
   getMessageBotId,
-  injectMessages: T.messages.injectMessages,
+  injectMessages: (getMessages) => T.messages.injectMessages(getMessages, { liveThread: true }),
   diagnostics: messageDiagnostics,
   modifyMessageObject,
   useActivityMessage: T.messages.useActivityMessage,
@@ -230,10 +230,15 @@ function elements() {
   if (!elementsBase) {
     const taut = T.elementsApi()
     elementsBase = {}
-    for (const name of ['SvgIcon', 'Avatar', 'ProfileHoverTrigger', 'MrkdwnElement', 'Button', 'Tooltip', 'IconButtonBase', 'ConfirmationModal', 'InlineAlert', 'Label', 'FormTextInput', 'FieldSet', 'Legend', 'Hint', 'BasicSelect', 'Blocks', 'MenuTrigger', 'MenuFromTemplate']) {
+    for (const name of ['SvgIcon', 'Avatar', 'ProfileHoverTrigger', 'MrkdwnElement', 'Button', 'Tooltip', 'IconButtonBase', 'ConfirmationModal', 'InlineAlert', 'Label', 'FormTextInput', 'FieldSet', 'Legend', 'Hint', 'BasicSelect', 'Blocks', 'MenuTrigger', 'MenuFromTemplate', 'Popover']) {
       elementsBase[name] = taut[name]
     }
     elementsBase.MemberLink = T.lazyComponent('MemberLink')
+    elementsBase.Emoji = T.lazyComponent('Emoji')
+    elementsBase.Menu = T.lazyComponent('Menu')
+    elementsBase.MenuItem = T.lazyComponent('MenuItem')
+    elementsBase.MenuItemHeader = T.lazyComponent('MenuItemHeaderComponent')
+    elementsBase.MenuSeparator = T.lazyComponent('MenuSeparatorComponent')
   }
   return elementsBase
 }
@@ -262,6 +267,7 @@ function elements() {
 // plugin's MAMenu patch wraps it (BetterMessageMenu's places the actions
 // and passes slickMessageActionsHandled to it).
 const messageActions = new Set()
+const toolbarActions = new Set()
 let uninstallMessageMenu = null
 
 function addMessageActions(provider) {
@@ -273,6 +279,40 @@ function addMessageActions(provider) {
     uninstallMessageMenu = null
     off()
   }
+}
+
+function addToolbarActions(provider) {
+  toolbarActions.add(provider)
+  TA.redux.refresh?.()
+  return () => {
+    if (!toolbarActions.delete(provider)) return
+    TA.redux.refresh?.()
+  }
+}
+
+function getToolbarActions(context) {
+  const actions = new Map()
+  for (const provider of toolbarActions) {
+    try {
+      for (const action of provider(context)) actions.set(action.id, action)
+    } catch (error) {
+      console.error('[slick] toolbar action provider failed:', error)
+    }
+  }
+  return [...actions.values()]
+}
+
+function withToolbarActions(props) {
+  if (!props || props.persistActions || !Array.isArray(props.actionsForButtons)) return props?.actionsForButtons
+  const added = getToolbarActions(props).map((action) => ({ ...action, slickAction: action }))
+  if (!added.length) return props.actionsForButtons
+  const have = new Set(props.actionsForButtons.map((a) => a?.id).filter(Boolean))
+  const extra = added.filter((a) => !have.has(a.id))
+  if (!extra.length) return props.actionsForButtons
+  const moreAt = props.actionsForButtons.findIndex((a) => a?.id === 'more_message_actions')
+  return moreAt >= 0
+    ? [...props.actionsForButtons.slice(0, moreAt), ...extra, ...props.actionsForButtons.slice(moreAt)]
+    : [...props.actionsForButtons, ...extra]
 }
 
 function getMessageActions(context) {
@@ -314,7 +354,7 @@ function installMessageMenu() {
   })
 }
 
-const menuBase = () => ({ Menu: T.menuApi().Menu, addMessageActions, getMessageActions })
+const menuBase = () => ({ Menu: T.menuApi().Menu, addMessageActions, getMessageActions, addToolbarActions, withToolbarActions })
 
 // ---- settings.panel (src/app/api/settingsTabs.ts pluginPanels) ----
 // A plugin's own React on its Preferences > Slick page, in a "Customize"
@@ -328,14 +368,34 @@ const pluginPanels = new TA.Store({})
 /** bumps when a plugin starts, stops or applies live settings (what re-renders Slick's PluginDetail) */
 const panelPage = new TA.Store(0)
 let panelsQueued = false
+let panelsDirty = false
+function flushPanels() {
+  if (!panelsQueued) return
+  panelsDirty = false
+  try {
+    go('panels', Object.keys(pluginPanels.get()))
+  } finally {
+    panelsQueued = false
+    if (panelsDirty) tellPanels()
+  }
+}
 function tellPanels() {
+  panelsDirty = true
   if (panelsQueued) return
   panelsQueued = true
-  queueMicrotask(() => {
+  try {
+    queueMicrotask(flushPanels)
+  } catch (err) {
     panelsQueued = false
-    go('panels', Object.keys(pluginPanels.get()))
-  })
+    throw err
+  }
 }
+// A JS timeout can cut the microtask off before it runs (or unwind past
+// flushPanels' finally): queue it again, or panelsQueued stays true and
+// Go never hears of panel changes again.
+host.onInterrupt?.(() => {
+  if (panelsQueued) queueMicrotask(flushPanels)
+})
 
 function setPluginPanel(id, render) {
   pluginPanels.update((panels) => ({ ...panels, [id]: render }))
@@ -384,16 +444,41 @@ function isUsableDelta(value, input) {
 
 const label = (fn) => fn?.name || 'anonymous'
 
+// Slick tells a transform whether the Delta is an edit's (messageSend.tsx:
+// {edit}). Clack's one hook sees only blocks, so the edit thunks note theirs
+// while they run: their native work transforms those same blocks.
+const EDIT_THUNKS = ['commitMessageEdit', 'saveMessageEdit']
+const editsGoingOut = [] // the JSON of each running edit's blocks
+let unpatchEdits = []
+
+function watchEdits(original) {
+  return (args, ...rest) => {
+    const thunk = original(args, ...rest)
+    if (typeof thunk !== 'function' || !args?.blocks) return thunk
+    const key = JSON.stringify(args.blocks)
+    return async (...a) => {
+      editsGoingOut.push(key)
+      try {
+        return await thunk(...a)
+      } finally {
+        const idx = editsGoingOut.indexOf(key)
+        if (idx >= 0) editsGoingOut.splice(idx, 1)
+      }
+    }
+  }
+}
+
 function sendThroughDeltas(blocks) {
   if (!deltaTransforms.size || !Array.isArray(blocks)) return blocks
   const input = T.blocksToDelta(blocks)
   // transforms may edit the Delta in place (ClearURLs does) or return a new one
   const before = JSON.stringify(input.ops)
   let result = input
+  const context = { edit: editsGoingOut.includes(JSON.stringify(blocks)) }
   for (const transform of [...deltaTransforms.keys()]) {
     const current = result
     try {
-      const next = transform(current)
+      const next = transform(current, context)
       if (isUsableDelta(next, current)) result = next
       else console.error(`[slick] message transform ${label(transform)} returned an invalid Delta; ignoring it`)
     } catch (err) {
@@ -407,12 +492,14 @@ function sendThroughDeltas(blocks) {
 function onMessageSendDelta(transform) {
   deltaTransforms.set(transform, true)
   unhookDelta ??= TA.onMessageSendBlocks(sendThroughDeltas)
+  if (!unpatchEdits.length) unpatchEdits = EDIT_THUNKS.map((name) => TA.redux.patchThunk(name, watchEdits))
   return () => {
     deltaTransforms.delete(transform)
     if (!deltaTransforms.size && unhookDelta) {
       const u = unhookDelta
       unhookDelta = undefined
       u()
+      for (const unpatch of unpatchEdits.splice(0)) unpatch()
     }
   }
 }
@@ -450,6 +537,33 @@ function onDocument(cb) {
   return () => void documentListeners.delete(cb)
 }
 
+// ---- patchExport (src/app/slack/webpack.ts hookExport) ----
+// Slick wraps a few of Slack's plain functions by name (its
+// HOOKABLE_EXPORTS). The ones Clack has are wrapped here, once: a caller
+// that took the function from getExport before a patch still runs it. The
+// rest are Slack's own client's (its sounds, its history arrows, which
+// Clack does natively): a wrapper is kept and never called.
+const HOOKABLE_EXPORTS = ['canEditMessage', 'canDeleteMessageHelper', 'canPlaySound', 'isBackDisabledForMainWindow', 'isForwardDisabledForMainWindow']
+const exportHooks = new Map() // name → wrappers, first registered innermost
+for (const name of HOOKABLE_EXPORTS) {
+  const original = T.getExport((e) => typeof e === 'function' && e.name === name)
+  if (!original) continue
+  const hooked = T.named(name, (...args) => (exportHooks.get(name) ?? []).reduce((fn, wrap) => wrap(fn), original)(...args))
+  T.defineModule(T.findModuleId(original), { [name]: hooked })
+}
+function patchExport(name, wrap) {
+  // Slick throws for a name off its list, but its list grows: a plugin
+  // built for a newer Slick must still start here
+  if (!HOOKABLE_EXPORTS.includes(name)) console.warn(`[slick] Clack has no Slack export ${name}; its patch does nothing`)
+  const entry = (original) => wrap(original)
+  exportHooks.set(name, [...(exportHooks.get(name) ?? []), entry])
+  return () => {
+    const left = (exportHooks.get(name) ?? []).filter((e) => e !== entry)
+    if (left.length) exportHooks.set(name, left)
+    else exportHooks.delete(name)
+  }
+}
+
 /** api.fetch: the privileged bridge fetch ({status, body}, no CORS) */
 async function bridgeFetch(url, init) {
   const res = await G.fetch(url, init)
@@ -477,7 +591,22 @@ function createScopedAPI(entry, id, scope) {
   const storage = new ScopedStorage(blobStore(`plugin:${id}`))
   const fileBlob = blobStore(`plugin:${id}`)
   const integrations = {
-    redux: () => ({ ...TA.redux, waitForThunkCreator, dispatchThunk, patchState: tracked(TA.redux.patchState), patchSlice: tracked(TA.redux.patchSlice), patchThunk: tracked(TA.redux.patchThunk) }),
+    redux: () => ({
+      ...TA.redux,
+      waitForThunkCreator,
+      dispatchThunk,
+      thunkNames: T.thunkNames,
+      patchState: tracked(TA.redux.patchState),
+      patchSlice: tracked(TA.redux.patchSlice),
+      patchThunk: tracked(TA.redux.patchThunk),
+    }),
+    notifications: () => ({
+      filter: tracked(registerNotificationHook(notificationFilterHooks)),
+      transform: tracked(registerNotificationHook(notificationTransforms)),
+      present: tracked(registerNotificationHook(notificationPresenters)),
+      canRewrite: true,
+      sound: tracked(onNotificationSound),
+    }),
     rtm: () => ({ on: tracked(onRtm) }),
     messages: () => ({ ...messagesBase, injectMessages: tracked(messagesBase.injectMessages) }),
     members: () => membersBase,
@@ -485,7 +614,7 @@ function createScopedAPI(entry, id, scope) {
     blocks: () => blocksBase,
     files: () => ({ upload: TA.files.upload }),
     elements: () => elements(),
-    menu: () => ({ ...menuBase(), addMessageActions: tracked(addMessageActions) }),
+    menu: () => ({ ...menuBase(), addMessageActions: tracked(addMessageActions), addToolbarActions: tracked(addToolbarActions) }),
     modal: () => {
       const m = T.modalApi()
       return { openModal: m.openModal, confirm: m.confirm, alert: m.alert }
@@ -517,11 +646,13 @@ function createScopedAPI(entry, id, scope) {
     Store: TA.Store,
     fetch: bridgeFetch,
     loader: 'electron',
-    userAPI: T.userAPI,
+    isStartup: false,
+    userAPI: T.slickUserAPI, // Slick's own (src/app/api/userAPI.ts): its messages say [slick]
     id,
     signal: scope.signal,
     isActive: () => !scope.signal.aborted && plugins.get(id)?.scope === scope,
     patchComponent: tracked(T.patchComponent),
+    patchExport: tracked(patchExport),
     onDocument: tracked(onDocument),
     deferResizeWork: tracked(deferResizeWork),
     setStyle: tracked((css, key = 'default') => TA.setStyle(css, `plugin:${id}:${key}`)),
@@ -542,6 +673,7 @@ function createScopedAPI(entry, id, scope) {
     settings: {
       set: (key, value) => go('setSetting', id, key, value === undefined ? null : value),
       addTab: tracked((tab) => TA.preferences.addTab({ ...tab, id: `slick-plugin-${id}` })),
+      openTab: async () => false,
       panel: tracked((render) => setPluginPanel(id, render)),
     },
     main: {

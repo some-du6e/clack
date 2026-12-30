@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"maps"
 	"net/url"
 	"sort"
 	"strconv"
@@ -11,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/some-du6e/clack/internal/logtag"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/store"
 )
@@ -30,7 +32,9 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 		a.watch(ch, "")
 	}
 	a.noteAccess(ch)
-	defer func() { log.Printf("history %s: %s (%s)", ch, time.Since(t0).Round(time.Millisecond), source) }()
+	defer func() {
+		log.Printf("history %s: %s (%s)", logtag.ID(ch), time.Since(t0).Round(time.Millisecond), source)
+	}()
 	var count, conv <-chan struct{}
 	if before == "" {
 		count, conv = a.historySide(ch)
@@ -44,6 +48,7 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 	}
 	var msgs []slack.Message
 	var hasMore bool
+	var epoch uint64
 	if before == "" {
 		t := a.S.Timeline(ch)
 		if t == nil {
@@ -55,9 +60,26 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 			// a fetched page comes with the conversation it resolved
 			// alongside (Page.Conv); the count lands on its own
 			waitSide(conv)
+		} else if t.Stale {
+			source = "disk-cache"
+			a.startStaleRead(ch)
 		}
 		if t != nil {
-			msgs, hasMore = t.Msgs, t.HasMore
+			msgs, hasMore, epoch = t.Msgs, t.HasMore, t.Epoch
+			if a.historyStale(ch) {
+				// client.counts' updated is newer than the one applied: the
+				// cached page at once, the newest read again in the
+				// background (history_changed.go)
+				source = "cache, stale"
+				a.startStaleRead(ch)
+			}
+			if t.EndStale {
+				// the window from before a slow connect, at once, as
+				// Slack draws its outdated slice; read forward in the
+				// background ("history_caught_up": reached_end.go)
+				source = "cache, catching up"
+				a.startCatchUp(ch)
+			}
 		}
 	} else {
 		source = "older"
@@ -68,8 +90,11 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 		}
 		// what the socket changed, deleted or reacted while it was out
 		// stays, and a revision the store held another of reaches every
-		// copy and the views (store PrependOlderSince, read_changes.go)
-		kept := a.S.PrependOlderSince(ch, p.Messages, p.HasMore, live)
+		// copy and the views (store PrependOlderSince, read_changes.go);
+		// in front of a window read again since (one that starts after
+		// before) it would leave a hole, so it stays out of that one
+		// (store PrependOlderAt)
+		kept := a.S.PrependOlderAt(ch, before, p.Messages, p.HasMore, live)
 		a.S.SyncPins(ch, pins, p.Messages) // a pin event newer than the answer (store/pins.go)
 		a.S.SyncSubs(ch, subs, p.Messages) // the roots' thread subscriptions (store/thread_subs.go)
 		a.announceReads()                  // after the pins and subscriptions: the copies as they are now
@@ -81,7 +106,7 @@ func (a *App) History(ctx context.Context, ch, before string) (Page, error) {
 		}
 		msgs, hasMore = kept, p.HasMore
 	}
-	page := Page{Messages: a.timeline(ch, msgs), HasMore: hasMore}
+	page := Page{Messages: a.timeline(ch, msgs), HasMore: hasMore, Epoch: epoch}
 	if c, ok := a.Conv(ch); ok {
 		page.Conv = &c
 	}
@@ -99,63 +124,53 @@ func (a *App) Refresh(ctx context.Context, ch string) (Page, error) {
 	return a.History(ctx, ch, "")
 }
 
-// Replies returns a thread, parent first. Cached threads are live-updated
-// from realtime events; fresh forces a refetch.
+// Replies returns a thread as its pane would open on it, root first: the
+// slice at its default start (the last read of a followed thread, else
+// the root; thread_pages.go), from memory when held, else one or two
+// replies reads of 28 (requestReplies). It is one slice, never the whole
+// thread: the viewer's newest message reads the newest slice instead
+// (ThreadSliceAt with no start, as Slack's undo send and edit-last
+// selectors read dTxY tp(threadKey, null)), and a List item's comments
+// page as the thread pane's do (ui/listview item.go).
+// A reply's ts reads its parent's thread at the reply: conversations.replies
+// answers a reply's ts with its parent's thread, which repliesOne and
+// repliesAround keep under the parent's key (replyRooted), so the pane
+// opened with the reply's ts finds the reply in what it draws and hands
+// on to the parent's (ReplyAsThreadRoot), which then has the page without
+// a second read, and the reply is never watched, polled or kept as a
+// thread of its own.
 func (a *App) Replies(ctx context.Context, ch, ts string) ([]Message, error) {
-	a.watch(ch, ts)
-	a.noteAccess(ch + "/" + ts)
-	msgs, ok := a.S.Thread(ch, ts)
-	if !ok {
-		if err := a.fetchThread(ctx, ch, ts); err != nil {
-			return nil, err
-		}
-		msgs, _ = a.S.Thread(ch, ts)
+	if p, ok := a.ReplyParent(ch, ts); ok {
+		return a.repliesAt(ctx, ch, p, ts)
 	}
-	a.SubscribePresence(rowUsers(msgs))
-	return a.messages(ch, msgs), nil
+	sl, err := a.ThreadAt(ctx, ch, ts, a.threadDefaultStart(ch, ts))
+	if err != nil {
+		return nil, err
+	}
+	if p, ok := a.ReplyParent(ch, ts); ok { // the read found ts was a reply
+		return a.repliesAt(ctx, ch, p, ts)
+	}
+	return threadMsgs(sl, ts), nil
 }
 
-// RefreshReplies refetches a thread (replacing the cached copy).
+// repliesAt is Replies for thread ts of ch started at its reply start.
+func (a *App) repliesAt(ctx context.Context, ch, ts, start string) ([]Message, error) {
+	sl, err := a.ThreadAt(ctx, ch, ts, start)
+	if err != nil {
+		return nil, err
+	}
+	return threadMsgs(sl, ts), nil
+}
+
+// RefreshReplies reads the thread's default start again from the server
+// (requestReplies around it, the answers over the cached copies), then
+// returns it as Replies does.
 func (a *App) RefreshReplies(ctx context.Context, ch, ts string) ([]Message, error) {
-	if err := a.fetchThread(ctx, ch, ts); err != nil {
+	start := a.threadDefaultStart(ch, ts)
+	if err := a.RequestReplies(ctx, ch, ts, start, start); err != nil {
 		return nil, err
 	}
 	return a.Replies(ctx, ch, ts)
-}
-
-func (a *App) fetchThread(ctx context.Context, ch, ts string) error {
-	return a.once("r:"+ch+"/"+ts, func() error {
-		pins, live, subs := a.S.PinSeq(), a.S.LiveSeq(), a.S.SubSeq()
-		var all []slack.Message
-		cursor := ""
-		for {
-			page, next, err := a.C.Replies(ctx, ch, ts, cursor)
-			if err != nil {
-				return err
-			}
-			all = append(all, page...)
-			if next == "" {
-				break
-			}
-			cursor = next
-		}
-		// the replies' people are asked for as rows draw them (lazy_users.go)
-		// the root's thread subscription, as the answer has it unless an
-		// event moved it meanwhile (store/thread_subs.go)
-		a.S.SyncSubs(ch, subs, all)
-		// a reply changed, deleted or posted while the request was out
-		// keeps the socket's copy (store/live.go)
-		a.S.SetThreadSince(ch, ts, all, live)
-		all, _ = a.S.Thread(ch, ts)
-		a.S.SyncPins(ch, pins, all)
-		a.announceReads() // a revision the store held another of, pinned as it is now (read_changes.go)
-		for i := range all {
-			if needsFileInfo(&all[i]) {
-				go a.fillFiles(ch, all[i].TS)
-			}
-		}
-		return nil
-	})
 }
 
 // hydrate fetches messages by (channel, ts): memory first, then one
@@ -296,13 +311,16 @@ func (a *App) RefreshPrefs(ctx context.Context) (Prefs, error) {
 // installPrefs keeps users.prefs.get's map and its parsed Prefs.
 func (a *App) installPrefs(raw map[string]json.RawMessage) {
 	a.prefsMu.Lock()
-	defer a.prefsMu.Unlock()
 	a.S.RLock()
 	old := a.S.RawPrefs
 	a.S.RUnlock()
 	a.sectionCollapsePending(old, raw) // a collapse write still waiting (section_collapse.go)
 	keepFrecency(old, raw)             // only a named fetch carries the account's frecency (frecency.go)
-	a.installPrefsLocked(raw)
+	exp := a.installPrefsLocked(raw)
+	a.prefsMu.Unlock()
+	if exp {
+		a.expandablesPrefsChanged()
+	}
 }
 
 // mergePrefs sets kv over the current raw prefs and installs them. The
@@ -310,7 +328,6 @@ func (a *App) installPrefs(raw map[string]json.RawMessage) {
 // SetPref, a pref_change reload) can't be undone by this one's older copy.
 func (a *App) mergePrefs(kv map[string]json.RawMessage) {
 	a.prefsMu.Lock()
-	defer a.prefsMu.Unlock()
 	a.S.RLock()
 	raw := make(map[string]json.RawMessage, len(a.S.RawPrefs)+len(kv))
 	for k, v := range a.S.RawPrefs {
@@ -320,11 +337,17 @@ func (a *App) mergePrefs(kv map[string]json.RawMessage) {
 	for k, v := range kv {
 		raw[k] = v
 	}
-	a.installPrefsLocked(raw)
+	exp := a.installPrefsLocked(raw)
+	a.prefsMu.Unlock()
+	if exp {
+		a.expandablesPrefsChanged()
+	}
 }
 
-// installPrefsLocked is installPrefs with prefsMu held.
-func (a *App) installPrefsLocked(raw map[string]json.RawMessage) {
+// installPrefsLocked is installPrefs with prefsMu held. It reports
+// whether a pref the expandables' defaults read changed (expandables.go):
+// the caller lays the previews out again once the lock is let go.
+func (a *App) installPrefsLocked(raw map[string]json.RawMessage) bool {
 	a.S.RLock()
 	old := a.S.RawPrefs
 	a.S.RUnlock()
@@ -333,6 +356,7 @@ func (a *App) installPrefsLocked(raw map[string]json.RawMessage) {
 	p, muted := store.ParsePrefs(raw)
 	a.S.SetPrefs(p, a.withTempMutes(p, muted)) // temp_mute's muted-until (temp_mute.go)
 	a.notePrefsInstalled()                     // what Docs converted until now read moved? (msg_refs.go)
+	return expandablesPrefsDiffer(old, raw)
 }
 
 // Pref returns one users.prefs.get value as Slack sent it (ok: present).
@@ -445,6 +469,12 @@ func (a *App) SetPref(ctx context.Context, name string, value any) error {
 	return nil
 }
 
+// MediaProgressUpdate tells Slack where the viewer is in a video (the
+// players' saveMediaProgress, gnNF and gBWG): offset_ms of duration_ms.
+func (a *App) MediaProgressUpdate(ctx context.Context, file string, offsetMS, durationMS int64) error {
+	return a.C.MediaProgressUpdate(ctx, file, offsetMS, durationMS)
+}
+
 // ---- search & directory ----
 
 // SearchUsers queries the org directory (edge users/search, ~80 ms): for
@@ -537,6 +567,16 @@ func (a *App) channelHits(hs []slack.ChannelHit) []ChannelHit {
 		if h.Topic != nil {
 			v.Topic = h.Topic.Value
 		}
+		// Slack upserts the hits into its channels store (getRemoteChannels:
+		// "Fetches and upserts channels by query"), so a channel picked
+		// from the # list is one /open, /join and /msg find (getChannelById)
+		// though the viewer isn't in it. The copy is the store's channel
+		// hit, not a conversation Conv answers: opening the channel still
+		// reads it with conversations.info (ResolveConv), which has what a
+		// hit lacks (is_ext_shared, the connected teams)
+		a.S.PutChannelHit(slack.Conversation{ID: h.ID, Name: h.Name, IsChannel: h.IsChannel || !h.IsPrivate, IsPrivate: h.IsPrivate,
+			IsArchived: h.IsArchived, IsMember: v.IsMember, IsGeneral: h.IsGeneral, NumMembers: v.NumMembers, ContextTeamID: h.ContextTeamID,
+			Topic: h.Topic, Purpose: h.Purpose, Created: h.Created, Creator: h.Creator})
 		a.S.PutName(h.ID, h.Name)
 		out = append(out, v)
 	}
@@ -568,6 +608,21 @@ func (a *App) BrowseChannels(ctx context.Context, query string, page int, sort s
 	return ChannelPage{Channels: a.channelHits(hs), Total: total, Pages: pages, Page: page}, nil
 }
 
+// StoredUsergroups is the store's user groups (not deactivated), without
+// loading them: what the send's mention search sees.
+func (a *App) StoredUsergroups() []Usergroup {
+	a.S.RLock()
+	defer a.S.RUnlock()
+	out := make([]Usergroup, 0, len(a.S.Groups))
+	for _, g := range a.S.Groups {
+		if g.DateDelete != 0 {
+			continue
+		}
+		out = append(out, Usergroup{ID: g.ID, Handle: g.Handle, Name: g.Name, Description: g.Description, UserCount: g.UserCount, TeamID: g.TeamID})
+	}
+	return out
+}
+
 // Usergroups lists usergroups matching query (prefix matches first).
 func (a *App) Usergroups(ctx context.Context, query string, limit int) ([]Usergroup, error) {
 	a.S.RLock()
@@ -582,6 +637,9 @@ func (a *App) Usergroups(ctx context.Context, query string, limit int) ([]Usergr
 	a.S.RLock()
 	out := make([]Usergroup, 0, len(a.S.Groups))
 	for _, g := range a.S.Groups {
+		if g.DateDelete != 0 {
+			continue // a deactivated group the directory or subteam_updated stored: nothing to mention
+		}
 		if needle != "" && !strings.Contains(strings.ToLower(g.Handle), needle) && !strings.Contains(strings.ToLower(g.Name), needle) {
 			continue
 		}
@@ -609,6 +667,19 @@ func (a *App) Usergroups(ctx context.Context, query string, limit int) ([]Usergr
 // returned next marker back to continue; peopleOnly drops bots and apps.
 func (a *App) Members(ctx context.Context, ch, marker string, peopleOnly bool) ([]User, string, error) {
 	us, next, err := a.C.ChannelMembers(ctx, ch, marker, 100, peopleOnly)
+	return a.membersRead(us, next, err)
+}
+
+// MembersMatching is a page of ch's members under a Members tab filter
+// Slack leaves to the server (fetchAndUpsertMembersForChannel): the filter
+// clause ("" is "people") and, for one organization, its external_team.
+func (a *App) MembersMatching(ctx context.Context, ch, marker, filter, externalTeam string) ([]User, string, error) {
+	us, next, err := a.C.ChannelMembersMatching(ctx, ch, marker, filter, externalTeam)
+	return a.membersRead(us, next, err)
+}
+
+// membersRead stores a page of members and follows their presence.
+func (a *App) membersRead(us []slack.User, next string, err error) ([]User, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
@@ -775,17 +846,29 @@ var activityTypes = map[string]string{
 	"apps":      "bot_dm_bundle",
 }
 
+// activityFeedTypes is activity.feed's types param for view, or a filter's
+// own types: with code_review_requested_in_activity the mentions ask for
+// code_review_requested too (gantry module ks5y). The badges count it
+// (activityBadgeTypes), and a counted type the feed isn't asked for is a
+// badge with no row, which "Mark all as read" leaves behind.
+func (a *App) activityFeedTypes(view, types string) string {
+	if types == "" {
+		if types = activityTypes[view]; types == "" {
+			types = activityTypes["all"]
+		}
+	}
+	// a filter's mentions come as "at_user,unjoined_channel_mention"
+	if a.experiment("code_review_requested_in_activity") == "on" && strings.Contains(types, "unjoined_channel_mention") {
+		types += ",code_review_requested"
+	}
+	return types
+}
+
 // Activity loads the Activity view (activity.feed, hydrated with
 // messages.list in one extra round trip).
 func (a *App) Activity(ctx context.Context, o ActivityOpts) (ActivityPage, error) {
 	t0 := time.Now()
-	types := o.Types
-	if types == "" {
-		types = activityTypes[o.View]
-	}
-	if types == "" {
-		types = activityTypes["all"]
-	}
+	types := a.activityFeedTypes(o.View, o.Types)
 	limit := o.Limit
 	if limit <= 0 {
 		limit = 20
@@ -857,6 +940,7 @@ func (a *App) Threads(ctx context.Context, cursor string, limit int) (ThreadsPag
 	}
 	subs := a.S.SubSeq() // a subscription event while it is out is newer (SyncSubs)
 	seq, since := a.MessageChangeSeq(), a.S.LiveSeq()
+	threadsSince := a.S.Seq() // an update_thread_state while it is out is newer (SetThreadsStateSince)
 	if err := a.C.Call(ctx, "subscriptions.thread.getView", p, &res); err != nil {
 		return ThreadsPage{}, err
 	}
@@ -904,9 +988,7 @@ func (a *App) Threads(ctx context.Context, cursor string, limit int) (ThreadsPag
 		}
 		out.Threads = append(out.Threads, Thread{Channel: ch, Root: a.message(ch, &root), Replies: a.messages(ch, kept), UnreadCount: unread})
 	}
-	a.S.Lock()
-	a.S.ThreadsUnread, a.S.ThreadMentions = res.State.HasUnreads, res.State.MentionCount
-	a.S.Unlock()
+	a.S.SetThreadsStateSince(res.State.HasUnreads, res.State.MentionCount, threadsSince)
 	out.State = a.ThreadsState()
 	out.Convs = a.convRefs(chans)
 	return out, nil
@@ -1130,21 +1212,30 @@ func (a *App) DND(ctx context.Context) (json.RawMessage, error) {
 // as its own ctx allows (onceCtx). A count that arrived or changed is
 // announced ("member_count"): the header repaints.
 func (a *App) loadMemberCount(ctx context.Context, ch string) {
-	_ = a.onceCtx(ctx, "mc:"+ch, func() error {
-		mc, err := a.MemberCounts(ctx, ch)
-		if err != nil {
-			return err
-		}
-		a.mu.Lock()
-		old, had := a.memberN[ch]
-		changed := !had || old != mc.People || a.memberA[ch] != mc.Apps
-		a.memberN[ch] = mc.People
-		a.memberG[ch] = mc.Guests
-		a.memberA[ch] = mc.Apps
-		a.mu.Unlock()
-		if changed {
-			a.memberCountChanged(ch) // history_side.go
-		}
-		return nil
-	})
+	_ = a.onceCtx(ctx, "mc:"+ch, func() error { return a.loadMemberCountNow(ctx, ch) })
+}
+
+// loadMemberCountNow reads ch's counts and caches them, without joining
+// a read already out: a stale count's refetch (membership_counts.go)
+// must not take the answer of a read that started before the join.
+func (a *App) loadMemberCountNow(ctx context.Context, ch string) error {
+	mc, err := a.MemberCounts(ctx, ch)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	old, had := a.memberN[ch]
+	changed := !had || old != mc.People || a.memberA[ch] != mc.Apps || !maps.Equal(a.memberMC[ch].ByTeam, mc.ByTeam)
+	a.memberN[ch] = mc.People
+	a.memberG[ch] = mc.Guests
+	a.memberA[ch] = mc.Apps
+	if a.memberMC == nil {
+		a.memberMC = map[string]MemberCounts{}
+	}
+	a.memberMC[ch] = mc
+	a.mu.Unlock()
+	if changed {
+		a.memberCountChanged(ch) // history_side.go
+	}
+	return nil
 }

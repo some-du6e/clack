@@ -125,11 +125,17 @@ func (p *painter) rect(b *box, r rectF) {
 	if p.hasXf {
 		sr = xfRect(p.xf, r)
 	}
-	if b.rectFr != p.v.frameNo || b.scope != p.s {
-		b.rect, b.rectFr = sr, p.v.frameNo
+	switch {
+	case measuring > 0:
+		// a measure pass (measureNative): its layout is discarded
+	case b.rectFr != p.v.frameNo || b.scope != p.s:
+		b.rect, b.rectFr, b.rectPaint = sr, p.v.frameNo, p.s.paintSeq
 		p.s.painted = append(p.s.painted, b)
-	} else {
-		b.rect = b.rect.union(sr)
+	case b.rectPaint != p.s.paintSeq:
+		// painted again this frame (its host drawn again): the later layout
+		b.rect, b.rectPaint = sr, p.s.paintSeq
+	default:
+		b.rect = b.rect.union(sr) // another fragment of this paint
 	}
 	if !p.hasXf {
 		sr = sr.inter(p.clip)
@@ -420,7 +426,7 @@ func (p *painter) content(b *box, x, y float32) {
 	}
 	saveU, saveUSet := p.under, p.uset
 	defer func() { p.under, p.uset = saveU, saveUSet }()
-	if visible {
+	if visible && !b.ownBox() { // a native drawing its own box paints these itself (Host.PaintBox)
 		p.shadows(b, r, rad, false)
 		p.background(b, r, rad)
 		p.coverWith(st.Background.Color) // what the box's content is painted over
@@ -824,6 +830,28 @@ func (p *painter) gradient(g *css.Gradient, r rectF, rad [4]float32) {
 		pa.Close()
 		return pa.End()
 	}
+	if g.Repeating && pos[n-1]-pos[0] > 1e-4 {
+		period := pos[n-1] - pos[0]
+		startK := int(math.Floor(float64((0 - pos[0]) / period)))
+		endK := int(math.Ceil(float64((1 - pos[0]) / period)))
+		if endK-startK > 64 {
+			endK = startK + 64
+		}
+		for k := startK; k <= endK; k++ {
+			off := float32(k) * period
+			for i := 0; i+1 < n; i++ {
+				t0, t1 := pos[i]+off, pos[i+1]+off
+				if t1 <= 0 || t0 >= 1 || t1-t0 <= 1e-4 {
+					continue
+				}
+				st := clip.Outline{Path: band(t0, t1)}.Op().Push(p.ops)
+				paint.LinearGradientOp{Stop1: at(t0), Color1: p.col(g.Stops[i].Color), Stop2: at(t1), Color2: p.col(g.Stops[i+1].Color)}.Add(p.ops)
+				paint.PaintOp{}.Add(p.ops)
+				st.Pop()
+			}
+		}
+		return
+	}
 	// before the first and after the last stop: solid
 	if pos[0] > 0 {
 		st := clip.Outline{Path: band(pos[0]-10, pos[0])}.Op().Push(p.ops)
@@ -872,7 +900,11 @@ func (p *painter) bgImage(b *box, r rectF, rad [4]float32) {
 		return
 	}
 	bg := &b.st.Background
-	img, ok := im.Get(bg.Image, 0)
+	src := p.v.imageURL(bg.Image)
+	if src == "" {
+		return
+	}
+	img, ok := im.Get(src, 0)
 	if !ok {
 		p.v.pendingImg = true
 		return
@@ -1269,7 +1301,19 @@ func (p *painter) drawWord(sh *shaped, x, y float32, col color.NRGBA, st *css.St
 	// beside it
 	col = TextInk(col, st.FontWeight, p.v.dp, chromeText())
 	shp := shaper()
-	path, bm := sh.pathOf(shp)
+	e := theme.EmboldenFor(col)
+	var embPath clip.PathSpec
+	embOK := false
+	if e > 0 {
+		embPath, embOK = sh.emboldenedOf(shp, e)
+	}
+	var path clip.PathSpec
+	var bm op.CallOp
+	if !embOK || len(st.TextShadow) > 0 {
+		path, bm = sh.pathOf(shp)
+	} else {
+		bm = sh.bitmapsOf(shp)
+	}
 	t := op.Affine(f32.AffineId().Offset(f32.Pt(x, float32(math.Round(float64(y)))))).Push(p.ops)
 	for i := range st.TextShadow {
 		ts := &st.TextShadow[i]
@@ -1280,9 +1324,15 @@ func (p *painter) drawWord(sh *shaped, x, y float32, col color.NRGBA, st *css.St
 		paint.FillShape(p.ops, p.col(ts.Color), clip.Outline{Path: path}.Op())
 		s.Pop()
 	}
-	theme.FillText(p.ops, col, path)
-	if e := theme.EmboldenFor(col); e > 0 {
-		paint.FillShape(p.ops, col, clip.Stroke{Path: path, Width: e}.Op())
+	if embOK {
+		theme.FillText(p.ops, col, embPath)
+	} else {
+		theme.FillText(p.ops, col, path)
+		if e > 0 {
+			s := op.Affine(f32.AffineId().Offset(f32.Pt(e, 0))).Push(p.ops)
+			theme.FillText(p.ops, col, path)
+			s.Pop()
+		}
 	}
 	if bm != (op.CallOp{}) {
 		bm.Add(p.ops)
@@ -1538,4 +1588,13 @@ func (p *painter) native(b *box, x, y float32) {
 	b.natCall.Add(p.ops)
 	o()
 	t.Pop()
+	// a host component's children (Host.Children) flushed their rects
+	// while it laid them out, before it placed them inside it
+	// (Host.PlaceChildren) and before this layout pass put it where it is
+	// now: flush them from here, this frame
+	if b.hostEl != nil {
+		if s := p.v.subs[subKey{b: b, kind: 1}]; s != nil {
+			s.flushRects()
+		}
+	}
 }

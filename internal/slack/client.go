@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -110,11 +111,14 @@ func validCookieValue(s string) bool {
 // Desktop reports whether c is Clack's own desktop-style session.
 func (c Creds) Desktop() bool { return c.Session == SessionDesktop }
 
-// entMethods must be called with the org token on the enterprise host
-// (they answer team_is_restricted on the team host). Everything else goes to
-// the team host first. Call also learns at runtime: a team_is_restricted
-// answer moves a method to the enterprise host, enterprise_is_restricted
-// moves it back (users.conversations, conversations.members need the team).
+// entMethods go to the enterprise host with the org token on Enterprise Grid:
+// org-scoped methods (which answer team_is_restricted on the team host) and
+// conversation/message/file methods (which need the org token to reach channels
+// in other sub-workspaces of the same Grid org). Everything else goes to the
+// team host first. Call also learns at runtime: a team_is_restricted answer
+// moves a method to the enterprise host, enterprise_is_restricted moves it
+// back (users.conversations, conversations.members, users.setPhoto need the
+// team).
 var entMethods = map[string]bool{
 	"client.counts": true, "users.channelSections.list": true, "client.getWebSocketURL": true,
 	"users.channelSections.channels.bulkUpdate": true, "users.channelSections.create": true,
@@ -122,10 +126,30 @@ var entMethods = map[string]bool{
 	"users.channelSections.set": true, "users.channelSections.createLink": true, // the menus (core/section_menu.go)
 	"activity.feed": true, "activity.views": true, "saved.list": true, "saved.add": true, "saved.delete": true,
 	"saved.update": true, "later.list": true, "client.dms": true, "drafts.list": true, "client.init": true,
-	"client.channels": true, "users.prefs.get": true, "users.prefs.set": true, "subscriptions.thread.getView": true,
-	"subscriptions.thread.add": true, "subscriptions.thread.remove": true, "subscriptions.thread.mark": true,
-	"messages.list": true, "search.modules.people": true, "search.modules.channels": true,
-	"search.modules.messages": true, "search.modules.files": true, "commands.list": true,
+	"client.channels": true, "users.prefs.get": true, "users.prefs.set": true, "users.prefs.setNotifications": true,
+	"subscriptions.thread.getView": true, "subscriptions.thread.add": true, "subscriptions.thread.remove": true,
+	"subscriptions.thread.mark": true, "messages.list": true, "search.modules.people": true,
+	"search.modules.channels": true, "search.modules.messages": true, "search.modules.files": true,
+	"commands.list": true, "client.appCommands": true,
+	// Cross-workspace conversation, message, reaction, pin, bookmark, star and
+	// file methods: on a multi-workspace Enterprise Grid org, the single
+	// workspace token only sees one sub-workspace's channels and answers
+	// channel_not_found for channels in other sub-workspaces.
+	"conversations.history": true, "conversations.info": true, "conversations.replies": true,
+	"conversations.mark": true, "conversations.view": true, "conversations.genericInfo": true,
+	"conversations.join": true, "conversations.leave": true, "conversations.open": true,
+	"conversations.close": true, "conversations.archive": true, "conversations.unarchive": true,
+	"conversations.rename": true, "conversations.setTopic": true, "conversations.setPurpose": true,
+	"conversations.invite": true,
+	"chat.postMessage":     true, "chat.update": true, "chat.delete": true,
+	"chat.deleteAttachment": true, "chat.getPermalink": true,
+	"chat.scheduleMessage": true, "chat.scheduledMessages.list": true, "chat.deleteScheduledMessage": true,
+	"reactions.add": true, "reactions.remove": true,
+	"pins.list": true, "pins.add": true, "pins.remove": true,
+	"bookmarks.list": true, "bookmarks.add": true, "bookmarks.edit": true, "bookmarks.remove": true,
+	"stars.list": true, "stars.add": true, "stars.remove": true,
+	"files.info": true, "files.list": true, "files.delete": true,
+	"files.getUploadURL": true, "files.getUploadURLExternal": true, "files.completeUploadExternal": true,
 	// the results page's DMs tab and the popover's Recent messages: the
 	// team host answers team_is_restricted for search.inline (verified
 	// 2026-11-08)
@@ -162,6 +186,11 @@ type Client struct {
 	learned map[string]bool // method -> use enterprise host
 
 	g guard // signed-out state + backoff of repeated failures (guard.go)
+
+	// whether the latest call to settle got no answer (unreachable.go)
+	// unanswered is Unanswered in bit 0, above it a count of unanswered calls
+	unanswered atomic.Uint64
+	onReach    atomic.Pointer[func(unanswered, changed bool)]
 
 	// EdgeURL is the edge cache API base (tests point it at a fake server).
 	EdgeURL string
@@ -328,7 +357,11 @@ type HTTPError struct {
 	// RetryAfter is the answer's Retry-After in whole seconds (0: none or
 	// not a number), as Slack's BaseRequest reads it.
 	RetryAfter int
-	text       string
+	// Body is the answer (memory only, never logged) when the call's
+	// observer asked for answers (ObserveAttempts): Slack's request hands
+	// it on as the error's response.
+	Body []byte
+	text string
 }
 
 func (e *HTTPError) Error() string { return e.text }
@@ -422,6 +455,15 @@ func logCode(code string) string {
 // RateLimited is returned when Slack answers 429 too many times in a row.
 var RateLimited = errors.New("slack: rate limited")
 
+// RateLimitWait is a call whose context ended while it waited out a
+// 429's Retry-After: it is the context's error (errors.Is), and a rate
+// limit to the callers that ask for one (core.RateLimited: the feedback
+// dialog's text, as Slack's queue rejects such a call with its 429).
+type RateLimitWait struct{ Err error }
+
+func (e *RateLimitWait) Error() string { return "slack: rate limited: " + e.Err.Error() }
+func (e *RateLimitWait) Unwrap() error { return e.Err }
+
 // cookieHeader sends d only. d-s is never sent: Slack re-sets it on every
 // response to the current Unix time (a last-seen stamp), so a pasted d-s is
 // already older than the one the browser sends next. Presenting an older
@@ -460,12 +502,17 @@ func (c *Client) Call(ctx context.Context, method string, params url.Values, out
 	ent := c.useEnt(method)
 	err := c.callOn(ctx, method, ent, params, out)
 	var se *Error
-	if c.Creds.EnterpriseToken != "" && errors.As(err, &se) &&
-		((!ent && se.Code == "team_is_restricted") || (ent && se.Code == "enterprise_is_restricted")) {
-		c.routeMu.Lock()
-		c.learned[method] = !ent
-		c.routeMu.Unlock()
-		err = c.callOn(ctx, method, !ent, params, out)
+	if c.Creds.EnterpriseToken != "" && errors.As(err, &se) {
+		if (!ent && se.Code == "team_is_restricted") || (ent && se.Code == "enterprise_is_restricted") {
+			c.routeMu.Lock()
+			c.learned[method] = !ent
+			c.routeMu.Unlock()
+			err = c.callOn(ctx, method, !ent, params, out)
+		} else if !ent && se.Code == "channel_not_found" {
+			if err2 := c.callOn(ctx, method, true, params, out); err2 == nil {
+				return nil
+			}
+		}
 	}
 	return err
 }
@@ -650,19 +697,25 @@ func (c *Client) Edge(ctx context.Context, path string, body map[string]any, out
 	if tok == "" {
 		tok = c.Creds.Token
 	}
+	body["token"] = tok
+	body["enterprise_token"] = tok
+	b, _ := json.Marshal(body)
+	u := c.EdgeBase() + "/" + path + "?_x_app_name=client"
+	return c.post(ctx, "edge:"+path, u, "text/plain;charset=UTF-8", b, out)
+}
+
+// EdgeBase is the edge cache's URL for the signed-in enterprise (the team
+// off Grid), which Edge puts each method's path after: Slack's flannel URL.
+func (c *Client) EdgeBase() string {
 	ent := c.Creds.EnterpriseID
 	if ent == "" {
 		ent = c.Creds.Team
 	}
-	body["token"] = tok
-	body["enterprise_token"] = tok
-	b, _ := json.Marshal(body)
 	base := c.EdgeURL
 	if base == "" {
 		base = "https://edgeapi.slack.com/cache/"
 	}
-	u := base + ent + "/" + path + "?_x_app_name=client"
-	return c.post(ctx, "edge:"+path, u, "text/plain;charset=UTF-8", b, out)
+	return base + ent
 }
 
 // SlowCall is the duration above which a call's method name and timing are logged.
@@ -693,9 +746,13 @@ func (c *Client) post(ctx context.Context, method, u, ctype string, body []byte,
 		err = c.retrySlack(ctx, method, err, func() error { return c.doPost(ctx, method, u, ctype, body, out) })
 	}
 	if ctx.Err() != nil && err != nil { // cancelled by the caller: not a server failure
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			c.noteReach(method, err) // but its deadline passing is no answer
+		}
 		return err
 	}
 	c.record(k, err, time.Now())
+	c.noteReach(method, err)
 	var se *Error
 	if errors.As(err, &se) && authCodes[se.Code] {
 		c.markAuth(se.Code)
@@ -737,15 +794,17 @@ func (c *Client) doPost(ctx context.Context, method, u, ctype string, body []byt
 		HonestHeaders(req.Header) // no Origin, no client hints (ua.go)
 		resp, err := c.do(req, method, body)
 		if err != nil {
+			unanswered(ctx, u, err)
 			return &transportError{scrubErr(err)}
 		}
 		if resp.StatusCode == http.StatusTooManyRequests && slackRetrying(ctx) {
-			resp.Body.Close() // Slack's queue's schedule, in post
-			return &HTTPError{Method: method, Status: resp.StatusCode, RetryAfter: retryAfterSecs(resp.Header.Get("Retry-After")),
+			b := observedBody(ctx, resp) // Slack's queue's schedule, in post
+			answered(ctx, u, resp, b)
+			return &HTTPError{Method: method, Status: resp.StatusCode, RetryAfter: retryAfterSecs(resp.Header.Get("Retry-After")), Body: b,
 				text: fmt.Sprintf("slack %s: http %d", method, resp.StatusCode)}
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
-			resp.Body.Close()
+			answered(ctx, u, resp, observedBody(ctx, resp))
 			if attempt >= 4 {
 				return RateLimited
 			}
@@ -756,19 +815,37 @@ func (c *Client) doPost(ctx context.Context, method, u, ctype string, body []byt
 			log.Printf("slack: %s rate limited, retrying in %ds", method, wait)
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return &RateLimitWait{ctx.Err()}
 			case <-time.After(time.Duration(wait) * time.Second):
 			}
 			continue
 		}
-		data, err := io.ReadAll(resp.Body)
+		var rd io.Reader = resp.Body
+		hint := resp.ContentLength
+		if _, ok := out.(*canvasAnswer); ok {
+			rd = io.LimitReader(resp.Body, MaxCanvasAnswer+1) // past quip's cap nothing would read it
+			hint = min(hint, MaxCanvasAnswer+1)
+		}
+		data, err := readBody(rd, hint)
 		resp.Body.Close()
 		if err != nil {
+			unanswered(ctx, u, err) // cut off before the whole answer came
 			return &transportError{scrubErr(err)}
 		}
+		answered(ctx, u, resp, data)
 		if resp.StatusCode >= 400 && resp.StatusCode != 200 {
-			return &HTTPError{Method: method, Status: resp.StatusCode, RetryAfter: retryAfterSecs(resp.Header.Get("Retry-After")),
+			return &HTTPError{Method: method, Status: resp.StatusCode, RetryAfter: retryAfterSecs(resp.Header.Get("Retry-After")), Body: kept(ctx, data),
 				text: fmt.Sprintf("slack %s: http %d", method, resp.StatusCode)}
+		}
+		if bin, ok := out.(*canvasAnswer); ok { // a canvas call: binary protobuf (CanvasCall)
+			if len(data) > MaxCanvasAnswer {
+				return fmt.Errorf("slack %s: an answer over %d bytes", method, MaxCanvasAnswer)
+			}
+			if err := canvasJSONError(method, resp, data); err != nil {
+				return err
+			}
+			bin.b = data
+			return nil
 		}
 		// {"ok":true…: no need to parse the whole body (7 MB for
 		// emoji.list) just to read "ok"; the decode below validates it
@@ -778,7 +855,7 @@ func (c *Client) doPost(ctx context.Context, method, u, ctype string, body []byt
 				Error string `json:"error"`
 			}
 			if err := json.Unmarshal(data, &head); err != nil {
-				return fmt.Errorf("slack %s: bad json: %w", method, err)
+				return &ParseError{Method: method, Body: kept(ctx, data), Err: err}
 			}
 			if head.OK != nil && !*head.OK {
 				return &Error{Method: method, Code: head.Error, Body: data, Status: resp.StatusCode}
@@ -823,6 +900,16 @@ func (c *Client) do(req *http.Request, method string, body []byte) (*http.Respon
 // Download fetches an authenticated URL (files.slack.com etc) with the session
 // cookie. It refuses any URL credsOK rejects (ErrUntrustedHost).
 func (c *Client) Download(ctx context.Context, rawURL string) (*http.Response, error) {
+	req, err := c.fileRequest(ctx, rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return c.fileResponse(req)
+}
+
+// fileRequest is a GET of a file URL with the session cookie, or Download's
+// refusal: signed out, a host that doesn't get credentials, a Slack page.
+func (c *Client) fileRequest(ctx context.Context, rawURL string) (*http.Request, error) {
 	if c.SignedOut() {
 		return nil, ErrSignedOut
 	}
@@ -838,7 +925,45 @@ func (c *Client) Download(ctx context.Context, rawURL string) (*http.Response, e
 	}
 	req.Header.Set("Cookie", c.cookieHeader())
 	HonestHeaders(req.Header)
-	resp, err := c.HTTP.Do(req)
+	return req, nil
+}
+
+// idleBody cuts a streaming body that brings nothing for its timer's
+// length, and ends the request when closed.
+type idleBody struct {
+	io.ReadCloser
+	timer  *time.Timer
+	cancel context.CancelFunc
+}
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.timer.Reset(StreamIdleTimeout)
+	}
+	return n, err
+}
+
+func (b *idleBody) Close() error {
+	b.timer.Stop()
+	err := b.ReadCloser.Close()
+	b.cancel()
+	return err
+}
+
+// RetryAfterDuration is the answer's Retry-After, 0 for none.
+func (e *HTTPError) RetryAfterDuration() time.Duration {
+	return time.Duration(e.RetryAfter) * time.Second
+}
+
+// fileResponse sends a fileRequest (checkRedirect refuses hops off Slack
+// and to its pages) and refuses an answer that is a page.
+func (c *Client) fileResponse(req *http.Request) (*http.Response, error) {
+	return c.fileResponseWith(c.HTTP, req)
+}
+
+func (c *Client) fileResponseWith(hc *http.Client, req *http.Request) (*http.Response, error) {
+	resp, err := hc.Do(req)
 	if err != nil {
 		return resp, scrubErr(err)
 	}
@@ -850,6 +975,128 @@ func (c *Client) Download(ctx context.Context, rawURL string) (*http.Response, e
 		return nil, ErrNotAFile
 	}
 	return resp, nil
+}
+
+// RangeInfo is what a ranged download was answered (DownloadRange).
+type RangeInfo struct {
+	// Status is the answer's HTTP status: 206 for the range, 200 for the
+	// whole file.
+	Status int
+	// Start is the answer's first byte: the offset asked for on a 206, 0
+	// on a 200.
+	Start int64
+	// Total is the file's size, from Content-Range on a 206 and
+	// Content-Length on a 200; -1 when the answer doesn't say.
+	Total int64
+	// Seekable is whether the server answers ranges (a 206): another offset
+	// can be asked for.
+	Seekable bool
+	// ETag and LastModified are the answer's validators: a later answer
+	// with others is another version of the file.
+	ETag, LastModified string
+}
+
+// The streaming GET's timers (DownloadRange): the client's RequestTimeout
+// would cut a body that plays for more than a minute, so a ranged
+// download has none; it waits at most StreamHeaderTimeout for its answer
+// and is cut when its body brings nothing for StreamIdleTimeout.
+var (
+	StreamHeaderTimeout = RequestTimeout
+	StreamIdleTimeout   = 30 * time.Second
+)
+
+// DownloadRange is Download with Range: bytes=off- (end < 0) or
+// bytes=off-end. It keeps every guard of Download (signed out, credsOK,
+// FileURL, the text/html refusal, checkRedirect refusing /ssb/ and hops
+// off Slack) and returns the total from Content-Range. A 200 is the whole
+// file from byte 0: not seekable. Any other status is an *HTTPError (a
+// 416's RangeInfo still has the total), and the body is closed. Media
+// requests ask for no content coding, as Chromium's media loader does: the
+// offsets are the file's.
+func (c *Client) DownloadRange(ctx context.Context, rawURL string, off, end int64) (*http.Response, RangeInfo, error) {
+	info := RangeInfo{Total: -1}
+	if off < 0 || (end >= 0 && end < off) {
+		return nil, info, fmt.Errorf("slack: DownloadRange: bad range %d-%d", off, end)
+	}
+	req, err := c.fileRequest(ctx, rawURL)
+	if err != nil {
+		return nil, info, err
+	}
+	rng := "bytes=" + strconv.FormatInt(off, 10) + "-"
+	if end >= 0 {
+		rng += strconv.FormatInt(end, 10)
+	}
+	req.Header.Set("Range", rng)
+	req.Header.Set("Accept-Encoding", "identity;q=1, *;q=0")
+	// the client's transport and redirect checks, without its timeout
+	stream := &http.Client{Transport: c.HTTP.Transport, CheckRedirect: c.HTTP.CheckRedirect, Jar: c.HTTP.Jar}
+	sctx, cancel := context.WithCancel(ctx)
+	timer := time.AfterFunc(StreamHeaderTimeout, cancel)
+	resp, err := c.fileResponseWith(stream, req.WithContext(sctx))
+	if err != nil {
+		timer.Stop()
+		cancel()
+		return nil, info, err
+	}
+	timer.Reset(StreamIdleTimeout)
+	resp.Body = &idleBody{ReadCloser: resp.Body, timer: timer, cancel: cancel}
+	info.Status = resp.StatusCode
+	info.ETag, info.LastModified = resp.Header.Get("ETag"), resp.Header.Get("Last-Modified")
+	switch resp.StatusCode {
+	case http.StatusPartialContent:
+		start, _, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || start != off {
+			resp.Body.Close()
+			return nil, info, fmt.Errorf("slack: DownloadRange: answered %q for bytes %d-", resp.Header.Get("Content-Range"), off)
+		}
+		info.Start, info.Total, info.Seekable = start, total, true
+		return resp, info, nil
+	case http.StatusOK:
+		info.Total = resp.ContentLength
+		return resp, info, nil
+	case http.StatusRequestedRangeNotSatisfiable:
+		if _, _, total, ok := parseContentRange(resp.Header.Get("Content-Range")); ok {
+			info.Total = total
+		}
+	}
+	resp.Body.Close()
+	he := NewHTTPError(resp.StatusCode, fmt.Sprintf("slack: DownloadRange: http %d", resp.StatusCode))
+	he.RetryAfter = retryAfterSecs(resp.Header.Get("Retry-After"))
+	return nil, info, he
+}
+
+// parseContentRange reads "bytes first-last/total" (total -1 for "*"), or
+// a 416's "bytes */total" (first and last -1).
+func parseContentRange(v string) (first, last, total int64, ok bool) {
+	unit, rest, found := strings.Cut(strings.TrimSpace(v), " ")
+	if !found || !strings.EqualFold(unit, "bytes") {
+		return 0, 0, 0, false
+	}
+	span, size, found := strings.Cut(rest, "/")
+	if !found {
+		return 0, 0, 0, false
+	}
+	total = -1
+	if size != "*" {
+		n, err := strconv.ParseInt(size, 10, 64)
+		if err != nil || n < 0 {
+			return 0, 0, 0, false
+		}
+		total = n
+	}
+	if span == "*" {
+		return -1, -1, total, total >= 0
+	}
+	a, b, found := strings.Cut(span, "-")
+	if !found {
+		return 0, 0, 0, false
+	}
+	first, err1 := strconv.ParseInt(a, 10, 64)
+	last, err2 := strconv.ParseInt(b, 10, 64)
+	if err1 != nil || err2 != nil || first < 0 || last < first || (total >= 0 && last >= total) {
+		return 0, 0, 0, false
+	}
+	return first, last, total, true
 }
 
 // ErrNotAFile is returned by Download for a slack.com URL that isn't a file
@@ -1131,25 +1378,49 @@ func unhex(c byte) byte {
 
 // UploadBytes sends file contents to an upload URL from
 // files.getUploadURL the way Slack's UploadQueue does: a multipart POST of
-// one "file" part. (Slack's XMLHttpRequest has no withCredentials, so a
+// one "file" part, named filename and typed as Chromium types a File of
+// that name (FileType; UploadPart). (Slack's XMLHttpRequest has no withCredentials, so a
 // browser sends no cookie to files.slack.com; Clack keeps sending the
 // session's cookies on every request, as its session tests require.)
 // progress (may be nil) is called as the body is written: every ~64 KB
 // and once at the end, with the multipart body size as total. It runs on
 // the calling goroutine.
 func (c *Client) UploadBytes(ctx context.Context, uploadURL, filename string, data []byte, progress func(sent, total int64)) error {
+	return c.UploadPart(ctx, uploadURL, MultipartFile{Field: "file", Name: filename, Type: FileType(filename), Data: data}, progress)
+}
+
+// UploadPart posts f to upload_url as Slack's UploadQueue posts a file: a
+// FormData holding it as "file", nothing else. Its part is named and typed
+// as FormData writes a File: f.Name (", CR and LF percent-encoded) and
+// f.Type, application/octet-stream when that's "". A snippet is a Blob, so
+// FormData names it "blob" (uploadSnippet; the name goes to
+// files.getUploadURL). Go's CreateFormFile typed every part
+// application/octet-stream, and Slack filed every upload as Binary (a .js
+// came back filetype binary, 2026-11-22).
+func (c *Client) UploadPart(ctx context.Context, uploadURL string, f MultipartFile, progress func(sent, total int64)) error {
 	if c.Allow != nil {
 		return fmt.Errorf("%w: a file upload", ErrNotAllowed)
 	}
 	if c.SignedOut() {
 		return ErrSignedOut
 	}
+	field, typ := f.Field, f.Type
+	if field == "" {
+		field = "file"
+	}
+	if typ == "" {
+		typ = "application/octet-stream"
+	}
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("file", filename)
+	h := textproto.MIMEHeader{}
+	h.Set("Content-Disposition", `form-data; name="`+formDataName.Replace(field)+`"; filename="`+formDataName.Replace(f.Name)+`"`)
+	h.Set("Content-Type", typ)
+	fw, err := mw.CreatePart(h)
 	if err != nil {
 		return err
 	}
+	data := f.Data
 	if _, err := fw.Write(data); err != nil {
 		return err
 	}
@@ -1202,4 +1473,47 @@ func (p *progressReader) Read(b []byte) (int, error) {
 		p.f(p.sent, p.total)
 	}
 	return n, err
+}
+
+// readBody reads r to its end as io.ReadAll does, in chunks that double
+// to 4 MB and then one copy of the whole: io.ReadAll grows one slice by a
+// quarter at a time once it's large, allocating about five times a long
+// answer (a page of 908,000-character messages, 120 MB: 600 MB of
+// garbage), where this allocates twice it. hint is the answer's
+// Content-Length when known (-1 otherwise: a gzipped answer the
+// transport decompresses), and the first chunk is that long. Like
+// io.ReadAll it reads with plain Reads: io.EOF ends the answer, any other
+// error (io.ErrUnexpectedEOF from a connection cut mid-answer, a body
+// shorter than its Content-Length, a gzip stream cut short) comes back
+// with what came before it.
+func readBody(r io.Reader, hint int64) ([]byte, error) {
+	size := 8 << 10
+	if hint > 0 && hint < 1<<30 {
+		size = int(hint) + 1 // the byte more sees the end without a second chunk
+	}
+	var chunks [][]byte
+	c := make([]byte, 0, size)
+	for {
+		n, err := r.Read(c[len(c):cap(c)])
+		c = c[:len(c)+n]
+		if err != nil {
+			if err == io.EOF {
+				err = nil
+			}
+			if len(chunks) == 0 {
+				if len(c) >= cap(c)/2 {
+					return c, err
+				}
+				return bytes.Clone(c), err // not a mostly empty chunk kept
+			}
+			return bytes.Join(append(chunks, c), nil), err
+		}
+		if len(c) == cap(c) {
+			chunks = append(chunks, c)
+			if size < 4<<20 {
+				size = min(size*2, 4<<20)
+			}
+			c = make([]byte, 0, size)
+		}
+	}
 }

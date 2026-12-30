@@ -443,7 +443,7 @@ func TestDetailsSendEmailsLikeSlack(t *testing.T) {
 }
 
 // The upgrade prompt on a free team, opening the plans page.
-func TestDetailsSendEmailsUpgrade(t *testing.T) {
+func testDetailsSendEmailsUpgrade(t *testing.T) {
 	w := newW13Env(t, fakeslack.ViewsChannel, nil)
 	w.fs.SetHook(func(method string, f url.Values) (any, bool) {
 		if method == "team.info" {

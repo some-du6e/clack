@@ -9,6 +9,7 @@ import (
 
 	"github.com/some-du6e/clack/internal/core"
 	"github.com/some-du6e/clack/internal/fakeslack"
+	"github.com/some-du6e/clack/internal/richtext"
 	"github.com/some-du6e/clack/internal/slack"
 	"github.com/some-du6e/clack/internal/ui/blockkit"
 	"github.com/some-du6e/clack/internal/ui/theme/pixeltest"
@@ -145,10 +146,60 @@ func TestBlockKitSurfaces(t *testing.T) {
 	if last := execs[len(execs)-1].Get("context"); !strings.Contains(last, fakeslack.SurfLegacyTS) || !strings.Contains(last, ch) {
 		t.Errorf("message shortcut context %s", last)
 	}
-	if items := blockkit.MessageShortcutItems(a, core.Message{Channel: ch, TS: fakeslack.SurfLegacyTS}); len(items) < 2 || items[0].Label != "Ticket from message" {
-		t.Errorf("message menu shortcuts: %+v", items)
-	}
+	// Connect to apps: the team's message shortcuts once the store has the
+	// list (CachedShortcuts asks for it), in the frecency store's order,
+	// then the list's (blockkit/shortcuts.go); running one doesn't reorder
+	// it, a pick in a message menu does
+	e.until("the message menu's shortcuts", 10*time.Second, func() bool {
+		items := blockkit.MessageShortcutItems(a, core.Message{Channel: ch, TS: fakeslack.SurfLegacyTS})
+		return len(items) >= 2 && items[0].Label == "Ticket from message"
+	})
 	blockkit.CloseModal(a)
+
+	// an "Inspect message" modal: a verbatim mrkdwn section whose ```
+	// block holds the message's JSON draws a code block (Karim,
+	// 2026-11-18; blockkit's TestModalMrkdwnVerbatim)
+	e.until("the ticket modal closed", 10*time.Second, func() bool { _, open := blockkit.OpenModal(a); return !open })
+	inspect := core.AppShortcut{ActionID: "SURFA6", AppID: fakeslack.AppAppID, AppName: "Deploy Bot", Name: "Inspect message", Type: "message_action"}
+	blockkit.RunShortcut(a, inspect, ch, fakeslack.SurfLegacyTS)
+	if m := modal("the inspect modal", func(m blockkit.ModalInfo) bool { return m.ViewID == fakeslack.SurfInspectView }); m.Title != "Inspect message" || m.Close != "Done" {
+		t.Errorf("inspect modal: %+v", m)
+	}
+	// the section draws its line of text, then a code block holding the
+	// JSON as it is (the *gallery* in it literal), and no backtick
+	inspected := func() bool {
+		for _, tx := range blockkit.ModalTexts(a) {
+			if len(tx.Kinds) == 2 && tx.Kinds[0] == richtext.Paragraph && tx.Kinds[1] == richtext.Preformatted &&
+				strings.Contains(tx.Drawn, "Here's the raw JSON from that message:") && strings.Contains(tx.Drawn, `"ts": "`+fakeslack.SurfLegacyTS+`"`) &&
+				strings.Contains(tx.Drawn, "A synthetic *gallery* message") && !strings.Contains(tx.Drawn, "`") {
+				return true
+			}
+		}
+		return false
+	}
+	for end := time.Now().Add(10 * time.Second); !inspected() && time.Now().Before(end); {
+		e.settle(100 * time.Millisecond)
+	}
+	if !inspected() {
+		t.Errorf("the inspect modal draws no code block with the message's JSON: %+v", blockkit.ModalTexts(a))
+	}
+	shots("bk-surfaces-modal-code")
+	blockkit.CloseModal(a)
+	e.until("the inspect modal closed", 10*time.Second, func() bool { _, open := blockkit.OpenModal(a); return !open })
+
+	// a stretchy emoji app's modal (Karim, 2026-11-22): its preview's
+	// custom emoji tiles touch (richview's TestStretchyEmojiNoSeam), its
+	// blocks spaced as Slack's modal wrappers space them (blockkit's
+	// TestModalRhythmLikeSlack), the checkboxes on a row of their own
+	stretchy := core.AppShortcut{ActionID: "SURFA7", AppID: fakeslack.AppAppID, AppName: "Deploy Bot", Name: "Stretchy text", Type: "global_action"}
+	blockkit.RunShortcut(a, stretchy, ch, "")
+	if m := modal("the stretchy modal", func(m blockkit.ModalInfo) bool { return m.ViewID == fakeslack.SurfStretchyView }); m.Title != "Stretchy text" || m.Close != "Done" {
+		t.Errorf("stretchy modal: %+v", m)
+	}
+	e.settle(1500 * time.Millisecond) // the tiles load
+	shots("bk-surfaces-modal-stretchy")
+	blockkit.CloseModal(a)
+	e.until("the stretchy modal closed", 10*time.Second, func() bool { _, open := blockkit.OpenModal(a); return !open })
 
 	// an ephemeral message: "Only visible to you"
 	eph := map[string]any{"type": "message", "channel": ch, "ts": "1762515500.000100", "user": fakeslack.SlackbotID, "is_ephemeral": true,

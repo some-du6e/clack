@@ -5,17 +5,6 @@ name: prefs-audit-shots
 # internal/fakeslack, then runs the page and round-trip tests. Synthetic
 # data only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run prefs-audit-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/prefs*.go"
-      - "internal/ui/popups/prefs_availability.go"
-      - "internal/ui/theme/rolehex*.go"
-      - "internal/core/prefs_more.go"
-      - "internal/core/rail.go"
-      - "internal/store/store.go"
-      - "internal/fakeslack/fakeslack.go"
-      - ".github/workflows/prefs-audit-shots.yml"
   workflow_dispatch:
 
 env:
@@ -33,6 +22,7 @@ concurrency:
 jobs:
   prefs-audit-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (4.1 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -53,7 +43,7 @@ jobs:
         run: |
           mkdir -p "$PREFS_AUDIT_SHOTS_DIR"
           # TestPrefsClackNavIcon: the Clack tab's logo glyph against its neighbours' (prefs-clack-nav-*.png)
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestPrefsAuditShots$|TestPrefsClackNavIcon$' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 9m -run 'TestPrefsAuditShots$|TestPrefsClackNavIcon$' ./internal/ui/
           BADGE_SHOTS_DIR="$PREFS_AUDIT_SHOTS_DIR" go test -count=1 -v -run 'TestBadgeOverlay$' ./internal/desktop
           ls "$PREFS_AUDIT_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

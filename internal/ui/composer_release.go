@@ -82,6 +82,29 @@ func (a *App) fillShown(s *shownConvos) {
 	}
 }
 
+// readsPresence reports whether something is open that reads who is active
+// from core as it draws: a profile card, a menu or a dialog, a side pane that
+// is no conversation (a profile), a page. Conversations and the sidebar's rows
+// don't: the rows draw the model's.
+func (a *App) readsPresence() bool {
+	_, _, card := a.hover.ctl.Open()
+	sec := &a.secondary
+	return card || len(a.overlays) > 0 || sec.open() && sec.kind != secThread && sec.kind != secChannel || a.router.Current().Channel() == "" || a.splitOpen()
+}
+
+// showsConv reports whether the state shows conversation ch or a thread of
+// it: the primary view, the secondary column or the split view (UI
+// goroutine).
+func (a *App) showsConv(ch string) bool {
+	if ch == "" {
+		return false
+	}
+	if a.router.Current().Channel() == ch || a.secondary.open() && a.secondary.channel == ch {
+		return true
+	}
+	return a.splitOpen() && a.splitTop().Channel() == ch
+}
+
 // releaseHidden runs once per frame, after the layout and before
 // composer.KeepFocus.
 func (a *App) releaseHidden(gtx layout.Context) {
@@ -130,6 +153,7 @@ func (a *App) releaseConvo(c *convo) {
 	if c == nil {
 		return
 	}
+	c.pane = nil // its ops hold what they draw; the frame in progress may still use them
 	for _, cv := range []composerView{c.comp, c.edit} {
 		if r, ok := cv.(interface{ Release() }); ok {
 			r.Release()

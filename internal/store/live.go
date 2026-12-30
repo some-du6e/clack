@@ -20,9 +20,10 @@ import (
 // events do (pins.go).
 
 type liveRec struct {
-	seq  uint64
-	msg  *slack.Message // the socket's copy; nil when deleted
-	gone bool
+	heard uint64 // top-level arrival, preserved across subsequent edits
+	seq   uint64
+	msg   *slack.Message // the socket's copy; nil when deleted
+	gone  bool
 }
 
 // maxLiveRecs bounds the remembered changes (a fetch takes seconds; a
@@ -60,6 +61,9 @@ func (s *Store) noteLiveLocked(ch, ts string, m *slack.Message) {
 		s.live = map[string]liveRec{}
 	}
 	k := ch + "/" + ts
+	if m != nil {
+		r.heard = s.live[k].heard
+	}
 	if _, ok := s.live[k]; !ok {
 		s.liveQ = append(s.liveQ, k)
 		for len(s.liveQ) > maxLiveRecs {
@@ -187,6 +191,7 @@ func (s *Store) liveReadLocked(ch string, m *slack.Message, since uint64) (keep 
 func (s *Store) SetThreadSince(ch, ts string, msgs []slack.Message, since uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.noteAddedLocked(msgs)
 	newer := func(t string) (liveRec, bool) {
 		r, ok := s.live[ch+"/"+t]
 		return r, ok && r.seq > since
@@ -216,8 +221,18 @@ func (s *Store) SetThreadSince(ch, ts string, msgs []slack.Message, since uint64
 			out = append(out, *m)
 		}
 	}
-	SortAsc(out)
-	s.replayAllReactsLocked(ch, out, since) // the socket's reactions meanwhile (reacts.go)
-	s.readThreadLocked(ch, ts, out)         // a new revision reaches every copy, and core (read_revisions.go)
+	out = dedupe(out)
+	if len(s.reacts) != 0 {
+		for i := range out {
+			// A socket copy already reflects reactions up to its own revision.
+			after := since
+			if r, ok := newer(out[i].TS); ok {
+				after = r.seq
+			}
+			s.replayReactsLocked(ch, &out[i], after)
+		}
+	}
+	s.readThreadLocked(ch, ts, out) // a new revision reaches every copy, and core (read_revisions.go)
 	s.threads[ch+"/"+ts] = out
+	s.setThreadWholeLocked(ch+"/"+ts, out) // the whole thread: one slice, both ends (thread_slices.go)
 }

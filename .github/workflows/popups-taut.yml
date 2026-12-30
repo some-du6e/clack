@@ -5,13 +5,6 @@ name: popups-taut
 # workspace and a fake Slack API. The built plugins (GPLv3) are uploaded
 # as an artifact and never committed.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run popups-taut.yml --ref <branch>)
-    paths:
-      - "internal/ui/popups/**"
-      - "internal/ui/slackc/**"
-      - "internal/taut/**"
-      - ".github/workflows/popups-taut.yml"
   workflow_dispatch:
     inputs:
       ref:
@@ -22,7 +15,7 @@ on:
 # Taut is third-party code (GPLv3) built and run here: by default CI uses the
 # reviewed commit TAUT_PIN; dispatch with ref=main (or any ref) to test upstream.
 env:
-  TAUT_PIN: 6fe5123e3b4cffaa16c6dda71291ad5d82cdad37
+  TAUT_PIN: b1b9bd90466f8f60c98205c25019b1a87be6781c
   GIO_DEPS: libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config
 
 permissions:
@@ -38,6 +31,7 @@ concurrency:
 jobs:
   popups-taut:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.4 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -80,4 +74,4 @@ jobs:
       - name: popups Taut tests
         env:
           TAUT_PLUGINS_DIR: ${{ github.workspace }}/dist/taut-plugins
-        run: go test -count=1 -timeout 10m -v -run 'TestTaut' ./internal/ui/popups/
+        run: go test -count=1 -timeout 9m -v -run 'TestTaut' ./internal/ui/popups/

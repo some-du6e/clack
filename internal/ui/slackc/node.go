@@ -40,6 +40,10 @@ type Node struct {
 	On    map[string]int64
 	C     []*Node
 
+	// hints are a Page element's presentational attributes as
+	// declarations, under every rule (withHints)
+	hints css.Decls
+
 	parent *Node
 	index  int // among element siblings
 	nsib   int // element sibling count

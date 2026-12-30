@@ -44,11 +44,11 @@ func autosFake(t *testing.T) (*core.App, *fakeslack.Server) {
 	return app, fs
 }
 
-// TestAutomationsTab: the tab lists the workflow apps first (Run deploy,
+// testAutomationsTab: the tab lists the workflow apps first (Run deploy,
 // Request time off), then the legacy workflow; a workflow app's click
 // trips its link trigger with Slack's channel_details context, a legacy
 // workflow's runs apps.actions.run with Slack's toast.
-func TestAutomationsTab(t *testing.T) {
+func testAutomationsTab(t *testing.T) {
 	app, fs := autosFake(t)
 	app.SetExperimentGroup("channel_details_agents_apps_tab", "on")
 	h := &slickHost{app: app, th: theme.New(false)}
@@ -98,9 +98,9 @@ func TestAutomationsTab(t *testing.T) {
 	vaShotTo(t, e, "WORKFLOWS_SHOTS_DIR", "automations-tab", false)
 }
 
-// TestAutomationsEmpty: a channel without workflows shows Slack's empty
+// testAutomationsEmpty: a channel without workflows shows Slack's empty
 // state, worded by the channel_details_agents_apps_tab experiment.
-func TestAutomationsEmpty(t *testing.T) {
+func testAutomationsEmpty(t *testing.T) {
 	for _, dark := range []bool{false, true} {
 		app, fs := autosFake(t)
 		app.SetExperimentGroup("channel_details_agents_apps_tab", "on")
@@ -118,19 +118,6 @@ func TestAutomationsEmpty(t *testing.T) {
 		}
 		vaShotTo(t, e, "WORKFLOWS_SHOTS_DIR", "automations-empty", dark)
 	}
-}
-
-// TestAutomationsTabDark: the list, dark.
-func TestAutomationsTabDark(t *testing.T) {
-	app, _ := autosFake(t)
-	app.SetExperimentGroup("channel_details_agents_apps_tab", "on")
-	d := NewChannelDetails(&slickHost{app: app, th: theme.New(true)}, fakeslack.WorkflowsChannelID)
-	d.ShowTab("Automations")
-	e := &vaEnv{size: image.Pt(1000, 760)}
-	e.draw = func(gtx layout.Context) { d.Layout(gtx) }
-	st := d.autos()
-	e.until(t, "the automations", func() bool { _, ok, _ := st.data.get(); return ok })
-	vaShotTo(t, e, "WORKFLOWS_SHOTS_DIR", "automations-tab", true)
 }
 
 // vaShotTo is vaShot with the directory from env (the workflows-shots
@@ -167,5 +154,17 @@ func vaShotTo(t *testing.T, e *vaEnv, env, name string, dark bool) {
 	defer f.Close()
 	if err := png.Encode(f, img); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAutomations(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		run  func(*testing.T)
+	}{
+		{"Tab", testAutomationsTab},
+		{"Empty", testAutomationsEmpty},
+	} {
+		t.Run(c.name, c.run)
 	}
 }

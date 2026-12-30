@@ -3,11 +3,13 @@ package theme
 import (
 	"image"
 	"image/color"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
+	"unsafe"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -201,6 +203,32 @@ type LabelOpts struct {
 	Color      color.NRGBA
 }
 
+// SlackLineHeight is the line-height Slack's type scale pairs with a text
+// size (15px/1.46668, 13px/1.38463, …): what wrapped text with no line
+// height of its own takes.
+func SlackLineHeight(size unit.Sp) unit.Sp {
+	switch size {
+	case 12:
+		return 16
+	case 13:
+		return 18
+	case 18:
+		return 24
+	case 22:
+		return 30
+	case 28:
+		return 34
+	}
+	return unit.Sp(math.Round(float64(size) * 1.46668))
+}
+
+func lineHeightOr(lh, size unit.Sp) unit.Sp {
+	if lh != 0 {
+		return lh
+	}
+	return SlackLineHeight(size)
+}
+
 // EmojiImages supplies decoded emoji images (imgcache.Cache satisfies it).
 type EmojiImages interface {
 	Get(url string, sizePx int) (paint.ImageOp, bool)
@@ -253,12 +281,19 @@ func (t *Theme) Text(gtx layout.Context, o LabelOpts, txt string) layout.Dimensi
 	if DrawHook != nil {
 		DrawHook(txt)
 	}
+	if DrawHookOpts != nil {
+		DrawHookOpts(txt, o)
+	}
 	return t.text(gtx, o, txt, true)
 }
 
 // DrawHook, when set (tests: the "no English left" checks), sees every
 // string Text draws.
 var DrawHook func(txt string)
+
+// DrawHookOpts, when set (tests), sees every string Text draws with its
+// options: a label's weight (a sidebar row drawn bold) or color.
+var DrawHookOpts func(txt string, o LabelOpts)
 
 // text is Text; scan says whether a tofu scan records txt as drawn
 // (Measure's layouts aren't).
@@ -376,6 +411,67 @@ func (t *Theme) textWithEmoji(gtx layout.Context, o LabelOpts, segs []segment) l
 
 // ---- glyph painting (adapted from gioui.org/widget's Label, MIT/Unlicense) ----
 
+type labelCacheKey struct {
+	font       font.Font
+	pxPerEm    fixed.Int26_6
+	lineHeight fixed.Int26_6
+	maxLines   int
+	align      text.Alignment
+	wrap       text.WrapPolicy
+	maxW, minW int
+	maxH, minH int
+	col        color.NRGBA
+	emb        float32
+	txt        string
+}
+
+type labelCacheEntry struct {
+	ops  op.Ops
+	call op.CallOp
+	dims layout.Dimensions
+	// bytes is roughly what the entry keeps alive: its ops and the
+	// outlines they call
+	bytes int
+}
+
+type labelCache struct {
+	mu    sync.Mutex
+	m     map[labelCacheKey]*labelCacheEntry
+	prev  map[labelCacheKey]*labelCacheEntry
+	bytes int // m's entries
+}
+
+// A generation of the label cache ends at maxLabelCache entries or
+// maxLabelCacheBytes, whichever comes first; two are kept. Bounded by
+// count only, a long session's labels held their outlines past every
+// other cache's budget: 56 MB.
+const (
+	maxLabelCache      = 4096
+	maxLabelCacheBytes = 8 << 20
+)
+
+// put adds e to the current generation (mu held).
+func (lc *labelCache) put(k labelCacheKey, e *labelCacheEntry) {
+	if len(lc.m) >= maxLabelCache || lc.bytes+e.bytes > maxLabelCacheBytes && len(lc.m) > 0 {
+		lc.prev = lc.m
+		lc.m = make(map[labelCacheKey]*labelCacheEntry, 256)
+		lc.bytes = 0
+	}
+	lc.m[k] = e
+	lc.bytes += e.bytes
+}
+
+var shaperLabelCaches sync.Map // *text.Shaper -> *labelCache
+
+func labelCacheFor(sh *text.Shaper) *labelCache {
+	if v, ok := shaperLabelCaches.Load(sh); ok {
+		return v.(*labelCache)
+	}
+	lc := &labelCache{m: make(map[labelCacheKey]*labelCacheEntry, 128)}
+	v, _ := shaperLabelCaches.LoadOrStore(sh, lc)
+	return v.(*labelCache)
+}
+
 func drawText(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string, emb float32) layout.Dimensions {
 	return drawTextSlots(gtx, sh, o, txt, emb, nil)
 }
@@ -388,13 +484,46 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		emb = lightBlackEmbolden
 	}
 	cs := gtx.Constraints
+	key := labelCacheKey{
+		font:       o.Font,
+		pxPerEm:    fixed.I(gtx.Sp(o.Size)),
+		lineHeight: fixed.I(gtx.Sp(lineHeightOr(o.LineHeight, o.Size))),
+		maxLines:   o.MaxLines,
+		align:      o.Align,
+		wrap:       o.Wrap,
+		maxW:       cs.Max.X,
+		minW:       cs.Min.X,
+		maxH:       cs.Max.Y,
+		minH:       cs.Min.Y,
+		col:        o.Color,
+		emb:        emb,
+		txt:        txt,
+	}
+	lc := labelCacheFor(sh)
+	if slots == nil {
+		lc.mu.Lock()
+		e, ok := lc.m[key]
+		if !ok && lc.prev != nil {
+			if e, ok = lc.prev[key]; ok {
+				lc.put(key, e)
+			}
+		}
+		if ok {
+			e.call.Add(gtx.Ops)
+			dims := e.dims
+			lc.mu.Unlock()
+			return dims
+		}
+		lc.mu.Unlock()
+	}
+
 	trunc := ""
 	if o.MaxLines > 0 {
 		trunc = "…"
 	}
 	params := text.Parameters{
 		Font:       o.Font,
-		PxPerEm:    fixed.I(gtx.Sp(o.Size)),
+		PxPerEm:    key.pxPerEm,
 		MaxLines:   o.MaxLines,
 		Truncator:  trunc,
 		Alignment:  o.Align,
@@ -402,29 +531,51 @@ func drawTextSlots(gtx layout.Context, sh *text.Shaper, o LabelOpts, txt string,
 		MaxWidth:   cs.Max.X,
 		MinWidth:   cs.Min.X,
 		Locale:     gtx.Locale,
-		LineHeight: fixed.I(gtx.Sp(o.LineHeight)),
+		LineHeight: key.lineHeight,
+		// LineHeight is the CSS line-height, the baseline pitch: Gio's
+		// zero LineHeightScale would multiply it by 1.2
+		LineHeightScale: 1,
 	}
 	paramsPxPerSp(&params, gtx.Metric.PxPerSp) // the UI font's tracking (tracking.go)
 	sh.LayoutString(params, txt)
-	m := op.Record(gtx.Ops)
+
+	entry := &labelCacheEntry{}
+	recGtx := gtx
+	recGtx.Ops = &entry.ops
+	outer := op.Record(&entry.ops)
+
+	var innerOps op.Ops
+	innerGtx := gtx
+	innerGtx.Ops = &innerOps
+	m := op.Record(&innerOps)
 	viewport := image.Rectangle{Max: cs.Max}
 	it := glyphIter{viewport: viewport, maxLines: o.MaxLines, col: o.Color, emb: emb, slots: slots} // px, not dp
 	var glyphs [512]text.Glyph                                                                      // one batch per line in practice (see paint)
 	line := glyphs[:0]
 	for g, ok := sh.NextGlyph(); ok; g, ok = sh.NextGlyph() {
 		var ok bool
-		if line, ok = it.paint(gtx, sh, g, line); !ok {
+		if line, ok = it.paint(innerGtx, sh, g, line); !ok {
 			break
 		}
 	}
 	call := m.Stop()
 	viewport.Min = viewport.Min.Add(it.padding.Min)
 	viewport.Max = viewport.Max.Add(it.padding.Max)
-	cl := clip.Rect(viewport).Push(gtx.Ops)
-	call.Add(gtx.Ops)
+	cl := clip.Rect(viewport).Push(recGtx.Ops)
+	call.Add(recGtx.Ops)
 	cl.Pop()
+	entry.call = outer.Stop()
 	dims := layout.Dimensions{Size: cs.Constrain(it.bounds.Size())}
 	dims.Baseline = dims.Size.Y - it.baseline
+	entry.dims = dims
+
+	if slots == nil {
+		lc.mu.Lock()
+		entry.bytes = opsBytes(&entry.ops) + opsBytes(&innerOps) + it.bytes + len(txt) + int(unsafe.Sizeof(*entry)+unsafe.Sizeof(key))
+		lc.put(key, entry)
+		lc.mu.Unlock()
+	}
+	entry.call.Add(gtx.Ops)
 	return dims
 }
 
@@ -441,6 +592,7 @@ type glyphIter struct {
 	first     bool
 	baseline  int
 	slots     *slotDraw // emoji placeholders (Text's wrapping path), or nil
+	bytes     int       // the outlines painted (PathBytes)
 }
 
 func (it *glyphIter) process(g text.Glyph) bool {
@@ -505,14 +657,18 @@ func (it *glyphIter) paint(gtx layout.Context, sh *text.Shaper, g text.Glyph, li
 		// Dark text gets its extra ink from an emboldened outline (one
 		// fill, see EmboldenedShape) under the legacy model, from Skia's
 		// contrast under the Windows one (FillText); fallback-font runs
-		// keep the stroke.
+		// use a shifted second fill instead of clip.Stroke tessellation.
 		if path, ok := EmboldenedShape(sh, line, it.emb); ok {
+			it.bytes += PathBytes(path, len(line))
 			FillText(gtx.Ops, it.col, path)
 		} else {
 			path := sh.Shape(line)
+			it.bytes += PathBytes(path, len(line))
 			FillText(gtx.Ops, it.col, path)
 			if it.emb > 0 {
-				paint.FillShape(gtx.Ops, it.col, clip.Stroke{Path: path, Width: it.emb}.Op())
+				s := op.Affine(f32.AffineId().Offset(f32.Pt(it.emb, 0))).Push(gtx.Ops)
+				FillText(gtx.Ops, it.col, path)
+				s.Pop()
 			}
 		}
 		if call := sh.Bitmaps(line); call != (op.CallOp{}) {

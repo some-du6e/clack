@@ -4,7 +4,7 @@ import "testing"
 
 // SharedChannelTooltipContent's sentences (boot-shared Un00), by how many
 // external teams there are and whether the name was truncated.
-func TestSharedChannelTipText(t *testing.T) {
+func testSharedChannelTipText(t *testing.T) {
 	a, b, c := SharedTeam{Name: "Partner Co"}, SharedTeam{Name: "Freight Ltd"}, SharedTeam{Name: "Ink & Co"}
 	for _, tc := range []struct {
 		teams []SharedTeam

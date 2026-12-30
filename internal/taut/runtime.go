@@ -43,21 +43,32 @@ type runtime struct {
 	t      *Taut
 	closed chan struct{}
 	once   sync.Once
+
+	mountMu sync.Mutex
+	mounts  *mountBatch // the renders waiting in a task that more may join (ui.go)
 }
+
+// startHook, when set, runs as a start begins (tests: a start held while
+// something else happens).
+var startHook func(*Taut)
 
 // startRuntime creates the JS runtime, installs the host functions and
 // evaluates the TautAPI. It runs once, when the first plugin is enabled (or
 // a settings editor needs JS), never at Clack start without plugins.
 func (t *Taut) startRuntime() (*runtime, error) {
+	if startHook != nil {
+		startHook(t)
+	}
 	opts := jsrt.Options{
 		Fetch: t.opts.Fetch,
 		Storage: func(ns string) jsrt.KV {
 			kv := t.data.localStorage(ns)
-			if ns == "sessionStorage" {
+			if ns != "localStorage" { // only localStorage serves Slack's virtual keys
 				return kv
 			}
 			return &virtualKV{base: kv, t: t}
 		},
+		MasterKey:      t.data.masterKey,
 		Log:            t.jsLog,
 		CacheDir:       t.opts.CacheDir,
 		OpenURL:        t.opts.OpenURL,
@@ -65,6 +76,10 @@ func (t *Taut) startRuntime() (*runtime, error) {
 		ClipboardRead:  t.opts.ClipboardRead,
 		Timeout:        t.opts.TaskTimeout,
 		PickFiles:      t.opts.PickFiles,
+		Media:          t.opts.Media,
+		Audio:          t.opts.Audio,
+
+		OnReconcilerRecover: t.opts.UI.ReconcilerRecovered,
 	}
 	rt, err := jsrt.New(opts)
 	if err != nil {
@@ -148,15 +163,19 @@ func (r *runtime) call(ctx context.Context, fn string, out any, args ...any) err
 	return json.Unmarshal(raw, out)
 }
 
-// post runs __taut.<fn>(args…) without waiting (events, invalidations).
+// post runs __taut.<fn>(args…) without waiting (events, invalidations):
+// in order with the user's work queued after it (jsrt PostInOrder), as a
+// browser's store holds every earlier event when an input handler or a
+// send reads it.
 func (r *runtime) post(fn string, args ...any) {
 	r.postWith(fn, func() []any { return args })
 }
 
 // postWith is post with the arguments taken when the task runs, on the
-// JS thread (postInvalidate gathers what came meanwhile).
+// JS thread (postInvalidate gathers what came meanwhile), on the same
+// in-order lane.
 func (r *runtime) postWith(fn string, argsAt func() []any) {
-	r.rt.Post(func(js *jsrt.Ctx) {
+	r.rt.PostInOrderAs(fn, func(js *jsrt.Ctx) {
 		args := argsAt()
 		f := js.Global().Get("__taut").Get(fn)
 		if !f.IsFunction() {

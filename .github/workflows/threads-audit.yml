@@ -11,36 +11,12 @@ name: threads-audit
 # (.github/scripts/threads_ref.py) next to them. Synthetic only: nothing
 # here talks to Slack's API or opens the Slack client.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run threads-audit.yml --ref <branch>)
-    paths:
-      - "internal/ui/messages/thread*.go"
-      - "internal/ui/messages/bk_thread_test.go"
-      - "internal/ui/blockkit/draw.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/messages/reply_bar.go"
-      - "internal/ui/messages/list.go"
-      - "internal/ui/messages/row.go"
-      - "internal/ui/messages/util.go"
-      - "internal/ui/secondary.go"
-      - "internal/ui/notify_threads.go"
-      - "internal/ui/threads_audit_test.go"
-      - "internal/ui/backend.go"
-      - "internal/ui/keys.go"
-      - "internal/ui/conversation.go"
-      - "internal/ui/thread_modj_test.go"
-      - "internal/ui/messages/gap_shots_test.go"
-      - "internal/ui/composer/chrome.go"
-      - "internal/ui/popups/actions_thread.go"
-      - "internal/core/manage.go"
-      - "internal/core/thread_read_test.go"
-      - "internal/core/thread_lock*.go"
-      - "internal/ui/joinpane.go"
-      - "internal/ui/threads_locked_test.go"
-      - "internal/fakeslack/threads_audit.go"
-      - ".github/scripts/threads_ref.py"
-      - ".github/workflows/threads-audit.yml"
   workflow_dispatch:
+    inputs:
+      expect_fail:
+        description: "proof runs: the tests that must fail, comma-separated (TestA,TestB/sub); the run passes only if each fails and nothing else does (docs/CI-SPEED.md, Proof runs)"
+        required: false
+        default: ""
 
 env:
   GIO_DEPS: libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libgles2-mesa-dev libegl1-mesa-dev libffi-dev libxcursor-dev libvulkan-dev pkg-config xvfb libgl1-mesa-dri libegl-mesa0
@@ -57,6 +33,7 @@ concurrency:
 jobs:
   threads-audit:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # budget: 1.5 x p95 (10.1 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -65,12 +42,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
       - name: gio deps
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS fonts-lato
       - name: core, the pane and the reply bar
         run: |
           go test -count=1 -v -run 'TestThreadLastRead|TestDesktopNotificationForwarded|TestThreadLocked|TestHideRepliesExperiment' ./internal/core
-          go test -count=1 -v -run 'TestThreadsAudit|TestReplyBar|TestThreadHeader|TestThreadPane|TestThreadLoadingRepliesRow|TestThreadJumpToUnread|TestThreadReactionChangesOnlyItsMessage|TestReactionPillClickDrawsAtOnce|TestReactionPickDrawsAtOnce|TestToolbarReplyInBootedChannel|TestToolbarThreadAndShareLikeSlack' ./internal/ui/messages
+          go test -count=1 -v -run 'TestThreadsAudit|TestReplyBar|TestThreadHeader|TestThreadPane|TestThreadLoadingRepliesRow|TestThreadJumpToUnread|TestThreadReactionChangesOnlyItsMessage|TestReactionPillClickDrawsAtOnce|TestReactionPillClickSurvivesOtherReactions|TestReactionPickDrawsAtOnce|TestToolbarReplyInBootedChannel|TestToolbarThreadAndShareLikeSlack' ./internal/ui/messages
       - name: notifications, width, Escape, with screenshots
         env:
           THREADS_AUDIT_SHOTS_DIR: ${{ github.workspace }}/dist/shots
@@ -79,6 +60,8 @@ jobs:
         run: |
           mkdir -p "$THREADS_AUDIT_SHOTS_DIR"
           xvfb-run -a go test -count=1 -v -run 'TestThreadsAudit' ./internal/ui
+          # the message actions bar clicked as a hand does: the row stays hovered (thread-header-hover)
+          xvfb-run -a go test -count=1 -v -run '^TestToolbarClicksKeepHover$' ./internal/ui
           # Block Kit in the thread pane next to the channel (bk-vote-*)
           CLACK_PIXEL_TESTS=1 xvfb-run -a go test -count=1 -v -run 'TestThreadsAuditBlockKit|TestThreadsAuditStatesShots' ./internal/ui/messages
           ls -la "$THREADS_AUDIT_SHOTS_DIR"
@@ -88,10 +71,41 @@ jobs:
           python3 -m pip install --quiet pillow
           mkdir -p /tmp/slack-ref
           curl -sfL --compressed --retry 5 -o /tmp/slack-ref/client-boot-styles.css https://a.slack-edge.com/bv1-13-br/client-boot-styles.cf726c4f2eaecc74.min.css
-          curl -sfL --retry 5 -o /tmp/slack-ref/icons.json https://raw.githubusercontent.com/IzieStratt/slack-datamine-plus/main/build/icons.json
+          curl -sfL --retry 5 -o /tmp/slack-ref/icons.json https://raw.githubusercontent.com/IzieStratt/sdmp/6123cf26c17cdc08c8e669458194e4f170cdd0f1/build/icons.json
           python3 .github/scripts/threads_ref.py dist/shots /tmp/slack-ref/client-boot-styles.css internal/ui/slackc/css/slackvars.go /tmp/slack-ref/icons.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}
         with:
           name: threads-audit-shots
           path: dist/shots
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
+  # expect_fail's verdict across the jobs (docs/CI-SPEED.md, "Proof runs"):
+  # every listed test failed in some job and passed in none, nothing else
+  # failed, every job that ran succeeded. Proof runs only. A new job goes
+  # in its needs (tools/expectfail's TestWorkflowsWireExpectFail says so).
+  expect-fail:
+    needs:
+      - threads-audit
+    if: ${{ always() && inputs.expect_fail != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10 # budget, min (a checkout, setup-go and the check)
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: tools/expectfail
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: expect-fail-*
+          path: ${{ runner.temp }}/xf
+      - name: every listed test failed, nothing else did
+        env:
+          EXPECT_FAIL: ${{ inputs.expect_fail }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: go run ./tools/expectfail -check "$RUNNER_TEMP/xf"

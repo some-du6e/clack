@@ -165,12 +165,21 @@ func clickModalButton(t *testing.T, e *perfEnv, b *popups.ModalButton) {
 	e.frame()
 }
 
+func TestMemberRowMenuCases(t *testing.T) {
+	t.Run("Hover", testMemberRowMenuHover)
+	t.Run("ItemsByRole", testMemberRowMenuItemsByRole)
+	t.Run("MakeManager", testMemberRowMenuMakeManager)
+	t.Run("MakeManagerFails", testMemberRowMenuMakeManagerFails)
+	t.Run("RemoveManager", testMemberRowMenuRemoveManager)
+	t.Run("RemoveFromChannel", testMemberRowMenuRemoveFromChannel)
+}
+
 // The "…" isn't there until the row is hovered; then it sits 16px in from
 // the row's right edge, and a click on it opens the menu below it
 // (bottom-right) without opening the row's profile. A right-click on a
 // row opens nothing: Slack's members list passes its list no
 // onItemContextMenu.
-func TestMemberRowMenuHover(t *testing.T) {
+func testMemberRowMenuHover(t *testing.T) {
 	e, _ := memberMenuEnv(t, mrmManage, mrmPrivateKick, true)
 	d := memberMenuTab(t, e, mrmPublicID)
 	if d.MemberRowMenuShown(mrmRobin) {
@@ -232,7 +241,7 @@ func TestMemberRowMenuHover(t *testing.T) {
 // kick grant for the channel's kind (REMOVE_FROM_CHANNEL public,
 // REMOVE_FROM_PRIVATE_CHANNEL private) allows, never on the viewer's own
 // row. No item, no button.
-func TestMemberRowMenuItemsByRole(t *testing.T) {
+func testMemberRowMenuItemsByRole(t *testing.T) {
 	self := fakeslack.SelfID
 	for _, c := range []struct {
 		name  string
@@ -302,7 +311,7 @@ func TestMemberRowMenuItemsByRole(t *testing.T) {
 // fake, closes, and the row gets the Channel Manager pill (placed as
 // Chrome lays out Slack's flex rules: the pill keeps its width past the
 // secondary content, the "…" paints over its end) and the Remove item.
-func TestMemberRowMenuMakeManager(t *testing.T) {
+func testMemberRowMenuMakeManager(t *testing.T) {
 	e, fs := memberMenuEnv(t, mrmManage, mrmPrivateKick, true)
 	d := memberMenuTab(t, e, mrmPublicID)
 	if pill, _ := d.MemberRowPill(mrmRobin); !pill.Empty() {
@@ -357,7 +366,7 @@ func TestMemberRowMenuMakeManager(t *testing.T) {
 
 // A refused write keeps MakeChannelManagerModal open with its alert above
 // the line, and the row stays as it was.
-func TestMemberRowMenuMakeManagerFails(t *testing.T) {
+func testMemberRowMenuMakeManagerFails(t *testing.T) {
 	e, fs := memberMenuEnv(t, mrmManage, mrmPrivateKick, true)
 	fs.SetFault("admin.roles.addMembers", fakeslack.Fault{Error: "not_permitted"})
 	d := memberMenuTab(t, e, mrmPublicID)
@@ -386,7 +395,7 @@ func TestMemberRowMenuMakeManagerFails(t *testing.T) {
 // Remove from Channel Managers: RemoveManagerModal, whose "Remove From
 // Channel Managers" sends admin.roles.removeMembers and takes the pill
 // away; Make Channel Manager comes back.
-func TestMemberRowMenuRemoveManager(t *testing.T) {
+func testMemberRowMenuRemoveManager(t *testing.T) {
 	e, fs := memberMenuEnv(t, mrmManage, mrmPrivateKick, true)
 	d := memberMenuTab(t, e, mrmPublicID)
 	m := openRowMenu(t, e, d, mrmAvery)
@@ -428,7 +437,7 @@ func TestMemberRowMenuRemoveManager(t *testing.T) {
 // Remove from channel: RemoveMemberDialog, whose Remove kicks Robin out
 // (conversations.kick) and takes the row away; in the private channel the
 // dialog's line is the private one.
-func TestMemberRowMenuRemoveFromChannel(t *testing.T) {
+func testMemberRowMenuRemoveFromChannel(t *testing.T) {
 	e, fs := memberMenuEnv(t, mrmManage, mrmPrivateKick, true)
 	d := memberMenuTab(t, e, mrmPublicID)
 	m := openRowMenu(t, e, d, mrmRobin)

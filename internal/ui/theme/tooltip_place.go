@@ -2,12 +2,15 @@ package theme
 
 import (
 	"image"
+	"sync/atomic"
 
 	"gioui.org/f32"
 	"gioui.org/io/event"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op/clip"
+
+	"github.com/some-du6e/clack/internal/ui/keepmove"
 )
 
 // Where Slack puts a tooltip (client-boot, build 32bb3cc8205b, read from
@@ -245,6 +248,7 @@ type TipOrigin struct {
 // Track reads last frame's events and registers a pass-through handler
 // over r (local coordinates).
 func (o *TipOrigin) Track(gtx layout.Context, r image.Rectangle) {
+	keepmove.Moves(gtx, &o.tag, o)
 	for {
 		e, ok := gtx.Event(pointer.Filter{Target: &o.tag, Kinds: pointer.Move | pointer.Enter | pointer.Press | pointer.Drag})
 		if !ok {
@@ -260,6 +264,11 @@ func (o *TipOrigin) Track(gtx layout.Context, r image.Rectangle) {
 	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
 	defer clip.Rect(r).Push(gtx.Ops).Pop()
 	event.Op(gtx.Ops, &o.tag)
+}
+
+// KeepMove: a move teaches the same origin again (keepmove).
+func (o *TipOrigin) KeepMove(e pointer.Event) bool {
+	return (e.Kind == pointer.Move || e.Kind == pointer.Enter) && o.ok
 }
 
 // Learn pairs a pointer position in local coordinates with the window
@@ -299,3 +308,21 @@ func WindowBounds(org image.Point) image.Rectangle {
 	}
 	return image.Rectangle{Max: sz}.Sub(org)
 }
+
+// ---- the TooltipManager ----
+
+// tipGen is the TooltipManager's generation: atomic, as the huddle,
+// popout, mini and preview windows draw their tooltips on their own
+// goroutines.
+var tipGen atomic.Uint64
+
+// HideTooltips is Slack's hideVisibleTooltip (client-boot HzHE's
+// TooltipManager.hideActive, CDN build 36d315d11944): the tooltip up, or
+// waiting its delay, goes, and comes back only once the pointer has left
+// its target and come back. Slack calls it when a modal or a menu opens;
+// BaseTooltip hides itself on Escape while hovered (hoverEscHide).
+func HideTooltips() { tipGen.Add(1) }
+
+// TipGen is the TooltipManager's generation: a tooltip's hover that began
+// in an older one was hidden (HideTooltips).
+func TipGen() uint64 { return tipGen.Load() }

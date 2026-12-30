@@ -45,6 +45,7 @@ package core
 // only; nothing here is written to disk.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -201,6 +202,11 @@ type AppHome struct {
 	AppID, AppInstalledTeamID, ChannelID string
 	HomeTab, MessagesTab, MessagesRO     bool
 	HomeViewID                           string
+	// AgentTasks is SUqq getAppHomeFormatted's isAgentTasksEnabled: the
+	// app home's agent_tasks_enabled, on unless it is false (the app
+	// settings' "Show a Tasks tab", which the settings page turns off
+	// with the Messages tab). agent_tasks.go's tab rule reads it.
+	AgentTasks bool
 }
 
 // AppShortcut is one app shortcut (global or message action).
@@ -232,10 +238,16 @@ type Interactive struct {
 	subs    map[chan ViewEvent]struct{}
 	tokens  map[string]time.Time // client_tokens this client issued
 	ephem   map[string]string    // "channel/ts" → thread_ts of ephemeral messages
+	local   map[string]bool      // "channel/ts" of the ephemerals this client made (LocalEphemeral)
 	homes   map[string]*View     // channel → home view
 	views   map[string]*View     // view id → latest copy (modals)
 	actions []AppShortcut
 	actAt   time.Time
+	actGet  bool // CachedShortcuts' fetch is out
+	// a failed fetch waits actWait (a minute, doubling to ten) before
+	// CachedShortcuts asks again, from actFail
+	actFail time.Time
+	actWait time.Duration
 	started atomic.Bool
 	stop    func()
 	lastTok int64
@@ -244,7 +256,7 @@ type Interactive struct {
 	feedback map[string][]string
 }
 
-var interactiveIndex sync.Map // *App → *Interactive
+var interactiveIndex = newPerApp() // *App → *Interactive
 
 // Interactive returns the App's interaction service (created on first
 // use; it starts listening for view and ephemeral events right away).
@@ -253,7 +265,7 @@ func (a *App) Interactive() *Interactive {
 		return v.(*Interactive)
 	}
 	v, _ := interactiveIndex.LoadOrStore(a, &Interactive{a: a, subs: map[chan ViewEvent]struct{}{},
-		tokens: map[string]time.Time{}, ephem: map[string]string{}, homes: map[string]*View{}, views: map[string]*View{}})
+		tokens: map[string]time.Time{}, ephem: map[string]string{}, local: map[string]bool{}, homes: map[string]*View{}, views: map[string]*View{}})
 	ix := v.(*Interactive)
 	ix.start()
 	return ix
@@ -276,16 +288,38 @@ func (ix *Interactive) start() {
 func (ix *Interactive) Subscribe() (<-chan ViewEvent, func()) {
 	c := make(chan ViewEvent, 64)
 	ix.mu.Lock()
+	if ix.a.released.Load() { // Release closed the others: nothing would close it
+		ix.mu.Unlock()
+		close(c)
+		return c, func() {}
+	}
 	ix.subs[c] = struct{}{}
 	ix.mu.Unlock()
 	var once sync.Once
 	return c, func() {
 		once.Do(func() {
+			// whoever takes c out closes it (emit sends under ix.mu): a
+			// stop before Release used to leave blockkit's range loop, and
+			// the App it posts to, waiting for good (ci-speed-3)
 			ix.mu.Lock()
-			delete(ix.subs, c)
+			if _, live := ix.subs[c]; live {
+				delete(ix.subs, c)
+				close(c)
+			}
 			ix.mu.Unlock()
 		})
 	}
+}
+
+// closeSubs closes every subscriber's channel (their range loops end):
+// the App is done (Release). A stop after it finds nothing to close.
+func (ix *Interactive) closeSubs() {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	for c := range ix.subs {
+		close(c)
+	}
+	ix.subs = map[chan ViewEvent]struct{}{}
 }
 
 func (ix *Interactive) emit(e ViewEvent) {
@@ -567,6 +601,15 @@ func (ix *Interactive) Ephemeral(ch, ts string) bool {
 	return ok
 }
 
+// LocalNotice reports whether the message is an ephemeral this client
+// made itself (LocalEphemeral: Slack's addEphemeralMessage, which never
+// goes through maybeShowNotification), not one the socket brought.
+func (ix *Interactive) LocalNotice(ch, ts string) bool {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	return ix.local[ch+"/"+ts]
+}
+
 // DismissEphemeral removes an ephemeral message locally, as Slack's
 // "Dismiss message" does (ephemerals never reach the server's history).
 func (ix *Interactive) DismissEphemeral(ch, ts string) {
@@ -705,7 +748,10 @@ func (ix *Interactive) AttachmentActionSend(ctx context.Context, x AttachmentAct
 		return "", err
 	}
 	tok := ix.ClientToken()
-	p := url.Values{"payload": {string(b)}, "client_token": {tok}, "service_id": {x.ServiceID}}
+	p := url.Values{"payload": {string(b)}, "client_token": {tok}}
+	if x.ServiceID != "" {
+		p.Set("service_id", x.ServiceID)
+	}
 	if x.AppID != "" {
 		p.Set("app_id", x.AppID)
 	}
@@ -930,6 +976,41 @@ func (ix *Interactive) Shortcuts(ctx context.Context) ([]AppShortcut, error) {
 	return out, nil
 }
 
+// CachedShortcuts is the app actions list as the store has it (Slack's
+// appActions: its actions, and isLoaded), without waiting: loaded is false
+// until the first apps.actions.v2.list answer. A list that's missing or
+// stale (older than Shortcuts' 10 minutes, or dropped by
+// app_actions_updated) is fetched again in the background, once at a
+// time, and the old one served meanwhile.
+func (ix *Interactive) CachedShortcuts() (list []AppShortcut, loaded bool) {
+	ix.mu.Lock()
+	list, loaded = ix.actions, ix.actions != nil
+	fetch := !ix.actGet && (ix.actions == nil || time.Since(ix.actAt) >= 10*time.Minute) &&
+		(ix.actFail.IsZero() || time.Since(ix.actFail) >= ix.actWait)
+	if fetch {
+		ix.actGet = true
+	}
+	ix.mu.Unlock()
+	if fetch {
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			_, err := ix.Shortcuts(ctx)
+			ix.mu.Lock()
+			ix.actGet = false
+			if err != nil { // not on every menu open: a minute, doubling to ten
+				ix.actFail = time.Now()
+				ix.actWait = min(max(2*ix.actWait, time.Minute), 10*time.Minute)
+			} else {
+				ix.actFail, ix.actWait = time.Time{}, 0
+			}
+			ix.mu.Unlock()
+			ix.emit(ViewEvent{Kind: "actions"})
+		}()
+	}
+	return list, loaded
+}
+
 // RunShortcut runs an app shortcut (apps.actions.v2.execute). Message
 // shortcuts pass the message; global ones the current channel only.
 // The modal it opens arrives as a ViewEvent carrying the returned token.
@@ -986,6 +1067,7 @@ func (ix *Interactive) AppHome(ctx context.Context, ch string) (AppHome, *View, 
 			MessagesTab        bool   `json:"messages_tab_enabled"`
 			MessagesRO         bool   `json:"messages_tab_read_only_enabled"`
 			HomeViewID         string `json:"home_view_id"`
+			AgentTasks         *bool  `json:"agent_tasks_enabled"`
 		} `json:"app_home"`
 		HomeView json.RawMessage `json:"home_view"`
 	}
@@ -997,7 +1079,7 @@ func (ix *Interactive) AppHome(ctx context.Context, ch string) (AppHome, *View, 
 	}
 	h := AppHome{AppID: res.AppHome.AppID, AppInstalledTeamID: res.AppHome.AppInstalledTeamID, ChannelID: ch,
 		HomeTab: res.AppHome.HomeTab, MessagesTab: res.AppHome.MessagesTab, MessagesRO: res.AppHome.MessagesRO,
-		HomeViewID: res.AppHome.HomeViewID}
+		HomeViewID: res.AppHome.HomeViewID, AgentTasks: res.AppHome.AgentTasks == nil || *res.AppHome.AgentTasks}
 	var v *View
 	if pv, err := ParseView(res.HomeView); err == nil {
 		pv.ChannelID = ch
@@ -1094,6 +1176,11 @@ func (ix *Interactive) MessageContainer(m *Message, attachmentID int) BlockActio
 			b.ServiceID = m.BotProfile.ID
 		}
 	}
+	if b.ServiceID == "" && m.User == "USLACKBOT" && quipFeedbackBlocks(m.Blocks) {
+		// Slack's serviceId is bot_id || (isSlackbotMessage &&
+		// hasQuipMigrationFeedbackBlocks ? "BSLACKBOT")
+		b.ServiceID = "BSLACKBOT"
+	}
 	if b.ServiceTeamID == "" {
 		b.ServiceTeamID = ix.teamID()
 	}
@@ -1112,6 +1199,27 @@ func (ix *Interactive) MessageContainer(m *Message, attachmentID int) BlockActio
 	}
 	b.Container = c
 	return b
+}
+
+// quipFeedbackBlocks is Slack's hasQuipMigrationFeedbackBlocks: a block
+// whose block_id starts with "quip_migration_feedback".
+func quipFeedbackBlocks(raw json.RawMessage) bool {
+	if !bytes.Contains(raw, []byte("quip_migration_feedback")) {
+		return false
+	}
+	var bs []struct {
+		BlockID json.RawMessage `json:"block_id"`
+	}
+	if json.Unmarshal(raw, &bs) != nil {
+		return false
+	}
+	for _, b := range bs {
+		var id string
+		if json.Unmarshal(b.BlockID, &id) == nil && strings.HasPrefix(id, "quip_migration_feedback") {
+			return true
+		}
+	}
+	return false
 }
 
 // ViewContainer builds the blocks.actions container of a view.

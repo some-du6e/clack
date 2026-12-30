@@ -38,6 +38,19 @@ type teamIconState struct {
 	useWS     bool                       // use_workspace_icon_for_single_workspace_users
 	prefKnown bool
 	lastFetch time.Time
+	// teams: team.info's enterprise and is_verified by team (the
+	// unverified sender rule, expandables.go); teamReads: the teams it
+	// read for that rule this session
+	teams     map[string]teamRecord
+	teamReads map[string]bool
+	// picked is Team's icon URL by team and size, until its icon changes
+	picked map[teamIconKey]string
+}
+
+// teamIconKey is a team's icon at a size.
+type teamIconKey struct {
+	team string
+	px   int
 }
 
 // pickTeamIcon is getIconImage(icon, 2*size): the smallest image_N >= 2*size
@@ -105,6 +118,7 @@ func (a *App) setTeamIcon(team string, icon json.RawMessage) bool {
 		a.icon.icons = map[string]json.RawMessage{}
 	}
 	a.icon.icons[team] = icon
+	clear(a.icon.picked)
 	a.mu.Unlock()
 	return a.applyTeamIcon()
 }
@@ -115,18 +129,35 @@ func (a *App) applyTeamIcon() bool {
 	cur := a.S.TeamID
 	a.S.RUnlock()
 	a.mu.Lock()
-	raw, ok := a.icon.icons[team]
-	if !ok { // not fetched yet: the current team's (team.info at boot)
-		raw, ok = a.icon.icons[cur]
+	raw, haveIcon := a.icon.icons[team]
+	if !haveIcon { // not fetched yet: the current team's (team.info at boot)
+		raw, haveIcon = a.icon.icons[cur]
 	}
+	name := a.icon.names[team]
+	fallbackName := a.icon.names[cur]
 	a.mu.Unlock()
-	if !ok {
-		return false
+	if name == "" && team != "" && team == a.C.Creds.EnterpriseID {
+		if u, ok := a.S.RawUser(a.C.Creds.UserID); ok && u.EnterpriseUser != nil {
+			name = u.EnterpriseUser.EnterpriseName
+		}
 	}
-	u := pickTeamIcon(raw, railIconPx)
+	if name == "" {
+		name = fallbackName
+	}
+	changed := false
+	var iconURL string
+	if haveIcon {
+		iconURL = pickTeamIcon(raw, railIconPx)
+	}
 	a.S.Lock()
-	changed := a.S.TeamIcon != u
-	a.S.TeamIcon = u
+	if haveIcon && a.S.TeamIcon != iconURL {
+		a.S.TeamIcon = iconURL
+		changed = true
+	}
+	if name != "" && a.S.TeamName != name {
+		a.S.TeamName = name
+		changed = true
+	}
 	a.S.Unlock()
 	return changed
 }
@@ -164,6 +195,7 @@ func (a *App) refreshTeamIcon(ctx context.Context) {
 		}
 	}
 	changed = a.fetchTeam(ctx, team) || changed
+	changed = a.applyTeamIcon() || changed
 	if changed {
 		a.emit(Event{Type: "team"})
 	}
@@ -174,9 +206,12 @@ func (a *App) refreshTeamIcon(ctx context.Context) {
 func (a *App) fetchTeam(ctx context.Context, team string) bool {
 	var r struct {
 		Team struct {
-			ID   string          `json:"id"`
-			Name string          `json:"name"`
-			Icon json.RawMessage `json:"icon"`
+			ID           string          `json:"id"`
+			Name         string          `json:"name"`
+			Icon         json.RawMessage `json:"icon"`
+			Plan         string          `json:"plan"`
+			EnterpriseID string          `json:"enterprise_id"`
+			IsVerified   bool            `json:"is_verified"`
 		} `json:"team"`
 	}
 	var p url.Values
@@ -186,7 +221,15 @@ func (a *App) fetchTeam(ctx context.Context, team string) bool {
 	if err := a.C.Call(ctx, "team.info", p, &r); err != nil {
 		return false
 	}
+	// the session's own team: its plan too (QuickMessageResultsOn,
+	// OnFreePlan), so a failed boot team.info doesn't leave it unknown
+	if team == "" || team == a.C.Creds.Team {
+		a.setTeamPlan(r.Team.Plan, r.Team.EnterpriseID)
+	}
 	a.setTeamName(firstNonEmpty(r.Team.ID, team), r.Team.Name)
+	if team != "" { // another team: what the unverified sender rule reads
+		a.setTeamRecord(team, teamRecord{enterpriseID: r.Team.EnterpriseID, verified: r.Team.IsVerified})
+	}
 	changed := a.setTeamIcon(firstNonEmpty(r.Team.ID, team), r.Team.Icon)
 	if team != "" && r.Team.ID != team {
 		a.setTeamName(team, r.Team.Name)
@@ -195,10 +238,11 @@ func (a *App) fetchTeam(ctx context.Context, team string) bool {
 	return changed
 }
 
-// setTeamName records a team's name (team.info, team_rename).
-func (a *App) setTeamName(team, name string) {
+// setTeamName records a team's name (team.info, team_rename) and refreshes
+// the displayed workspace/org name; it reports whether the display changed.
+func (a *App) setTeamName(team, name string) bool {
 	if team == "" || name == "" {
-		return
+		return false
 	}
 	a.mu.Lock()
 	if a.icon.names == nil {
@@ -206,6 +250,7 @@ func (a *App) setTeamName(team, name string) {
 	}
 	a.icon.names[team] = name
 	a.mu.Unlock()
+	return a.applyTeamIcon()
 }
 
 // customResponseTeam is the team Slack shows as the sender of a Slackbot

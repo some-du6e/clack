@@ -110,6 +110,7 @@ func (*App) Conv(id string) (Conv, bool)
 func (*App) ConvRef(id string) ConvRef
 func (*App) Count(ch string) Count
 func (*App) Counts() map[string]Count
+func (*App) CreateUsergroup(ctx context.Context, c UsergroupCreate) (Usergroup, error)
 func (*App) CustomEmoji() map[string]string { return a.S.CustomEmoji.Snapshot() }
 func (*App) Delete(ctx context.Context, ch, ts string) error { return a.C.Delete(ctx, ch, ts) }
 func (*App) DeletedFiles(ctx context.Context) (FilePage, error)
@@ -166,7 +167,7 @@ func (*App) ScheduledMessages(ctx context.Context, ch string) ([]ScheduledMessag
 func (*App) ScheduleMessage(ctx context.Context, o SendOpts, postAt int64) (ScheduledMessage, error)
 func (*App) SearchChannels(ctx context.Context, query string, count int) ([]ChannelHit, error)
 func (*App) SearchMessages(ctx context.Context, o SearchOpts) (SearchResult, error)
-func (*App) SearchUsergroups(ctx context.Context, o UsergroupOpts) ([]Usergroup, error)
+func (*App) SearchUsergroups(ctx context.Context, o UsergroupOpts) (UsergroupPage, error)
 func (*App) SearchUsers(ctx context.Context, query string, count int) ([]User, error)
 func (*App) Self() User
 func (*App) Send(ctx context.Context, o SendOpts) (Message, error)
@@ -229,7 +230,7 @@ func ParseHuddle(raw json.RawMessage) (Huddle, bool)
 - **Saved and To-dos.** Both are `saved.list`, with `filter=saved_with_archived` for Saved and `todo_with_completed` for To-dos, split by `todo_state`.
 - **Sent.** The Sent list is `messages.sent.list`, which returns ids only, hydrated with `messages.list`.
 - **Files.** The Files browser uses `search.modules.files` with `search_context=desktop_files_browser`.
-- **Gateway subscriptions.** `user_change` subscriptions take at most 100 ids; `presence_sub` takes 500.
+- **Gateway subscriptions.** `user_change` subscriptions take at most 100 ids. Clack's own `presence_sub` set keeps 500 (the viewer, DM partners, the people its views showed lately); the members plugins subscribe to go on top (core `presenceIDs`), which Slick's OnlineCount keeps within 950 in all (its source: Slack's server ignores a subscription of more than about 1,000, Slack's own included).
 - **Account prefs.** `core.Pref`/`PrefString`/`PrefBool`/`PrefInt` read users.prefs.get's raw map (memory only; the parsed `store.Prefs` is what the disk cache keeps). `core.SetPref(ctx, name, value)` writes like Slack's `setUserPrefByApi`: `users.prefs.set name=…&value=…`, JSON-typed prefs (`ia_theme`) JSON-encoded, everything else as plain form values; it updates the local copy and emits `prefs`. fakeslack's users.prefs.get/set keep a mutable map (`Server.Pref`, `SetPrefs`).
 - **Theme.** Slack's 2026 theme is the account pref `ia_theme` (`{primary, highlight1, highlight2, important: {palette, custom}, brightness, sidebarInverted, useCustomHex}`) plus `window_background_gradients`. `theme.ApplyIATheme` turns it into the chrome gradient, sidebar, badge, presence and accent colours the way Slack's theme module does (its shade table, gradient rules, the plt ramps in `plt_ramps.go`, Material HCT ramps for custom hexes in `hct.go`). It applies at boot (from the cached prefs on the first frame) and on `prefs` events, under the stylesheet tokens, so Slick themes and user CSS still win. Appearance writes it back with users.prefs.set, as Slack's `setIaThemePrefByApi` does. Light/dark and "System" are per device in Slack (localStorage `userTheme`, `systemThemeSyncEnabled`), so Clack keeps them in ui.json (`dark`, `theme_sync`). The OS scheme is an atomic (`osscheme.go`) that background watchers update: AppKit's `effectiveAppearance` (KVO) and `AppleInterfaceThemeChangedNotification` on macOS, the XDG portal's `SettingChanged` on Linux, the registry on Windows, each with a slow poll. The theme's colours are cached per (theme, mode, gradients) and computed off the UI goroutine (`theme.FieldsAsync`).
 
@@ -311,7 +312,7 @@ Grid signs a session out everywhere when it sees the session's credentials on Go
 | `internal/ui/richview` | ui-messages | layout engine for `richtext.Doc`: wrapped styled spans, inline emoji images, mention pills, code/pre/quote/lists, clickable links/mentions, text selection + copy |
 | `internal/ui/messages` | ui-messages | virtualized message list, rows (grouping, avatars, names, APP badge, status emoji, timestamps), day dividers (sticky), unread line, reactions, thread bar, hover action bar, files/images/video/audio cards, attachments/unfurls, infinite scroll, jump-to-bottom, thread pane |
 | `internal/ui/composer` | ui-composer | rich editor (formatting toolbar, inline styles, lists/quote/code), Enter-to-send, Up-to-edit, autocomplete (@ # : /), attachments (pick/paste/drop) with upload, drafts, typing indicator send, edit mode, "also send to channel" |
-| `internal/ui/popups` | ui-popups | overlay system (menu, popover, modal, tooltip, toast), emoji picker (virtualized 65k custom), quick switcher (Ctrl+K), search (dropdown + results view), profile card + full profile, lightbox, message/channel/user/team menus with actions |
+| `internal/ui/popups` | ui-popups | overlay system (menu, popover, modal, tooltip, toast), emoji picker (virtualized 65k custom), conversation jumper (Mod+T), search (Ctrl+K / dropdown + results view), profile card + full profile, lightbox, message/channel/user/team menus with actions |
 | `internal/ui/views` | ui-views | Activity, DMs, Later/Saved, Files, Threads, Huddles, Drafts & sent, Directories, channel details |
 | `internal/ui/blockkit` (+ `internal/core/interactive*.go`) | blockkit | interactive apps: Block Kit elements in messages, legacy attachment actions, modals (view stack), App Home tabs, app shortcuts, workflow links, ephemeral messages |
 | `internal/ui/inspect` (+ `internal/ui/inspect_wire.go`, `slackc/inspect.go`) | ui-shell | the inspect tool, a gated developer shortcut for bug reports (not a Slack feature): outline the component under the pointer, a click opens a blur review of an image of the element (cropped, margin blurred), Shift+click copies it at once, with a redacted report, and F freezes the window for hover states ([INSPECT.md](INSPECT.md)) |

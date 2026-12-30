@@ -3,6 +3,7 @@ package popups
 import (
 	"image"
 	"image/color"
+	"slices"
 	"time"
 
 	"gioui.org/io/event"
@@ -93,6 +94,10 @@ type MenuItem struct {
 	// bell's MoreOptionsSubmenu clears its "New" badge); the row's Tag
 	// leaves the open menu with it.
 	OnSubOpen func()
+	// SubLive, when set, is the submenu's rows read afresh while it is
+	// open (a React submenu re-renders from its selector: Connect to apps'
+	// rows once apps.actions.v2.list answers); Sub is its first answer.
+	SubLive func() []MenuItem
 
 	// LabelText, when set, draws the label (one line) in place of the
 	// menu's 15px text: the font select's options in their own fonts.
@@ -124,8 +129,16 @@ type MenuItem struct {
 	// neighbours (rowBoxes; Better Message Menu's big buttons).
 	Class string
 
-	maid  string // MAMenu's id for a row without an Action (newMAMenu)
-	maSub string // the message actions submenu component its submenu renders (Organize, Connect to apps)
+	// Frecency is the row's frecencyId (getMessageActionsFrecencyId: "MA"
+	// + Slack's id for it, "MAmark_unread", "MA<app action id>"; a few are
+	// bare: "later", "add_to_later_todos"): picking it in a message menu
+	// records it in the frecency store (recordFrecency), which orders
+	// Connect to apps.
+	Frecency string
+
+	maid   string // MAMenu's id for a row without an Action (newMAMenu)
+	maWrap bool   // its Do is MAMenu's maSelect, which records its frecency
+	maSub  string // the message actions submenu component its submenu renders (Organize, Connect to apps)
 }
 
 // Sep is a separator row.
@@ -156,6 +169,15 @@ type MenuOpts struct {
 	// (header kebab menus).
 	AlignRight bool
 	OnClose    func()
+	// ScrimAfter holds the window-wide scrim (the layer a click outside
+	// the menu hits, closing it) down for that long from the menu's first
+	// frame: until then a press outside the card reaches what's under it,
+	// and the menu stays. The composer's + menu does this as Slack does
+	// (ShortcutsMenuTriggerButton sets its overlay's height to 0 for
+	// 250 ms) so a double click's second click lands on the button. A
+	// press that began meanwhile keeps the scrim down until it comes up,
+	// so a slow second click still completes on the button.
+	ScrimAfter time.Duration
 
 	// Raw skips the MenuFromTemplate boundary: the items already came out
 	// of a MenuFromTemplate a plugin rendered (slackc/kit's MenuTrigger).
@@ -222,6 +244,13 @@ type Menu struct {
 	ctxDone bool           // asked a patched getTemplate
 
 	rowCtx int // the right-click area's tag (MenuItem.Context)
+
+	shownAt time.Time // the root's first frame (ScrimAfter)
+	// held are the pointers pressed while ScrimAfter held the scrim down
+	// that haven't come up (scrimUp), seen through heldTag's pass-through
+	// area over the window
+	held    []pointer.ID
+	heldTag int
 
 	ma    *maMenu           // Slack's MAMenu (MenuOpts.MAMenu)
 	boxes []image.Rectangle // rowBoxes' boxes, reused
@@ -387,6 +416,9 @@ func (m *Menu) activate(gtx layout.Context, i int) {
 	if !it.KeepOpen {
 		m.root().closeAll()
 	}
+	if !it.maWrap {
+		m.recordFrecency(it) // a native message action row (maSelect records the wrapped ones)
+	}
 	if it.DoCtx != nil {
 		it.DoCtx(gtx)
 	}
@@ -423,6 +455,10 @@ func (m *Menu) openSub(i int, kbd bool) {
 	if it.OnSubOpen != nil {
 		it.OnSubOpen()
 		m.items[i].Tag = nil
+	}
+	if it.SubLive != nil {
+		it.Sub = it.SubLive()
+		m.items[i].Sub = it.Sub
 	}
 	s := &Menu{h: m.h, items: it.Sub, opts: MenuOpts{Width: m.opts.Width}, sel: -1, subIdx: -1, parent: m, kbd: kbd}
 	if r := m.root(); r.ma != nil {
@@ -568,6 +604,9 @@ func (m *Menu) Layout(gtx layout.Context) layout.Dimensions {
 	if m.done {
 		return layout.Dimensions{}
 	}
+	if m.parent == nil {
+		m.refreshSubs()
+	}
 	win := gtx.Constraints.Max
 	gtx.Constraints.Min = image.Point{} // robust to roots passing Exact constraints
 	if m.parent == nil {
@@ -585,7 +624,7 @@ func (m *Menu) Layout(gtx layout.Context) layout.Dimensions {
 		if m.done {
 			return layout.Dimensions{}
 		}
-		if !m.opts.Peek && m.scrim.Layout(gtx) {
+		if !m.opts.Peek && m.scrimUp(gtx) && m.scrim.Layout(gtx) {
 			m.closeAll()
 			return layout.Dimensions{}
 		}
@@ -603,6 +642,58 @@ func (m *Menu) Layout(gtx layout.Context) layout.Dimensions {
 		keyTarget(gtx, m, m.rect)
 	}
 	return layout.Dimensions{Size: win}
+}
+
+// scrimUp reports whether the root lays its scrim out this frame: always,
+// unless MenuOpts.ScrimAfter holds it down that long from the menu's
+// first frame, and after that while a press that began meanwhile is
+// still held. Otherwise the scrim would come up under that press (the
+// composer's +, a double click's second press): the router's next frame
+// moves the pressed pointer off its widget, whose release is then a
+// cancel. The frame the delay ends in is asked of the window (until Gio
+// patch 61 an op.InvalidateCmd here replayed the events the rows, which
+// read theirs after this, hadn't read yet, which lost clicks while the
+// composer's + asked for its turn's frames that way; it only records its
+// wakeup now).
+func (m *Menu) scrimUp(gtx layout.Context) bool {
+	d := m.opts.ScrimAfter
+	if d <= 0 {
+		return true
+	}
+	now := frameNow(gtx)
+	if m.shownAt.IsZero() {
+		m.shownAt = now
+		time.AfterFunc(d, m.h.Invalidate)
+	}
+	for {
+		ev, ok := gtx.Event(pointer.Filter{Target: &m.heldTag, Kinds: pointer.Press | pointer.Release | pointer.Cancel})
+		if !ok {
+			break
+		}
+		e, ok := ev.(pointer.Event)
+		if !ok {
+			continue
+		}
+		switch e.Kind {
+		case pointer.Press:
+			if !slices.Contains(m.held, e.PointerID) {
+				m.held = append(m.held, e.PointerID)
+			}
+		case pointer.Release:
+			m.held = slices.DeleteFunc(m.held, func(id pointer.ID) bool { return id == e.PointerID })
+		case pointer.Cancel:
+			m.held = m.held[:0]
+		}
+	}
+	if !now.Before(m.shownAt.Add(d)) && len(m.held) == 0 {
+		return true
+	}
+	// down: every press reaches what's under the menu, and this area sees
+	// it go by
+	defer pointer.PassOp{}.Push(gtx.Ops).Pop()
+	defer clip.Rect{Max: gtx.Constraints.Max}.Push(gtx.Ops).Pop()
+	event.Op(gtx.Ops, &m.heldTag)
+	return false
 }
 
 func (m *Menu) layoutCard(gtx layout.Context, win image.Point) {
@@ -658,9 +749,19 @@ func (m *Menu) layoutCard(gtx layout.Context, win image.Point) {
 	styledCard(gtx, st, cl, pos, sz, dp(gtx, 4), false, func(gtx layout.Context) {
 		m.layoutBody(gtx, th, cl, pos, boxes)
 	})
+	slackc.InspectCard(gtx, m.rect) // the inspect tool: the card is the menu's box
 	st.Leave()
 	if m.sub != nil && !m.done {
+		// a layer of its own for the inspect tool (a pick in it reports the
+		// submenu), with its own card
+		var sub, sm slackc.InspectMark
+		if slackc.Inspecting() {
+			sub = slackc.InspectOverlay("submenu (popups.Menu)")
+			sm = slackc.InspectAs("Menu") // the root menu's rows report theirs (its Menu boundary)
+		}
 		m.sub.layoutSub(gtx, win)
+		sm.EndCard(gtx)
+		sub.EndCard(gtx)
 	}
 }
 
@@ -756,7 +857,7 @@ func (m *Menu) row(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz im
 	switch {
 	case it.Separator:
 		st := menuSepClass.Enter(gtx, 0, 0)
-		defer st.Leave()
+		defer leaveRow(gtx, st, sz)
 		if st.Hidden() {
 			return layout.Dimensions{Size: sz}
 		}
@@ -767,7 +868,7 @@ func (m *Menu) row(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz im
 		})
 	case it.Header != "":
 		st := menuHdrClass.Enter(gtx, 0, 0)
-		defer st.Leave()
+		defer leaveRow(gtx, st, sz)
 		if st.Hidden() {
 			return layout.Dimensions{Size: sz}
 		}
@@ -802,7 +903,7 @@ func (m *Menu) row(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz im
 		def = menuRowDefsFor(it.Class).li
 	}
 	st := def.Enter(gtx, state, mods)
-	defer st.Leave()
+	defer leaveRow(gtx, st, sz)
 	if st.Hidden() {
 		return layout.Dimensions{Size: sz}
 	}
@@ -829,6 +930,13 @@ func (m *Menu) row(gtx layout.Context, th *theme.Theme, cl *Colors, i int, sz im
 	return st.Wrap(gtx, func(gtx layout.Context) layout.Dimensions {
 		return m.itemRow(gtx, th, cl, st, i, sz, hl)
 	})
+}
+
+// leaveRow leaves a row's element, giving it its box for the inspect tool
+// first (a popup's own: slackc.InspectAreaInLayer).
+func leaveRow(gtx layout.Context, st slackc.Styled, sz image.Point) {
+	slackc.InspectAreaInLayer(gtx, image.Rectangle{Max: sz})
+	st.Leave()
 }
 
 // itemRow draws a plain item row (label, icon, hints, check, chevron).
@@ -1023,4 +1131,39 @@ func menuImage(gtx layout.Context, th *theme.Theme, url string, size int) layout
 		}
 	}
 	return layout.Dimensions{Size: sz}
+}
+
+// refreshSubs re-reads the open submenus' live rows (MenuItem.SubLive);
+// a submenu whose rows changed starts over with nothing selected.
+func (m *Menu) refreshSubs() {
+	for p := m; p != nil && p.sub != nil; p = p.sub {
+		if p.subIdx < 0 || p.subIdx >= len(p.items) || p.items[p.subIdx].SubLive == nil {
+			continue
+		}
+		it := &p.items[p.subIdx]
+		rows := it.SubLive()
+		if sameRows(rows, p.sub.items) {
+			continue
+		}
+		it.Sub = rows
+		s := p.sub
+		s.items, s.clicks, s.sel = rows, make([]widget.Clickable, len(rows)), -1
+		if s.ma != nil {
+			s.orig = rows
+		}
+	}
+}
+
+// sameRows reports whether two row lists draw alike.
+func sameRows(a, b []MenuItem) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		x, y := &a[i], &b[i]
+		if x.Label != y.Label || x.Right != y.Right || x.Disabled != y.Disabled || x.QA != y.QA || x.Action != y.Action || x.Separator != y.Separator {
+			return false
+		}
+	}
+	return true
 }

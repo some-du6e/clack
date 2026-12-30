@@ -7,30 +7,6 @@ name: image-send
 # the placeholder and the final row, light and dark, rendered headlessly
 # against internal/fakeslack. Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run image-send.yml --ref <branch>)
-    paths:
-      - "internal/core/upload_send.go"
-      - "internal/core/writes.go"
-      - "internal/core/send.go"
-      - "internal/fakeslack/drafts.go"
-      - "internal/fakeslack/faults.go"
-      - "internal/localimg/**"
-      - "internal/imgcache/**"
-      - "internal/fakeslack/gifs.go"
-      - "internal/ui/richview/animated.go"
-      - "internal/ui/gif_shots_test.go"
-      - "internal/richtext/message.go"
-      - "internal/ui/richview/filemeta.go"
-      - "internal/ui/richview/pending.go"
-      - "internal/ui/richview/blocks.go"
-      - "internal/ui/composer/attach.go"
-      - "internal/ui/composer/composer.go"
-      - "internal/ui/composer/taut.go"
-      - "internal/ui/messages/row.go"
-      - "internal/ui/popups/file_upload_error.go"
-      - "internal/ui/image_send_shots_test.go"
-      - ".github/workflows/image-send.yml"
   workflow_dispatch:
 
 env:
@@ -48,6 +24,7 @@ concurrency:
 jobs:
   image-send:
     runs-on: ubuntu-latest
+    timeout-minutes: 20 # budget: 1.5 x p95 (10.2 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -73,7 +50,7 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
           mkdir -p "$IMAGE_SEND_SHOTS_DIR"
-          xvfb-run -a go test -count=1 -v -timeout 15m -run 'TestImageSendShots$|TestGIFShots$' ./internal/ui/
+          xvfb-run -a go test -count=1 -v -timeout 12m -run 'TestImageSendShots$|TestGIFShots$' ./internal/ui/
           ls -la "$IMAGE_SEND_SHOTS_DIR"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: ${{ !cancelled() }}

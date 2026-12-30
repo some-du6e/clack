@@ -6,18 +6,6 @@ name: preview-shots
 # screenshots.
 # Synthetic only: nothing here talks to Slack.
 on:
-  push:
-    branches: [ui, main] # agent branches run only ci + supply-chain on push; dispatch this one by hand (gh workflow run preview-shots.yml --ref <branch>)
-    paths:
-      - "internal/ui/joinpane.go"
-      - "internal/ui/channel_preview_test.go"
-      - "internal/ui/conversation.go"
-      - "internal/ui/rail_peek.go"
-      - "internal/ui/rail_peek_test.go"
-      - "internal/ui/facepile_load_test.go"
-      - "internal/core/preview.go"
-      - "internal/core/posting.go"
-      - ".github/workflows/preview-shots.yml"
   workflow_dispatch:
 
 env:
@@ -35,6 +23,7 @@ concurrency:
 jobs:
   preview-shots:
     runs-on: ubuntu-latest
+    timeout-minutes: 15 # budget: 1.5 x p95 (2.3 min) + 3, docs/CI-SPEED.md
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

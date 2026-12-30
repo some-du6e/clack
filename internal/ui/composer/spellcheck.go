@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"gioui.org/f32"
-	"gioui.org/io/clipboard"
 	"gioui.org/io/event"
 	"gioui.org/io/key"
 	"gioui.org/io/pointer"
@@ -594,6 +593,13 @@ func (e *Editor) onContextPress(gtx layout.Context, pt image.Point) {
 		misspelled, mlo, mhi = m.word, m.lo, m.hi
 	}
 	at := winPointer
+	// TextyInput.onContextMenu: on a link or a slug Texty opens its own
+	// menu and calls preventDefault, so the desktop app's never comes
+	if e.OnElementContext != nil {
+		if el, ok := e.elemAt(pt); ok && !el.inner && e.OnElementContext(el, at) {
+			return
+		}
+	}
 	if MenuHost == nil {
 		return
 	}
@@ -732,9 +738,9 @@ func (e *Editor) contextItems(w *spellMenuWait, sugg []string) []popups.MenuItem
 		popups.MenuItem{Label: "Copy", Key: "copy", Hint: shortcut.Format("Mod+C"), Disabled: !has, DoCtx: func(gtx layout.Context) { e.copySel(gtx) }},
 		popups.MenuItem{Label: "Paste", Key: "paste", Hint: shortcut.Format("Mod+V"), DoCtx: func(gtx layout.Context) {
 			e.plainPaste = false
-			e.richRead, e.filesRead = startClipHTML(), nil
-			gtx.Execute(clipboard.ReadCmd{Tag: e})
-			e.emit(EvPasted)
+			if e.startPaste(gtx, false) {
+				e.emit(EvPasted)
+			}
 		}},
 	)
 	return items

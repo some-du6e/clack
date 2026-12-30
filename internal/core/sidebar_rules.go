@@ -1,7 +1,8 @@
 package core
 
 import (
-	"sort"
+	"bytes"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -56,10 +57,23 @@ var defaultSidebarExp = sidebarExp{filterDormant: true, improveMute: true, dmRec
 var defaultExperimentGroups = map[string]string{
 	"filter_dormant_channels": "on", "improve_mute_pref": "on", "dm_recency_sort_rollout": "without_edu",
 	"unified_file_picker": "on", // the folders' add menu (views/folder_tab_more.go), the account's group of 2026-11-13
+	// a chart's Copy as image (popups/chart_menu.go), as the account has it
+	"data_visualization_copy_image": "on",
+	"looping_video_option":          "on", // the inline video player's loop (videoplayer), as the account has it
+	"clips_pip":                     "on", // the mini player (videoplayer/pip.go), as the account has it
+	// /feedback's dialog and its note (composer/slash_local.go,
+	// popups/user_feedback.go), as the account has them
+	"slash_feedback_in_modal": "on", "slash_feedback_modal_warning": "on",
+	// the picker's Halloween emoji pack call to action (emoji_pack_cta.go):
+	// off, as the account has it
+	"slack_seasonal_delight": "off",
+	// the audio player's card gets the speed and transcript controls
+	// (videoplayer/audio.go), as the account has it
+	"transcribe_opt_in_ui_v2": "on",
 	// search and the switcher, as experiments.getByUser had them on
 	// 2026-11-10 (docs/EXPERIMENTS.md); the recents experiments only
 	// matter once Slack's own answer is in
-	"omni_quick_message_results": "on", "search_autocomplete_promote_exact_name_matches": "treatment_5",
+	"search_autocomplete_promote_exact_name_matches": "treatment_5",
 	"activity_inbox": "on", "agent_tasks": "on", "agents_landing_page": "on", "later_todos": "on",
 	// the Activity page's layout toggle sits in its header (5Ns/ XW; the
 	// live audit, docs/VIEWS-AUDIT.md): its density is the global pref
@@ -75,7 +89,7 @@ var defaultExperimentGroups = map[string]string{
 	"activity_bot_item_type_reads": "on", "activity_automations_only": "on", "exclude_automations_filter": "on",
 	"agent_status_in_activity": "on",
 	// the section menus (ui/section_menu.go)
-	"sidebar_section_search": "on", "add_channels_channel_sections_slackathon": "on", "mute_channel_edu": "on",
+	"sidebar_section_search": "on", "mute_channel_edu": "on",
 	// code channels (codechannel.go), as experiments.getByUser had them on 2026-11-08
 	"session_channels": "on", "session_channel_views": "on", "code_channels_naming": "on",
 	// agents and code channels (exp-agents-code, the account on 2026-11-10): the
@@ -83,9 +97,6 @@ var defaultExperimentGroups = map[string]string{
 	"agent_member_channel_count": "on", "plan_block_coding_enhancements": "on", "code_channels_auto_close": "on",
 	"session_channels_slug_peek":         "on", // 2026-11-13: a channel-tab slug with a peek opens no channel card
 	"agent_streaming_slimmer_task_cards": "on", "app_thread_nugget_fe": "on", "app_nugget_refinement": "on",
-	// Advanced > "Enable smart quotes and symbols" shows in the live dialog
-	// (iZ.w gates it), so composer_smart_symbols is on
-	"composer_smart_symbols": "on",
 	// Navigation > "Show Agents in direct messages" shows in the live
 	// dialog (TabRail: Mq && n7)
 	"agents_in_dm_sidebar": "on", "agents_in_dm_sidebar_pref": "on",
@@ -115,7 +126,6 @@ var defaultExperimentGroups = map[string]string{
 	// (experiments.getByUser on 2026-11-10: sidebar_filter.go, temp_mute.go);
 	// the input is there from the first frame
 	"sidebar_text_filter": "on", "sidebar_text_filter_m2": "on", "sidebar_text_filter_m3": "on", "temp_mute": "on",
-	"manage_conversations_strings": "on", // the section move toast's wording (ui/section_menu.go)
 	// the sidebar's organize mode bar gets Leave (ui/sidebar_organize.go)
 	"bulk_leave_channels_from_sidebar": "on",
 	"thread_root_selected_state":       "on", // the selected thread root (ui/messages/active_thread.go)
@@ -138,9 +148,8 @@ var defaultExperimentGroups = map[string]string{
 	"agents_in_channels_improvements": "on", "ai_channel_exclusions": "on",
 	"autocomplete_affinity_ml_model": "on", "autocomplete_demote_flannel_passthrough_rltv_exact_match": "on",
 	"autocomplete_frequently_used_emojis_frecency": "on", "basic_select_placeholder_option": "on",
-	"canvas_blockquote_layout": "on", "canvas_comment_only_mode": "on", "canvas_table_of_contents": "on",
+	"canvas_comment_only_mode": "on", "canvas_table_of_contents": "on",
 	"channel_header_with_agents": "on", "channel_join_experience_with_agents": "on",
-	"channel_topic_purpose_setting_restrict_to_channel_managers": "on", "custom_file_sections": "on",
 	"defer_notification_3p_streaming": "on", "desktop_search_recents_read": "on",
 	"desktop_search_recents_write": "on", "draft_management_in_composer": "treatment",
 	"emoji_exact_match_boost": "on", "emoji_skin_tone_picker_improvement": "on",
@@ -150,7 +159,7 @@ var defaultExperimentGroups = map[string]string{
 	"focus_mode_custom_duration": "treatment", "force_native_notifications": "off", "frontline_users": "on",
 	"ia4_slash_command_fe": "on", "invite_slash_command_in_threads": "on", "list_channel_tab_show_view_name_fe": "on",
 	"lists_channel_tabs_default_view": "on", "lists_export_enrichment": "on",
-	"lists_file_backed_templates": "on", "lists_grid_todos": "on", "mcp_ai_channel_exclusions": "on",
+	"lists_file_backed_templates": "on", "lists_grid_todos": "on",
 	"miles_davis_themes": "on", "mpdm_default_exclude_history_clients_webapp": "on", "mpdm_naming": "on",
 	"mpdm_notifications_advanced_option": "on", "omni_date_quick_filters": "on", "profile_photo_comp": "on",
 	"schedule_send_forwards": "on", "sc_mpdm_naming": "on", "semantic_emoji_matching": "on",
@@ -158,6 +167,9 @@ var defaultExperimentGroups = map[string]string{
 	"slackified_checkbox": "on", "slack_kit_v2_button": "on", "status_improvements": "on",
 	"unarchive_channel_banner_polish": "on", "unified_files_3p_primary_custom_sections": "on",
 	"updated_scheduled_sends_desktop": "on", "vip_section_pref": "on", "workflow_execution_window": "on",
+	// an agent task's schedule line (agent_task_schedule.go)
+	"wfb_schedule_on_last_day_of_month": "on", "wfb_scheduled_trigger_time_buckets": "on",
+	"slackbot_mcp_tasks_card_auto_collapse_when_complete": "on", // a task card closes when done (ui/blockkit/agent.go)
 }
 
 func (a *App) sidebarExperiments() sidebarExp {
@@ -366,6 +378,10 @@ const (
 type sortRow struct {
 	id, name, kind, user string
 	priority             float64
+	latestF              float64
+	group                int
+	keyStart, keyEnd     int32
+	expanded, folded     bool
 	rowState
 }
 
@@ -411,65 +427,7 @@ func sortGroup(r sortRow, inDMSection bool, sortOrder, self string, p store.Pref
 // sortSectionRows orders a section like Slack: unmuted rows, then muted
 // ones; within each, by group, then by the section's sort.
 func sortSectionRows(rows []sortRow, inDMSection bool, sortOrder, self string, p store.Prefs) []string {
-	type key struct {
-		muted bool
-		group int
-	}
-	keys := make(map[string]key, len(rows))
-	for _, r := range rows {
-		keys[r.id] = key{r.muted, sortGroup(r, inDMSection, sortOrder, self, p)}
-	}
-	var col *collate.Collator // QJub's (collate_qjub.go): set while the sort below runs
-	alpha := func(a, b sortRow) int {
-		if a.name == b.name {
-			return 0
-		}
-		return col.CompareString(a.name, b.name)
-	}
-	cmp := alpha
-	switch sortOrder {
-	case "recent":
-		cmp = func(a, b sortRow) int {
-			la, lb := tsFloat(a.latest), tsFloat(b.latest)
-			if la == lb {
-				return alpha(a, b)
-			}
-			if la > lb {
-				return -1
-			}
-			return 1
-		}
-	case "priority":
-		cmp = func(a, b sortRow) int {
-			pa, pb := a.priority, b.priority
-			if pa == 0 {
-				pa = -1
-			}
-			if pb == 0 {
-				pb = -1
-			}
-			if pa != pb {
-				if pa > pb {
-					return -1
-				}
-				return 1
-			}
-			return alpha(a, b)
-		}
-	}
-	withQjub(func(c *collate.Collator) {
-		col = c
-		sort.SliceStable(rows, func(i, j int) bool {
-			ki, kj := keys[rows[i].id], keys[rows[j].id]
-			if ki.muted != kj.muted {
-				return !ki.muted
-			}
-			if ki.group != kj.group {
-				return ki.group < kj.group
-			}
-			return cmp(rows[i], rows[j]) < 0
-		})
-	})
+	sortSectionRowsInPlace(rows, inDMSection, sortOrder, self, p)
 	out := make([]string, len(rows))
 	for i, r := range rows {
 		out[i] = r.id
@@ -477,7 +435,92 @@ func sortSectionRows(rows []sortRow, inDMSection bool, sortOrder, self string, p
 	return out
 }
 
+// sortSectionRowsInPlace sorts rows in place without intermediate maps or
+// per-comparison Unicode collation passes (precomputing each row's UCA key
+// once into a single flat buffer).
+func sortSectionRowsInPlace(rows []sortRow, inDMSection bool, sortOrder, self string, p store.Prefs) {
+	if len(rows) <= 1 {
+		return
+	}
+	recent := sortOrder == "recent"
+	for i := range rows {
+		rows[i].group = sortGroup(rows[i], inDMSection, sortOrder, self, p)
+		if recent {
+			rows[i].latestF = tsFloat(rows[i].latest)
+		}
+	}
+	// Precompute collation keys once per row (O(N)) into qjub's reusable
+	// buffer and sort inside the lock so neither collate.Buffer nor keyBlob
+	// is allocated per section.
+	withQjubBuf(func(col *collate.Collator, buf *collate.Buffer, keyBuf *[]byte) {
+		keyBlob := *keyBuf
+		for i := range rows {
+			start := int32(len(keyBlob))
+			k := col.KeyFromString(buf, rows[i].name)
+			keyBlob = append(keyBlob, k...)
+			rows[i].keyStart = start
+			rows[i].keyEnd = int32(len(keyBlob))
+			buf.Reset()
+		}
+		*keyBuf = keyBlob
+		alpha := func(a, b sortRow) int {
+			if a.name == b.name {
+				return 0
+			}
+			return bytes.Compare(keyBlob[a.keyStart:a.keyEnd], keyBlob[b.keyStart:b.keyEnd])
+		}
+		cmp := alpha
+		switch sortOrder {
+		case "recent":
+			cmp = func(a, b sortRow) int {
+				if a.latestF == b.latestF {
+					return alpha(a, b)
+				}
+				if a.latestF > b.latestF {
+					return -1
+				}
+				return 1
+			}
+		case "priority":
+			cmp = func(a, b sortRow) int {
+				pa, pb := a.priority, b.priority
+				if pa == 0 {
+					pa = -1
+				}
+				if pb == 0 {
+					pb = -1
+				}
+				if pa != pb {
+					if pa > pb {
+						return -1
+					}
+					return 1
+				}
+				return alpha(a, b)
+			}
+		}
+		slices.SortStableFunc(rows, func(ri, rj sortRow) int {
+			if ri.muted != rj.muted {
+				if !ri.muted {
+					return -1
+				}
+				return 1
+			}
+			if ri.group != rj.group {
+				if ri.group < rj.group {
+					return -1
+				}
+				return 1
+			}
+			return cmp(ri, rj)
+		})
+	})
+}
+
 func tsFloat(ts string) float64 {
+	if ts == "" {
+		return 0
+	}
 	f, _ := strconv.ParseFloat(ts, 64)
 	return f
 }
@@ -571,13 +614,15 @@ func (a *App) dmCandidate(id string, keep sidebarKeep) bool {
 
 // applySectionRules filters and sorts every section in place.
 func (a *App) applySectionRules(out []Section, names map[string]string, keep sidebarKeep, now time.Time) {
+	e := a.sidebarExperiments()
+	sel := a.selectedID()
+	selExt, hasSelExt := a.selectedExt()
 	a.S.RLock()
 	p := a.S.Prefs
 	muted := a.S.Muted
 	self := a.S.Self.ID
-	a.S.RUnlock()
-	e := a.sidebarExperiments()
-	sel := a.selectedID()
+	convsMap := a.S.Convs
+	countsMap := a.S.Counts
 	hideMuted := p.ShowMutedOutside // as in keepRow
 	if e.improveMute {
 		hideMuted = !p.ShowMutedOutside
@@ -592,14 +637,19 @@ func (a *App) applySectionRules(out []Section, names map[string]string, keep sid
 			cutoff = windowCutoff(f, now)
 		}
 		all := make([]sortRow, 0, len(sec.Channels))
-		state := map[string]rowState{}
-		expanded, folded := map[string]bool{}, map[string]bool{}
 		for _, id := range sec.Channels {
-			c, ok := a.sidebarConv(id)
+			c, ok := convsMap[id]
+			if !ok && hasSelExt && selExt.ID == id {
+				c, ok = selExt, true
+			}
 			if !ok {
 				continue
 			}
-			cnt, hasCount := a.S.Count(id)
+			var cnt slack.CountEntry
+			var hasCount bool
+			if ce := countsMap[id]; ce != nil {
+				cnt, hasCount = *ce, true
+			}
 			r := sortRow{id: id, name: names[id], user: c.User, priority: c.Priority, rowState: rowState{
 				unread: cnt.HasUnreads || cnt.MentionCount > 0, badge: cnt.MentionCount > 0,
 				muted: muted[id], dormant: c.Dormant(), latest: cnt.Latest,
@@ -616,39 +666,41 @@ func (a *App) applySectionRules(out []Section, names map[string]string, keep sid
 				r.kind = "channel"
 			}
 			windowHidden := cutoff > 0 && (c.IsIM || c.IsMPIM) && hasCount && (cnt.Latest == "" || tsFloat(cnt.Latest) < float64(cutoff))
-			expanded[id] = keepRow(r.rowState, f, windowHidden, false, p, e)
-			folded[id] = keepRow(r.rowState, f, windowHidden, true, p, e)
+			r.expanded = keepRow(r.rowState, f, windowHidden, false, p, e)
+			r.folded = keepRow(r.rowState, f, windowHidden, true, p, e)
 			if id == sel { // lJBI: the open conversation's row always shows, collapsed or not
-				expanded[id], folded[id] = true, true
+				r.expanded, r.folded = true, true
 			}
 			all = append(all, r)
-			state[id] = r.rowState
 		}
-		sec.Channels, sec.CollapsedChannels = []string{}, nil
+		sortSectionRowsInPlace(all, inDM, order, self, p)
 		sec.Filter, sec.Sort = f, order
-		sec.All, sec.HiddenRead, sec.HiddenMuted, sec.HiddenDormant, sec.HiddenUnread = nil, nil, nil, nil, nil
-		for _, id := range sortSectionRows(all, inDM, order, self, p) {
-			sec.All = append(sec.All, id)
-			if expanded[id] {
-				sec.Channels = append(sec.Channels, id)
+		sec.All = make([]string, 0, len(all))
+		sec.Channels = make([]string, 0, len(all))
+		sec.CollapsedChannels = nil
+		sec.HiddenRead, sec.HiddenMuted, sec.HiddenDormant, sec.HiddenUnread = nil, nil, nil, nil
+		for _, r := range all {
+			sec.All = append(sec.All, r.id)
+			if r.expanded {
+				sec.Channels = append(sec.Channels, r.id)
 			} else {
-				st := state[id]
 				switch {
-				case st.muted && hideMuted:
-					sec.HiddenMuted = append(sec.HiddenMuted, id)
-				case st.dormant && e.filterDormant && f == filterActive:
-					sec.HiddenDormant = append(sec.HiddenDormant, id)
-				case st.unread:
-					sec.HiddenUnread = append(sec.HiddenUnread, id)
+				case r.muted && hideMuted:
+					sec.HiddenMuted = append(sec.HiddenMuted, r.id)
+				case r.dormant && e.filterDormant && f == filterActive:
+					sec.HiddenDormant = append(sec.HiddenDormant, r.id)
+				case r.unread:
+					sec.HiddenUnread = append(sec.HiddenUnread, r.id)
 				default:
-					sec.HiddenRead = append(sec.HiddenRead, id)
+					sec.HiddenRead = append(sec.HiddenRead, r.id)
 				}
 			}
-			if folded[id] {
-				sec.CollapsedChannels = append(sec.CollapsedChannels, id)
+			if r.folded {
+				sec.CollapsedChannels = append(sec.CollapsedChannels, r.id)
 			}
 		}
 	}
+	a.S.RUnlock()
 }
 
 // sectionCollapsed is 0Eub's "c" pref: the saved collapsed state ("1"),
@@ -844,17 +896,22 @@ func (a *App) sortName(c Conv) string {
 	if c.Kind != "mpim" {
 		return c.Name
 	}
-	self := a.S.SelfID()
 	var names []string
 	if len(c.Members) > 0 {
+		names = make([]string, 0, len(c.Members))
+		a.S.RLock()
+		self := a.S.Self.ID
+		users := a.S.Users
 		for _, m := range c.Members {
 			if m != self {
 				// raw: the snapshot reads the listed group DMs' members
 				// through getMemberById (sidebarUsers), and no others
-				names = append(names, a.rawUserName(m))
+				names = append(names, store.DisplayName(users[m]))
 			}
 		}
+		a.S.RUnlock()
 	} else { // mpdm-alice--bob--me-1: handles, minus our own
+		self := a.S.SelfID()
 		selfName := ""
 		if u, ok := a.S.User(self); ok {
 			selfName = u.Name

@@ -1,8 +1,6 @@
 module github.com/some-du6e/clack
 
-go 1.24.0
-
-toolchain go1.24.9
+go 1.24.9
 
 require (
 	gioui.org v0.10.3
@@ -23,6 +21,8 @@ require (
 	golang.org/x/image v0.33.0
 	golang.org/x/sys v0.41.0
 )
+
+require rsc.io/qr v0.2.0
 
 require (
 	github.com/andybalholm/brotli v1.0.6

@@ -1,16 +1,22 @@
 package composer
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	"regexp"
 	"testing"
 	"time"
 
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/unit"
 
+	"github.com/some-du6e/clack/internal/imgcache"
 	"github.com/some-du6e/clack/internal/store"
 	"github.com/some-du6e/clack/internal/ui/popups"
 	"github.com/some-du6e/clack/internal/ui/shortcut"
@@ -41,10 +47,16 @@ func testGif(id string) popups.Gif {
 		TinyW: 220, TinyH: 124, TinyBytes: 23456, TinyStillBytes: 789}
 }
 
+func TestGif(t *testing.T) {
+	t.Run("GifSelectionLikeSlack", subGifSelectionLikeSlack)
+	t.Run("GifAttachmentsLikeEwsX", subGifAttachmentsLikeEwsX)
+	t.Run("GifGoesToDraftLikeSlack", subGifGoesToDraftLikeSlack)
+}
+
 // xVsA GifListItem: with giphy_fixed_width the payload is the gif and
 // gifpreview formats, without it tinygif and tinygifpreview; a plugin's
 // own payload goes through as it is.
-func TestGifSelectionLikeSlack(t *testing.T) {
+func subGifSelectionLikeSlack(t *testing.T) {
 	g := testGif("a")
 	full := g.Selected(true)
 	if full != (popups.GifSelection{OriginalGifURL: g.URL, PreviewURL: g.GifStill, Name: "cat a", Width: 498, Height: 280, Bytes: 123456, PreviewBytes: 4567}) {
@@ -62,7 +74,7 @@ func TestGifSelectionLikeSlack(t *testing.T) {
 
 // EwsX: one attachment per GIF, {blocks: [image block]} with a uuid
 // block_id, the fallback as alt text, is_animated and the "GIF" title.
-func TestGifAttachmentsLikeEwsX(t *testing.T) {
+func subGifAttachmentsLikeEwsX(t *testing.T) {
 	gs := []*draftGif{{sel: testGif("a").Selected(true)}, {sel: popups.GifSelection{OriginalGifURL: "https://x.test/b.gif", Width: 10, Height: 20, Bytes: 30}}}
 	var atts []struct {
 		Blocks []map[string]any `json:"blocks"`
@@ -99,7 +111,7 @@ func TestGifAttachmentsLikeEwsX(t *testing.T) {
 // opens the picker on the GIFs tab at the + button; picking a GIF adds it
 // to the draft (handleSelectGif, once per URL) instead of sending it, and
 // the message then goes out with EwsX's attachments.
-func TestGifGoesToDraftLikeSlack(t *testing.T) {
+func subGifGoesToDraftLikeSlack(t *testing.T) {
 	app, fs := syntheticApp(t, func(*store.Store) {})
 	app.SetTeamPrefs(map[string]json.RawMessage{"allow_native_gif_picker": json.RawMessage("true")})
 	stubTyping(t)
@@ -196,5 +208,70 @@ func TestPlusMenuMacHints(t *testing.T) {
 	items := a.plusMenuItems(plusMenu{ch: tChGen, snippet: func() {}})
 	if len(items) != 2 || items[0].Hint != "⌘⇧Enter" || items[1].Hint != "⌘O" {
 		t.Errorf("hints %q %q, want ⌘⇧Enter and ⌘O", items[0].Hint, items[len(items)-1].Hint)
+	}
+}
+
+// gifImgHost is ovHost with an image cache (offline: the chips draw their
+// skeleton).
+type gifImgHost struct {
+	*ovHost
+	imgs *imgcache.Cache
+}
+
+func (h gifImgHost) Images() *imgcache.Cache { return h.imgs }
+
+// A draft GIF's "Remove GIF" tooltip (RemoveUnfurlButton) hidden by the
+// TooltipManager (Escape, a menu opening) comes back once the pointer has
+// left the button and returned: the chip tells the tooltip when the
+// pointer is off it.
+func TestRemoveGifTipComesBackAfterHide(t *testing.T) {
+	app, _ := fakeslackApp(t)
+	th := theme.New(false)
+	h := gifImgHost{ovHost: &ovHost{slickHost: &slickHost{app: app, th: th}},
+		imgs: imgcache.New(func(context.Context, string) ([]byte, error) { return nil, errors.New("offline") }, "", nil)}
+	a := &attachments{h: h}
+	g := &draftGif{}
+	var r input.Router
+	var ops op.Ops
+	now := time.Unix(1000, 0)
+	frame := func() {
+		ops.Reset()
+		gtx := layout.Context{Ops: &ops, Source: r.Source(), Now: now, Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1},
+			Constraints: layout.Exact(image.Pt(300, 200))}
+		t := op.Offset(image.Pt(40, 40)).Push(gtx.Ops)
+		a.layoutGif(gtx, th, g, 64)
+		t.Pop()
+		r.Frame(&ops)
+		now = now.Add(20 * time.Millisecond)
+	}
+	var at time.Duration
+	move := func(p f32.Point) {
+		at += 30 * time.Millisecond
+		r.Queue(pointer.Event{Kind: pointer.Move, Source: pointer.Mouse, Position: p, Time: at})
+	}
+	rest := func(d time.Duration) {
+		for end := now.Add(d); now.Before(end); {
+			frame()
+		}
+	}
+	// the remove button: 20px at the chip's top right, 10px out (64-20+10, -10)
+	onBtn, off := f32.Pt(40+54+10, 40-10+10), f32.Pt(250, 180)
+	frame()
+	move(onBtn)
+	rest(300 * time.Millisecond)
+	if !g.tip.Showing(now) {
+		t.Fatal("control: resting on the remove button shows no \"Remove GIF\" tooltip")
+	}
+	popups.HideTooltips()
+	rest(100 * time.Millisecond)
+	if g.tip.Showing(now) {
+		t.Fatal("the tooltip stayed up after HideTooltips")
+	}
+	move(off)
+	rest(100 * time.Millisecond)
+	move(onBtn)
+	rest(300 * time.Millisecond)
+	if !g.tip.Showing(now) {
+		t.Error("off the button and back, the \"Remove GIF\" tooltip stays hidden")
 	}
 }
