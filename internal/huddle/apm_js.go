@@ -6,6 +6,8 @@ package huddle
 // microphone audio is ever processed, and the RNNoise model apm.go embeds
 // stays out of its build. The settings are kept so Preferences reads back
 // what it set.
+const apmFrame = sampleRate / 100 // 10 ms frame, shared with clip.go
+
 type micProcessor struct{ agc, ns bool }
 
 func newMicProcessor(agc, ns bool) *micProcessor { return &micProcessor{agc: agc, ns: ns} }

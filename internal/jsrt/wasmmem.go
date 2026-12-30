@@ -81,13 +81,6 @@ func ReservedWasmMemory() (bytes int64, n int) {
 	return reservedWasm.Load(), int(reservations.Load())
 }
 
-// wasmMemStats is what a Runtime knows of its engine's memory, for
-// Snapshots: atomics, read from any goroutine.
-type wasmMemStats struct {
-	size     atomic.Uint64 // the memory's length in bytes
-	reserved atomic.Uint64 // address space reserved for it; 0 = it's a Go slice
-	initial  atomic.Uint64 // its length at instantiation, which populate leaves alone
-}
 // wasmAllocator is the experimental.MemoryAllocator newEngine hands
 // wazero (through the instantiation context). An engine has one memory.
 type wasmAllocator struct {
