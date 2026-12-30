@@ -251,8 +251,8 @@ jobs:
           cp /tmp/clack-inst.wasm /tmp/inst-dist/demo/main.wasm
           cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" /tmp/inst-dist/demo/
           cp "$(go env GOROOT)/LICENSE" /tmp/inst-dist/demo/go-LICENSE
-          node site/tools/demo-pack.mjs /tmp/inst-dist/demo "$(git rev-parse --short HEAD)" > /dev/null
-          node site/tools/demo-test.mjs /tmp/inst-dist --out /tmp/inst-test --trace /tmp/clack-trace.json
+          node site/tools/demo-pack.mjs --fast /tmp/inst-dist/demo "$(git rev-parse --short HEAD)" > /dev/null
+          node site/tools/demo-test.mjs /tmp/inst-dist --out site/demo-test/inst --trace /tmp/clack-trace.json
           # Shake (and report static vs PGO split vs PGO trap sizes).
           node site/tools/demo-shake.mjs --bin wasmshake --in /tmp/clack-raw.wasm --out site/dist/demo/main.wasm --trace /tmp/clack-trace.json --mode static
           cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" site/dist/demo/

@@ -36,9 +36,9 @@ const sizeOf = (p) => {
   const b = readFileSync(p);
   return {
     raw: b.length,
-    gzip: gzipSync(b, { level: 9 }).length,
+    gzip: gzipSync(b, { level: 6 }).length,
     brotli: brotliCompressSync(b, {
-      params: { [zc.BROTLI_PARAM_QUALITY]: 11, [zc.BROTLI_PARAM_LGWIN]: 24, [zc.BROTLI_PARAM_SIZE_HINT]: b.length },
+      params: { [zc.BROTLI_PARAM_QUALITY]: 6, [zc.BROTLI_PARAM_LGWIN]: 24, [zc.BROTLI_PARAM_SIZE_HINT]: b.length },
     }).length,
   };
 };

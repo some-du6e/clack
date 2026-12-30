@@ -168,6 +168,8 @@ async function run() {
       if (await ev('!document.getElementById("go").hidden')) throw new Error(`${what}: the phone gate showed in a ${W}×${H} desktop window ("${await ev('document.getElementById("state").textContent')}")`);
     }
     await shot(`timeout-${what.replace(/\W+/g, '-')}`);
+    const sample = await ev('JSON.stringify((clackDemo.drawn ? clackDemo.drawn() : []).slice(0, 40))');
+    console.error(`demo-test timeout (${what}): drawn sample=${sample}, console=${JSON.stringify(report.console.slice(-15))}`);
     throw new Error(`${what}: not within ${ms / 1000} s`);
   };
 

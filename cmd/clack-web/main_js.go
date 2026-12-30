@@ -108,9 +108,6 @@ func main() {
 			if _, ok := e.(app.FrameEvent); !ok {
 				return
 			}
-			if probe {
-				drawn = map[string]bool{}
-			}
 			if first {
 				first = false
 				call("ready")

@@ -28,7 +28,9 @@ import { brotliCompressSync, gzipSync, constants as zc } from 'node:zlib';
 const PART = 24 * 1024 * 1024;
 const SCRIPTS = ['wasm_exec.js', 'fs.js', 'boot.js'];
 
-const [dir, commit = ''] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+const fast = rawArgs.includes('--fast');
+const [dir, commit = ''] = rawArgs.filter((a) => a !== '--fast');
 if (!dir) {
   console.error('usage: node tools/demo-pack.mjs <dist/demo> [commit]');
   process.exit(2);
@@ -54,11 +56,13 @@ rmSync(join(dir, 'main.wasm'));
 for (const f of SCRIPTS) renameSync(join(dir, f), join(dir, p, f));
 renameSync(join(dir, 'go-LICENSE'), join(dir, p, 'LICENSE'));
 
-const size = (b) => ({
-  raw: b.length,
-  gzip: gzipSync(b, { level: 9 }).length,
-  brotli: brotliCompressSync(b, { params: { [zc.BROTLI_PARAM_QUALITY]: 11, [zc.BROTLI_PARAM_LGWIN]: 24, [zc.BROTLI_PARAM_SIZE_HINT]: b.length } }).length,
-});
+const size = (b) => fast
+  ? { raw: b.length, gzip: b.length, brotli: b.length }
+  : {
+      raw: b.length,
+      gzip: gzipSync(b, { level: 9 }).length,
+      brotli: brotliCompressSync(b, { params: { [zc.BROTLI_PARAM_QUALITY]: 11, [zc.BROTLI_PARAM_LGWIN]: 24, [zc.BROTLI_PARAM_SIZE_HINT]: b.length } }).length,
+    };
 const w = size(wasm);
 const build = { wasm: w.raw, gzip: w.gzip, brotli: w.brotli, hash, parts, commit };
 writeFileSync(join(dir, 'build.json'), JSON.stringify(build) + '\n');
