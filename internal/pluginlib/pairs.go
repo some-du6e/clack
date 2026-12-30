@@ -18,6 +18,9 @@ var pairs = []Pair{
 	{Taut: "RealMarkdown", Slick: "NotShitMarkdown"},          // Real Markdown / Not Shit Markdown
 	{Taut: "IdvStatus", Slick: "HcaStatus"},                   // IDV Status / HCA Status
 	{Taut: "BringBackSlackbot", Slick: "CustomSlackbot"},      // Bring Back Slackbot / Custom Slackbot
+	{Taut: "FasterSlack", Slick: "Snappy"},                    // Faster Slack / Snappy
+	{Taut: "HuddleActivity", Slick: "HuddleMuteDetector"},     // Huddle Activity / Huddle Mute Detector
+	{Taut: "NativeAtChannel", Slick: "bChannel"},              // Native At Channel / bChannel
 }
 
 // Pair is one plugin's id in each system.

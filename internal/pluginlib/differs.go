@@ -15,6 +15,18 @@ var differs = map[Pair]Diff{
 		Taut:  "Join channel in a channel's right-click menu",
 		Slick: "Double-click a channel link to join; Join on code channel cards",
 	},
+	{Taut: "FasterSlack", Slick: "Snappy"}: {
+		Taut:  "Pauses Slack's layout while resizing the window",
+		Slick: "Disables animations, duplicate stylesheets, GPU blocklist, crash reporter and spellcheck",
+	},
+	{Taut: "HuddleActivity", Slick: "HuddleMuteDetector"}: {
+		Taut:  "Full huddle log: joins, mutes, settings changes and toasts",
+		Slick: "Shows who muted you in a huddle",
+	},
+	{Taut: "NativeAtChannel", Slick: "bChannel"}: {
+		Taut:  "Sends @channel/@here through the at-channel app",
+		Slick: "Sends @channel/@here through bChannel's /bchannel relay",
+	},
 }
 
 // Diff is what each version of a plugin has that the other doesn't, as

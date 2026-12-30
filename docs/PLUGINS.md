@@ -206,6 +206,9 @@ A pair is one plugin when both systems use its name (spaces and case aside: "Cle
 | Real Markdown / Not Shit Markdown | `RealMarkdown` | `NotShitMarkdown` | sources | Both make the composer take standard Markdown instead of Slack's markup. Taut's formats as you type, Slick's converts when you send. |
 | IDV Status / HCA Status | `IdvStatus` | `HcaStatus` | sources | Both underline senders by their Hack Club identity verification, unverified in red (`#e01e5a`) and over 18 in orange (`#d97706`), from the same check API (Taut's at identity.hackclub.com, Slick's at auth.hackclub.com). |
 | Bring Back Slackbot / Custom Slackbot | `BringBackSlackbot` | `CustomSlackbot` | sources | Both show workspace custom responses as sent by Slackbot: Taut's turns Slack's `reskin_custom_responses` experiment off, Slick's restyles them, by default with Slackbot's name and avatar and no badge, and lets you change both. |
+| Faster Slack / Snappy | `FasterSlack` | `Snappy` | sources | Both aim to make Slack feel faster: Taut pauses layout while resizing; Slick adds animation disabling, duplicate-stylesheet cleanup, selector rewrites, GPU blocklist, crash reporter and composer spellcheck toggles (`pluginlib.DiffOf` shows the difference). |
+| Huddle Activity / Huddle Mute Detector | `HuddleActivity` | `HuddleMuteDetector` | sources | Slick's is a port of Taut's old mute detector (`taut 358eb74`), which Taut grew into a full huddle event log (joins, mutes, settings changes and toasts; `pluginlib.DiffOf` shows the difference). |
+| Native At Channel / bChannel | `NativeAtChannel` | `bChannel` | sources | Both send `@channel` and `@here` where Slack won't, via different relays: the at-channel app vs bChannel's `/bchannel` relay (`pluginlib.DiffOf` shows the difference). |
 
 What Install does for the six with names of their own (installPick):
 
@@ -217,11 +220,6 @@ What Install does for the six with names of their own (installPick):
 | Private Channel / Private Channel Mapper | Taut's | Both are partial in Clack (the menu says how), so the bench's costs decide: Taut's is 1.4x faster to load. What both draw comes from the flaron index, an outside service a bench check would depend on. |
 | Real Markdown / Not Shit Markdown | Taut's | Both work fully; Taut's bundle is smaller (2.6 KB vs 7.6 KB). |
 | IDV Status / HCA Status | Taut's | Both work fully; Taut's bundle is smaller (2.4 KB vs 6.2 KB). |
-
-Related, but not one plugin (each keeps its own row):
-
-| Taut | Slick | Why not |
-|---|---|---|
-| Native At Channel (`NativeAtChannel`) | bChannel (`bChannel`) | Both send @channel and @here where Slack won't, through different relays: the at-channel app, or bChannel's `/bchannel` command and its own server, which also changes a private channel's posting permissions for its bot. |
-| Faster Slack (`FasterSlack`) | Snappy (`Snappy`) | Faster Slack only pauses Slack's layout while the window resizes. Snappy does that and six more things (animations, duplicate stylesheets, selector rewrites, the GPU blocklist, the crash reporter, composer spellcheck). |
-| Huddle Activity (`HuddleActivity`) | Huddle Mute Detector (`HuddleMuteDetector`) | Slick's is a port of Taut's old mute detector (taut 358eb74), which Taut has since grown into a log of who did what in a huddle: joins, mutes, settings changes and their toasts. |
+| Faster Slack / Snappy | asks (`DiffOf`) | Different scope: `pluginlib.DiffOf` lets you pick between Taut's resize pause and Slick's broader suite. |
+| Huddle Activity / Huddle Mute Detector | asks (`DiffOf`) | Different scope: `pluginlib.DiffOf` lets you pick between Taut's full huddle log and Slick's mute detector. |
+| Native At Channel / bChannel | asks (`DiffOf`) | Different relays: `pluginlib.DiffOf` lets you pick between the at-channel app and `/bchannel`. |
