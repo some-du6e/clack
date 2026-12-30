@@ -340,11 +340,12 @@ func (w *Window) updateState() {
 // Invalidate is safe for concurrent use.
 func (w *Window) Invalidate() {
 	w.invMu.Lock()
-	defer w.invMu.Unlock()
 	w.frameOwed = w.driver != nil // Clack patch 74
 	if w.mayInvalidate {
 		w.mayInvalidate = false
-		w.driver.Invalidate()
+		d := w.driver
+		w.invMu.Unlock()
+		d.Invalidate()
 		return
 	}
 	// Clack patch (CLACK_PATCHES.md §26): the driver has an Invalidate it
@@ -355,6 +356,7 @@ func (w *Window) Invalidate() {
 	if w.driver != nil {
 		w.invalidateMissed = true
 	}
+	w.invMu.Unlock()
 }
 
 // Option applies the options to the window. The options are hints; the platform is
