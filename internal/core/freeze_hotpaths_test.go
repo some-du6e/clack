@@ -75,6 +75,10 @@ func TestFilterNamesMPIMCollationAndConcurrentWriter(t *testing.T) {
 	s1 := slack.Section{ID: "L1", Type: "direct_messages", Name: "Direct messages"}
 	s1.ChannelIDsPage.ChannelIDs = []string{"G1"}
 	a.S.SetSections([]slack.Section{s1})
+	a.mu.Lock()
+	a.dms.known = true
+	a.dms.open = map[string]bool{"G1": true, "G2": false}
+	a.mu.Unlock()
 
 	done := make(chan struct{})
 	var wg sync.WaitGroup
