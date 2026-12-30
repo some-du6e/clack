@@ -38,6 +38,7 @@ type startupWatch struct {
 	msgN       int
 	lastChange time.Time
 	wake       *time.Timer
+	wakeReady  bool // whether wake is waiting on settleQuiet (vs settleTimeout)
 	themeFinal bool // the account's prefs (cached or live) are applied
 }
 
@@ -176,15 +177,36 @@ func (a *App) startupFrame() {
 	switch {
 	case ready && now.Sub(sw.lastChange) >= settleQuiet:
 		sw.done = true
+		if sw.wake != nil {
+			sw.wake.Stop()
+			sw.wake = nil
+		}
 		applog.Settle(sw.lastChange, "quiet")
 	case !started.IsZero() && now.Sub(started) > settleTimeout:
 		sw.done = true
+		if sw.wake != nil {
+			sw.wake.Stop()
+			sw.wake = nil
+		}
 		applog.Settle(now, "timeout")
-	default: // come back when the quiet period would end
+	default: // come back when the quiet period (or timeout) would end
+		if ready && !sw.wakeReady && sw.wake != nil {
+			sw.wake.Stop()
+			sw.wake = nil
+		}
 		if sw.wake == nil {
-			sw.wake = time.AfterFunc(settleQuiet, func() {
-				a.Post(func() { a.sw.wake = nil })
-			})
+			var wait time.Duration
+			if ready {
+				wait = max(settleQuiet-now.Sub(sw.lastChange), time.Millisecond)
+			} else if !started.IsZero() {
+				wait = max(settleTimeout-now.Sub(started), time.Millisecond)
+			}
+			if wait > 0 {
+				sw.wakeReady = ready
+				sw.wake = time.AfterFunc(wait, func() {
+					a.Post(func() { a.sw.wake = nil })
+				})
+			}
 		}
 	}
 }
