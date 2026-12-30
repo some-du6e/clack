@@ -804,11 +804,10 @@ jobs:
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/composer.test.exe" ./internal/ui/composer & p_comp=$!
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/popups.test.exe" ./internal/ui/popups & p_pop=$!
           CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/richclip.test.exe" ./internal/ui/richclip & p_rc=$!
-          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/desktop.test.exe" ./internal/desktop & p_desk=$!
           CLACK_WINDOWS_WER_TESTS=1 go test -count=1 -v -timeout 5m ./internal/applog ./internal/awake ./internal/ui/screenlock ./internal/ui/globalkey & p1=$!
           CLACK_WINDOWS_ASSOC_TESTS=1 go test -count=1 -v -timeout 5m -run 'TestRegistryMimeTypes|TestFileType|TestXDG|TestMimeCache|TestUploadPartLikeFormData|TestMarkDownloadedWindows|TestZoneIdentifier|TestCleanFileNameLimits' ./internal/slack ./internal/core & p2=$!
           CGO_ENABLED=0 go test -count=1 -v -timeout 5m -run '^(TestResetPointers|TestHoverResetPointers)$' gioui.org/io/input gioui.org/gesture & p3=$!
-          for p in $p_app $p_comp $p_pop $p_rc $p_desk $p1 $p2 $p3; do wait "$p" || rc=1; done
+          for p in $p_app $p_comp $p_pop $p_rc $p1 $p2 $p3; do wait "$p" || rc=1; done
           # Run jsrt STW latency test without parallel compile contention.
           go test -count=1 -v -timeout 5m -run 'TestWasm|TestReserv' ./internal/jsrt || rc=1
           exit $rc
@@ -839,18 +838,17 @@ jobs:
           cd third_party/gioui.org/app
           "$RUNNER_TEMP/app.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestOLEFileDrop|TestWMDropFiles|FileDrop|URIList|TestWinKeyText|TestCaptionHit|TestHiddenTitleBar|TestDisplaysWindows|TestBoundsWindows|TestClackDoubleClickWindows|TestWinGioClipboard|TestHideAndRaise|TestHideWithoutDriver|TestCaretBlinkFromOS|TestOptionKeepsHiddenAndMinimized|TestInvalidateWhileHandling|^TestStartHidden$' || rc=1
           exit $rc
-      - name: inspect freeze, picker in popups, thread gap, tray/taskbar UI, and Focus Assist (precompiled)
+      - name: inspect freeze, picker in popups, thread gap, tray/taskbar UI (precompiled ui.test)
         if: ${{ !cancelled() }}
         shell: bash
         env:
           CLACK_PIXEL_TESTS: "1"
           CLACK_WINDOWS_TRAY_TESTS: "1"
           CLACK_WINDOWS_TASKBAR_TESTS: "1"
-          CLACK_WINDOWS_FOCUS_ASSIST_TESTS: "1"
         run: |
           rc=0
-          (cd internal/ui && "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestInspectFreezeResetsHover|TestInspectReviewTiming|TestInspectPicksBlockKitModal|TestInspectPicksMenu|TestInspectPicksPopover|TestInspectPicksProfileCard|TestInspectPicksPeek|TestInspectPicksSwitcher|TestInspectPicksSelectMenu|TestInspectPicksPickers|TestOverlayKindsBoxTheirLayer|TestInspectFreezeHoldsPopups|TestInspectRegionArming|TestInspectPicksToast|TestInspectSubWindowsGate|TestThreadsAuditReplyGap|TestCloseToTrayWindow|TestCloseToTray|TestRunFromTrayRow|TestDrainIdleRunsPosted|TestTrayWindow|TestTrayStateLikeSlack|TestTrayIconFollowsUnreads|TestTrayMenuLikeSlack|TestLaunchOnLoginTrayAndPrefs|TestJumpListLikeSlack|TestAppActions|TestResetWindow|TestStartHiddenLikeSlack|TestSoundPlaybackHoldsTheSound|TestTaskbarWindow|TestTaskbarOverlayFollowsCount|TestFlashOnNotification|TestCloseKeepsAppInTaskbar|TestWindowsAppearancePref|TestTitleDockTaskbarAgreeLikeSlack)') || rc=1
-          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFocusAssistModes$') || rc=1
+          cd internal/ui
+          "$RUNNER_TEMP/ui.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestInspectFreezeResetsHover|TestInspectReviewTiming|TestInspectPicksBlockKitModal|TestInspectPicksMenu|TestInspectPicksPopover|TestInspectPicksProfileCard|TestInspectPicksPeek|TestInspectPicksSwitcher|TestInspectPicksSelectMenu|TestInspectPicksPickers|TestOverlayKindsBoxTheirLayer|TestInspectFreezeHoldsPopups|TestInspectRegionArming|TestInspectPicksToast|TestInspectSubWindowsGate|TestThreadsAuditReplyGap|TestCloseToTrayWindow|TestCloseToTray|TestRunFromTrayRow|TestDrainIdleRunsPosted|TestTrayWindow|TestTrayStateLikeSlack|TestTrayIconFollowsUnreads|TestTrayMenuLikeSlack|TestLaunchOnLoginTrayAndPrefs|TestJumpListLikeSlack|TestAppActions|TestResetWindow|TestStartHiddenLikeSlack|TestSoundPlaybackHoldsTheSound|TestTaskbarWindow|TestTaskbarOverlayFollowsCount|TestFlashOnNotification|TestCloseKeepsAppInTaskbar|TestWindowsAppearancePref|TestTitleDockTaskbarAgreeLikeSlack)' || rc=1
           exit $rc
       - name: crashes Windows recorded (on failure)
         if: ${{ failure() }}
@@ -893,7 +891,7 @@ jobs:
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test.exe") || rc=1
           (cd internal/ui/theme && "$RUNNER_TEMP/theme.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFrameCostSeams$') || rc=1
           exit $rc
-      - name: toasts, tray/taskbar (desktop), and inspect/huddle pixel units
+      - name: toasts, Focus Assist, tray/taskbar (desktop), and inspect/huddle pixel units
         if: ${{ !cancelled() }}
         shell: bash
         env:
@@ -908,6 +906,7 @@ jobs:
         run: |
           rc=0
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run 'TestToast') || rc=1
+          (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 5m -test.run '^TestFocusAssistModes$') || rc=1
           (cd internal/desktop && "$RUNNER_TEMP/desktop.test.exe" -test.v -test.count=1 -test.timeout 6m -test.run '^(TestTrayIconFromICO|TestTrayMenuItems|TestTrayShell|TestJumpList|TestFocusAssistRead|TestLaunchOnLoginRunValue|TestFitCenteredLikeSlack|TestFocusAssistOnLikeSlack|TestFocusAssistActiveCachesLikeSlack)$') || rc=1
           # Run inspect timing/pixel tests cleanly without parallel compile contention.
           go test -count=1 -v -timeout 6m -run '^(TestReviewShotNextFrame|TestFreezeReviewShotNextFrame|TestEnterRightAfterPick|TestEscDuringPreparation|TestRegionEnterOpensReview|TestRegionCopyArms|TestHeldCopyKeyRepeats|TestEnterMidMarkKeepsIt|TestGiveUpDropsCapture|TestCloseLogsCapture|TestShooterSetWantedNeverWaits|TestShooterStartStopStart|TestShooterReleasesAfterShot|TestShooterFailedWindows|TestShooterTwoSessions|TestExperimentNotesFromTheRecorder|TestDeliveriesInOrder|TestDeliveriesInOrderWithText|TestNoShotLogsAtOnce|TestSaveUniqueStems|TestFreezeDeferredTooltip|TestBlurMatchesOld|TestPaintShotMatchesOld|TestBlurOutsideAllocs|TestInspectCardAfterContent|TestInspectCardMarkHoldsContent|TestInspectPluginOverlayLayer|TestInspectTreeTooltipEitherTheme|TestInspectHuddleWindow|TestInspectScreensharePopout|TestInspectPresenterPanel|TestInspectInviteWindow|TestInspectJoinPreview)$' ./internal/ui/inspect ./internal/ui/slackc ./internal/ui/huddleui || rc=1
