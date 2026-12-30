@@ -118,7 +118,9 @@ func main() {
 	if err != nil { // the session's own fake is always loopback; never reached
 		fatal(err)
 	}
-	a.Attach(core.New(c, store.New(cache)), cache)
+	ca := core.New(c, store.New(cache))
+	ca.PinNetwork()
+	a.Attach(ca, cache)
 	a.SetLoginHandler(func(slack.SignInInput) error {
 		return errors.New("this is the demo workspace: download Clack to sign in to Slack")
 	})

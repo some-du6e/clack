@@ -204,6 +204,8 @@ async function run() {
   step('message sent');
   await sleep(1500);
   await shot('3-sent');
+  const badBanner = await ev('((clackDemo.drawn && clackDemo.drawn()) || []).find((s) => /you.re offline|refusing to connect|couldn.t load the plugin library/i.test(s)) || ""');
+  if (badBanner) throw new Error(`unexpected error banner in demo: ${badBanner}`);
   report.memory.sent = await mem();
   if (opt.trace) {
     // Exercise a few more interactive surfaces so the PGO profile captures common UI code.
