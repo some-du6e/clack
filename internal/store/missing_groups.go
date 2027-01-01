@@ -233,7 +233,9 @@ func (s *Store) usergroupStored(id string) {
 // UsergroupMiss is group id's state for a mention of it: unknown while the
 // store can't name it and the lookup is due or out, gone once flannel
 // didn't know it (Slack's isUnknown and isNonExistent stubs). Both are
-// false for a group the store names and for what isn't a group's id.
+// false for a group the store names and for what isn't a group's id. A
+// mention reads it as it draws, which asks again for one whose request
+// failed, as Slack's getUserGroupById does on each render.
 func (s *Store) UsergroupMiss(id string) (unknown, gone bool) {
 	s.mu.RLock()
 	_, ok := s.Usergroups[id]
@@ -243,8 +245,12 @@ func (s *Store) UsergroupMiss(id string) (unknown, gone bool) {
 	}
 	s.groupMu.Lock()
 	defer s.groupMu.Unlock()
-	if s.missedGroups.ids[id] == groupGone {
+	m := &s.missedGroups
+	switch st := m.ids[id]; {
+	case st == groupGone:
 		return false, true
+	case st == groupWaiting && m.open:
+		m.askLocked(id)
 	}
 	return true, false
 }

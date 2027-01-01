@@ -20,6 +20,10 @@ import (
 
 const usergroupsPerQuery = 100
 
+// usergroupsRetry is the least time from a failed request to the next:
+// each frame that draws a group still missing asks for it again.
+const usergroupsRetry = 2 * time.Second
+
 // groupLoop asks for the groups lookups missed.
 func (a *App) groupLoop(ctx context.Context) {
 	notify := a.S.MissingUsergroupsNotify()
@@ -40,13 +44,21 @@ func (a *App) groupLoop(ctx context.Context) {
 		if epoch != last { // the network is back: a failure from before it doesn't hold these up
 			last, rctx = epoch, slack.NoBackoff(ctx)
 		}
-		a.resolveUsergroups(rctx, ids, epoch)
+		if !a.resolveUsergroups(rctx, ids, epoch) {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(usergroupsRetry):
+			}
+		}
 	}
 }
 
 // resolveUsergroups fetches ids and announces the ones it named and the
-// ones that don't exist: both draw otherwise than before.
-func (a *App) resolveUsergroups(ctx context.Context, ids []string, epoch int) {
+// ones that don't exist: both draw otherwise than before. ok is false when
+// a request failed.
+func (a *App) resolveUsergroups(ctx context.Context, ids []string, epoch int) (ok bool) {
+	ok = true
 	for len(ids) > 0 {
 		part := ids[:min(usergroupsPerQuery, len(ids))]
 		ids = ids[len(part):]
@@ -58,6 +70,7 @@ func (a *App) resolveUsergroups(ctx context.Context, ids []string, epoch int) {
 		if err != nil {
 			log.Printf("edge usergroups/info (%d ids): %v", len(part), err)
 			a.S.ForgetMissingUsergroups(epoch, part...)
+			ok = false
 			continue
 		}
 		put := make(map[string]store.FetchedUsergroup, len(got))
@@ -68,6 +81,7 @@ func (a *App) resolveUsergroups(ctx context.Context, ids []string, epoch int) {
 			a.emit(Event{Type: "names", Users: changed})
 		}
 	}
+	return ok
 }
 
 // flannelUsergroup is a usergroups/info result.

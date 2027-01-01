@@ -123,7 +123,14 @@ func TestMissingUsergroup(t *testing.T) {
 		groupText(a, lateGroup)
 		waitFor(t, "the failed request", 5*time.Second, func() bool { return asked() > 0 })
 		fail(false)
-		waitFor(t, "a later draw's retry", 20*time.Second, func() bool { return groupText(a, lateGroup) == "@late-crew" })
+		// the mention on screen only draws again: nothing converts it
+		waitFor(t, "a later draw's retry", 20*time.Second, func() bool {
+			unknown, gone := a.S.UsergroupMiss(lateGroup)
+			return !unknown && !gone
+		})
+		if got := groupText(a, lateGroup); got != "@late-crew" {
+			t.Errorf("after the retry: %q", got)
+		}
 	})
 
 	t.Run("PaneProfile", func(t *testing.T) {
