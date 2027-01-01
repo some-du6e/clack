@@ -1045,6 +1045,10 @@ func (l *lay) addSpan(sp *richtext.Span, fs *flowStyle) {
 		case richtext.Channel:
 			kind = tChannel
 		case richtext.Usergroup:
+			if miss := groupMissOf(sp); miss != MemberLoaded {
+				l.missingText(miss, groupBarWidth(sp.ID), k, col) // groups.go
+				return
+			}
 			kind = tUsergroup
 		case richtext.User:
 			// the member as plugins present it (Nicknames); one the

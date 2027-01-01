@@ -116,8 +116,8 @@ type UsergroupProfile struct {
 func (a *App) UsergroupProfile(ctx context.Context, id string) (UsergroupProfile, error) {
 	var out UsergroupProfile
 	out.Usergroup = a.StoredUsergroup(id)
-	if out.Handle == "" {
-		return out, errors.New("unknown user group " + id)
+	if out.Handle == "" { // getUserGroupById's miss (resolve_groups.go)
+		return a.fetchUsergroupProfile(ctx, id)
 	}
 	var res struct {
 		Usergroups []struct {
@@ -150,6 +150,25 @@ func (a *App) UsergroupProfile(ctx context.Context, id string) (UsergroupProfile
 		a.S.SetGroupChannels(g.ID, out.DefaultChannels())
 	}
 	return out, nil
+}
+
+// fetchUsergroupProfile is UsergroupProfile for a group the store lacks:
+// usergroups/info by id, whose answer joins the store and names the
+// group's mentions.
+func (a *App) fetchUsergroupProfile(ctx context.Context, id string) (UsergroupProfile, error) {
+	got, err := a.usergroupsInfo(ctx, []string{id})
+	if err != nil {
+		return UsergroupProfile{}, err
+	}
+	g, ok := got[id]
+	if !ok {
+		return UsergroupProfile{}, errors.New("unknown user group " + id)
+	}
+	a.S.PutUsergroup(g.Usergroup)
+	a.S.SetGroupChannels(id, g.defaultChannels())
+	a.emit(Event{Type: "names", Users: []string{id}})
+	return UsergroupProfile{Usergroup: usergroupOf(g.Usergroup), Disabled: g.DateDelete != 0,
+		Channels: g.Prefs.Channels, Groups: g.Prefs.Groups, AdditionalChannels: g.Prefs.AdditionalChannels}, nil
 }
 
 // StoredUsergroup is group id from the boot list (zero when unknown).

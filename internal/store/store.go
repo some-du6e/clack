@@ -211,6 +211,9 @@ type Store struct {
 	// missedEmoji are the custom emoji lookups missed (missing_emoji.go)
 	emojiMu     sync.Mutex
 	missedEmoji missedEmoji
+	// missedGroups are the user groups lookups missed (missing_groups.go)
+	groupMu      sync.Mutex
+	missedGroups missedGroups
 }
 
 // PutName remembers the name of a conversation outside the sidebar.
@@ -1613,19 +1616,23 @@ func (s *Store) Bot(id string) (BotInfo, bool) {
 
 // UsergroupsLoaded reports whether the workspace's user group list was
 // read (the disk cache's or usergroups.list): a group id UsergroupName
-// can't name after that doesn't exist.
+// can't name after that is looked up (UsergroupMiss).
 func (s *Store) UsergroupsLoaded() bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.groupsLoaded
 }
 
+// UsergroupName is group id's handle, the id itself while the store lacks
+// the group, which is then asked for in the background (missing_groups.go).
 func (s *Store) UsergroupName(id string) string {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if n, ok := s.Usergroups[id]; ok {
+	n, ok := s.Usergroups[id]
+	s.mu.RUnlock()
+	if ok {
 		return n
 	}
+	s.noteMissingUsergroup(id) // core asks flannel for it, then "names"
 	return id
 }
 
@@ -2739,6 +2746,7 @@ func (s *Store) PutUsergroup(g slack.Usergroup) {
 	}
 	if g.Handle != "" {
 		s.Usergroups[g.ID] = g.Handle
+		s.usergroupStored(g.ID)
 	}
 	s.gen.Add(1)
 	s.ugGen.Add(1)
@@ -2795,6 +2803,7 @@ func (s *Store) SetUsergroups(gs []slack.Usergroup) (changed bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.groupsLoaded = true
+	defer s.openGroupLookupsLocked() // once gs are in
 	if s.sameGroups(gs) {
 		return false // the usual refresh: nothing to install or save
 	}
@@ -2985,6 +2994,7 @@ func (s *Store) TrimForBackground() {
 	s.mu.Unlock()
 
 	s.closeEmojiLookups() // first: an answer still out installs nothing
+	s.closeGroupLookups()
 	s.CustomEmoji.Set(nil)
 	s.emojiPartial.Store(false)
 }

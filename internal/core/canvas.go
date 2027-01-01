@@ -435,11 +435,13 @@ func (a *App) NameCanvasMention(s *richtext.Span) bool {
 			n.Text, n.Pending = "", true
 		}
 	case richtext.Usergroup:
-		switch name := a.S.UsergroupName(s.ID); {
+		name := a.S.UsergroupName(s.ID) // a miss is asked for
+		unknown, _ := a.S.UsergroupMiss(s.ID)
+		switch {
 		case name != "" && name != s.ID:
 			n.Text, n.Self = "@"+strings.TrimPrefix(name, "@"), a.S.InUsergroup(s.ID)
-		case !a.S.UsergroupsLoaded():
-			n.Text, n.Pending = "", true // the group list is still on its way
+		case unknown || !a.S.UsergroupsLoaded():
+			n.Text, n.Pending = "", true // the group is still on its way
 		default:
 			n.Text = "@unknown group" // hu's fallback for a group with no name
 		}

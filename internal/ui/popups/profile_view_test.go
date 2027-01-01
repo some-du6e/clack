@@ -402,6 +402,35 @@ func TestAppAddToChannel(t *testing.T) {
 	}
 }
 
+// A group made while the socket was down, which the boot list lacks: the
+// pane asks for it by id and shows its name, handle, members and channels.
+func TestUserGroupPaneOfUnknownGroup(t *testing.T) {
+	h, fs := pfEnv(t)
+	gs, err := h.a.C.Usergroups(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.a.S.SetUsergroups(gs)
+	const id = "S0LATEGRP01"
+	fs.AddUsergroupQuietly(slack.Usergroup{ID: id, Handle: "late-crew", Name: "Late crew", Description: "Synthetic late group", TeamID: fakeslack.TeamID},
+		[]string{"U0FAKE00001", "U0FAKE00002"}, nil)
+	v := NewUserGroupView(h, id)
+	frame := func() []string {
+		return pfFrame(t, h.th, image.Pt(pvW, 900), "", func(gtx layout.Context) { v.Layout(gtx) })
+	}
+	frame()
+	pfUntil(t, "the late group's members", func() bool { return v.loaded && v.started && !v.loading && len(v.members) == 2 })
+	x := frame()
+	for _, want := range []string{"Late crew", "@late-crew", "Synthetic late group", "2"} {
+		if !hasText(x, want) {
+			t.Errorf("%q not drawn: %q", want, x)
+		}
+	}
+	if hasText(x, "Nobody’s in this group") {
+		t.Error("the pane says nobody's in the group")
+	}
+}
+
 // The User Group pane on the fake's two group kinds, light and dark
 // (client-channel-user-group-view's BaseUserGroupView):
 //   - a workspace group lists usergroups.users.list's members, sorted, with

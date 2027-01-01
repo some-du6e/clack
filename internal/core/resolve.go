@@ -28,6 +28,7 @@ import (
 
 func (a *App) resolveLoop(ctx context.Context) {
 	go a.emojiLoop(ctx) // custom emoji the map lacks (resolve_emoji.go)
+	go a.groupLoop(ctx) // user groups the list lacks (resolve_groups.go)
 	notify := a.S.MissingNotify()
 	for {
 		select {

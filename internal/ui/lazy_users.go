@@ -49,6 +49,17 @@ func installMemberRead(c *core.App) {
 	// a group mention's highlight, read as it draws (UserGroup's
 	// isUserInGroup): usergroups.membership answers after messages convert
 	richview.SetGroupMember(c.S.InUsergroup)
+	// and a group the store can't name yet, or at all: MissingUserGroup's
+	// bar instead of its id (core/resolve_groups.go)
+	richview.SetGroupMiss(func(id string) richview.MemberMiss {
+		switch unknown, gone := c.S.UsergroupMiss(id); {
+		case unknown:
+			return richview.MemberLoading
+		case gone:
+			return richview.MemberGone
+		}
+		return richview.MemberLoaded
+	})
 	// message slugs read their label as they draw, asking for the linked
 	// message and its sender (core/msg_slug.go)
 	richview.SetSlugRead(func(ch, ts string) (string, bool, int, bool) { return c.MessageSlugLabel(ch, ts, true) })
@@ -76,5 +87,6 @@ func uninstallMemberRead(c *core.App) {
 		richview.SetMemberPeek(nil)
 		richview.SetSlugRead(nil)
 		richview.SetGroupMember(nil)
+		richview.SetGroupMiss(nil)
 	}
 }

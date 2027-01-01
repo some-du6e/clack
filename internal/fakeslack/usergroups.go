@@ -198,6 +198,42 @@ func (s *Server) SetUsergroupDisabled(id string) {
 	e.mu.Unlock()
 }
 
+// AddUsergroupQuietly makes a group with no subteam_created: one made while
+// the client's socket was down. usergroups.list and usergroups/info know
+// it from then on.
+func (s *Server) AddUsergroupQuietly(g slack.Usergroup, members, channels []string) {
+	g.UserCount = len(members)
+	chans, groups := splitPrefs(channels)
+	now := time.Now().Unix()
+	e := s.ugEdits()
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.m[g.ID] = &ugState{g: g, members: slices.Clone(members), channels: chans, groups: groups, created: now, updated: now}
+	e.made = append(e.made, g.ID)
+}
+
+// usergroupsInfo is edge usergroups/info {ids}: the groups it knows, and
+// the other ids in failed_ids. {updated_ids} is invalid_request, as on the
+// real edge (2027-01-01).
+func (s *Server) usergroupsInfo(edge map[string]json.RawMessage) any {
+	var ids []string
+	if json.Unmarshal(edge["ids"], &ids) != nil || len(ids) == 0 {
+		return map[string]any{"ok": false, "error": "invalid_request"}
+	}
+	res, failed := []any{}, []string{}
+	for _, id := range ids {
+		st, found := s.usergroupState(id)
+		if !found {
+			failed = append(failed, id)
+			continue
+		}
+		m := s.usergroupJSON(st, true)
+		m["is_visible"] = true
+		res = append(res, m)
+	}
+	return ok("results", res, "failed_ids", failed)
+}
+
 // editUsergroup applies fn to group id's copy (made on first edit).
 func (s *Server) editUsergroup(id string, fn func(st *ugState)) (ugState, bool) {
 	cur, ok := s.usergroupState(id)
@@ -377,6 +413,8 @@ func (s *Server) handleUsergroups(method string, f url.Values, edge map[string]j
 			}
 		}
 		return ok("usergroups", live), true
+	case "edge/usergroups/info":
+		return s.usergroupsInfo(edge), true
 	case "usergroups.search":
 		s.noteUsergroupForm(method, f)
 		return s.searchUsergroups(f), true

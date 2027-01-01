@@ -876,8 +876,8 @@ func TestCanvas(t *testing.T) {
 			t.Errorf("person: %+v", s)
 		}
 		// groups: the skeleton until the group list is read (core reads it 5 s
-		// after boot), then the handle; an id the list lacks is hu's "unknown
-		// group"
+		// after boot), then the handle; an id neither the list nor
+		// usergroups/info knows is hu's "unknown group"
 		deadline = time.Now().Add(20 * time.Second)
 		for {
 			loaded := a.S.UsergroupsLoaded()
@@ -893,6 +893,7 @@ func TestCanvas(t *testing.T) {
 			}
 			time.Sleep(20 * time.Millisecond)
 		}
+		waitFor(t, "the unknown group's answer", 15*time.Second, func() bool { return !named(richtext.Usergroup, "S0NOSUCH001").Pending })
 		if s := named(richtext.Usergroup, "S0NOSUCH001"); s.Text != "@unknown group" || s.Pending {
 			t.Errorf("unknown group: %+v", s)
 		}

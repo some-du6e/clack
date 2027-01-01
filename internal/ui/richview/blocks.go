@@ -1315,6 +1315,10 @@ func (l *lay) cellWidth(cell []richtext.Span, k faceKey, comp0 int, next *int) f
 			ex += 2 * pad
 			txt, _, _, _ = slugShown(sp) // as it draws (slugs.go)
 		case richtext.Usergroup, richtext.Broadcast, richtext.Canvas, richtext.ChannelTab:
+			if groupMissOf(sp) != MemberLoaded {
+				line += l.dpf(float32(groupBarWidth(sp.ID)))
+				continue
+			}
 			ex += 2 * pad
 		}
 		for j, part := range strings.Split(txt, "\n") {

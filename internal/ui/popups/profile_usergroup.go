@@ -239,6 +239,11 @@ func (v *UserGroupView) watch() {
 	if !ok {
 		return
 	}
+	if v.g.Handle == "" { // unknown when the pane opened, and its fetch failed
+		v.g, v.started, v.failed = p, false, false
+		v.startMembers()
+		return
+	}
 	if chans, known := c.S.GroupChannels(v.id); known {
 		_ = chans
 		v.g.Channels, v.g.Groups = p.Channels, p.Groups

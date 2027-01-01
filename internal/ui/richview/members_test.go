@@ -18,6 +18,7 @@ import (
 
 func TestMentionsAndLinks(t *testing.T) {
 	t.Run("GroupMentionFollowsLateMembership", testGroupMentionFollowsLateMembership)
+	t.Run("UnknownGroupDrawsNoID", testUnknownGroupDrawsNoID)
 	t.Run("MentionLabelFromPlugins", testMentionLabelFromPlugins)
 	t.Run("MentionReadsMemberWhenDrawn", testMentionReadsMemberWhenDrawn)
 	t.Run("SystemMentionUnknownIsEmpty", testSystemMentionUnknownIsEmpty)
@@ -25,6 +26,49 @@ func TestMentionsAndLinks(t *testing.T) {
 	t.Run("NoLinkingMentionsAreInert", testNoLinkingMentionsAreInert)
 	t.Run("NoLinkingTakesNoHand", testNoLinkingTakesNoHand)
 	t.Run("ChannelTabSlugPill", testChannelTabSlugPill)
+}
+
+// A mention of a group the store can't name draws MissingUserGroup's bar,
+// never the group's id, and lays out again once the group is found not to
+// exist or the store names it.
+func testUnknownGroupDrawsNoID(t *testing.T) {
+	s := store.New("")
+	miss := MemberLoading
+	SetGroupMiss(func(string) MemberMiss { return miss })
+	t.Cleanup(func() { SetGroupMiss(nil) })
+	const id = "S0LATEGRP01"
+	d := rt.Doc{Blocks: rt.FromMrkdwn(s, "by <!subteam^"+id+"> and <!subteam^"+id+"|@named>")}
+	st := newTestStyle()
+	v := layoutAt(st, d, Options{}, 480)
+	check := func(when string, bar bool) {
+		t.Helper()
+		var ops op.Ops
+		v.Layout(testGtx(&ops, 480), st, &recHandler{})
+		var txt string
+		for _, f := range textFrags(&v.d) {
+			txt += f.sh.str
+		}
+		if strings.Contains(txt, id) == bar {
+			t.Errorf("%s: drew %q", when, txt)
+		}
+		if !strings.Contains(txt, "@named") {
+			t.Errorf("%s: a mention with its own label isn't drawn: %q", when, txt)
+		}
+		bars := 0
+		for _, b := range v.d.boxes {
+			if b.r.Dy() == 8 && b.r.Dx() >= 80 {
+				bars++
+			}
+		}
+		if want := map[bool]int{true: 1}[bar]; bars != want {
+			t.Errorf("%s: %d bars, want %d", when, bars, want)
+		}
+	}
+	check("unknown", true)
+	miss = MemberGone
+	check("non-existent", true)
+	miss = MemberLoaded
+	check("named", false) // the converted text, until "names" converts it again
 }
 
 // A group mention converted before usergroups.membership answered (a

@@ -173,16 +173,22 @@ func (l *lay) hiddenMember(sp *richtext.Span, fs *flowStyle, k faceKey, pt uint8
 // clamp's "…" after it takes it). (Not ported: MissingText's tooltip,
 // "Loading…" or "Private user info".)
 func (l *lay) missingMember(miss MemberMiss, k faceKey, col color.NRGBA) {
+	l.missingText(miss, 120, k, col)
+	if n := len(l.d.names); n > 0 {
+		l.d.names[n-1].bar = true
+	}
+}
+
+// missingText is missingMember's bar, w dp wide (a user group mention's
+// MissingUserGroup draws it too).
+func (l *lay) missingText(miss MemberMiss, w int, k faceKey, col color.NRGBA) {
 	p := &l.st.Palette
 	dc := deco{kind: decoMissing, bg: p.Missing, face: k, target: -1, radius: l.dp(4)}
 	if miss == MemberGone {
 		dc.kind, dc.bg, dc.border = decoMissingGone, color.NRGBA{}, p.MissingLine
 	}
 	l.decos = append(l.decos, dc)
-	l.items = append(l.items, item{kind: itPad, w: l.dpf(120), deco: -1, own: int16(len(l.decos)), face: k, col: col, target: -1, part: l.curPart, atom: true})
-	if n := len(l.d.names); n > 0 {
-		l.d.names[n-1].bar = true
-	}
+	l.items = append(l.items, item{kind: itPad, w: l.dpf(float32(w)), deco: -1, own: int16(len(l.decos)), face: k, col: col, target: -1, part: l.curPart, atom: true})
 }
 
 // canvasMissing is Quip's slack-control-missing-content (quip-collab-editor

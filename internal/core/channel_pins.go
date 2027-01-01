@@ -177,6 +177,9 @@ func (a *App) socketConnected(fast bool) {
 	}
 	a.slowConnectionCount().Add(1)
 	a.emojiReconnected() // resolve_emoji.go
+	if !a.bgMode.Load() {
+		a.S.RetryMissingUsergroups() // resolve_groups.go
+	}
 	a.appCardsReconnected()
 	a.memberDNDReconnected() // dnd_members.go
 	v, ok := pinsTabs.Load(a)

@@ -1306,6 +1306,9 @@ func (a *App) later(d time.Duration, f func()) <-chan struct{} {
 func (a *App) loadUsergroups(ctx context.Context) error {
 	gs, err := a.C.Usergroups(ctx)
 	if err != nil {
+		if !a.bgMode.Load() {
+			a.S.OpenGroupLookups() // id by id, then
+		}
 		return err
 	}
 	handles := a.S.UsergroupHandles()
