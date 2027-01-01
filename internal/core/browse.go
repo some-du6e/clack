@@ -648,6 +648,7 @@ func parseActiveHuddles(raw json.RawMessage) ([]Huddle, error) {
 // (edge huddles/list).
 func (a *App) ActiveHuddles(ctx context.Context) ([]Huddle, error) {
 	var raw json.RawMessage
+	since := a.S.LiveSeq()
 	if err := a.C.Edge(ctx, "huddles/list", map[string]any{}, &raw); err != nil {
 		return nil, err
 	}
@@ -655,6 +656,7 @@ func (a *App) ActiveHuddles(ctx context.Context) ([]Huddle, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.noteActiveHuddles(out, since) // the huddles' messages (huddle_rooms.go)
 	a.ensureHuddleUsers(ctx, out)
 	return out, nil
 }

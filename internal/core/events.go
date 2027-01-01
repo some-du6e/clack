@@ -559,6 +559,7 @@ func (a *App) handle(ev slack.Event) {
 		// sh_room_*, huddle_invite, huddle_invite_cancel (Slack's
 		// huddleInviteCancelRtmHandler), huddle_start…
 		if strings.HasPrefix(ev.Type, "sh_") || strings.HasPrefix(ev.Type, "huddle_") {
+			a.onRoomEvent(ev.Type, ch, ev.Raw) // the huddle's messages (huddle_rooms.go)
 			a.emit(Event{Type: "huddle", Name: ev.Type, Channel: ch, Raw: ev.Raw})
 		}
 	}

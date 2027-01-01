@@ -110,6 +110,7 @@ func (s *Store) noteReactionLocked(ch, ts, name, user, url string, add bool) {
 // meanwhile already: the count stays the answer's for the people it
 // doesn't list.
 func (s *Store) replayReactsLocked(ch string, m *slack.Message, since uint64) {
+	s.replayRoomLocked(ch, m, since) // a huddle message's room (rooms.go)
 	for _, op := range s.reacts[ch+"/"+m.TS] {
 		if op.seq <= since {
 			continue
@@ -127,7 +128,7 @@ func (s *Store) replayReactsLocked(ch string, m *slack.Message, since uint64) {
 // in order, a person's latest reaction decides their state, whatever the
 // copy had.
 func (s *Store) replayAllReactsLocked(ch string, msgs []slack.Message, since uint64) {
-	if len(s.reacts) == 0 {
+	if len(s.reacts) == 0 && len(s.rooms) == 0 {
 		return
 	}
 	for i := range msgs {

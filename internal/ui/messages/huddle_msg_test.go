@@ -234,3 +234,64 @@ func TestHuddleJoinSpacingLikeSlack(t *testing.T) {
 		}
 	}
 }
+
+// A huddle message said one person "is already there" while the header and
+// the sidebar counted four: it kept the people of the moment it arrived.
+// It follows the huddle's room events: the sentence, Join Huddle's faces,
+// the LIVE badge and, once it ends, the past tense.
+func TestHuddleMessageFollowsJoins(t *testing.T) {
+	ch, m := tHuddleCh, huddleTestMsgs()[0]
+	e := newCtxEnvSetup(t, ch, []slack.Message{m}, func(app *core.App) {
+		app.SetExperimentGroup("system_messages_redesign_m1", "off")
+		app.S.PutUsers([]slack.User{
+			{ID: "UCARA", Name: "cara", Profile: slack.Profile{DisplayName: "cara", Image48: "https://avatars.invalid/cara-48.png"}},
+			{ID: "UDAN", Name: "dan", Profile: slack.Profile{DisplayName: "dan", Image48: "https://avatars.invalid/dan-48.png"}}})
+	})
+	push := func(typ, user string, ended bool, in, history []string) {
+		end := 0
+		if ended {
+			end = 1700000400
+		}
+		raw, _ := json.Marshal(map[string]any{"type": typ, "user": user, "channel_id": ch, "huddle": map[string]any{"channel_id": ch},
+			"room": map[string]any{"id": "R0LIVE", "channels": []string{ch}, "date_start": 1700000100, "date_end": end,
+				"has_ended": ended, "participants": in, "participant_history": history}})
+		e.h.app.Inject(slack.Event{Type: typ, Raw: raw})
+	}
+	check := func(when, status, sentence, badge string, faces int, join bool) {
+		t.Helper()
+		var got string
+		var h *richtext.HuddleRoom
+		until(t, 5*time.Second, when+": "+sentence, e.frame, func() bool {
+			r := e.row(tsLive)
+			if r == nil || len(r.m.Doc.Blocks) == 0 || r.m.Doc.Blocks[0].Att == nil {
+				return false
+			}
+			att := r.m.Doc.Blocks[0].Att
+			got, h = "", att.Huddle
+			if len(att.Text) > 0 {
+				got = richtext.SpansText(att.Text[0].Spans)
+			}
+			return got == sentence && r.name == status
+		})
+		if len(h.Faces) != faces || h.Joinable != join {
+			t.Errorf("%s: %d faces, joinable %v; want %d, %v", when, len(h.Faces), h.Joinable, faces, join)
+		}
+		live := false
+		labelHook = func(txt string, _ textStyle) { live = live || txt == "LIVE" }
+		e.frame()
+		labelHook = nil
+		if live != (badge == "LIVE") {
+			t.Errorf("%s: LIVE drawn %v, want the badge %q", when, live, badge)
+		}
+	}
+	all := []string{"UBOB", "UALICE", "UCARA", "UDAN"}
+	check("as it arrived", "A huddle is happening", "bob is already there.", "LIVE", 0, true)
+	for n := 2; n <= 4; n++ {
+		push("sh_room_join", all[n-1], false, all[:n], all[:n])
+	}
+	check("four people", "A huddle is happening", "bob and 3 others are already there.", "LIVE", 3, true)
+	push("sh_room_leave", "UBOB", false, all[1:3], all)
+	check("two left", "A huddle is happening", "alice and cara are already there.", "LIVE", 2, true)
+	push("sh_room_update", "", true, []string{}, all)
+	check("ended", "A huddle happened", "bob and 3 others were in the huddle for 5m.", "", 0, false)
+}

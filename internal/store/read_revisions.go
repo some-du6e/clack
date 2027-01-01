@@ -136,7 +136,7 @@ func (s *Store) TakeReadRevisions() []ReadRevision {
 // sameRevision reports whether a and b are one revision of a message as
 // its views draw it: its text, blocks, attachments, files, edit,
 // reactions (their counts: a read's lists can be shorter than the
-// socket's) and thread. What is a copy's own (a subscription, a pin, a
+// socket's), thread and huddle room. What is a copy's own (a subscription, a pin, a
 // file's filled-in details) doesn't count.
 func sameRevision(a, b *slack.Message) bool {
 	if a.Text != b.Text || a.Subtype != b.Subtype || a.ReplyCount != b.ReplyCount || a.LatestReply != b.LatestReply ||
@@ -157,7 +157,7 @@ func sameRevision(a, b *slack.Message) bool {
 	if len(a.RawAttachments) == 0 && len(b.RawAttachments) == 0 && len(a.Attachments) != len(b.Attachments) {
 		return false
 	}
-	return jsonSame(a.Blocks, b.Blocks) && jsonSame(a.RawAttachments, b.RawAttachments)
+	return jsonSame(a.Blocks, b.Blocks) && jsonSame(a.RawAttachments, b.RawAttachments) && jsonSame(a.Room, b.Room)
 }
 
 func editedTS(m *slack.Message) string {

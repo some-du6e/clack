@@ -83,6 +83,8 @@ type Store struct {
 	live        map[string]liveRec         // key channel/ts: realtime message changes (live.go)
 	liveQ       []string                   // live's keys, oldest first
 	liveSeq     uint64                     // realtime message changes seen
+	rooms       map[string]*roomRec        // room id: what changed of a huddle (rooms.go)
+	roomQ       []string                   // the ids in rooms, oldest first
 	fetched     map[string]*slack.Message  // key channel/ts: messages fetched by id (fetched.go)
 	fetchedBy   map[string]map[string]bool // fetched's ts by channel (fetched.go)
 	fetchedUse  map[string]fetchedUse      // fetched's last use and size (fetched.go)

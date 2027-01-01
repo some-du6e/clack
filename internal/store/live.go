@@ -130,7 +130,7 @@ func (s *Store) HeldStamped(ch, ts string) (slack.Message, uint64, bool) {
 }
 
 // LiveStamp is the latest realtime change noted of ch/ts (a message, a
-// change, a deletion, a reaction: their LiveSeq), 0 for none the store
+// change, a deletion, a reaction, its huddle's room: their LiveSeq), 0 for none the store
 // remembers. A copy read with one stamp is the message as it is until the
 // stamp moves.
 func (s *Store) LiveStamp(ch, ts string) uint64 {
@@ -147,6 +147,17 @@ func (s *Store) liveStampLocked(ch, ts string) uint64 {
 	}
 	if ops := s.reacts[k]; len(ops) > 0 {
 		n = max(n, ops[len(ops)-1].seq)
+	}
+	if len(s.rooms) != 0 { // a huddle message's room (rooms.go)
+		m := s.findRefLocked(ch, ts, "")
+		if m == nil {
+			m = s.fetched[k]
+		}
+		if m != nil && len(m.Room) > 2 {
+			if rec := s.rooms[RoomID(m.Room)]; rec != nil {
+				n = max(n, rec.at)
+			}
+		}
 	}
 	return n
 }
@@ -222,7 +233,7 @@ func (s *Store) SetThreadSince(ch, ts string, msgs []slack.Message, since uint64
 		}
 	}
 	out = dedupe(out)
-	if len(s.reacts) != 0 {
+	if len(s.reacts) != 0 || len(s.rooms) != 0 {
 		for i := range out {
 			// A socket copy already reflects reactions up to its own revision.
 			after := since
