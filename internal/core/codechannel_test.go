@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -420,6 +421,38 @@ func TestCodeChannel(t *testing.T) {
 		}
 		if !inSidebar(a, fakeslack.CodeQuietID) {
 			t.Error("record_channel_open didn't reopen it")
+		}
+	})
+
+	// A close that comes while a reopen's answer is out is the newer one:
+	// the answer doesn't open the channel again.
+	t.Run("CloseDuringReopen", func(t *testing.T) {
+		a, f := testApp(t)
+		a.S.PutConv(slack.Conversation{ID: "CREOPEN", Name: "creopen", IsChannel: true, IsMember: true, Properties: json.RawMessage(liveTestProps)})
+		close(a.ready)
+		a.setExperiments(map[string]string{"code_channels_auto_close": "on", "session_channels": "on"})
+		asked, answer := make(chan struct{}), make(chan struct{})
+		f.mu.Lock()
+		f.reply["recordChannels.open"] = `{"ok":true,"channel":{"id":"CREOPEN"}}`
+		f.hooks["recordChannels.open"] = func(url.Values) { close(asked); <-answer }
+		f.mu.Unlock()
+		a.handle(rtm("record_channel_close", map[string]any{"channel": "CREOPEN"}))
+		if !a.codeChannelClosed("CREOPEN") {
+			t.Fatal("record_channel_close didn't close it")
+		}
+		done := make(chan error, 1)
+		go func() { done <- a.OpenRecordChannel(context.Background(), "CREOPEN", "viewed-record-channel") }()
+		<-asked
+		if a.codeChannelClosed("CREOPEN") {
+			t.Error("a reopen isn't shown at once")
+		}
+		a.handle(rtm("record_channel_close", map[string]any{"channel": "CREOPEN"}))
+		close(answer)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		if !a.codeChannelClosed("CREOPEN") || a.codeChannelReopenedAt("CREOPEN") != 0 {
+			t.Error("the reopen's late answer opened the channel Slack closed meanwhile")
 		}
 	})
 

@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -93,11 +94,14 @@ func TestChannelPostingPrefsCalls(t *testing.T) {
 func TestFeatureAccess(t *testing.T) {
 	a, f := testApp(t)
 	f.reply["features.access.policies.list"] = `{"ok":true,"feature_policies":{"manage_channel_posting__access":{"is_enabled":true},"frontline__access":{"is_enabled":false}}}`
+	answer := make(chan struct{})
+	f.hooks["features.access.policies.list"] = func(url.Values) { <-answer } // not before the look below
 	evs, stop := a.Subscribe()
 	defer stop()
 	if a.FeatureAccess(FeatureManageChannelPosting) {
 		t.Error("on before the read answered")
 	}
+	close(answer)
 	next(t, evs, "features")
 	if !a.FeatureAccess(FeatureManageChannelPosting) || a.FeatureAccess(FeatureFrontline) {
 		t.Error("features.access.policies.list not applied")

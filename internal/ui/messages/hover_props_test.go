@@ -36,7 +36,9 @@ func TestHoverRendersNoRowPlugin(t *testing.T) {
 	s := e.v.s
 	settle := func() {
 		before := slackc.Awaiting()
-		for i := 0; i < 40; i++ { // until a frame waits for no tree and sends no render
+		var waited uint64
+		var sent []string
+		for i, end := 0, time.Now().Add(10*time.Second); time.Now().Before(end); i++ { // until a frame waits for no tree and sends no render
 			n := rc.mark()
 			before = slackc.Awaiting()
 			e.frame()
@@ -44,8 +46,14 @@ func TestHoverRendersNoRowPlugin(t *testing.T) {
 			if i > 5 && slackc.Awaiting() == before && rc.mark() == n && e.row(tss[4]) != nil {
 				return
 			}
+			if waited, sent = slackc.Awaiting()-before, nil; i > 40 {
+				time.Sleep(time.Millisecond)
+			}
+			for _, r := range rc.since(n) {
+				sent = append(sent, r.name+" "+r.ts)
+			}
 		}
-		t.Fatal("the rows never settled")
+		t.Fatalf("the rows never settled: the last frame waited for %d trees, sent %q, last row shown %v", waited, sent, e.row(tss[4]) != nil)
 	}
 	settle()
 

@@ -104,7 +104,10 @@ type codeOpenState struct {
 	// wrote is each code channel's last close or reopen in this session,
 	// at the store journal's position (store/journal.go): Boot's check of
 	// the saved set against its answers keeps it (reconcile)
-	wrote        map[string]uint64
+	wrote map[string]uint64
+	// said numbers what last opened or closed each code channel (a call, an
+	// event): a call's answer that comes after a newer one changes nothing
+	said         map[string]uint64
 	moved        bool             // a watermark moved since the last save (noteCodeChannelMessage)
 	checked      bool             // Boot's check of the saved set ran (reconcile): quitting may save the watermarks
 	closedLoaded bool             // closed read from disk
@@ -119,7 +122,7 @@ func (a *App) codeOpen() *codeOpenState {
 	if v, ok := codeOpenStates.Load(a); ok {
 		return v.(*codeOpenState)
 	}
-	v, _ := codeOpenStates.LoadOrStore(a, &codeOpenState{closed: map[string]int64{}, pending: map[string]bool{}, wrote: map[string]uint64{},
+	v, _ := codeOpenStates.LoadOrStore(a, &codeOpenState{closed: map[string]int64{}, pending: map[string]bool{}, wrote: map[string]uint64{}, said: map[string]uint64{},
 		reopen: map[string]int64{}, conn: make(chan bool, 4)})
 	return v.(*codeOpenState)
 }
@@ -170,6 +173,24 @@ func (a *App) setCodeChannelOpen(ch string, open, confirmed bool) bool {
 		a.saveCodeClosedLocked(st)
 	}
 	return changed
+}
+
+// sayCodeChannel starts a close or reopen of ch and returns its number.
+func (a *App) sayCodeChannel(ch string) uint64 {
+	st := a.codeOpen()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.said[ch]++
+	return st.said[ch]
+}
+
+// codeChannelSaidSince reports whether something opened or closed ch after
+// the one numbered n.
+func (a *App) codeChannelSaidSince(ch string, n uint64) bool {
+	st := a.codeOpen()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.said[ch] != n
 }
 
 // saveCodeClosedLocked writes the confirmed closed set. st.mu is held.
@@ -618,11 +639,13 @@ func (a *App) closeStaleCodeChannels(ctx context.Context, limit int) {
 // call fails. The close is saved only once the server answered ok: a quit
 // while it is in flight (the call never sent) leaves nothing on disk.
 func (a *App) CloseCodeChannel(ctx context.Context, ch string) error {
+	said := a.sayCodeChannel(ch)
 	if a.setCodeChannelOpen(ch, false, false) {
 		a.emit(Event{Type: "sidebar_changed"})
 	}
 	err := a.C.Call(ctx, "conversations.close", url.Values{"channel": {ch}}, nil)
 	switch {
+	case a.codeChannelSaidSince(ch, said): // reopened meanwhile
 	case err == nil:
 		a.setCodeChannelOpen(ch, false, true)
 	case ctx.Err() == nil:
@@ -641,6 +664,7 @@ func (a *App) onRecordChannelClose(ch string) {
 	if !ok {
 		return // "Unknown channel"
 	}
+	a.sayCodeChannel(ch)
 	changed := a.setCodeChannelOpen(ch, false, true)
 	if codeChannelOf(c) != nil && a.codeChannelsAutoCloseOn() {
 		a.clearCodeChannelReopenedAt(ch)
@@ -681,6 +705,7 @@ func (a *App) OpenRecordChannel(ctx context.Context, ch, reason string) error {
 	if ok && codeChannelOf(c) != nil && a.codeChannelsAutoCloseOn() {
 		a.setCodeChannelReopenedAt(ch, time.Now().Unix())
 	}
+	said := a.sayCodeChannel(ch)
 	saved := a.codeChannelSavedClosed(ch)
 	if a.setCodeChannelOpen(ch, true, false) {
 		a.emit(Event{Type: "sidebar_changed"})
@@ -689,12 +714,14 @@ func (a *App) OpenRecordChannel(ctx context.Context, ch, reason string) error {
 		Channel json.RawMessage `json:"channel"`
 	}
 	if err := a.C.Call(ctx, "recordChannels.open", url.Values{"channel": {ch}, "reason": {reason}}, &res); err != nil {
-		if a.setCodeChannelOpen(ch, false, saved) { // as it was
+		if !a.codeChannelSaidSince(ch, said) && a.setCodeChannelOpen(ch, false, saved) { // as it was
 			a.emit(Event{Type: "sidebar_changed"})
 		}
 		return err
 	}
-	a.setCodeChannelOpen(ch, true, true)
+	if !a.codeChannelSaidSince(ch, said) { // else closed meanwhile (record_channel_close)
+		a.setCodeChannelOpen(ch, true, true)
+	}
 	if len(res.Channel) > 0 && string(res.Channel) != "null" {
 		if a.mergeChannel(ch, res.Channel) {
 			if v, ok := a.Conv(ch); ok {
