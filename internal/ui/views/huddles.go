@@ -172,6 +172,8 @@ type Huddles struct {
 	live    map[string]huddleRoom // by room id (sh_room_* events, edge huddles/list)
 	info    map[string]huddleRoom // huddles.get answers by room id (useHuddleInfo)
 	asked   map[string]bool       // huddles.get asked
+	touched map[string]bool       // rooms an event changed while the live list is out (loadLive)
+	loads   int                   // the newest loadLive's number
 	missing map[string]bool       // channels conversations.info doesn't know (isNonExistent)
 	sub     bool
 
@@ -292,10 +294,12 @@ func (v *Huddles) subscribe() {
 	go func() {
 		for ev := range ch {
 			if ev.Type == "reconnected" { // what ended meanwhile sent no event
-				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-				v.loadLive(ctx)
-				cancel()
-				v.h.Invalidate()
+				go func() { // not here: the events meanwhile are newer than the list
+					ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer cancel()
+					v.loadLive(ctx)
+					v.h.Invalidate()
+				}()
 				continue
 			}
 			if ev.Type != "huddle" {
@@ -309,6 +313,9 @@ func (v *Huddles) subscribe() {
 				r.Channels = []string{ev.Channel}
 			}
 			v.mu.Lock()
+			if v.touched != nil {
+				v.touched[r.ID] = true
+			}
 			if r.Active {
 				v.live[r.ID] = r
 			} else {
@@ -465,20 +472,36 @@ func (v *Huddles) mount() {
 	go v.loadInteractions()
 }
 
-// loadLive replaces the live huddles with the ones running now.
+// loadLive replaces the live huddles with the ones running now. A room an
+// event changed while the request was out keeps what the event said, and
+// a newer load's answer is the one that counts.
 func (v *Huddles) loadLive(ctx context.Context) {
+	touched := map[string]bool{}
+	v.mu.Lock()
+	v.touched = touched
+	v.loads++
+	load := v.loads
+	v.mu.Unlock()
 	live, err := v.h.Core().ActiveHuddles(ctx)
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if load != v.loads {
+		return
+	}
+	v.touched = nil
 	if err != nil {
 		return
 	}
-	v.mu.Lock()
-	clear(v.live)
+	for id := range v.live {
+		if !touched[id] {
+			delete(v.live, id)
+		}
+	}
 	for _, r := range live {
-		if r.Active {
+		if r.Active && !touched[r.ID] {
 			v.live[r.ID] = r
 		}
 	}
-	v.mu.Unlock()
 }
 
 // resolveChannels asks conversations.info for the history's

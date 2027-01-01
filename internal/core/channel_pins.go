@@ -175,7 +175,7 @@ func (a *App) socketConnected(fast bool) {
 	if fast {
 		return
 	}
-	if a.slowConnectionCount().Add(1) > 1 && !a.bgMode.Load() { // the first is boot's own, which reads all of this
+	if a.slowConnectionCount().Add(1) > 1 { // the first is boot's own, which reads all of this
 		// what the sidebar shows that the socket didn't replay: Slack
 		// refetches the sections, the drafts (fetchDraftsOnReconnect) and
 		// the huddles (onBootCompleteAfterReconnect) then. The UI, which

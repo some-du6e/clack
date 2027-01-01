@@ -11,6 +11,7 @@ import (
 	"errors"
 	"log"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -520,10 +521,11 @@ type huddleRaw struct {
 	// A huddle as edge huddles/list and huddles/info give it, which is not
 	// a room: call_id, channel_id, active_members, start_date (checked on
 	// the real edge, 2027-01-01).
-	CallID        string   `json:"call_id"`
-	ChannelID     string   `json:"channel_id"`
-	ActiveMembers []string `json:"active_members"`
-	StartDate     int64    `json:"start_date"`
+	CallID         string   `json:"call_id"`
+	ChannelID      string   `json:"channel_id"`
+	ActiveMembers  []string `json:"active_members"`
+	DroppedMembers []string `json:"dropped_members"` // the active ones whose connection dropped
+	StartDate      int64    `json:"start_date"`
 }
 
 // asRoom fills a room's fields from a huddles/list entry's.
@@ -535,7 +537,8 @@ func (r *huddleRaw) asRoom() {
 		r.Channels = []string{r.ChannelID}
 	}
 	if r.Participants == nil {
-		r.Participants = r.ActiveMembers
+		// activeParticipants: active_members less dropped_members (client-boot wFwk)
+		r.Participants = slices.DeleteFunc(slices.Clone(r.ActiveMembers), func(u string) bool { return slices.Contains(r.DroppedMembers, u) })
 	}
 	if r.DateStart == 0 {
 		r.DateStart = r.StartDate
@@ -604,7 +607,7 @@ func parseHuddles(items []json.RawMessage, active bool) []Huddle {
 		if !ok {
 			continue
 		}
-		if active && h.End == 0 {
+		if active && h.End == 0 && h.Participants == nil {
 			h.Active = true
 		}
 		out = append(out, h)
