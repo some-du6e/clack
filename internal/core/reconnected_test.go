@@ -8,8 +8,14 @@ import (
 // A slow reconnect rereads what the sidebar shows and the socket doesn't
 // replay. Boot's own first connect, and a fast one, don't.
 func TestSlowReconnectRereadsSidebar(t *testing.T) {
+	t.Run("Foreground", func(t *testing.T) { testSlowReconnect(t, false) })
+	t.Run("Background", func(t *testing.T) { testSlowReconnect(t, true) }) // its sections are read at no other time
+}
+
+func testSlowReconnect(t *testing.T, background bool) {
 	a, f := testApp(t)
 	t.Cleanup(a.Shutdown)
+	a.SetBackgroundMode(background)
 	f.mu.Lock()
 	f.reply["users.channelSections.list"] = `{"ok":true,"channel_sections":[{"channel_section_id":"L0LATE0001","name":"Late section","type":"standard","channel_ids_page":{"channel_ids":["C1"],"count":1}}]}`
 	f.mu.Unlock()
