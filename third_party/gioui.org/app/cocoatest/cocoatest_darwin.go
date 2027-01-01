@@ -36,6 +36,8 @@ int cocoatest_hit(uintptr_t view, CGFloat x, CGFloat y, char *cls, int n);
 void cocoatest_post_mouse(uintptr_t view, int down, CGFloat x, CGFloat y, int clicks);
 void cocoatest_post_button(uintptr_t view, int button, int down, CGFloat x, CGFloat y, int clicks);
 void cocoatest_post_moved(uintptr_t view, CGFloat x, CGFloat y);
+int cocoatest_scroll_target(uintptr_t view, CGFloat x, CGFloat y, CGFloat *sx, CGFloat *sy, CGFloat *wy);
+int cocoatest_post_scroll(int window, CGFloat sx, CGFloat sy, CGFloat wx, CGFloat wy, int dy, int phase, int momentum);
 void cocoatest_press(uintptr_t view, int button);
 void cocoatest_order_front(uintptr_t view);
 void cocoatest_set_double_click(const char *v);
@@ -62,6 +64,11 @@ int cocoatest_drawable_count(uintptr_t view);
 void cocoatest_hold_drawables(void);
 void cocoatest_release_drawables(void);
 int cocoatest_held_calls(void);
+void cocoatest_trace_presents(void);
+void cocoatest_trace_scrolls(uintptr_t view);
+char *cocoatest_scroll_trace(int *seen, int *got);
+int cocoatest_take_presents(double *out, int n);
+double cocoatest_now(void);
 */
 import "C"
 
@@ -201,6 +208,30 @@ func PostButton(view uintptr, b MouseButton, down bool, x, y float64, clicks int
 // left: the pointer moving with no button down. Main thread.
 func PostMoved(view uintptr, x, y float64) {
 	C.cocoatest_post_moved(C.uintptr_t(view), C.CGFloat(x), C.CGFloat(y))
+}
+
+// ScrollTarget is a point of a window that a trackpad scrolls at.
+type ScrollTarget struct {
+	window C.int
+	x, y   C.CGFloat // on the screen
+	wx, wy C.CGFloat // in the window, from its top left
+}
+
+// ScrollAt is the point (x, y) of view's window, window points from the top
+// left, for Post. Main thread.
+func ScrollAt(view uintptr, x, y float64) ScrollTarget {
+	var t ScrollTarget
+	t.window = C.cocoatest_scroll_target(C.uintptr_t(view), C.CGFloat(x), C.CGFloat(y), &t.x, &t.y, &t.wy)
+	t.wx = C.CGFloat(x)
+	return t
+}
+
+// Post queues a trackpad's scroll step of dy pixels (AppKit's sign: positive
+// shows what is above) with its CGScrollPhase and CGMomentumScrollPhase, for
+// the run loop to deliver through NSApp sendEvent:. It reports whether
+// AppKit took it as the window's. Any thread.
+func (t ScrollTarget) Post(dy, phase, momentum int) bool {
+	return C.cocoatest_post_scroll(t.window, t.x, t.y, t.wx, t.wy, C.int(dy), C.int(phase), C.int(momentum)) != 0
 }
 
 // Press clicks one of the window's standard buttons (performClick:), as
@@ -415,6 +446,43 @@ func ReleaseDrawables() { C.cocoatest_release_drawables() }
 // HeldCalls is how many nextDrawable calls HoldDrawables has answered
 // since it began. Any thread.
 func HeldCalls() int { return int(C.cocoatest_held_calls()) }
+
+// Present is one Metal drawable: when a frame took it and when it reached
+// the screen (MTLDrawable's presentedTime, 0 when Metal gives none: never
+// shown, or a virtual display), and when Metal said so, in Now's seconds.
+type Present struct{ Taken, Shown, Told float64 }
+
+// TracePresents records every drawable from here on, for TakePresents; not
+// together with HoldDrawables. Main thread.
+func TracePresents() { C.cocoatest_trace_presents() }
+
+// TakePresents returns the drawables presented since the last call. Any
+// thread.
+func TakePresents() []Present {
+	buf := make([]C.double, 3<<13)
+	n := int(C.cocoatest_take_presents(&buf[0], C.int(len(buf))))
+	out := make([]Present, 0, n/3)
+	for i := 0; i+2 < n; i += 3 {
+		out = append(out, Present{float64(buf[i]), float64(buf[i+1]), float64(buf[i+2])})
+	}
+	return out
+}
+
+// TraceScrolls records the scroll events the app dequeues and those view's
+// class gets, for ScrollTrace. Main thread.
+func TraceScrolls(view uintptr) { C.cocoatest_trace_scrolls(C.uintptr_t(view)) }
+
+// ScrollTrace is the first events since the last call, a line each, and how
+// many the app (seen) and the view (got) had. Main thread.
+func ScrollTrace() (trace string, seen, got int) {
+	var s, g C.int
+	c := C.cocoatest_scroll_trace(&s, &g)
+	defer C.free(unsafe.Pointer(c))
+	return C.GoString(c), int(s), int(g)
+}
+
+// Now is CACurrentMediaTime: presentedTime's clock. Any thread.
+func Now() float64 { return float64(C.cocoatest_now()) }
 
 // Track keeps weak references to view and its window, for Alive. Main
 // thread.

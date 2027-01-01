@@ -9,6 +9,7 @@
 #import <Carbon/Carbon.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
 
 #include "_cgo_export.h"
 
@@ -183,6 +184,65 @@ void cocoatest_post_moved(uintptr_t view, CGFloat x, CGFloat y) {
 									  clickCount:0
 										pressure:0];
 		[NSApp postEvent:e atStart:NO];
+	}
+}
+
+// Where cocoatest_post_scroll's events go: the window's number, and (x, y)
+// on the screen as CoreGraphics has it (y down).
+int cocoatest_scroll_target(uintptr_t view, CGFloat x, CGFloat y, CGFloat *sx, CGFloat *sy, CGFloat *wy) {
+	@autoreleasepool {
+		NSWindow *w = windowOf(view);
+		if (w == nil) {
+			return 0;
+		}
+		NSPoint p = [w convertPointToScreen:NSMakePoint(x, NSHeight(w.frame) - y)];
+		*sx = p.x;
+		*sy = primaryHeight() - p.y;
+		*wy = y;
+		return (int)w.windowNumber;
+	}
+}
+
+// A trackpad's scroll step as the window server makes it: a CGEvent in
+// pixels with its phases, queued for the run loop. postEvent: may be called
+// from any thread, so a busy main thread delays the event's handling and not
+// its posting, as with a person's.
+// The window server also stamps the location in the window (y down), which
+// NSEvent's locationInWindow reads; only a private call sets it.
+static void setWindowLocation(CGEventRef e, CGFloat x, CGFloat y) {
+	static void (*set)(CGEventRef, CGPoint);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		set = (void (*)(CGEventRef, CGPoint))dlsym(RTLD_DEFAULT, "CGEventSetWindowLocation");
+	});
+	if (set != NULL) {
+		set(e, CGPointMake(x, y));
+	}
+}
+
+int cocoatest_post_scroll(int window, CGFloat sx, CGFloat sy, CGFloat wx, CGFloat wy, int dy, int phase, int momentum) {
+	@autoreleasepool {
+		CGEventRef e = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 1, dy);
+		if (e == NULL) {
+			return 0;
+		}
+		CGEventSetLocation(e, CGPointMake(sx, sy));
+		CGEventSetIntegerValueField(e, kCGScrollWheelEventIsContinuous, 1);
+		CGEventSetIntegerValueField(e, kCGScrollWheelEventScrollPhase, phase);
+		CGEventSetIntegerValueField(e, kCGScrollWheelEventMomentumPhase, momentum);
+		// the window the event is for: NSEvent reads 51 (not in the
+		// headers), the other two are its documented neighbours
+		CGEventSetIntegerValueField(e, (CGEventField)51, window);
+		CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointer, window);
+		CGEventSetIntegerValueField(e, kCGMouseEventWindowUnderMousePointerThatCanHandleThisEvent, window);
+		setWindowLocation(e, wx, wy);
+		NSEvent *ev = [NSEvent eventWithCGEvent:e];
+		CFRelease(e);
+		if (ev == nil) {
+			return 0;
+		}
+		[NSApp postEvent:ev atStart:NO];
+		return ev.windowNumber == window ? 1 : 0;
 	}
 }
 
@@ -715,6 +775,105 @@ int cocoatest_held_calls(void) {
 	[c unlock];
 	return n;
 }
+
+// ---- TraceScrolls: what reaches the app and its view of a scroll ----
+
+static NSMutableString *scrollTrace;
+static IMP origScrollWheel;
+static int scrollSeen, scrollGot;
+
+static void noteScroll(NSString *what, NSEvent *e) {
+	if (scrollTrace.length > 3000) {
+		return;
+	}
+	[scrollTrace appendFormat:@"%@ window %d at (%.0f,%.0f) delta %.1f precise %d phase %d momentum %d\n", what, (int)e.windowNumber,
+							  e.locationInWindow.x, e.locationInWindow.y, e.scrollingDeltaY, e.hasPreciseScrollingDeltas, (int)e.phase, (int)e.momentumPhase];
+}
+
+static void tScrollWheel(id self, SEL cmd, NSEvent *e) {
+	scrollGot++;
+	noteScroll(@"view", e);
+	((void (*)(id, SEL, NSEvent *))origScrollWheel)(self, cmd, e);
+}
+
+void cocoatest_trace_scrolls(uintptr_t viewRef) {
+	@autoreleasepool {
+		if (scrollTrace != nil) {
+			return;
+		}
+		scrollTrace = [NSMutableString string];
+		origScrollWheel = swap([(__bridge NSView *)(void *)viewRef class], @selector(scrollWheel:), (IMP)tScrollWheel);
+		[NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *e) {
+			scrollSeen++;
+			noteScroll(@"app", e);
+			return e;
+		}];
+	}
+}
+
+char *cocoatest_scroll_trace(int *seen, int *got) {
+	@autoreleasepool {
+		*seen = scrollSeen;
+		*got = scrollGot;
+		scrollSeen = scrollGot = 0;
+		char *s = strdup(scrollTrace.UTF8String ?: "");
+		[scrollTrace setString:@""];
+		return s;
+	}
+}
+
+// ---- TracePresents: when each Metal drawable reached the screen ----
+
+static IMP tracedNextDrawable;
+static NSMutableArray<NSNumber *> *presents;
+
+static id tracingNextDrawable(id self, SEL cmd) {
+	id<CAMetalDrawable> d = ((id (*)(id, SEL))tracedNextDrawable)(self, cmd);
+	if (d == nil) {
+		return nil;
+	}
+	double taken = CACurrentMediaTime();
+	[d addPresentedHandler:^(id<MTLDrawable> x) {
+		@synchronized(presents) {
+			[presents addObject:@(taken)];
+			[presents addObject:@(x.presentedTime)];
+			[presents addObject:@(CACurrentMediaTime())];
+		}
+	}];
+	return d;
+}
+
+void cocoatest_trace_presents(void) {
+	@autoreleasepool {
+		if (presents != nil) {
+			return;
+		}
+		presents = [NSMutableArray array];
+		Method m = class_getInstanceMethod([CAMetalLayer class], @selector(nextDrawable));
+		tracedNextDrawable = method_setImplementation(m, (IMP)tracingNextDrawable);
+	}
+}
+
+int cocoatest_take_presents(double *out, int n) {
+	@autoreleasepool {
+		if (presents == nil) {
+			return 0;
+		}
+		@synchronized(presents) {
+			int k = 0;
+			for (NSNumber *v in presents) {
+				if (k == n) {
+					break;
+				}
+				out[k++] = v.doubleValue;
+			}
+			[presents removeAllObjects];
+			return k;
+		}
+	}
+}
+
+double cocoatest_now(void) { return CACurrentMediaTime(); }
 
 static void runMain(void *h) {
 	cocoatestRun((uintptr_t)h);

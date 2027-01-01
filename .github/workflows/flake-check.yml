@@ -7546,6 +7546,95 @@ jobs:
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
+  # scroll-lag (2027-01-01, Karim on macOS: "i feel the lag in real time
+  # when scrolling the page"): a trackpad's scroll through AppKit on App.Run's
+  # real Metal window, the channel and the open thread, without plugins and
+  # with the Library's defaults, Who Reacted, ChatTabs and MessageLogger:
+  # frames, refreshes missed, and how old the input on screen is
+  # (TestRealWindowScroll, report only), on the branch and on the main it
+  # left in turns. Dispatch with only=scroll-lag; count 2 to 4 repeats it, 9
+  # runs the regression test alone.
+  scroll-lag:
+    if: ${{ inputs.only == 'scroll-lag' }}
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: a home with plugins
+        if: ${{ !cancelled() }}
+        run: |
+          .github/scripts/fetch_library.sh "$RUNNER_TEMP/library"
+          python3 - "$RUNNER_TEMP/library" "$RUNNER_TEMP/home" <<'PY'
+          import json, os, shutil, sys
+          lib, home = sys.argv[1:]
+          ix = json.load(open(lib + "/index.json"))
+          on = {"taut": {}, "slick": {}}
+          extra = {"taut": ("WhoReacted",), "slick": ("ChatTabs", "MessageLogger")}
+          for p in ix["plugins"]:
+              if not (p.get("defaultEnabled") or p["id"] in extra[p["system"]]):
+                  continue
+              d = f"{home}/{p['system']}/plugins"
+              os.makedirs(d, exist_ok=True)
+              shutil.copy(f"{lib}/{p['file']}", f"{d}/{p['id']}.js")
+              if isinstance(p.get("main"), dict):
+                  shutil.copy(f"{lib}/{p['main']['file']}", f"{d}/{p['id']}.main.js")
+              on[p["system"]][p["id"]] = {"enabled": True}
+          json.dump({"plugins": on["taut"]}, open(home + "/taut/config.json", "w"))
+          json.dump({"enabled": True, "plugins": on["slick"]}, open(home + "/slick/settings.json", "w"))
+          print({k: sorted(v) for k, v in on.items()})
+          PY
+      - name: input's frame on the real window, and how many it may draw
+        if: ${{ !cancelled() }}
+        env:
+          CLACK_MACOS_WINDOW_TESTS: "1"
+        run: go test -count=3 -v -timeout 5m -run '^TestInputFrameAtOnceMac$' gioui.org/app
+      - name: a trackpad's scroll on the real window (report only)
+        if: ${{ !cancelled() && inputs.expect_fail == '' && inputs.count != '9' }}
+        env:
+          CLACK_MACOS_WINDOW_TESTS: "1"
+          CLACK_SCROLL_PROBE: "1"
+        run: |
+          go test -c -o "$RUNNER_TEMP/ui.test" ./internal/ui || exit 1
+          # the same tests on the code main had when the branch left it
+          git fetch -q --depth=200 origin main "$GITHUB_SHA"
+          base=$(git merge-base origin/main "$GITHUB_SHA")
+          sides=head
+          code=$(git diff --name-only "$base" "$GITHUB_SHA" -- '*.go' '*.m' ':!*_test.go' ':!third_party/gioui.org/app/cocoatest')
+          if [ -n "$code" ]; then
+            echo "base $base without the branch's:" $code
+            git diff "$base" "$GITHUB_SHA" -- $code | git apply -R
+            go test -c -o "$RUNNER_TEMP/base.test" ./internal/ui || exit 1
+            git checkout -q -- .
+            sides="base head"
+          fi
+          cp "$RUNNER_TEMP/ui.test" "$RUNNER_TEMP/head.test"
+          cd internal/ui
+          rc=0
+          n=$COUNT; [ "$n" -gt 4 ] && n=1
+          for r in $(seq 1 "$n"); do for set in none plugins; do for side in $sides; do
+            out="$RUNNER_TEMP/scroll/$side-$set-$r"; mkdir -p "$out"
+            home=; [ "$set" = plugins ] && home="$RUNNER_TEMP/home"
+            CLACK_SCROLL_HOME="$home" CLACK_SCROLL_PROF="$out" "$RUNNER_TEMP/$side.test" -test.run '^TestRealWindowScroll$' -test.v -test.timeout 5m > "$out/log.txt" 2>&1 || rc=1
+            echo "== $side $set $r"; grep -E 'SCROLL|^--- |panic|FAIL|_test.go' "$out/log.txt" | cut -c1-700
+          done; sides=$(echo $sides | awk '{for (i = NF; i; i--) printf "%s ", $i}'); done; done
+          for f in "$RUNNER_TEMP"/scroll/head-plugins-1/{channel-up-120,thread-down-120}.pprof; do
+            echo "== ${f##*/}"; go tool pprof -top -cum -nodecount=70 "$RUNNER_TEMP/ui.test" "$f" 2>&1 | head -80
+          done
+          [ $rc = 0 ] || echo "::warning::a scroll pass failed: see the FAIL lines"
+          exit 0
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
   # expect_fail's verdict across the jobs (docs/CI-SPEED.md, "Proof runs"):
   # every listed test failed in some job and passed in none, nothing else
   # failed, every job that ran succeeded. Proof runs only. A new job goes
@@ -7720,6 +7809,7 @@ jobs:
       - paste-clipboard
       - canvas-preview
       - lost-release
+      - scroll-lag
     if: ${{ always() && inputs.expect_fail != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10 # budget, min (a checkout, setup-go and the check)
