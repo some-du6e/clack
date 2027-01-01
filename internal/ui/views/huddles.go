@@ -291,6 +291,13 @@ func (v *Huddles) subscribe() {
 	ch, _ := v.h.Core().Subscribe()
 	go func() {
 		for ev := range ch {
+			if ev.Type == "reconnected" { // what ended meanwhile sent no event
+				ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+				v.loadLive(ctx)
+				cancel()
+				v.h.Invalidate()
+				continue
+			}
 			if ev.Type != "huddle" {
 				continue
 			}
@@ -439,15 +446,7 @@ func (v *Huddles) mount() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if live, err := app.ActiveHuddles(ctx); err == nil {
-			v.mu.Lock()
-			for _, r := range live {
-				if r.Active {
-					v.live[r.ID] = r
-				}
-			}
-			v.mu.Unlock()
-		}
+		v.loadLive(ctx)
 		if need {
 			hs, next, err := app.HuddleHistoryPage(ctx, core.HuddleHistoryOpts{})
 			v.mu.Lock()
@@ -464,6 +463,22 @@ func (v *Huddles) mount() {
 	}()
 	go v.loadBackgrounds(v.tt)
 	go v.loadInteractions()
+}
+
+// loadLive replaces the live huddles with the ones running now.
+func (v *Huddles) loadLive(ctx context.Context) {
+	live, err := v.h.Core().ActiveHuddles(ctx)
+	if err != nil {
+		return
+	}
+	v.mu.Lock()
+	clear(v.live)
+	for _, r := range live {
+		if r.Active {
+			v.live[r.ID] = r
+		}
+	}
+	v.mu.Unlock()
 }
 
 // resolveChannels asks conversations.info for the history's

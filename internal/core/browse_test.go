@@ -487,6 +487,12 @@ func TestBrowse(t *testing.T) {
 		if err != nil || len(hs) != 3 || !hs[0].Active || hs[1].ID != "R8" || !hs[1].Active || hs[2].Active {
 			t.Errorf("active: %+v %v", hs, err)
 		}
+		// as the real edge answers: a call id, one channel, active members
+		hs, err = parseActiveHuddles(json.RawMessage(`{"ok":true,"huddles":[{"call_id":"R0LIVE","channel_id":"C1","active_members":["U1","U2"],"dropped_members":[],"name":"","start_date":1700000000,"expiration":0,"recording":{"transcript":false},"updated":0}]}`))
+		if err != nil || len(hs) != 1 || hs[0].ID != "R0LIVE" || !hs[0].Active || !slices.Equal(hs[0].Channels, []string{"C1"}) ||
+			!slices.Equal(hs[0].Participants, []string{"U1", "U2"}) || hs[0].Start != 1700000000 {
+			t.Errorf("huddles/list entry: %+v %v", hs, err)
+		}
 		if hs, err := parseActiveHuddles(json.RawMessage(`{"ok":true,"huddles":[]}`)); err != nil || len(hs) != 0 {
 			t.Errorf("empty active: %+v %v", hs, err)
 		}

@@ -175,7 +175,14 @@ func (a *App) socketConnected(fast bool) {
 	if fast {
 		return
 	}
-	a.slowConnectionCount().Add(1)
+	if a.slowConnectionCount().Add(1) > 1 && !a.bgMode.Load() { // the first is boot's own, which reads all of this
+		// what the sidebar shows that the socket didn't replay: Slack
+		// refetches the sections, the drafts (fetchDraftsOnReconnect) and
+		// the huddles (onBootCompleteAfterReconnect) then. The UI, which
+		// keeps the last two, hears "reconnected".
+		go a.refreshSections(a.bg)
+		a.emit(Event{Type: "reconnected"})
+	}
 	a.emojiReconnected() // resolve_emoji.go
 	if !a.bgMode.Load() {
 		a.S.RetryMissingUsergroups() // resolve_groups.go

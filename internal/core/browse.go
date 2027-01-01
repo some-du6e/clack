@@ -516,9 +516,34 @@ type huddleRaw struct {
 	ChannelType        string                     `json:"channel_type"`
 	AccessTypeByUser   map[string]int             `json:"access_type_by_user"`
 	BackgroundID       string                     `json:"background_id"`
+
+	// A huddle as edge huddles/list and huddles/info give it, which is not
+	// a room: call_id, channel_id, active_members, start_date (checked on
+	// the real edge, 2027-01-01).
+	CallID        string   `json:"call_id"`
+	ChannelID     string   `json:"channel_id"`
+	ActiveMembers []string `json:"active_members"`
+	StartDate     int64    `json:"start_date"`
+}
+
+// asRoom fills a room's fields from a huddles/list entry's.
+func (r *huddleRaw) asRoom() {
+	if r.ID == "" {
+		r.ID = r.CallID
+	}
+	if len(r.Channels) == 0 && r.ChannelID != "" {
+		r.Channels = []string{r.ChannelID}
+	}
+	if r.Participants == nil {
+		r.Participants = r.ActiveMembers
+	}
+	if r.DateStart == 0 {
+		r.DateStart = r.StartDate
+	}
 }
 
 func (r *huddleRaw) huddle() Huddle {
+	r.asRoom()
 	h := Huddle{ID: r.ID, Name: r.Name, CreatedBy: r.CreatedBy, Channels: r.Channels,
 		Participants: r.Participants, History: r.ParticipantHistory, Start: r.DateStart, End: r.DateEnd,
 		Active: r.DateEnd == 0 && !r.HasEnded && len(r.Participants) > 0, DM: r.IsDMCall,
@@ -563,7 +588,7 @@ func ParseHuddle(raw json.RawMessage) (Huddle, bool) {
 		}
 	}
 	var r huddleRaw
-	if json.Unmarshal(raw, &r) != nil || r.ID == "" {
+	if json.Unmarshal(raw, &r) != nil || r.ID == "" && r.CallID == "" {
 		return Huddle{}, false
 	}
 	return r.huddle(), true

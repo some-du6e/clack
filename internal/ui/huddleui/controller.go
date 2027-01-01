@@ -98,7 +98,9 @@ type Controller struct {
 	joining   string       // channel being joined
 	live      map[string]liveRoom
 	seeded    bool
-	gen       uint64 // bumps on every change, for cheap redraw checks
+	loadSeq   int             // the newest load's number (load)
+	touched   map[string]bool // channels an event changed while a load is out
+	gen       uint64          // bumps on every change, for cheap redraw checks
 
 	win  *window
 	inv  *incoming      // the incoming invite (invite.go)
@@ -805,6 +807,9 @@ func (c *Controller) Handle(ev core.Event) {
 	}
 	parts := ids(r.Participants)
 	c.mu.Lock()
+	if c.touched != nil {
+		c.touched[ch] = true
+	}
 	if r.HasEnded || r.DateEnd > 0 || (r.Participants != nil && len(parts) == 0) {
 		delete(c.live, ch)
 	} else {
@@ -847,20 +852,54 @@ func (c *Controller) Seed() {
 	}
 	c.seeded = true
 	c.mu.Unlock()
+	c.load()
+}
+
+// Reload reads the huddles running now again, after a slow reconnect
+// (Slack's onBootCompleteAfterReconnect): one that ended while the socket
+// was down has no event to take it out, and kept its faces and count in
+// the sidebar and the header until a restart.
+func (c *Controller) Reload() {
+	c.mu.Lock()
+	c.seeded = true
+	c.mu.Unlock()
+	c.load()
+}
+
+// load replaces the live huddles with huddles/list's. A channel an event
+// changed while the request was out keeps what the event said.
+func (c *Controller) load() {
 	app := c.h.Core()
 	if app == nil {
 		return
 	}
+	c.mu.Lock()
+	c.loadSeq++
+	seq := c.loadSeq
+	c.touched = map[string]bool{}
+	c.mu.Unlock()
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		hs, err := app.ActiveHuddles(ctx)
-		if err != nil {
+		c.mu.Lock()
+		if seq != c.loadSeq { // a newer load is out
+			c.mu.Unlock()
 			return
 		}
-		c.mu.Lock()
+		touched := c.touched
+		c.touched = nil
+		if err != nil {
+			c.mu.Unlock()
+			return
+		}
+		for ch := range c.live {
+			if !touched[ch] {
+				delete(c.live, ch)
+			}
+		}
 		for _, h := range hs {
-			if !h.Active || len(h.Channels) == 0 {
+			if !h.Active || len(h.Channels) == 0 || touched[h.Channels[0]] {
 				continue
 			}
 			c.live[h.Channels[0]] = liveRoom{ID: h.ID, Channel: h.Channels[0], Participants: h.Participants, Start: h.Start, Name: h.Name}

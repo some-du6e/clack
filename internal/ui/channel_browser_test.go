@@ -7,6 +7,7 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
 	"net/url"
 	"slices"
 	"strings"
@@ -198,4 +199,21 @@ func TestSidebarDraftPencil(t *testing.T) {
 	e.a.Navigate("threads")
 	e.settle(300 * time.Millisecond)
 	e.shot("sidebar-draft-pencil")
+}
+
+// A draft written or removed on another device while the socket was down
+// sends no event here: a slow reconnect reads the drafts again, so the
+// sidebar's pencils follow.
+func TestSidebarDraftsAfterReconnect(t *testing.T) {
+	e, fs := previewEnv(t)
+	ch := fakeslackMemberChannel(e)
+	e.until("no draft yet", 10*time.Second, func() bool { return e.a.data != nil && !e.a.data.draftChans[ch] })
+	fs.AddDraft(fakeslack.Draft{Destinations: json.RawMessage(`[{"channel_id":"` + ch + `"}]`), LastUpdatedTS: "1700000000.000100",
+		Blocks: json.RawMessage(`[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"synthetic draft"}]}]}]`)})
+	e.settle(300 * time.Millisecond)
+	if e.a.data.draftChans[ch] {
+		t.Fatal("the draft showed with no reconnect: the test proves nothing")
+	}
+	e.a.data.handle(e.a, core.Event{Type: "reconnected"})
+	e.until("the draft's pencil after the reconnect", 10*time.Second, func() bool { return e.a.data.draftChans[ch] })
 }

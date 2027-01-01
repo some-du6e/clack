@@ -1048,6 +1048,9 @@ func (b *backend) handle(a *App, ev core.Event) {
 		if a.router.Current().Channel() == ev.Channel {
 			b.opened(ev.Channel)
 		}
+	case "reconnected": // a slow reconnect: what changed meanwhile sent no event here (core socketConnected)
+		a.huddles().Reload()
+		b.loadDrafts(a)
 	case "connection":
 		m.Connected = ev.Connected
 		changed = true
