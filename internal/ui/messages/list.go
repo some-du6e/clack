@@ -1621,12 +1621,9 @@ func (s *listState) layoutList(gtx layout.Context, h Host, origin image.Point) l
 			s.pendingJump = ""
 		}
 	}
-	if s.pendingJump != "" && s.thread && s.snap.loaded && !s.snap.loading && s.built == s.snap.rev {
-		// the slice the jump moved the pane to is in (ThreadView.JumpTo,
-		// thread_load.go): sync() placed the jump if the slice holds it,
-		// so it isn't coming
-		s.pendingJump = ""
-	}
+	// a thread's jump still pending here was made in this layout (a click on
+	// a link or a shared message's card in one of its rows, after
+	// placeThreadJump spent any made before): the next frame places it
 	s.pendingDateJump(now) // a day pill's "Jump to…" (banners.go)
 	if s.thread {
 		s.threadPaging(gtx, h, size, now) // pages before and after the slice (thread_load.go)
