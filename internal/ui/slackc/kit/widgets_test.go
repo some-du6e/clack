@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -867,8 +868,12 @@ func testDateFormat(t *testing.T) {
 			t.Errorf("format %q: %q want %q", f, got, want)
 			continue
 		}
+		day := d
+		if !strings.Contains(f, "YY") && f != "" { // no year in it: this year's
+			day = time.Date(time.Now().Year(), d.Month(), d.Day(), 0, 0, 0, 0, time.Local)
+		}
 		back, ok := pkParseDate(got, f)
-		if !ok || !pkSameDay(back, d) {
+		if !ok || !pkSameDay(back, day) {
 			t.Errorf("parse %q with %q: %v %v", got, f, back, ok)
 		}
 	}
