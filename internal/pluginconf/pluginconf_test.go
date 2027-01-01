@@ -193,6 +193,65 @@ func TestOutsideEdits(t *testing.T) {
 	close(stop)
 }
 
+// A program that saves in place leaves the file empty for a moment. Read
+// then, it isn't "no settings": an edit would save itself alone over every
+// other plugin's, and the plugins would fall back to their defaults.
+func TestEmptiedFileKeepsSettings(t *testing.T) {
+	old := pollEvery
+	pollEvery = 5 * time.Millisecond
+	t.Cleanup(func() { pollEvery = old })
+	path := filepath.Join(t.TempDir(), FileName)
+	s := opened(t, path)
+	const both = `{"plugins":{"taut/One":{"enabled":true},"slick/Two":{"enabled":true}}}`
+	write(t, path, both)
+	if err := s.Refresh(); err != nil {
+		t.Fatal(err)
+	}
+	stop, told := make(chan struct{}), make(chan string, 64)
+	defer close(stop)
+	s.Watch(stop, func() { told <- string(s.Block(Slick, "Two")["enabled"]) })
+	select { // the write above
+	case <-told:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watcher wasn't told of the first settings")
+	}
+
+	write(t, path, "")
+	if s.Edit(Taut, "One", set("size", "3")) == nil || s.Err() == nil {
+		t.Error("an edit was written over an emptied file")
+	}
+	if got := read(t, path); got != "" {
+		t.Errorf("the emptied file became\n%s", got)
+	}
+	if got := string(s.Block(Slick, "Two")["enabled"]); got != "true" {
+		t.Errorf("the emptied file changed a setting in use to %q", got)
+	}
+	select {
+	case v := <-told:
+		t.Errorf("the watcher was told of an emptied file, and saw %q", v)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// the rest of the save arrives
+	write(t, path, both)
+	if err := s.Edit(Taut, "One", set("size", "3")); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, path); !strings.Contains(got, "slick/Two") || !strings.Contains(got, `"size": 3`) {
+		t.Errorf("the edit after it saved\n%s", got)
+	}
+
+	// left empty, Preferences' editor writes the settings back
+	text := s.Text()
+	write(t, path, "")
+	if err := s.Replace([]byte(text), func(string, string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(t, path); got != text {
+		t.Errorf("the editor's Save left\n%s", got)
+	}
+}
+
 // Replace is Preferences' editor: all of it is good, or nothing is saved.
 func TestReplace(t *testing.T) {
 	path := filepath.Join(t.TempDir(), FileName)

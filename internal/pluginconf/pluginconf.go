@@ -41,6 +41,9 @@ const (
 // (tests shorten it).
 var pollEvery = 2 * time.Second
 
+// errEmptied is Err while a file that had settings has nothing in it.
+var errEmptied = errors.New("the file is empty")
+
 // Key is a plugin's key in the file.
 func Key(system, id string) string { return system + "/" + id }
 
@@ -175,6 +178,13 @@ func (s *Store) refreshLocked() {
 			s.err = nil
 		}
 		return
+	case len(bytes.TrimSpace(b)) == 0 && len(bytes.TrimSpace(s.raw)) > 0:
+		// a program saving in place empties the file before it writes it:
+		// not settings, so the ones in use stay, nobody is told, and no
+		// edit is written over what is on its way. Deleting the file is how
+		// the settings are dropped.
+		s.err = errEmptied
+		return
 	default:
 		s.raw = b
 		root, plugins, perr := parse(b)
@@ -262,7 +272,7 @@ func (s *Store) saveLocked(root map[string]json.RawMessage, plugins map[string]B
 	if err != nil {
 		return err
 	}
-	if s.raw != nil && bytes.Equal(b, s.raw) {
+	if s.err == nil && s.raw != nil && bytes.Equal(b, s.raw) {
 		return nil
 	}
 	if err := writeFileAtomic(s.path, b, sync); err != nil {
