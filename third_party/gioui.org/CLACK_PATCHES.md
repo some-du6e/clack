@@ -3609,13 +3609,23 @@ Now a window that isn't animating calls `setNeedsDisplay` as a pointer, key
 or text event asks for a frame, if its last one began at least four fifths of
 a refresh ago. The link still starts, and paces every frame after that one.
 
+Input that finds a frame already asked for (an `Invalidate`'s, waiting for
+the link) brings that one forward the same way (`processEvent`,
+`inputFrame`). It asks for none of its own then, so it waited with it: in a
+scroll past animated emoji, whose frames `Invalidate` asks for, about one
+refresh in thirteen showed no new frame (run 53185582148). With it, 18 passes
+of a trackpad's scroll missed 101 refreshes, not 387 (run 53186536969).
+
 An `Invalidate` still waits for the link. Drawn at once as well, work posted
 to the program was handled, asked for the frame that shows it, and that
 request reached the window when the frame the work's own wake-up asked for had
 begun: two frames for one change (ci's `TestMacIdleCPU`, 52419669976). The
 wait is what makes them one.
 
-Test: `TestInputFrameAtOnceMac` (ci's macos job). Not in `UPSTREAM.patch`.
+Test: `TestInputFrameAtOnceMac` (ci's macos-metal job). Clack's
+`TestRealWindowScroll` measures a scroll on the real window (flake-check's
+scroll-lag job), with `cocoatest`'s `ScrollAt`, `TraceScrolls` and
+`TracePresents`. Not in `UPSTREAM.patch`.
 
 ## 72. io/input: a part of a frame drawn again from its last ops
 

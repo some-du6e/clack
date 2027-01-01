@@ -974,14 +974,20 @@ func (w *window) SetAnimating(anim bool) {
 	// §32: nor while it's occluded or the screens are asleep.
 	if w.anim && window != 0 && C.isMiniaturized(window) == 0 && (!w.hidden || C.isWindowVisible(window) != 0) && !w.drawPaused() {
 		w.displayLink.Start()
-		// Clack patch (CLACK_PATCHES.md §71): the frame input asks for after
-		// a pause doesn't wait for the link's next tick. One asked for by a
-		// frame or an Invalidate, or sooner than the display refreshes, does.
-		if first && w.input && time.Since(w.drawnAt) >= w.displayLink.Period()*4/5 {
-			C.setNeedsDisplay(w.view)
+		if first && w.input {
+			w.inputFrame()
 		}
 	} else {
 		w.displayLink.Stop()
+	}
+}
+
+// inputFrame is a Clack patch (CLACK_PATCHES.md §71): the frame input asks
+// for after a pause doesn't wait for the display link's next tick. One asked
+// for by a frame or an Invalidate, or sooner than the display refreshes, does.
+func (w *window) inputFrame() {
+	if time.Since(w.drawnAt) >= w.displayLink.Period()*4/5 {
+		C.setNeedsDisplay(w.view)
 	}
 }
 
@@ -1460,11 +1466,17 @@ func (w *window) ProcessEvent(e event.Event) {
 func (w *window) processEvent(e event.Event) bool {
 	// Clack patch (CLACK_PATCHES.md §71): only while the router takes it,
 	// not while the program handles what FlushEvents delivers
+	waiting := w.anim && w.displayLink.asked
 	switch e.(type) {
 	case pointer.Event, key.Event, key.EditEvent:
 		w.input = true
 	}
 	handled := w.w.ProcessEvent(e)
+	// a frame something else asked for was waiting for the link, so this
+	// asked for none (SetAnimating): the input doesn't wait with it
+	if w.input && handled && waiting {
+		w.inputFrame()
+	}
 	w.input = false
 	w.loop.FlushEvents()
 	return handled

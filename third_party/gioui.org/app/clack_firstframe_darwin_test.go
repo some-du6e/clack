@@ -52,6 +52,29 @@ func TestInputFrameAtOnceMac(t *testing.T) {
 		t.Errorf("a window at rest took %v (median) to draw a move's frame; through the display link's tick it takes 15 ms", m)
 	}
 
+	// a move while an Invalidate's frame waits for the display link
+	took = took[:0]
+	for i := range 21 {
+		time.Sleep(60*time.Millisecond + time.Duration(i)*1300*time.Microsecond)
+		f0 := h.frames.Load()
+		h.w.Invalidate()
+		time.Sleep(time.Millisecond)
+		start := time.Now()
+		move()
+		for h.frames.Load() == f0 {
+			if time.Since(start) > 2*time.Second {
+				t.Fatal("an Invalidate and a mouse move drew no frame in 2 s")
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+		took = append(took, time.Since(start))
+	}
+	slices.Sort(took)
+	t.Logf("a move's frame after an Invalidate came in %v (median), %v at most", took[len(took)/2], took[len(took)-1])
+	if m := took[len(took)/2]; m > 8*time.Millisecond {
+		t.Errorf("a move took %v (median) to draw with an Invalidate's frame waiting for the display link: it waited with it", m)
+	}
+
 	// work the program does on a wake-up, asking for the frame that shows it
 	h.settle(300*time.Millisecond, 3*time.Second)
 	f0 := h.frames.Load()
@@ -69,7 +92,7 @@ func TestInputFrameAtOnceMac(t *testing.T) {
 	}
 
 	// asked all the time, by input and by its own frames
-	perSecond := func(what string, ask func()) {
+	perSecond := func(what string, ask func()) float64 {
 		f0, start := h.frames.Load(), time.Now()
 		for time.Since(start) < 1500*time.Millisecond {
 			ask()
@@ -80,10 +103,22 @@ func TestInputFrameAtOnceMac(t *testing.T) {
 		if n > 135 { // no runner's display refreshes faster than 120 Hz
 			t.Errorf("%s: %.0f frames a second, more than the display shows", what, n)
 		}
+		return n
 	}
-	perSecond("a move every ms", move)
+	moves := perSecond("a move every ms", move)
 	h.animate.Store(true)
 	h.w.Invalidate()
 	perSecond("animating", func() {})
+	both := perSecond("animating, a move every ms", move)
 	h.animate.Store(false)
+	// input may not draw faster than the display refreshes (its own period:
+	// a stalled runner animates slower than that)
+	var period time.Duration
+	cocoatest.OnMain(func() { period = h.w.driver.(*window).displayLink.Period() })
+	most := 1.1 / period.Seconds()
+	for what, n := range map[string]float64{"a move every ms": moves, "animating, a move every ms": both} {
+		if n > most {
+			t.Errorf("%s: %.0f frames a second on a display that refreshes every %v", what, n, period)
+		}
+	}
 }
