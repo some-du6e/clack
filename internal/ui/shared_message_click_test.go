@@ -11,11 +11,10 @@ package ui
 // toThread({channelId, threadTs, replyTs, highlightRoot: true}), the
 // conversation at the thread's root, highlighted, and the thread pane at
 // the linked reply in its own thread. The link in the text is
-// openPermalink's jumpToMessage, the same route. The flexpane's sync
-// (client-boot eCxs, "sync thread flexpane") flashes the reply only when
-// the primary didn't already show its channel (with nested secondary
-// views on, as on Karim's account): from the same channel's pane the root
-// flashes in the conversation, the reply doesn't. Clack's α.112 opened
+// openPermalink's jumpToMessage, the same route. From the
+// same channel's pane Slack flashes only the root, in the conversation;
+// Clack flashes the reply (Karim, 2027-01-01: clicking a reply's link in a
+// thread highlighted the top-level message). Clack's α.112 opened
 // the reply's own ts as a thread (c/<C>/t/<reply>): nothing to draw and
 // nothing highlighted. Synthetic data on the fake.
 

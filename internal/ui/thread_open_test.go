@@ -931,9 +931,7 @@ func testThreadsAuditOpenAgainAfterAnother(t *testing.T) {
 
 // toastAt clicks a reply's notification for x.root's thread (a fake
 // Notification Center, notify_mac.go) from another conversation:
-// jumpToMessage, toThread with the reply and highlightRoot. From the
-// thread's own conversation the nested secondary view's jump highlights
-// nothing (openThreadAt's flash rule), so the click comes from another.
+// jumpToMessage, toThread with the reply and highlightRoot.
 func (x *rfEnv) toastAt(reply string) {
 	x.t.Helper()
 	a := x.a

@@ -1211,11 +1211,6 @@ func TestHugeThreadLoadsLikeSlack(t *testing.T) {
 	// lands on it, flashing it, instead of dropping a jump its slice
 	// doesn't hold or showing the newest page
 	t.Run("jump", func(t *testing.T) {
-		// without the nested secondary view a jump from the thread's own
-		// channel highlights its reply (jumpToThreadReply's highlight rule,
-		// openThreadAt); under it, only one from elsewhere does
-		app.SetExperimentGroup("nested_secondary_view", "")
-		defer app.ClearExperimentGroup("nested_secondary_view")
 		e.a.Navigate("c/" + ch)
 		e.until("the channel", 20*time.Second, func() bool {
 			c := e.a.convos[ch+"/"]

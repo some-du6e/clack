@@ -82,16 +82,13 @@ func (a *App) OpenChannelSecondary(ch string) {
 // conversation at the message (R9). The To-dos page is the primary view
 // here, so the message goes in the secondary column beside it, as Palc
 // puts a record there when the LaterList is the primary view; the page
-// selects the row while the column shows it (SecondaryAt). Slack's tab
-// switch is async, so the navigation still starts from the page the
-// label was clicked on (jumpToThreadReply's prevViewSet: openThreadAt).
+// selects the row while the column shows it (SecondaryAt).
 func (a *App) ViewTodo(ch, ts, thread string) {
-	prev := a.router.Current()
 	a.Navigate("later")
 	switch {
 	case ch == "" || ts == "":
 	case thread != "":
-		a.openThreadAt(ch, thread, ts, prev)
+		a.openThreadAt(ch, thread, ts)
 	default:
 		a.OpenMessageSecondary(ch, ts)
 	}

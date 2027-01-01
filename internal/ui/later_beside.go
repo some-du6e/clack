@@ -119,35 +119,33 @@ func (a *App) OpenMessageSecondary(ch, ts string) {
 
 // OpenThreadAt shows thread (its root's ts) in the secondary column at
 // message ts (views.SavedSecondary): jpad UX toThread with replyTs ts,
-// uiState.highlightTs ts and highlightRoot. The navigation starts from the
-// page shown now (Slack's prevViewSet is the active tab's view set when
-// it starts).
+// uiState.highlightTs ts and highlightRoot.
 func (a *App) OpenThreadAt(ch, thread, ts string) {
 	a.canvasNavigated() // a canvas jump still waiting (canvas_open.go) is dropped
-	a.openThreadAt(ch, thread, ts, a.router.Current())
+	a.openThreadAt(ch, thread, ts)
 }
 
-// openThreadAt is OpenThreadAt from route prev, then Slack's
-// jumpToThreadReply (client-boot 6IaZ, a navigation's side effect):
+// openThreadAt is OpenThreadAt's open, then Slack's jumpToThreadReply
+// (client-boot 6IaZ, a navigation's side effect):
 //
 //   - with uiState.highlightTs the pane's thread metadata (CSo3 GC) starts
-//     at ts and highlights it unless, under the nested view (and not in
-//     single-column mode, which Clack doesn't have), the navigation left
-//     Threads or Unreads or the thread's own conversation: highlight is
-//     `!nested || singleColumn || !(prev is Threads, Unreads, quick read)
-//     && prev primary id !== the thread's channel`.
+//     at ts and highlights it. Slack doesn't highlight it under the nested
+//     view when the navigation left Threads, Unreads or the thread's own
+//     conversation, so a link clicked in a thread lit only the root beside
+//     it; Clack always highlights the message asked for (Karim,
+//     2027-01-01; tools/parity_checks.json, reply-jump-highlight).
 //   - highlightRoot, for a thread in the Secondary, moves the primary
 //     conversation to the root (startTs) and highlights it there (lazily),
 //     then is cleared. The To-dos list and the Saved page have no
 //     conversation in the primary for it to move; jumpToMessage (jump.go),
 //     which puts the thread's conversation there, moves it itself.
-func (a *App) openThreadAt(ch, thread, ts string, prev Route) {
-	a.openThreadAtIn(ch, thread, ts, prev, false)
+func (a *App) openThreadAt(ch, thread, ts string) {
+	a.openThreadAtIn(ch, thread, ts, false)
 }
 
 // openThreadAtIn is openThreadAt; resolved: thread is known to be a root
 // (OpenThread's guard found ts's thread), so it isn't looked up again.
-func (a *App) openThreadAtIn(ch, thread, ts string, prev Route, resolved bool) {
+func (a *App) openThreadAtIn(ch, thread, ts string, resolved bool) {
 	if ch == "" || thread == "" {
 		return
 	}
@@ -156,11 +154,9 @@ func (a *App) openThreadAtIn(ch, thread, ts string, prev Route, resolved bool) {
 		a.threadStartAt(ch, thread, ts) // jumpToThreadReply, before the pane mounts (thread_close.go)
 	}
 	a.openThread(ch, thread, ts, resolved)
-	p := prev.Page()
-	flash := !a.nestedSecondary() || p != "threads" && p != "unreads" && prev.Channel() != ch
 	if split {
 		if ts != "" { // the split view's thread at the reply too
-			a.splitAtReply(ch, thread, ts, flash)
+			a.splitAtReply(ch, thread, ts, true)
 		}
 		return
 	}
@@ -170,7 +166,7 @@ func (a *App) openThreadAtIn(ch, thread, ts string, prev Route, resolved bool) {
 	}
 	s.at = ts
 	if j, ok := a.convoFor(ch, thread).list.(interface{ JumpTo(ts string, flash bool) }); ok {
-		j.JumpTo(ts, flash)
+		j.JumpTo(ts, true)
 	}
 	a.Invalidate()
 }

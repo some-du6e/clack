@@ -315,8 +315,7 @@ func TestJumpToReplyOnAnchorLine(t *testing.T) {
 // thread, a link to a reply off screen scrolls its top to the pane's top
 // (a new highlightKey: scrollToKey(startTs, {lazy: true}), the line at the
 // top), and a link to a reply whose top is on screen doesn't scroll.
-// Clack placed every re-highlight 64px down. (From the same conversation
-// beside the pane, jumpToThreadReply doesn't flash the reply.)
+// Clack placed every re-highlight 64px down.
 func TestThreadReHighlightScrollsLazilyToTop(t *testing.T) {
 	e := anchorEnv(t)
 	ch, root := fakeslack.TombstoneChannelID, fakeslack.TombstoneRootTS

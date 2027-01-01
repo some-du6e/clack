@@ -42,7 +42,7 @@ func (a *App) ReplyAsThreadRoot(ch, reply, root string) {
 		}
 		log.Printf("ui: thread pane: its root %s is a reply in %s, whose thread opens at it", logTag(reply), logTag(root))
 		a.withVia("its pane found the root was a reply", func() {
-			a.openThreadAtIn(ch, root, reply, "", true) // the reply highlighted (OpenThread's guard)
+			a.openThreadAtIn(ch, root, reply, true) // the reply highlighted (OpenThread's guard)
 			a.leaveReplyRoute(ch, reply, root)
 			a.rootForReplyHighlight(ch, reply, root)
 		})

@@ -245,8 +245,7 @@ func laterRowsBeside(t *testing.T, dark bool) {
 	}
 
 	// View to-dos on the reply from its own conversation's thread pane:
-	// the thread opens at the reply without the highlight
-	// (jumpToThreadReply: the navigation left the thread's channel)
+	// the thread opens at the reply, highlighted
 	e.a.OpenThread(pub, root)
 	e.settle(200 * time.Millisecond)
 	e.a.ViewTodo(pub, reply, root)
@@ -259,8 +258,8 @@ func laterRowsBeside(t *testing.T, dark bool) {
 		t.Fatalf("View to-dos on the reply: the column shows %s/%s at %s", ch, e.a.secondary.ts, at)
 	}
 	e.until("the reply placed", 5*time.Second, func() bool { return tv.JumpPending() == "" })
-	if h := tv.Highlighted(); h != "" {
-		t.Errorf("View to-dos from the reply's conversation highlighted %q", h)
+	if h := tv.Highlighted(); h != reply {
+		t.Errorf("View to-dos from the reply's conversation highlighted %q, want the reply", h)
 	}
 	if sch, sts := l.Selected(); sch != pub || sts != reply {
 		t.Errorf("View to-dos selected %q/%q, want the reply's to-do", sch, sts)

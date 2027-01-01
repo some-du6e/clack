@@ -104,10 +104,9 @@ func (a *App) openThread(channel, ts, at string, resolved bool) {
 	a.canvasNavigated() // a canvas jump still waiting (canvas_open.go) is dropped
 	if !resolved && a.data != nil && a.data.core != nil {
 		if root, found := a.data.core.CachedReplyThread(channel, ts, false); found && root != "" {
-			// the reply asked for, highlighted: no navigation of Slack's
-			// to take jumpToThreadReply's rule from (prev "")
+			// the reply asked for, highlighted
 			log.Printf("ui: thread open: %s is a reply in %s, whose thread opens at it (%s)", logTag(ts), logTag(root), a.navVia())
-			a.openThreadAtIn(channel, root, ts, "", true)
+			a.openThreadAtIn(channel, root, ts, true)
 			a.leaveReplyRoute(channel, ts, root)
 			return
 		}

@@ -36,8 +36,9 @@ import (
 //     highlightRoot: true}). The conversation goes in the primary and the
 //     thread in the secondary, and the navigation's jumpToThreadReply
 //     (client-boot 6IaZ) starts the thread pane at the reply and
-//     highlights it (openThreadAt's rule), and for highlightRoot moves the
-//     primary conversation to the root (startTs) and highlights it there.
+//     highlights it, and for highlightRoot moves the primary conversation
+//     to the root (startTs) and highlights it there, unless the jump is to
+//     a reply from that conversation itself (jumpViaRoutes).
 //   - With a ts: toMessage(ch, ts, ts) (jpad R9): the conversation started
 //     at the message, which is highlighted (startTs, highlightTs). That is
 //     Clack's permalink route, c/<id>/m/<ts>.
@@ -156,18 +157,22 @@ func (a *App) jumpViaRoutes(ch, ts, thread string) {
 		// conversation (MessageList's lazyScroll: the same channel and the
 		// root inside the range it held, else the anchor puts the root on
 		// the 64px line): from anywhere else the root is anchored.
+		// A reply asked for from its own conversation is the only message
+		// highlighted, in the pane, and the conversation stays where it is
+		// (openThreadAt: a deliberate difference).
+		inPlace := prev.Channel() == ch
 		if h, ok := a.convoFor(ch, "").list.(interface {
 			Highlight(string)
 			HighlightLazy(string)
-		}); ok {
-			if prev.Channel() == ch {
+		}); ok && !(inPlace && ts != "" && ts != thread) {
+			if inPlace {
 				h.HighlightLazy(thread)
 			} else {
 				h.Highlight(thread)
 			}
 		}
 		if ts != "" {
-			a.openThreadAt(ch, thread, ts, prev)
+			a.openThreadAt(ch, thread, ts)
 		}
 	default:
 		a.Navigate(jumpRoute(ch, ts, ""))
@@ -454,10 +459,9 @@ func (a *App) OpenAtMessage(ch, ts, thread string, highlightRoot bool) {
 			return
 		}
 		log.Printf("ui: jumpToMessage: %s %s thread %s (%s)", logTag(ch), logTag(ts), logTag(thread), a.navVia())
-		prev := a.router.Current()
 		a.Navigate(jumpRoute(ch, ts, thread))
 		if ts != "" && a.router.Current().Channel() == ch {
-			a.openThreadAt(ch, thread, ts, prev)
+			a.openThreadAt(ch, thread, ts)
 		}
 	})
 }
