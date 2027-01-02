@@ -7647,6 +7647,9 @@ jobs:
     if: ${{ inputs.only == 'long-session' }}
     runs-on: ubuntu-latest
     timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read # the Library's artifact
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -7661,9 +7664,18 @@ jobs:
           leg: ${{ github.job }}-${{ strategy.job-index }}
       - name: gio deps
         run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
-      - name: the three trees' ui tests, and the Library
+      # the last publish that finished, as built: the release itself can be
+      # halfway (run 53304972824 left new bundles under the old index)
+      - name: the plugin Library
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          .github/scripts/fetch_library.sh "$RUNNER_TEMP/library"
+          id=$(gh run list --workflow plugin-library.yml --branch main --status success --limit 1 --json databaseId --jq '.[0].databaseId')
+          gh run download "$id" -n plugin-library -D "$RUNNER_TEMP/library"
+          test -s "$RUNNER_TEMP/library/index.json"
+      - name: the three trees' ui tests
+        run: |
           git fetch -q --depth=200 origin main "$GITHUB_SHA"
           git fetch -q --depth=1 origin refs/tags/v0.1.0-alpha.204:refs/tags/v0.1.0-alpha.204
           go test -c -o "$RUNNER_TEMP/head.test" ./internal/ui
