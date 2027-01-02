@@ -469,7 +469,9 @@ func (c *Composer) init() {
 	c.ed.PageKeysHandled = c.ts != "" && c.edit == nil
 	if !c.noDraft() { // the conversation's files, kept across composers
 		c.att = attachmentsFor(draftKey(c.ch, c.ts), c.h)
-		c.att.own(c)
+		c.att.setOnChange(c.attChanged)
+		// the + menu's Workflow row (Slack has none when editing)
+		c.att.insertLink = func(text, url string) { c.ed.SetLink(text, url); c.Focus() }
 	} else {
 		c.att = newAttachments(c.h)
 	}
@@ -543,7 +545,6 @@ func (c *Composer) Close() {
 	c.saveDraft()
 	c.ac.Close()
 	c.closeClip() // a recording in progress goes with it (clips.go)
-	c.att.disown(c)
 }
 
 func (c *Composer) emojiAtom(name string) *Atom {
@@ -641,9 +642,6 @@ func (c *Composer) Layout(gtx layout.Context) layout.Dimensions {
 	// the pane its roots are keyed in (vanish.go remounts those): LayoutIn's,
 	// or the list's an edit composer or a Block Kit field is drawn inside
 	c.pane = slackc.CurrentPane()
-	if c.att.owner == (weak.Pointer[Composer]{}) && !c.closed && !c.noDraft() {
-		c.att.own(c) // another composer of the conversation closed (disown)
-	}
 	c.maybeRestoreServerDraft()
 	syncHooks()
 	th := c.h.Theme()

@@ -173,12 +173,8 @@ func resolvePart(sc slackc.Scope, p *partPath) partStyle {
 }
 
 // cssParts is a View's CSS state: the scope its parts were resolved in
-// and the parts its layout made (index+1 is a frag's/box's part). The scope
-// itself is held only while the View is laid out: it reaches the plugin
-// trees around the View, and every body drawn once kept them all after
-// slackc had closed them.
+// and the parts its layout made (index+1 is a frag's/box's part).
 type cssParts struct {
-	in    slackc.ScopeID
 	scope slackc.Scope
 	parts []part
 }
@@ -186,13 +182,11 @@ type cssParts struct {
 // sync re-resolves the parts when the View's parent element changed.
 // relayout: a font changed; record: a color or decoration did.
 func (c *cssParts) sync(sc slackc.Scope) (relayout, record bool) {
-	c.scope = sc
-	id := sc.ID()
-	if id == c.in {
+	if sc.Same(c.scope) {
 		return false, false
 	}
-	was := c.in.Active()
-	c.in = id
+	was := c.scope.Active()
+	c.scope = sc
 	if was != sc.Active() {
 		c.parts = c.parts[:0]
 		return true, true

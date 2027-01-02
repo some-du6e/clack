@@ -288,7 +288,6 @@ func (a *App) dropSplitPane() {
 		if c.comp != nil {
 			c.comp.Close()
 		}
-		c.pane.release()
 	}
 	p.convos, p.convoOrder, p.joinBannerCh = nil, nil, ""
 }

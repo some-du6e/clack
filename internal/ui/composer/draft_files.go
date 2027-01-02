@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync"
 	"time"
-	"weak"
 
 	"github.com/some-du6e/clack/internal/core"
 )
@@ -93,44 +92,6 @@ func (a *attachments) setOnChange(f func()) {
 	a.mu.Lock()
 	a.onChange = f
 	a.mu.Unlock()
-}
-
-// own makes c the composer showing the attachments (UI goroutine).
-func (a *attachments) own(c *Composer) {
-	a.owner = weak.Make(c)
-	a.setOnChange(c.attChanged)
-	// the + menu's Workflow row (Slack has none when editing)
-	a.insertLink = func(text, url string) { c.ed.SetLink(text, url); c.Focus() }
-}
-
-// disown is c's Close. attStore keeps the attachments for good, and through
-// them kept c, its conversation's list and every row in it: with no file in
-// them they let c go. With files c stays: one still uploading goes into the
-// draft through it. A send of c's that fails later holds c itself, and its
-// files coming back reach c as before.
-func (a *attachments) disown(c *Composer) {
-	w := weak.Make(c)
-	if a.owner != w {
-		return // another composer shows them by now
-	}
-	a.owner = weak.Pointer[Composer]{} // one still open for the conversation takes them (Layout)
-	a.mu.Lock()
-	idle := len(a.chips) == 0 && len(a.gifs) == 0 && !a.picking.Load() && !a.pasting.Load()
-	if idle {
-		a.onChange = func() {
-			if c := w.Value(); c != nil {
-				c.attChanged()
-			}
-		}
-	}
-	a.mu.Unlock()
-	if !idle {
-		return
-	}
-	a.insertLink = nil
-	if a.plus != nil && a.plus.Dismissed() {
-		a.plus = nil
-	}
 }
 
 // notify runs onChange. Call without a.mu held.

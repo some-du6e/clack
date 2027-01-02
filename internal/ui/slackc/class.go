@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"unsafe"
 
 	"gioui.org/layout"
 	"gioui.org/unit"
@@ -553,27 +552,6 @@ func BodyScope() Scope {
 // same element in the same stylesheet generation).
 func (sc Scope) Same(o Scope) bool {
 	return sc.ok == o.ok && sc.ver == o.ver && sc.e.key == o.e.key && sc.e.el == o.e.el
-}
-
-// ScopeID tells a scope from others without keeping its element, whose
-// ancestors reach the plugin tree it was drawn in and that tree's View.
-type ScopeID struct {
-	key, ver uint64
-	el       uintptr // an address to compare, never followed
-	ok       bool
-}
-
-// ID is sc's identity: equal where Same is true.
-func (sc Scope) ID() ScopeID {
-	return ScopeID{key: sc.e.key, ver: sc.ver, el: elemAddr(sc.e.el), ok: sc.ok}
-}
-
-// Active reports that CSS was installed.
-func (id ScopeID) Active() bool { return id.ok }
-
-// elemAddr is the address an element's interface holds.
-func elemAddr(el css.Element) uintptr {
-	return uintptr((*[2]unsafe.Pointer)(unsafe.Pointer(&el))[1])
 }
 
 // Active reports that CSS is installed (the scope can style children).

@@ -463,7 +463,6 @@ func (v *View) Layout(gtx layout.Context, st *Style, h Handler) layout.Dimension
 	} else if len(v.pending) > 0 && v.anyReady(st) {
 		v.recorded = false
 	}
-	v.css.scope = slackc.Scope{} // laid out: only which one it was stays (css.in)
 	if !v.recorded || v.windowStale() {
 		v.record(st)
 	}
@@ -768,7 +767,6 @@ func (v *View) relayout(st *Style, w int, pxdp, pxsp float32) {
 		l.filled = 1 // a view's blocks (FillBlocks)
 	}
 	v.css.parts = v.css.parts[:0]
-	v.css.in = v.css.scope.ID()
 	if v.css.scope.Active() {
 		l.css = &v.css
 		l.curPart = l.partFor(&l.ctr)

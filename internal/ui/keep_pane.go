@@ -78,12 +78,8 @@ func (a *App) hoverOnlyFrame(now time.Time, same bool, src input.Source) bool {
 // release drops the cached ops, input part, image pins and slackc root
 // references of an off-screen kept pane so cached conversations do not retain
 // recorded frames and unmounted plugin trees in memory.
-//
-// The list a pane drew still points at the recording (layout.List's children
-// and the day pills are calls into it), so dropping the pane alone kept a
-// screen of plugin trees, pictures and glyph paths for each conversation left.
 func (p *keptPane[K]) release() {
-	if p == nil {
+	if p == nil || !p.ok {
 		return
 	}
 	p.ok = false
@@ -97,13 +93,13 @@ func (p *keptPane[K]) release() {
 // that was not drawn during the frame at now.
 func (a *App) releaseOffscreenPanes(now time.Time) {
 	for _, c := range a.convos {
-		if c.pane != nil && !c.pane.at.Equal(now) {
+		if c.pane != nil && c.pane.ok && !c.pane.at.Equal(now) {
 			c.pane.release()
 			c.pane = nil
 		}
 	}
 	for _, c := range a.split.pane.convos {
-		if c.pane != nil && !c.pane.at.Equal(now) {
+		if c.pane != nil && c.pane.ok && !c.pane.at.Equal(now) {
 			c.pane.release()
 			c.pane = nil
 		}
