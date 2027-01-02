@@ -7640,13 +7640,13 @@ jobs:
         uses: ./.github/actions/expect-fail-report
 
   # The live heap over a long session with plugins (TestLongSessionHeap):
-  # v0.1.0-alpha.204, main as the branch left it, and the branch, one after
-  # another on one runner. Each side's table and what holds its closed
-  # plugin views go to the summary. Only by name: it takes half an hour.
+  # v0.1.0-alpha.204, main as the branch left it, and the branch, at the same
+  # time on one runner. Each side's table and what holds its closed
+  # plugin views go to the summary. Only by name: it takes a quarter hour.
   long-session:
     if: ${{ inputs.only == 'long-session' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # the Library's artifact
@@ -7683,19 +7683,29 @@ jobs:
             set -- $side
             git worktree add -q --detach "$RUNNER_TEMP/tree-$1" "$2"
             cp internal/ui/long_session_test.go internal/ui/retain_test.go "$RUNNER_TEMP/tree-$1/internal/ui/"
-            (cd "$RUNNER_TEMP/tree-$1" && go test -c -o "$RUNNER_TEMP/$1.test" ./internal/ui)
           done
+          pids=
+          for side in alpha204 main; do
+            (cd "$RUNNER_TEMP/tree-$side" && go test -c -o "$RUNNER_TEMP/$side.test" ./internal/ui) & pids="$pids $!"
+          done
+          for p in $pids; do wait "$p"; done
       - name: the session on each
         env:
           LONG_SESSION_ROUNDS: ${{ inputs.count }}
           LONG_SESSION_PLUGINS: "taut:@default,taut:WhoReacted,taut:IdvStatus,taut:LastSeen,taut:ShinigamiEyes,taut:CopyReacted,taut:HumanCount,taut:InvisibleForward,slick:MessageLogger,slick:ChatTabs,slick:BetterBlock,slick:BetterGifs,slick:LocalTime,slick:MentionProfiles,slick:OnlineCount,slick:QuoteMessage,slick:ReplyActions,slick:RichBlocks"
         run: |
           export LONG_SESSION_LIBRARY="$RUNNER_TEMP/library"
-          rc=0
+          # all at once: each does the same work whatever the others take
+          pids=
           for side in alpha204 main head; do
             out="$RUNNER_TEMP/long/$side"; mkdir -p "$out"
             tree="$RUNNER_TEMP/tree-$side"; [ "$side" = head ] && tree="$GITHUB_WORKSPACE"
-            (cd "$tree/internal/ui" && LONG_SESSION_OUT="$out" "$RUNNER_TEMP/$side.test" -test.run '^TestLongSessionHeap$' -test.v -test.timeout 22m) > "$out/log.txt" 2>&1 || rc=1
+            (cd "$tree/internal/ui" && LONG_SESSION_OUT="$out" "$RUNNER_TEMP/$side.test" -test.run '^TestLongSessionHeap$' -test.v -test.timeout 22m) > "$out/log.txt" 2>&1 & pids="$pids $!"
+          done
+          rc=0
+          for p in $pids; do wait "$p" || rc=1; done
+          for side in alpha204 main head; do
+            out="$RUNNER_TEMP/long/$side"
             { echo "### $side"; echo '```'; grep -E 'LONG|plugins; patched|^--- |panic:' "$out/log.txt" | cut -c1-400; sed -n '/LONG views/,$p' "$out/log.txt" | sed 1d | cut -c1-260 | head -90; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
             [ -f "$out/heap.pprof" ] && go tool pprof -sample_index=inuse_space -top -nodecount=30 "$RUNNER_TEMP/$side.test" "$out/heap.pprof" 2>&1 | head -38
           done
