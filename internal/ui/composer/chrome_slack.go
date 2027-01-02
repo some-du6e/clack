@@ -695,6 +695,7 @@ func (c *chrome) footItem(gtx layout.Context, id crBtn) layout.Dimensions {
 		return layout.Dimensions{}
 	}
 	c.f.btn = s
+	defer func() { c.f.btn = slackc.Styled{} }() // kept, it held the plugin tree around the button
 	if s.Active() {
 		if c.wFoot[id] == nil {
 			c.wFoot[id] = func(gtx layout.Context) layout.Dimensions { return c.drawFoot(gtx, id) }

@@ -153,7 +153,11 @@ func (a *App) releaseConvo(c *convo) {
 	if c == nil {
 		return
 	}
-	c.pane = nil // its ops hold what they draw; the frame in progress may still use them
+	if c.pane != nil {
+		// the frame in progress may still draw its ops: the next one lets
+		// them go (releaseOffscreenPanes)
+		c.pane.ok = false
+	}
 	for _, cv := range []composerView{c.comp, c.edit} {
 		if r, ok := cv.(interface{ Release() }); ok {
 			r.Release()

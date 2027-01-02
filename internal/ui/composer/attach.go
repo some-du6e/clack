@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"gioui.org/f32"
 	"gioui.org/gesture"
@@ -227,7 +228,8 @@ type attachments struct {
 	clipCtl    *videoplayer.Controller
 	core       *core.App // the session the files were uploaded to
 
-	onChange func() // guarded by mu: the owning composer's attChanged (draft_files.go)
+	onChange func()                 // guarded by mu: the owning composer's attChanged (draft_files.go)
+	owner    weak.Pointer[Composer] // whose onChange and insertLink are (own; UI goroutine only)
 
 	mu    sync.Mutex
 	chips []*attChip

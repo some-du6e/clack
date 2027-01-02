@@ -7639,6 +7639,31 @@ jobs:
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report
 
+  # What a conversation left, a closed composer and an unmounted plugin root
+  # must not keep (the memory growth of 2027-01).
+  left-behind:
+    if: ${{ !inputs.only || startsWith('left-behind', inputs.only) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: ./.github/actions/expect-fail
+        with:
+          tests: ${{ inputs.expect_fail }}
+          leg: ${{ github.job }}-${{ strategy.job-index }}
+      - name: gio deps
+        run: sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" update -qq && sudo sh "$GITHUB_WORKSPACE/.github/apt.sh" install -y -qq $GIO_DEPS
+      - name: left conversations, closed composers, bodies in plugin trees
+        run: go test -v -count=$COUNT -timeout 15m -run '^(TestLeftConversationLetsItsFrameGo|TestClosedComposer|TestBodyLetsPluginTreeGo)$' ./internal/ui ./internal/ui/composer ./internal/ui/richview
+      - if: ${{ always() && env.XF_ID }}
+        uses: ./.github/actions/expect-fail-report
+
   # The live heap over a long session with plugins (TestLongSessionHeap):
   # v0.1.0-alpha.204, main as the branch left it, and the branch, each on
   # a runner of its own: three at once on one starved the plugin engine until
@@ -7897,6 +7922,7 @@ jobs:
       - lost-release
       - scroll-lag
       - long-session
+      - left-behind
     if: ${{ always() && inputs.expect_fail != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10 # budget, min (a checkout, setup-go and the check)

@@ -20,9 +20,11 @@ package ui
 // file on older trees. Synthetic data only; nothing reaches Slack.
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,12 +33,15 @@ import (
 	"runtime"
 	"runtime/debug"
 	"runtime/pprof"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 	"unsafe"
+
+	"gioui.org/layout"
 
 	"github.com/some-du6e/clack/internal/fakeslack"
 	"github.com/some-du6e/clack/internal/pluginlib"
@@ -75,7 +80,7 @@ func TestLongSessionHeap(t *testing.T) {
 	}
 
 	size := perfPluginSize
-	size.Channels, size.History = 80, 200
+	size.Channels, size.History = 130, 200
 	fs, err := fakeslack.Start(size)
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +138,7 @@ func TestLongSessionHeap(t *testing.T) {
 	csv := "round,visits,frames,live_mb,roots\n"
 	js, _ := e.tt.JS()
 	visits, frames := 0, 0
-	note := func(round int) {
+	note := func(round int) float64 {
 		ageReads(e, time.Hour)
 		e.a.data.core.EvictMessages()
 		e.settle(8 * time.Second) // past slackc's sweep of undrawn roots
@@ -145,6 +150,7 @@ func TestLongSessionHeap(t *testing.T) {
 			js = now
 			t.Errorf("LONG round %d: the plugin runtime was restarted: what follows isn't one session", round)
 		}
+		return mb
 	}
 	scroll := func(n int, dy float32) {
 		for i := 0; i < n; i++ {
@@ -154,11 +160,34 @@ func TestLongSessionHeap(t *testing.T) {
 			time.Sleep(4 * time.Millisecond)
 		}
 	}
+	// a visit either between frames (a notification, a posted jump) or in
+	// the middle of one (a link, the quick switcher), after the list drew
+	visit := func(ch string, mid bool) {
+		if !mid {
+			e.openChannel(ch)
+			return
+		}
+		e.a.ShowOverlay(&navOverlay{nav: func() { e.a.Navigate("c/" + ch) }})
+		e.frame()
+		e.frame()
+	}
+	// until every patched component on screen draws its plugins' tree
+	drawn := func() {
+		for dl := time.Now().Add(3 * time.Second); time.Now().Before(dl); {
+			n := slackc.Awaiting()
+			e.frame()
+			if slackc.Awaiting() == n {
+				return
+			}
+			time.Sleep(4 * time.Millisecond)
+		}
+	}
+	low, explained := 0.0, 0
 	note(0)
 	for r := 1; r <= rounds; r++ {
 		for i := 0; i < 10; i++ {
 			ch := chans[((r-1)*10+i)%len(chans)]
-			e.openChannel(ch)
+			visit(ch, i%2 == 1)
 			e.settle(250 * time.Millisecond)
 			visits++
 			tr := &perfTraffic{e: e, ch: ch, others: chans}
@@ -168,7 +197,7 @@ func TestLongSessionHeap(t *testing.T) {
 			scroll(50, 400)
 			tr.stop()
 			perfDrain(e) // the trees of what was drawn, as a person's pace gives them time
-			e.settle(150 * time.Millisecond)
+			drawn()
 		}
 		e.openBench()
 		scroll(60, -400)
@@ -179,8 +208,31 @@ func TestLongSessionHeap(t *testing.T) {
 		}
 		e.a.CloseSecondary()
 		scroll(60, 400)
-		note(r)
+		mb := note(r)
+		if low == 0 || mb < low {
+			low = mb
+		}
+		if r > 1 && mb > low+150 && explained < 1 && r < rounds {
+			explained++
+			t.Logf("LONG round %d, %.0f MB over the lowest:\n%s", r, mb-low, longSessionHolds(t, e, fs))
+		}
 	}
+
+	// back to the channels visited last: the first frame, laid out whole
+	var back []float64
+	for k := 0; k < 3; k++ {
+		for i := 1; i <= 8; i++ {
+			ch := chans[((rounds*10-i)%len(chans)+len(chans))%len(chans)]
+			runtime.GC()
+			t0 := time.Now()
+			e.openChannel(ch)
+			back = append(back, float64(time.Since(t0).Microseconds())/1000)
+			drawn()
+			e.settle(150 * time.Millisecond)
+		}
+	}
+	slices.Sort(back)
+	t.Logf("LONG back to a recent channel, its first frame: median %.1f ms, p90 %.1f ms, longest %.1f ms (%d switches)", back[len(back)/2], back[len(back)*9/10], back[len(back)-1], len(back))
 
 	if err := os.WriteFile(filepath.Join(out, "heap.csv"), []byte(csv), 0o644); err != nil {
 		t.Error(err)
@@ -291,6 +343,7 @@ func longSessionHolds(t *testing.T, e *benchEnv, fs *fakeslack.Server) string {
 	} {
 		fmt.Fprintf(&s, "LONG holds: %8.1f MB only through %d of %s\n", all-g.reached(h.addrs), len(h.addrs), h.what)
 	}
+	g.dominators(&s, 4<<20, 70)
 	for k := 0; k < 4 && len(closed) > 0; k++ {
 		g.retainers(&s, "a closed plugin view", closed[k*len(closed)/4], 3, 24, map[string]bool{})
 	}
@@ -360,4 +413,170 @@ func (g *heapGraph) slackcViews(mounted map[uint64]bool) (all, closed []uint64) 
 		}
 	}
 	return all, closed
+}
+
+// navOverlay navigates in its first layout, which comes after the lists', and
+// goes.
+type navOverlay struct {
+	nav  func()
+	done bool
+}
+
+func (o *navOverlay) Layout(layout.Context) layout.Dimensions {
+	if !o.done {
+		o.done = true
+		o.nav()
+	}
+	return layout.Dimensions{}
+}
+
+func (o *navOverlay) Dismissed() bool { return o.done }
+
+// dominators writes what keeps the heap: an object's figure is all that goes
+// with it. Objects held by the same ones and of one size are one line, the
+// lines under min bytes left out.
+func (g *heapGraph) dominators(w io.Writer, min uint64, lines int) {
+	n := len(g.starts)
+	if g.rev == nil {
+		g.reverse()
+	}
+	isRoot := make([]bool, n)
+	names := map[uint32]string{}
+	// depth first from the roots: order is the postorder
+	num := make([]int32, n) // postorder number, -1 not reached
+	for i := range num {
+		num[i] = -1
+	}
+	seen := make([]bool, n)
+	var order []uint32
+	type at struct{ v, e uint32 }
+	var stack []at
+	for _, r := range g.roots {
+		if r.guess {
+			continue
+		}
+		isRoot[r.obj] = true
+		if names[r.obj] == "" {
+			names[r.obj] = r.what
+		}
+		if seen[r.obj] {
+			continue
+		}
+		seen[r.obj] = true
+		stack = append(stack, at{r.obj, g.fwdAt[r.obj]})
+		for len(stack) > 0 {
+			t := &stack[len(stack)-1]
+			if t.e == g.fwdAt[t.v+1] {
+				num[t.v] = int32(len(order))
+				order = append(order, t.v)
+				stack = stack[:len(stack)-1]
+				continue
+			}
+			u := g.fwd[t.e]
+			t.e++
+			if !seen[u] {
+				seen[u] = true
+				stack = append(stack, at{u, g.fwdAt[u]})
+			}
+		}
+	}
+	// Cooper, Harvey, Kennedy: in reverse postorder until nothing changes
+	top := int32(len(order)) // the roots' own node
+	idom := make([]int32, len(order)+1)
+	for i := range idom {
+		idom[i] = -1
+	}
+	idom[top] = top
+	for changed := true; changed; {
+		changed = false
+		for i := len(order) - 1; i >= 0; i-- {
+			v := order[i]
+			d := int32(-1)
+			if isRoot[v] {
+				d = top
+			}
+			for _, u := range g.rev[g.revAt[v]:g.revAt[v+1]] {
+				p := num[u]
+				if p < 0 || idom[p] < 0 {
+					continue
+				}
+				if d < 0 {
+					d = p
+					continue
+				}
+				for d != p {
+					for d < p {
+						d = idom[d]
+					}
+					for p < d {
+						p = idom[p]
+					}
+				}
+			}
+			if idom[i] != d {
+				idom[i], changed = d, true
+			}
+		}
+	}
+	sum := make([]uint64, len(order)+1)
+	kids := make([][]int32, len(order)+1)
+	for i := range order { // a dominator comes later in postorder
+		sum[i] += g.sizes[order[i]]
+		sum[idom[i]] += sum[i]
+		kids[idom[i]] = append(kids[idom[i]], int32(i))
+	}
+	fmt.Fprintf(w, "LONG what goes with what (MB, objects over %d MB):\n", min>>20)
+	var walk func(set []int32, depth int)
+	walk = func(set []int32, depth int) {
+		type group struct {
+			sum  uint64
+			objs []int32
+		}
+		by := map[uint64]*group{}
+		for _, p := range set {
+			for _, k := range kids[p] {
+				key := g.sizes[order[k]]
+				if p == top && sum[k] >= min {
+					key = 1<<63 | uint64(k) // a big root is a line of its own
+				}
+				gr := by[key]
+				if gr == nil {
+					gr = &group{}
+					by[key] = gr
+				}
+				gr.sum += sum[k]
+				gr.objs = append(gr.objs, k)
+			}
+		}
+		gs := make([]*group, 0, len(by))
+		for _, gr := range by {
+			if gr.sum >= min {
+				gs = append(gs, gr)
+			}
+		}
+		slices.SortFunc(gs, func(a, b *group) int { return cmp.Compare(b.sum, a.sum) })
+		for _, gr := range gs {
+			if lines--; lines < 0 {
+				return
+			}
+			big := gr.objs[0]
+			for _, k := range gr.objs {
+				if sum[k] > sum[big] {
+					big = k
+				}
+			}
+			d := g.describe(int(order[big]), -1)
+			if _, rest, ok := strings.Cut(d, " "); ok {
+				d = strings.TrimSuffix(rest, ": the target")
+			}
+			if name := names[order[big]]; name != "" {
+				d += " " + name
+			}
+			fmt.Fprintf(w, "  %s%.1f in %d × %s\n", strings.Repeat("  ", depth), float64(gr.sum)/(1<<20), len(gr.objs), d)
+			if depth < 14 {
+				walk(gr.objs, depth+1)
+			}
+		}
+	}
+	walk([]int32{top}, 0)
 }

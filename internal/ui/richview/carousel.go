@@ -43,6 +43,7 @@ import (
 	"gioui.org/widget"
 
 	"github.com/some-du6e/clack/internal/richtext"
+	"github.com/some-du6e/clack/internal/ui/slackc"
 )
 
 // Carousel geometry (Dp).
@@ -177,6 +178,9 @@ func (l *lay) carousel(b *richtext.Block, x, y, w int) int {
 			c.cards[i], c.src[i] = New(richtext.Doc{Blocks: []richtext.Block{*bk}}, o), bk
 		}
 		cv := c.cards[i]
+		if l.css != nil {
+			cv.css.scope = l.css.scope // until Layout has the card's own
+		}
 		cv.opts = o
 		cv.relayout(l.st, c.cardW, l.scale, l.spx)
 		tall = max(tall, cv.d.size.Y)
@@ -186,6 +190,7 @@ func (l *lay) carousel(b *richtext.Block, x, y, w int) int {
 		if cv.d.size.Y != tall { // the tallest already is: the stretch changes nothing
 			cv.relayout(l.st, c.cardW, l.scale, l.spx)
 		}
+		cv.css.scope = slackc.Scope{}
 	}
 	c.viewW = w
 	c.contentW = max(n*c.cardW+max(n-1, 0)*c.gap, w) // min-width 100%
