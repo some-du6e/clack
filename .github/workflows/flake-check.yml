@@ -7709,7 +7709,7 @@ jobs:
           cd "$TREE/internal/ui"
           rc=0
           LONG_SESSION_LIBRARY="$RUNNER_TEMP/library" LONG_SESSION_OUT="$out" ${XF_BIN:+"$XF_BIN"} "$RUNNER_TEMP/ui.test" -test.run '^TestLongSessionHeap$' -test.v -test.timeout 30m > "$out/log.txt" 2>&1 || rc=$?
-          { echo "### $SIDE"; echo '```'; grep -E 'LONG|plugins; patched|^--- |panic:' "$out/log.txt" | cut -c1-400; sed -n '/a closed plugin view/,$p' "$out/log.txt" | cut -c1-260 | head -90; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+          { echo "### $SIDE"; echo '```'; grep -E 'LONG|plugins; patched|^--- |panic:' "$out/log.txt" | cut -c1-400; sed -n '/a closed plugin view (/,$p' "$out/log.txt" | grep -v LONG | cut -c1-260 | head -120; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
           [ ! -f "$out/heap.pprof" ] || go tool pprof -sample_index=inuse_space -top -nodecount=30 "$RUNNER_TEMP/ui.test" "$out/heap.pprof" 2>&1 | head -38
           exit $rc
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

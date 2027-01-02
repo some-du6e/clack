@@ -190,10 +190,11 @@ func TestLongSessionHeap(t *testing.T) {
 		_ = pprof.Lookup("heap").WriteTo(f, 0)
 		f.Close()
 	}
+	t.Log("LONG right after the last round:\n" + longSessionHolds(t, e, fs))
 	// past rowIdle and the rows' sweep: what the lists keep for good
 	e.settle(rowsSwept)
 	t.Logf("LONG idle: live heap %.1f MB, %d plugin roots mounted", liveHeapMB(), len(slackcRoots))
-	t.Log(longSessionHolds(t, e, fs))
+	t.Log("LONG idle:\n" + longSessionHolds(t, e, fs))
 }
 
 // rowsSwept is past messages' rowIdle and sweepEvery.
@@ -228,6 +229,7 @@ func ageReads(e *benchEnv, d time.Duration) {
 func longSessionHolds(t *testing.T, e *benchEnv, fs *fakeslack.Server) string {
 	word := func(p unsafe.Pointer) uint64 { return uint64(uintptr(p)) }
 	var lists, rows, bodies, els []uint64
+	laid := 0
 	lt := reflect.TypeFor[messages.ChannelView]()
 	sf, _ := lt.FieldByName("s")
 	for _, p := range messageLists {
@@ -240,6 +242,9 @@ func longSessionHolds(t *testing.T, e *benchEnv, fs *fakeslack.Server) string {
 				continue
 			}
 			bodies = append(bodies, word(rv.UnsafePointer()))
+			if rv.Elem().FieldByName("recorded").Bool() {
+				laid++
+			}
 			// cssParts.scope.e.el: an interface, its data word second
 			el := rv.Elem().FieldByName("css").FieldByName("scope").FieldByName("e").FieldByName("el")
 			if !el.IsNil() {
@@ -269,7 +274,7 @@ func longSessionHolds(t *testing.T, e *benchEnv, fs *fakeslack.Server) string {
 	views, closed := g.slackcViews(mounted)
 	var s strings.Builder
 	all := g.reached(nil)
-	fmt.Fprintf(&s, "LONG holds: %.1f MB reachable\n", all)
+	fmt.Fprintf(&s, "LONG holds: %.1f MB reachable; %d rows, %d of them laid out\n", all, len(rows), laid)
 	for _, h := range []struct {
 		what  string
 		addrs []uint64
@@ -343,13 +348,14 @@ func (g *heapGraph) slackcViews(mounted map[uint64]bool) (all, closed []uint64) 
 		if fn == nil || !strings.HasSuffix(fn.Name(), "slackc.(*View).svgSty-fm") {
 			continue
 		}
-		v := g.find(dumpWord(buf, 8))
+		at := dumpWord(buf, 8) // inside its object: a big one starts with the allocator's header
+		v := g.find(at)
 		if v < 0 || seen[v] {
 			continue
 		}
 		seen[v] = true
 		all = append(all, g.starts[v])
-		if _, err := g.f.ReadAt(buf[:8], g.cont[v]+int64(rootAt.Offset)); err == nil && !mounted[dumpWord(buf, 0)] {
+		if _, err := g.f.ReadAt(buf[:8], g.cont[v]+int64(at-g.starts[v])+int64(rootAt.Offset)); err == nil && !mounted[dumpWord(buf, 0)] {
 			closed = append(closed, g.starts[v])
 		}
 	}
