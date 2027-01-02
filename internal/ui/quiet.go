@@ -114,12 +114,15 @@ func (a *App) videoFrameReady() {
 // goroutine, frame lock held.
 func (a *App) quietFrame(now time.Time, size image.Point, m unit.Metric, insets app.Insets, asked bool, askedAt time.Time) bool {
 	layout := a.layoutDue.Swap(false)
+	tree := a.treeDue.Swap(false)
 	anim := a.animDue.Swap(false)
 	q := &a.quiet
 	a.quietWhy = ""
 	switch {
 	case layout:
 		a.quietWhy = whyInvalidate
+	case tree:
+		a.quietWhy = whyTree
 	case !anim:
 		a.quietWhy = whyNoAnimation
 	case !q.ok:
@@ -145,6 +148,7 @@ func (a *App) quietFrame(now time.Time, size image.Point, m unit.Metric, insets 
 // Why a frame wasn't quiet (quietWhy).
 const (
 	whyInvalidate    = "an Invalidate"
+	whyTree          = "a plugin's tree"
 	whyNoAnimation   = "no animation asked"
 	whyNotShowable   = "the last frame can't be shown again"
 	whyWindowAsked   = "the window's frames asked"

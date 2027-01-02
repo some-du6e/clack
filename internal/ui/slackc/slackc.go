@@ -68,6 +68,10 @@ type Env struct {
 	Theme      *theme.Theme
 	Images     *imgcache.Cache
 	Invalidate func()
+	// TreeChanged asks for a frame as Invalidate does, for a patched
+	// component's new tree: nothing changed but what draws that root, which
+	// PartRoots.Same tells (nil: Invalidate).
+	TreeChanged func()
 	// ShowOverlay stacks a popup above the shell (popups.Overlay).
 	ShowOverlay func(o interface {
 		Layout(gtx layout.Context) layout.Dimensions
@@ -521,8 +525,10 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		in.sent = h ^ 1 // the first frame always renders
 	}
 	in.drawn(t)
+	part := -1
 	if partRoots != nil {
-		partRoots.ins = append(partRoots.ins, in)
+		part = len(partRoots.roots)
+		partRoots.roots = append(partRoots.roots, drawnRoot{in: in})
 	}
 	nodes := in.tree.Load()
 	retry := nodes != nil && len(*nodes) == 0 && !in.rowRetried && watchedRow(name)
@@ -540,6 +546,9 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 		in.refreshSlots(props)
 	}
 	nodes = in.tree.Load()
+	if part >= 0 {
+		partRoots.roots[part].tree = nodes
+	}
 	if nodes == nil {
 		awaiting++
 		awaitingParent++
@@ -548,7 +557,10 @@ func renderPatchedBox(gtx layout.Context, name string, props, pre Props, native 
 	}
 	unreserve(name)
 	learn := in.view.learnPending
+	drawing = append(drawing, drawnRoot{in, nodes})
 	d := in.view.Layout(gtx, *nodes, name, props, native)
+	drawing[len(drawing)-1] = drawnRoot{}
+	drawing = drawing[:len(drawing)-1]
 	if (retry || len(*nodes) == 0 || d.Size.X == 0 || d.Size.Y == 0) && watchedRow(name) && gtx.Constraints.Max.X > 0 && gtx.Constraints.Max.Y > 0 {
 		noteBlankRow(t, in, d, retry)
 	}
@@ -743,10 +755,15 @@ func Deliver(root uint64, tree []byte) error {
 		in.sub.mu.Lock()
 		in.sub.tree = nodes
 		in.sub.mu.Unlock()
-	} else {
-		in.tree.Store(&nodes)
+		invalidate()
+		return nil
 	}
-	invalidate()
+	in.tree.Store(&nodes)
+	if f := env().TreeChanged; f != nil {
+		f()
+	} else {
+		invalidate()
+	}
 	return nil
 }
 
@@ -826,6 +843,8 @@ var lastViewport struct {
 // changes to JS. Free when no plugin runtime is attached.
 func Frame(gtx layout.Context) {
 	curClock, curPane = &mainClock, ""
+	clear(drawing)
+	drawing = drawing[:0]
 	mainClock.begin(now(gtx))
 	mainClock.layers.begin(gtx)
 	windowSize = gtx.Constraints.Max

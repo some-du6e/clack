@@ -396,6 +396,7 @@ type App struct {
 	// to do), an animation repaint since then, what the last full frame
 	// was drawn for, and how many frames were quiet
 	layoutDue, animDue atomic.Bool
+	treeDue            atomic.Bool // a plugin's tree came (treeChanged)
 	quiet              quietState
 	// hoverFrame: the frame about to be laid out may keep panes; hoverOnly:
 	// the one in progress may (keep_pane.go)
@@ -593,6 +594,21 @@ func (a *App) FrameSeq() uint64 { return a.frameSeq.Load() }
 // beachball. Only invalidator, on its own goroutine, may call it.
 func (a *App) Invalidate() {
 	a.layoutDue.Store(true) // not a quiet frame (quiet.go)
+	if h := invalidateHook; h != nil {
+		h(a)
+	}
+	select {
+	case a.inval <- struct{}{}:
+	default: // one is already queued; it covers this one
+	}
+}
+
+// treeChanged is Invalidate for a patched component's new tree (slackc
+// Env.TreeChanged; any goroutine): the next frame is laid out, but a pane
+// that draws no changed tree may be kept (keep_pane.go). In a scroll with
+// plugins one comes in most frames, for a row that just came into view.
+func (a *App) treeChanged() {
+	a.treeDue.Store(true)
 	if h := invalidateHook; h != nil {
 		h(a)
 	}

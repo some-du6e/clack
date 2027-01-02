@@ -7558,6 +7558,10 @@ jobs:
     if: ${{ inputs.only == 'scroll-lag' }}
     runs-on: macos-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3] # the same on each: one runner's noise is larger than a change
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

@@ -14,14 +14,20 @@ import (
 	"github.com/some-du6e/clack/internal/ui/theme"
 )
 
-// Kept panes: while the mouse is all that moves, a pane it isn't over shows
-// its last ops again instead of being laid out.
+// Kept panes: while the mouse is all that moves, or a trackpad scrolls, a
+// pane it isn't over shows its last ops again instead of being laid out.
 //
 // Clack lays the whole window out for each frame, and the pointer crossing
 // the message list asks for one per row: a third of each layout went to the
 // sidebar and a sixth to the composer, neither of which had changed. Quiet
 // frames (quiet.go) do this for the whole window when only an animation asked
 // for the frame; a hover changes one pane.
+//
+// A scroll changes one list as a hover does, and comes in every frame: with
+// plugins the sidebar took a fifth of each frame's layout.
+//
+// So does a plugin's tree (treeChanged): it changes the panes that draw it,
+// and every other may be kept.
 //
 // A frame may keep panes (hoverOnly) when nothing but the mouse, with no
 // button down, brought it: no App.Invalidate since the last frame, no work
@@ -55,11 +61,12 @@ const (
 	paneStates    = 1024
 )
 
-// hoverOnlyFrame reports whether the mouse is all that brought the frame
+// hoverOnlyFrame reports whether the mouse, or plugins' new trees, are all that
+// brought the frame
 // quietFrame just refused. UI goroutine, before the frame's posted work and
 // layout.
 func (a *App) hoverOnlyFrame(now time.Time, same bool, src input.Source) bool {
-	if a.quietWhy != whyNoAnimation && a.quietWhy != whyWindowAsked || !same || !a.quiet.ok ||
+	if a.quietWhy != whyNoAnimation && a.quietWhy != whyWindowAsked && a.quietWhy != whyTree || !same || !a.quiet.ok ||
 		slackc.SubFrames() != a.quiet.subs || a.login != nil || a.inspActive() || src.WakeDue(now) || !src.OnlyHover() {
 		return false
 	}
@@ -111,7 +118,7 @@ func (p *keptPane[K]) layout(gtx layout.Context, a *App, states uint32, key K, w
 		return w(gtx)
 	}
 	p.at = gtx.Now
-	if p.ok && a.hoverOnly && !a.layoutDue.Load() && p.key == key && (p.max == 0 || gtx.Now.Sub(p.laid) < p.max) && p.roots.Mounted() && gtx.Source.PartAgain(&p.part, gtx.Now) {
+	if p.ok && a.hoverOnly && !a.layoutDue.Load() && p.key == key && (p.max == 0 || gtx.Now.Sub(p.laid) < p.max) && p.roots.Same() && gtx.Source.PartAgain(&p.part, gtx.Now) {
 		p.again++
 		a.images.PartRedrawn(&p.imgs)
 		p.roots.Redrawn(gtx)

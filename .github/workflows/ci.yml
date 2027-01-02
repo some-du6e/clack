@@ -485,6 +485,7 @@ jobs:
           go test -c -o "$RUNNER_TEMP/theme.test" ./internal/ui/theme
           (cd internal/ui/theme && ../../../.github/scripts/framecost-fanout.sh "$RUNNER_TEMP/theme.test" xvfb-run -a)
           xvfb-run -a go test -p 1 -count=1 -timeout 6m -run 'TestCodeSpanAfterEmoji|TestStretchyEmojiNoSeam|TestInlineCodeDraws|TestSelectionOverCode|TestComposerSelectionOverCode|TestEmojiTooltip|TestReactionTooltipDraws|TestPlaceholderHashMatchesText|TestSlugPillNotUnderlined|TestDecorationShots|TestTextMatchesChrome|TestSideBarEnds|TestNewlineGapShots|TestFrameCostSeams|TestWrappedPillPictureDraws|TestWrappedPillCSSBackground|TestWrappedPillBorderShadow|TestWrappedPillHover|TestCodeChipWrapBorders|TestWrappedMentionPictureInRows|TestPillEllipsisDrawsOverPill|TestOwlSaveButtonPixels|TestOwlComposerButtonPixels|TestOwlReactionsRing|TestComposerToolbarOverflowTooltips|TestImageBlockEmptyUntilLoaded|TestPatchedReactionPillLikeNative' ./internal/ui/richview ./internal/ui/composer ./internal/ui/messages ./internal/ui/theme ./internal/ui/slackc/kit
+          xvfb-run -a go test -count=1 -timeout 3m -run '^(TestRoundedBoxesBuiltOnce|TestKeptShapePixels)$' ./internal/ui/slackc
           xvfb-run -a go test -count=1 -timeout 5m -run '^(TestViewsPatchedReactionPillLikeNative|TestActivityDenseRowAlignment)$' ./internal/ui/views
           xvfb-run -a go test -count=1 -v -timeout 3m -run '^TestLiveImageFrames$' gioui.org/gpu/headless
           xvfb-run -a go test -count=1 -v -timeout 6m -run '^(TestClackAtlasShrinks|TestClackAtlasShrinksUsedNowAndThen|TestClackAtlasGrowKeepsSize|TestClackStateCacheIdentical|TestClackLayerPages|TestClackSubPixelCache|TestClackSplitsUnderTransform|TestClackPartialFrames|TestClackPartialSameOps|TestClackPartialDamageRects|TestClackPartialSpinner|TestClackExternalImage|TestClackExternalKeys|TestClackExternalPartial|TestClackSetSize|TestClackRollbackKeys|TestClackWindowOutlivesAnother|TestClackPoolReuse|TestClackFramesInFlight|TestClackSameOps|TestClackSameOpsTextures)$' gioui.org/gpu/headless
@@ -517,7 +518,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: |
-          xvfb-run -a go test -count=1 -v -timeout 8m -run '^(TestKeptMovesChangeNoPixel|TestSidebarKeptWhileMouseIsElsewhere|TestListKeptWhileMouseIsInSidebar|TestRingSeam)' ./internal/ui
+          xvfb-run -a go test -count=1 -v -timeout 8m -run '^(TestKeptMovesChangeNoPixel|TestSidebarKeptWhileMouseIsElsewhere|TestListKeptWhileMouseIsInSidebar|TestPanesKeptWhileAListScrolls|TestPaneKeptUnderAnotherPanesTree|TestRingSeam)' ./internal/ui
           xvfb-run -a go test -count=1 -v -timeout 3m -run '^TestHoverCardPronounsLikeSlack$' ./internal/ui/popups
       - if: ${{ always() && env.XF_ID }}
         uses: ./.github/actions/expect-fail-report

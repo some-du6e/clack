@@ -145,7 +145,7 @@ func TestRealWindowScroll(t *testing.T) {
 			st := a.frameStats
 			f.total, f.layout = st.total-last.total, st.layout-last.layout
 			now := rows()
-			f.moved = movedBetween(prev, now)
+			f.moved = listMoved(prev, now)
 			prev, open = now, false
 		}
 		if _, ok := e.(app.FrameEvent); ok && on {
@@ -288,6 +288,23 @@ func TestRealWindowScroll(t *testing.T) {
 	pass("thread up 120", ch+"/"+root, thread, hz120, 6)
 	pass("thread down 60", ch+"/"+root, thread, hz60, -12)
 	pass("thread fast down 120", ch+"/"+root, thread, hz120, -30)
+}
+
+// listMoved is how far the list moved: what most rows did. One whose height
+// a plugin's tree just changed has its top elsewhere, the list held where the
+// reader is.
+func listMoved(a, b map[string]int) int {
+	n := map[int]int{}
+	best := 0
+	for k, y := range b {
+		if y0, ok := a[k]; ok {
+			d := y0 - y
+			if n[d]++; n[d] > n[best] {
+				best = d
+			}
+		}
+	}
+	return best
 }
 
 // reportScroll logs a pass: frames and refreshes missed, and for each frame

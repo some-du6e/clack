@@ -271,7 +271,7 @@ func (p *painter) fillRR(r rectF, rad [4]float32, c color.NRGBA) {
 		paint.FillShape(p.ops, c, clip.Rect(irectSnap(r)).Op())
 		return
 	}
-	paint.FillShape(p.ops, c, clip.Outline{Path: rrectPath(p.ops, r, rad, false)}.Op())
+	rounded(r, rad).fill(p.ops, c)
 }
 
 // irectSnap rounds a float rect to pixels (box edges are snapped).
@@ -455,7 +455,7 @@ func (p *painter) content(b *box, x, y float32) {
 			pr.y0, pr.y1 = -inf, inf
 		}
 		if hasRadius(prad) && st.OverflowX != css.OverflowVisible && st.OverflowY != css.OverflowVisible {
-			cst = clip.Outline{Path: rrectPath(p.ops, pr, prad, false)}.Op().Push(p.ops)
+			cst = rounded(pr, prad).clip(p.ops)
 		} else {
 			cst = clip.Rect(irectSnap(pr.inter(rectF{-1e6, -1e6, 1e6, 1e6}))).Push(p.ops)
 		}
@@ -788,7 +788,7 @@ func (p *painter) gradient(g *css.Gradient, r rectF, rad [4]float32) {
 	cx, cy := r.x0+w/2, r.y0+h/2
 	var cs clip.Stack
 	if hasRadius(rad) {
-		cs = clip.Outline{Path: rrectPath(p.ops, r, rad, false)}.Op().Push(p.ops)
+		cs = rounded(r, rad).clip(p.ops)
 	} else {
 		cs = clip.Rect(irectSnap(r)).Push(p.ops)
 	}
@@ -932,7 +932,7 @@ func (p *painter) bgImage(b *box, r rectF, rad [4]float32) {
 	x, y := r.x0+ox, r.y0+oy
 	var cs clip.Stack
 	if hasRadius(rad) {
-		cs = clip.Outline{Path: rrectPath(p.ops, r, rad, false)}.Op().Push(p.ops)
+		cs = rounded(r, rad).clip(p.ops)
 	} else {
 		cs = clip.Rect(irectSnap(r)).Push(p.ops)
 	}
@@ -1029,11 +1029,11 @@ func (p *painter) border(b *box, r rectF, rad [4]float32) {
 		if c[0].A == 0 {
 			return
 		}
-		paint.FillShape(p.ops, p.col(c[0]), clip.Outline{Path: ringPath(p.ops, r, rad, inner, irad)}.Op())
+		ringOf(r, rad, inner, irad).fill(p.ops, p.col(c[0]))
 		return
 	}
 	// per-side colors: clip to the ring, fill four trapezoids
-	cs := clip.Outline{Path: ringPath(p.ops, r, rad, inner, irad)}.Op().Push(p.ops)
+	cs := ringOf(r, rad, inner, irad).clip(p.ops)
 	defer cs.Pop()
 	trap := func(a, b, c2, d f32.Point, col color.NRGBA) {
 		if col.A == 0 {
@@ -1121,7 +1121,7 @@ func (p *painter) outline(b *box, r rectF, rad [4]float32) {
 		}
 	}
 	irad := shrinkRad(orad, w)
-	paint.FillShape(p.ops, p.col(o.Color), clip.Outline{Path: ringPath(p.ops, outer, orad, inner, irad)}.Op())
+	ringOf(outer, orad, inner, irad).fill(p.ops, p.col(o.Color))
 }
 
 // shadows draws outer (inset=false) or inner box shadows; blur is
@@ -1199,7 +1199,7 @@ func (p *painter) shadowsSliced(b *box, r rectF, rad [4]float32, inset, noLeft, 
 		// inset: clip to the padding box, draw a ring around a shrunk hole
 		pr := rectF{r.x0 + b.bd[3], r.y0 + b.bd[0], r.x1 - b.bd[1], r.y1 - b.bd[2]}
 		prad := insetRad(rad, b.bd[0], b.bd[1], b.bd[2], b.bd[3])
-		cs := clip.Outline{Path: rrectPath(p.ops, pr, prad, false)}.Op().Push(p.ops)
+		cs := rounded(pr, prad).clip(p.ops)
 		const n = 5
 		c := col
 		if blur >= 0.5 {
@@ -1222,7 +1222,7 @@ func (p *painter) shadowsSliced(b *box, r rectF, rad [4]float32, inset, noLeft, 
 				hole.x1 = pr.x1 + on
 			}
 			outer := rectF{pr.x0 - 1e3, pr.y0 - 1e3, pr.x1 + 1e3, pr.y1 + 1e3}
-			paint.FillShape(p.ops, c, clip.Outline{Path: ringPath(p.ops, outer, [4]float32{}, hole, shrinkRad(prad, d))}.Op())
+			ringOf(outer, [4]float32{}, hole, shrinkRad(prad, d)).fill(p.ops, c)
 		}
 		cs.Pop()
 	}
@@ -1232,7 +1232,7 @@ func (p *painter) fillRaw(r rectF, rad [4]float32, c color.NRGBA) {
 	if r.empty() {
 		return
 	}
-	paint.FillShape(p.ops, c, clip.Outline{Path: rrectPath(p.ops, r, rad, false)}.Op())
+	rounded(r, rad).fill(p.ops, c)
 }
 
 // marker draws a list-item bullet/number in the box's left padding.

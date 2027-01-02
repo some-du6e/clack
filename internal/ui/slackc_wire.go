@@ -39,9 +39,10 @@ func (a *App) slackcFrame(gtx layout.Context) {
 		slackc.FocusInert = func() bool { return a.intro != nil }
 		slackc.ShellEscape = func(gtx layout.Context, ke key.Event) { a.keys.escape(gtx, a, ke) }
 		slackc.Init(slackc.Env{
-			Theme:      a.th,
-			Images:     a.images,
-			Invalidate: a.Invalidate,
+			Theme:       a.th,
+			Images:      a.images,
+			Invalidate:  a.Invalidate,
+			TreeChanged: a.treeChanged,
 			ShowOverlay: func(o interface {
 				Layout(gtx layout.Context) layout.Dimensions
 				Dismissed() bool

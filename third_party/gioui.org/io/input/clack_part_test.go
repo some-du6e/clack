@@ -114,6 +114,31 @@ func TestClackPartAgain(t *testing.T) {
 		t.Error("a settled and was laid out again")
 	}
 
+	// a scroll over b, which takes it, leaves a as it was; one a takes
+	// doesn't
+	scroll := func(x float32, tag *int) (again bool) {
+		rng := pointer.ScrollRange{Min: -100, Max: 100}
+		f := pointer.Filter{Target: tag, Kinds: pointer.Scroll, ScrollY: rng}
+		r.Source().Event(f) // tag's handler, in the next frame's filters
+		frame()
+		r.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(x, 10), Scroll: f32.Pt(0, 5)})
+		if !r.Source().OnlyHover() {
+			t.Error("a scroll waits and OnlyHover says it's more than the mouse")
+		}
+		again = r.Source().OnlyHover() && r.Source().PartAgain(&a.part, now)
+		for {
+			if _, ok := r.Source().Event(f); !ok {
+				break
+			}
+		}
+		frame()
+		frame()
+		return again
+	}
+	if !scroll(60, b.tag) {
+		t.Error("a was laid out for a scroll over b")
+	}
+
 	// a key for a's focus and a press on it aren't the mouse passing
 	r.Queue(key.Event{Name: "A", State: key.Press})
 	if r.Source().OnlyHover() {

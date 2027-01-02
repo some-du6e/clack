@@ -92,8 +92,10 @@ func (q *Router) partActed() {
 	}
 }
 
-// OnlyHover reports whether all that waits to be read is the mouse moving
-// with no button down: moves, and the areas entered and left by them.
+// OnlyHover reports whether all that waits to be read is the mouse moving or
+// scrolling with no button down: moves, the areas entered and left by them,
+// and scrolls. Each goes to handlers of its own, and PartAgain refuses a part
+// one waits in.
 func (s Source) OnlyHover() bool {
 	if !s.Enabled() || s.hoverOnly || s.r.deferring || len(s.r.commands) > 0 || len(s.r.keyLog.presses) > 0 {
 		return false
@@ -101,7 +103,7 @@ func (s Source) OnlyHover() bool {
 	for i := range s.r.changes {
 		for _, ev := range s.r.changes[i].events {
 			e, ok := ev.event.(pointer.Event)
-			if !ok || e.Source != pointer.Mouse || e.Buttons != 0 || e.Kind&^(pointer.Move|pointer.Enter|pointer.Leave) != 0 {
+			if !ok || e.Source != pointer.Mouse || e.Buttons != 0 || e.Kind&^(pointer.Move|pointer.Enter|pointer.Leave|pointer.Scroll) != 0 {
 				return false
 			}
 		}

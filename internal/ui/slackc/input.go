@@ -109,7 +109,7 @@ func (p *painter) img(b *box, r rectF) {
 	rad := insetRad(p.v.radii(b, b.w, b.h), b.bd[0]+b.pad[0], b.bd[1]+b.pad[1], b.bd[2]+b.pad[2], b.bd[3]+b.pad[3])
 	var cs clip.Stack
 	if hasRadius(rad) {
-		cs = clip.Outline{Path: rrectPath(p.ops, r, rad, false)}.Op().Push(p.ops)
+		cs = rounded(r, rad).clip(p.ops)
 	} else {
 		cs = clip.Rect(irectSnap(r)).Push(p.ops)
 	}
@@ -578,7 +578,7 @@ func (p *painter) check(b *box, r rectF) {
 		return
 	}
 	p.fillRR(r, rad, bg)
-	paint.FillShape(p.ops, p.col(border), clip.Outline{Path: ringPath(p.ops, r, rad, rectF{r.x0 + dp, r.y0 + dp, r.x1 - dp, r.y1 - dp}, shrinkRad(rad, dp))}.Op())
+	ringOf(r, rad, rectF{r.x0 + dp, r.y0 + dp, r.x1 - dp, r.y1 - dp}, shrinkRad(rad, dp)).fill(p.ops, p.col(border))
 }
 
 func rangeAttrs(n *Node) (lo, hi, step float64) {

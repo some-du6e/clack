@@ -3649,7 +3649,8 @@ for its handlers as though they had been laid out:
   one in the layout recorded (what it drew may be behind what it knows), when
   the time it waited for has come, and when an area it follows (patch 57) is
   no longer where it was told.
-- `OnlyHover` says all that waits is the mouse moving with no button down,
+- `OnlyHover` says all that waits is the mouse moving or scrolling with no
+  button down,
   and `WakeDue` that the last layout asked for a frame by now.
 - `op.Ops.StatesFrom` (`op/clack_states.go`, `internal/ops/clack_states.go`)
   gives the pane's ops their own numbers for the states a `Defer` saves. Gio
