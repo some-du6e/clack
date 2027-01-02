@@ -158,6 +158,9 @@ type App struct {
 	// flight, record the stars and saves made meanwhile (Star, star_added,
 	// Save), so the list read before them doesn't undo them.
 	starEdits    map[string]bool
+	starWrote    map[string]uint64 // conversation -> its last star or unstar, at the store journal's position (catchup.go)
+	prefWrote    map[string]uint64 // pref -> its last change, likewise (prefsMu)
+	catchup      catchUpState      // the rereads after a slow reconnect (catchup.go)
 	savedEdits   map[string]bool
 	memberN      map[string]int       // conversation -> people count (edge users/counts)
 	memberG      map[string]int       // conversation -> guests among them (edge users/counts)
@@ -908,7 +911,10 @@ func (a *App) boot(ctx context.Context) error {
 	var dmsOpen map[string]bool        // its open flags (nil: it failed)
 	step("conversations", func() error {
 		errConvs = a.bootRead(ctx, true, func(ctx context.Context) (err error) {
-			convs, err = a.C.Conversations(ctx)
+			var updated int64
+			if convs, updated, err = a.C.ConversationsUpdated(ctx); err == nil {
+				a.sawChannelsUpdated(updated) // catchup.go
+			}
 			return err
 		})
 		if errConvs != nil {
@@ -1496,7 +1502,7 @@ func (a *App) refreshCounts(ctx context.Context) {
 			a.refreshCountsSoon()
 		}
 		a.emit(Event{Type: "counts"})
-		if a.reopenActive() { // a closed DM got a new message
+		if a.reopenCounted() { // a closed DM got a new message
 			a.emit(Event{Type: "sidebar_changed"})
 		}
 	}

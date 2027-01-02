@@ -29,7 +29,13 @@ func (c *Client) AuthTest(ctx context.Context) (*AuthInfo, error) {
 // archived (exclude_archived=true hides some app DMs the real client shows,
 // verified 2026-11).
 func (c *Client) Conversations(ctx context.Context) ([]Conversation, error) {
-	var all []Conversation
+	all, _, err := c.ConversationsUpdated(ctx)
+	return all, err
+}
+
+// ConversationsUpdated is Conversations, with the newest updated among them
+// (ms; 0: none): what ClientChannels' minUpdated starts from.
+func (c *Client) ConversationsUpdated(ctx context.Context) (all []Conversation, updated int64, err error) {
 	cursor := ""
 	for {
 		p := url.Values{
@@ -41,15 +47,20 @@ func (c *Client) Conversations(ctx context.Context) ([]Conversation, error) {
 			p.Set("cursor", cursor)
 		}
 		var r struct {
-			Channels []Conversation `json:"channels"`
-			Meta     struct {
+			Channels []struct {
+				Conversation
+				Updated float64 `json:"updated"`
+			} `json:"channels"`
+			Meta struct {
 				NextCursor string `json:"next_cursor"`
 			} `json:"response_metadata"`
 		}
 		if err := c.Call(ctx, "users.conversations", p, &r); err != nil {
-			return all, err
+			return all, updated, err
 		}
-		for _, ch := range r.Channels {
+		for _, v := range r.Channels {
+			updated = max(updated, int64(v.Updated))
+			ch := v.Conversation
 			if ch.IsArchived && !ch.IsIM && !ch.IsMPIM {
 				continue
 			}
@@ -66,7 +77,7 @@ func (c *Client) Conversations(ctx context.Context) ([]Conversation, error) {
 			all = append(all, ch)
 		}
 		if r.Meta.NextCursor == "" || r.Meta.NextCursor == cursor {
-			return all, nil
+			return all, updated, nil
 		}
 		cursor = r.Meta.NextCursor
 	}

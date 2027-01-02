@@ -121,12 +121,14 @@ func (s *Server) canvasStore() *canvasStore {
 	add(&FakeCanvas{ID: CanvasShared, Title: "Weekly sync notes", Doc: canvas.Doc{Blocks: canvas.ParseMarkdown(
 		"# Weekly sync\n\nAgenda for this week, with :tada: and **bold** text.\n\n- [x] Ship the beta\n- [ ] Write the changelog\n  - [ ] Screenshots\n\n> Keep it short.", nil)}})
 	dm := ""
+	s.convMu.Lock() // a test changes the list meanwhile
 	for _, c := range s.convs {
 		if c.IsIM {
 			dm = c.ID
 			break
 		}
 	}
+	s.convMu.Unlock()
 	add(&FakeCanvas{ID: CanvasDM, Title: "Our plans", Channel: dm, Creator: SelfID, Doc: canvas.Doc{Blocks: canvas.ParseMarkdown(
 		"Things to do together:\n\n1. Pick a date\n2. Book tickets", nil)}})
 	if s.Size.FileChannels { // the file channels' canvases (file_channels.go)

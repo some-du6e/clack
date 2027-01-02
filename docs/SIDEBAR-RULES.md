@@ -240,3 +240,20 @@ Implementation: `internal/ui/section_menu.go` (templates, actions, toasts), `int
   - Canvas makes a standalone canvas.
   - Clack has no screens for List, Workflow, Notes or Invite people, so those rows show a toast instead of doing nothing.
 - **Live check** (read-only `experiments.getByUser`, 2026-11-08): on for the test account: `filter_dormant_channels`, `sidebar_section_search`, `add_channels_channel_sections_slackathon`, `mute_channel_edu`, `improve_mute_pref`; `dm_recency_sort_rollout` is `without_edu`; `meeting_assistant` and the `programmable_sidebar*` experiments are unset.
+
+## After a slow reconnect
+
+The gateway replays nothing after a slow reconnect (sleep, network loss), so what changed on another device is read again. Slack's `provisionallyConnectedSideEffectHandler` (boot-render) runs `refreshClientData` with reason `slow-reconnect`; Clack's `internal/core/catchup.go` does the same.
+
+| What | Slack | Clack |
+| --- | --- | --- |
+| Channels, open DMs, sections, stars | `client.channels {min_channel_updated, version_all_channels, return_all_relevant_mpdms}`: whole objects for what changed, ids for the rest | the same call |
+| Prefs and mutes | `client.init` with `prefs_version` | `users.prefs.get` (it holds every pref `client.init` sends) |
+| Frecency | `users.prefs.get {emoji_use, frecency}` | the same call |
+| Unread counts | `client.counts` | the same call (`refreshCountsAfterGap`) |
+
+- An answer is merged at the store journal's position when it was asked for. A change heard on the socket or made here after that stays.
+- A channel the answer doesn't list leaves only after edge `channels/info` says the viewer isn't in it (or it is archived). When that call fails, nothing leaves until the next reread.
+- An answer that fails, lacks one of its lists or lists no conversation changes nothing. It is tried once more after 30 s, then at the next slow reconnect.
+- Rereads never overlap and start at least 10 s apart; reconnects during one share the next.
+- A reread in which nothing changed emits no event.

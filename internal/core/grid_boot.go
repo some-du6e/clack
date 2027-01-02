@@ -68,6 +68,41 @@ func (a *App) hydrateGridConvs(ctx context.Context, have []slack.Conversation, c
 		return nil
 	}
 
+	resolved := a.fetchConvs(ctx, missing, dmByID)
+
+	extra := make([]slack.Conversation, 0, len(resolved))
+	for _, id := range missing {
+		ch, ok := resolved[id]
+		if !ok || ch.ID == "" || known[ch.ID] {
+			continue
+		}
+		if ch.IsArchived && !ch.IsIM && !ch.IsMPIM {
+			continue
+		}
+		if fromCounts[ch.ID] {
+			if !ch.IsIM && !ch.IsMPIM {
+				ch.IsMember = true
+			}
+		} else if _, isDM := dmByID[ch.ID]; isDM {
+			// sidebar.dms lists the viewer's own DMs
+		} else if fromSections[ch.ID] && !ch.IsMember && !ch.IsIM && !ch.IsMPIM {
+			// Section-only entry that check_membership says the viewer is not in.
+			continue
+		}
+		known[ch.ID] = true
+		extra = append(extra, ch)
+	}
+	if len(extra) > 0 {
+		log.Printf("boot: hydrated %d org-wide Enterprise Grid conversations outside %s", len(extra), a.C.Creds.Team)
+	}
+	return extra
+}
+
+// fetchConvs reads conversations by id: edge channels/info in batches, then
+// conversations.genericInfo for what it doesn't know, then
+// conversations.info for the DMs left, or what sidebar.dms said of them
+// (dmByID). One nothing answered is left out.
+func (a *App) fetchConvs(ctx context.Context, missing []string, dmByID map[string]slack.SidebarDM) map[string]slack.Conversation {
 	// Batch through edge channels/info (100 IDs per request, up to 4 in flight).
 	var (
 		mu       sync.Mutex
@@ -90,7 +125,7 @@ func (a *App) hydrateGridConvs(ctx context.Context, have []slack.Conversation, c
 				Results []slack.Conversation `json:"results"`
 			}
 			if err := a.C.Edge(ctx, "channels/info", map[string]any{"check_membership": true, "updated_ids": up}, &r); err != nil {
-				log.Printf("boot: grid edge channels/info (%d ids): %v", len(ids), err)
+				log.Printf("edge channels/info (%d ids): %v", len(ids), err)
 				return
 			}
 			mu.Lock()
@@ -154,30 +189,5 @@ func (a *App) hydrateGridConvs(ctx context.Context, have []slack.Conversation, c
 		dwg.Wait()
 	}
 
-	extra := make([]slack.Conversation, 0, len(resolved))
-	for _, id := range missing {
-		ch, ok := resolved[id]
-		if !ok || ch.ID == "" || known[ch.ID] {
-			continue
-		}
-		if ch.IsArchived && !ch.IsIM && !ch.IsMPIM {
-			continue
-		}
-		if fromCounts[ch.ID] {
-			if !ch.IsIM && !ch.IsMPIM {
-				ch.IsMember = true
-			}
-		} else if _, isDM := dmByID[ch.ID]; isDM {
-			// sidebar.dms lists the viewer's own DMs
-		} else if fromSections[ch.ID] && !ch.IsMember && !ch.IsIM && !ch.IsMPIM {
-			// Section-only entry that check_membership says the viewer is not in.
-			continue
-		}
-		known[ch.ID] = true
-		extra = append(extra, ch)
-	}
-	if len(extra) > 0 {
-		log.Printf("boot: hydrated %d org-wide Enterprise Grid conversations outside %s", len(extra), a.C.Creds.Team)
-	}
-	return extra
+	return resolved
 }

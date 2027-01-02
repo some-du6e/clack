@@ -218,6 +218,12 @@ func joinParams(ch string, exp int64) url.Values {
 // turns into a preview (or the archived bar) instead of losing its header.
 func (a *App) dropMembership(ch string, archived bool) {
 	c, ok := a.S.DropConv(ch) // a list fetched before this doesn't bring it back (store/journal.go)
+	a.membershipDropped(ch, c, ok, archived)
+}
+
+// membershipDropped is dropMembership once ch left the member set: c is
+// what the store held (ok: it held it).
+func (a *App) membershipDropped(ch string, c *slack.Conversation, ok, archived bool) {
 	a.setTemp(ch, 0)
 	if !ok || c.IsIM || c.IsMPIM {
 		return

@@ -66,6 +66,8 @@ func (w *World) api(method string, f url.Values) (any, bool) {
 		return w.setTopic(method, f), true
 	case "client.counts":
 		return w.counts(), true
+	case "client.channels":
+		return w.clientChannels(), true
 	case "sidebar.dms":
 		return w.sidebarDMs(), true
 	case "client.dms":
@@ -729,6 +731,36 @@ func (w *World) sidebarDMs() any {
 		}
 	}
 	return okMap("ims", ims, "mpdms", mpdms, "mpims", mpdms, "response_metadata", map[string]any{"next_cursor": ""})
+}
+
+// clientChannels answers client.channels (the reread after a slow
+// reconnect): the viewer's conversations, all whole, the open DMs and the
+// sections, the starred conversations in the stars section.
+func (w *World) clientChannels() any {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	chans, ims, mpims, open := []slack.Conversation{}, []slack.Conversation{}, []slack.Conversation{}, []string{}
+	for _, c := range w.convs {
+		switch {
+		case c.IsIM:
+			ims = append(ims, w.convOutLocked(c))
+			if c.IsOpen || len(w.hist[c.ID]) > 0 { // as sidebarDMs
+				open = append(open, c.ID)
+			}
+		case c.IsMPIM:
+			mpims = append(mpims, w.convOutLocked(c))
+			open = append(open, c.ID)
+		case c.IsMember && !c.IsArchived:
+			chans = append(chans, w.convOutLocked(c))
+		}
+	}
+	secs := make([]map[string]any, 0, len(w.sections))
+	for _, s := range w.sections {
+		secs = append(secs, map[string]any{"channel_section_id": s.ID, "name": s.Name, "type": s.Type, "emoji": s.Emoji,
+			"channel_ids": append([]string{}, s.Channels...)})
+	}
+	return okMap("channels", map[string]any{"channels": chans, "ims": ims, "mpims": mpims, "is_open": open, "has_more_mpdms": false},
+		"sections", map[string]any{"channel_sections": secs})
 }
 
 // clientDMs answers client.dms (the DMs tab): each DM with its latest

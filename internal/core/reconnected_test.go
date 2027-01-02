@@ -38,6 +38,11 @@ func testSlowReconnect(t *testing.T, background bool) {
 	quiet("boot's first connect")
 	a.socketConnected(true)
 	quiet("a fast reconnect")
+	for _, m := range []string{"client.channels", "users.prefs.get"} {
+		if f.last(m) != nil {
+			t.Fatalf("%s sent with nothing to catch up on", m)
+		}
+	}
 	a.socketConnected(false)
 	next(t, evs, "reconnected")
 	waitFor(t, "the section made while the socket was down", 5*time.Second, func() bool {

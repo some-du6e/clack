@@ -27,6 +27,8 @@ type journal struct {
 	marks    map[string]uint64 // conversation -> its last read cursor change (s.mu)
 	msgs     map[string]uint64 // conversation -> its last new message (s.mu)
 	convs    map[string]uint64 // conversation -> its last local membership change or edit (s.mu)
+	puts     map[string]uint64 // conversation -> its last stored copy (s.mu; reread.go)
+	heard    map[string]uint64 // conversation -> its last socket event whose lookup follows (s.mu; reread.go)
 	sections uint64            // the last change to the section list (s.mu)
 	threads  uint64            // the last update_thread_state the threads' state took (s.mu)
 }

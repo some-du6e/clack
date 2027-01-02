@@ -305,6 +305,9 @@ func (a *App) RefreshPrefs(ctx context.Context) (Prefs, error) {
 	if err != nil {
 		return a.Prefs(), err
 	}
+	a.prefsMu.Lock()
+	a.notePrefWrite(prefNotifications) // read after a notification write: newer than a catch-up's (catchup.go)
+	a.prefsMu.Unlock()
 	a.installPrefs(raw)
 	return a.Prefs(), nil
 }
@@ -337,6 +340,7 @@ func (a *App) mergePrefs(kv map[string]json.RawMessage) {
 	a.S.RUnlock()
 	for k, v := range kv {
 		raw[k] = v
+		a.notePrefWrite(k) // catchup.go
 	}
 	exp := a.installPrefsLocked(raw)
 	a.prefsMu.Unlock()
@@ -353,6 +357,7 @@ func (a *App) installPrefsLocked(raw map[string]json.RawMessage) bool {
 	old := a.S.RawPrefs
 	a.S.RUnlock()
 	a.frecencyPrefsChanged(old, raw)
+	a.notePrefWrites(old, raw) // a reread that went out before this is older (catchup.go)
 	a.S.SetRawPrefs(raw)
 	p, muted := store.ParsePrefs(raw)
 	a.S.SetPrefs(p, a.withTempMutes(p, muted)) // temp_mute's muted-until (temp_mute.go)

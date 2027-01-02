@@ -94,7 +94,7 @@ type appKitState struct {
 // leaves (slack.Client.Allow) and listed in the report.
 var previewReads = []string{
 	"admin.roles.entity.listAssignments", "api.features", "apps.profile.get", "auth.test", "bookmarks.list", "bots.info",
-	"canvases.sections.lookup", "channels.prefs.get", "chat.getPermalink", "client.boot", "client.counts", "client.userBoot",
+	"canvases.sections.lookup", "channels.prefs.get", "chat.getPermalink", "client.boot", "client.channels", "client.counts", "client.userBoot",
 	"conversations.history", "conversations.info", "conversations.list", "conversations.members", "conversations.replies",
 	"conversations.view", "dnd.info", "dnd.teamInfo", "drafts.list", "edge/emojis/info", "edge/huddles/list", "edge/permissions/info",
 	"edge/users/counts", "edge/users/info", "edge/users/list", "emoji.adminList", "emoji.list", "enterprise.prefs.get",

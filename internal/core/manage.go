@@ -87,6 +87,10 @@ func (a *App) setStarred(ch string, on bool) {
 	if a.starEdits != nil {
 		a.starEdits[ch] = on
 	}
+	if a.starWrote == nil {
+		a.starWrote = map[string]uint64{}
+	}
+	a.starWrote[ch] = a.S.NextSeq()
 	a.mu.Unlock()
 }
 

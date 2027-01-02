@@ -248,6 +248,7 @@ func (a *App) handle(ev slack.Event) {
 		}
 		// off the pump (pump_later.go); a leave the pump applies meanwhile
 		// stands (refreshConvSince)
+		a.S.NoteConvHeard(ch)
 		since := a.S.Seq()
 		a.pumpLater(func(ctx context.Context) { a.refreshConvSince(ctx, ch, since) })
 	case "member_left_channel":
@@ -260,6 +261,7 @@ func (a *App) handle(ev slack.Event) {
 		}
 		_ = json.Unmarshal(ev.Raw, &e)
 		id := firstNonEmpty(e.Channel.ID, ch)
+		a.S.NoteConvHeard(id) // a catch-up's older list doesn't undo it while the lookup is out
 		switch ev.Type {
 		case "im_created", "mpim_joined", "im_open", "mpim_open": // Slack marks these open
 			a.openDM(id) // before refreshConv, whose "conv" event resnapshots the sidebar

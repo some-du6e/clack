@@ -40,12 +40,14 @@ func (a *App) setSidebarDMs(list []slack.SidebarDM) { a.setSidebarDMsSince(list,
 // setSidebarDMsSince records a sidebar.dms answer fetched at the store
 // journal's position since: every DM's open flag is replaced, except the
 // ones this session opened or closed after since, which keep theirs (a DM
-// closed while Boot's call was out stays closed).
-func (a *App) setSidebarDMsSince(list []slack.SidebarDM, since uint64) {
+// closed while Boot's call was out stays closed). It reports whether any
+// DM's flag changed.
+func (a *App) setSidebarDMsSince(list []slack.SidebarDM, since uint64) (changed bool) {
 	now := nowTS()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	oldOpen, oldClosed := a.dms.open, a.dms.closedAt
+	changed = !a.dms.known
 	a.dms.known = true
 	a.dms.open = make(map[string]bool, len(list))
 	a.dms.closedAt = map[string]string{}
@@ -69,6 +71,13 @@ func (a *App) setSidebarDMsSince(list []slack.SidebarDM, since uint64) {
 			a.dms.closedAt[id] = m
 		}
 	}
+	for id, v := range a.dms.open {
+		changed = changed || v != oldOpen[id]
+	}
+	for id, v := range oldOpen {
+		changed = changed || v != a.dms.open[id]
+	}
+	return changed
 }
 
 // noteDMWriteLocked records a local open or close of ch (a.mu held).
@@ -109,7 +118,11 @@ func (a *App) markDMOpen(ch string) bool {
 
 // openDM marks ch open (a known DM or group DM) and reports whether that
 // changed the sidebar.
-func (a *App) openDM(ch string) bool {
+func (a *App) openDM(ch string) bool { return a.setDMOpen(ch, true) }
+
+// setDMOpen is openDM. note false leaves the journal alone: the open was
+// worked out from an answer, not heard or made here (reopenCounted).
+func (a *App) setDMOpen(ch string, note bool) bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	was, ok := a.dms.open[ch]
@@ -122,7 +135,9 @@ func (a *App) openDM(ch string) bool {
 	a.dms.open[ch] = true
 	a.dms.openedAt[ch] = time.Now()
 	delete(a.dms.closedAt, ch)
-	a.noteDMWriteLocked(ch)
+	if note {
+		a.noteDMWriteLocked(ch)
+	}
 	prev := !a.dms.known
 	if ok {
 		prev = was
@@ -150,7 +165,14 @@ func (a *App) markDMClosed(ch string) {
 // reopenActive reopens closed DMs whose latest message is newer than when
 // they were closed (realtime messages and polled counts both land in the
 // store's counts). It reports whether any reopened.
-func (a *App) reopenActive() bool {
+func (a *App) reopenActive() bool { return a.reopenNewer(true) }
+
+// reopenCounted is reopenActive after a client.counts answer. Its message
+// may be older than a close made on another device while the socket was
+// down, which the catch-up's own answer knows (catchup.go): that one wins.
+func (a *App) reopenCounted() bool { return a.reopenNewer(false) }
+
+func (a *App) reopenNewer(note bool) bool {
 	a.mu.Lock()
 	marks := make(map[string]string, len(a.dms.closedAt))
 	for id, ts := range a.dms.closedAt {
@@ -160,7 +182,7 @@ func (a *App) reopenActive() bool {
 	changed := false
 	for id, mark := range marks {
 		if e, ok := a.S.Count(id); ok && store.TSLess(mark, e.Latest) {
-			if a.openDM(id) {
+			if a.setDMOpen(id, note) {
 				changed = true
 			}
 		}

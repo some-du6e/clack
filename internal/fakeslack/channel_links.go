@@ -93,7 +93,7 @@ func (s *Server) edgeChannelsInfo(ids map[string]int) any {
 			failed = append(failed, id)
 		}
 	}
-	return ok("results", res, "failed_ids", failed)
+	return ok("results", res, "failed_ids", failed, "member_channels", s.memberOf(ids)) // client_channels.go
 }
 
 // genericInfo is conversations.genericInfo {updated_channels: {id: ts}},

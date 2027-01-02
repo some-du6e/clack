@@ -1694,6 +1694,7 @@ func (s *Store) putConvLocked(c slack.Conversation) {
 		}
 	}
 	s.Convs[c.ID] = &c
+	s.noteConvPutLocked(c.ID) // a list read again that went out before this is older (reread.go)
 }
 
 func (s *Store) Conv(id string) (*slack.Conversation, bool) {

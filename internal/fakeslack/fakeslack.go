@@ -1693,7 +1693,7 @@ func (s *Server) handle(method string, f url.Values, edge map[string]json.RawMes
 		for i := range cs {
 			cs[i].IsMember = false
 		}
-		return ok("channels", cs, "response_metadata", map[string]string{"next_cursor": ""})
+		return ok("channels", s.withUpdated(cs), "response_metadata", map[string]string{"next_cursor": ""})
 	case "client.counts":
 		// slack.CountEntry, with history_invalid when set (history_rewrite.go)
 		var chans, ims []any
@@ -1756,6 +1756,8 @@ func (s *Server) handle(method string, f url.Values, edge map[string]json.RawMes
 			}
 		}
 		return out
+	case "client.channels":
+		return s.clientChannels(f) // client_channels.go
 	case "sidebar.dms": // every generated DM is open; AddClosedDM's aren't
 		var ims, mpdms []map[string]any
 		s.convMu.Lock()
